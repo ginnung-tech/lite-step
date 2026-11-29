@@ -15,7 +15,7 @@ try:
 except ImportError:
     pytest.importorskip("open3d")
 
-from tools.survey import PerspectiveCamera, check_vertical_scale
+from tools.survey import PerspectiveCamera, check_vertical_scale, refine_perspective_silhouette
 from tools.survey.drone import Drone
 from tools.survey.intake import (
     add_partials,
@@ -137,4 +137,55 @@ def test_check_face_rotations_recovers_swapped_rectangular_faces():
     rots = check_face_rotations(swapped, px, 300, 500, sc, img)
     best = max(rots, key=lambda r: r["outline"] - 0.5 * r["sky"])
     assert best["rotDeg"] in (90, 270) and best["outline"] > 0.90
+
+
+def test_refine_perspective_silhouette_preserves_principal_point():
+    sc = _tower_scene()
+    cam_base = PerspectiveCamera.look_at((-45.0, 0.0, 8.0), (0.0, 0.0, 14.0), 50.0, 300, 500)
+    pp = (148.0, 252.0)
+    cam_true = PerspectiveCamera(cam_base.position, cam_base.direction, cam_base.up,
+                                 50.0, 300, 500, principal_point=pp)
+    hit = Drone(sc).render(cam_true).hit
+    outline = cv2.morphologyEx(hit.astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).astype(bool)
+    cam_off = PerspectiveCamera(cam_true.position, cam_true.direction, cam_true.up,
+                                53.0, 300, 500, principal_point=pp)
+    refined = refine_perspective_silhouette(cam_off, outline, sc, rounds=3)
+    assert refined.principal_point == pp
+    assert abs(refined.fov_v_deg - 50.0) < abs(cam_off.fov_v_deg - 50.0)
+
+
+def test_sky_overlap_handles_separated_equal_height_towers():
+    sc = Scene.from_meshes([
+        ("G-T1", "member:t1", "IfcWall", *_box(-12.0, -2.0, 0.0, -8.0, 2.0, 24.0)),
+        ("G-T2", "member:t2", "IfcWall", *_box(8.0, -2.0, 0.0, 12.0, 2.0, 24.0)),
+    ])
+    cam = PerspectiveCamera.look_at((0.0, -45.0, 12.0), (0.0, 0.0, 12.0), 50.0, 400, 300)
+    hit = Drone(sc).render(cam).hit
+    img = np.zeros((300, 400, 3), np.uint8)
+    img[...] = (230, 160, 90)
+    img[hit] = (140, 150, 160)
+    in_sky, gap = sky_overlap(img, hit)
+    assert in_sky == 0.0 and gap == 0.0
+
+    # Shifted uniformly up by 20 px still catches the sky gap
+    shifted = np.zeros_like(hit)
+    shifted[:-20, :] = hit[20:, :]
+    _, gap_shifted = sky_overlap(img, shifted)
+    assert gap_shifted > 12.0
+
+
+def test_check_vertical_scale_normalizes_downward_viewing_geometry():
+    cam = PerspectiveCamera.look_at((0.0, -10.0, 30.0), (0.0, 0.0, 10.0), 60.0, 400, 600)
+    world = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, 0.0, 20.0]])
+    px = cam.project(world)
+    # Without camera context, upper-to-lower span growth exceeds 1.18 purely due to downward geometry
+    raw = check_vertical_scale(world, px)
+    assert raw is not None and raw["ratio"] > 2.0
+    # Normalized against the camera projection, exact points pass cleanly
+    assert check_vertical_scale(world, px, camera=cam) is None
+    # A genuine label/click error still fails even when normalized
+    px_bad = px.copy()
+    px_bad[2, 1] -= 45.0
+    flagged = check_vertical_scale(world, px_bad, camera=cam)
+    assert flagged is not None and flagged["normalizedRatio"] > 1.18
 

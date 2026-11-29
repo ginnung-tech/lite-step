@@ -144,9 +144,10 @@ they know it was understood.
    points: six is better than four, pixel and world, spread in depth. Find them with code (row-by-row
    non-sky edge scans on cropped strips, zoomed `20 px` crops, or corners in the ID buffer of a rough view),
    never by eye off a coarse `100 px` full-frame grid (where a uniform 40 px shift passes internal point
-   consistency while floating the model in clear sky). Check `check_vertical_scale(world, px)` and verify that
-   the fitted ground footprint (`z = 0`) lands on the photo's visible street or waterline horizon before
-   freezing. Write points to `survey/scripts/<id>-points.json`.
+   consistency while floating the model in clear sky). Check `check_vertical_scale(world, px)` on ground-up
+   or near-level views — or pass `camera=fit.camera` for elevated/downward-looking views so foreshortening
+   is normalized against the solved projection — and verify that the fitted ground footprint (`z = 0`) lands on
+   the photo's visible street or waterline horizon before freezing. Write points to `survey/scripts/<id>-points.json`.
 4. **What goes wrong is the label, not the pixel.** On a symmetric structure it is easy to name a corner
    as another (the inner crossbow for the outer corner, the SE corner for the NE) and nothing complains.
    `add` checks the points against each other and checks sky overlap (`MODEL_IN_SKY_GATE`, `APEX_SKY_GAP_PX`):

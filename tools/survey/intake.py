@@ -442,12 +442,18 @@ def sky_overlap(img: np.ndarray, model_hit: np.ndarray, half_band_px: int = 6) -
     sky_share = float((sky & model_hit).sum() / model_hit.sum())
     ys, xs = np.nonzero(model_hit)
     top_y = int(ys.min())
-    top_x = int(round(float(xs[ys == top_y].mean())))
-    x0 = max(0, top_x - half_band_px)
-    x1 = min(img.shape[1], top_x + half_band_px + 1)
-    non_sky_ys = np.nonzero(~sky[:, x0:x1])[0]
-    above = non_sky_ys[non_sky_ys >= top_y]
-    apex_gap = float(int(above.min()) - top_y) if len(above) else float(img.shape[0] - top_y)
+    top_xs = np.sort(xs[ys == top_y])
+    splits = np.nonzero(np.diff(top_xs) > 1)[0] + 1
+    components = np.split(top_xs, splits)
+    gaps = []
+    for comp in components:
+        cx = int(comp[len(comp) // 2])
+        x0 = max(0, cx - half_band_px)
+        x1 = min(img.shape[1], cx + half_band_px + 1)
+        non_sky_ys = np.nonzero(~sky[:, x0:x1])[0]
+        above = non_sky_ys[non_sky_ys >= top_y]
+        gaps.append(float(int(above.min()) - top_y) if len(above) else float(img.shape[0] - top_y))
+    apex_gap = max(gaps)
     return sky_share, apex_gap
 
 
