@@ -45,6 +45,10 @@ OUTLINE_GATE = 0.85
 DISAGREE_PX = 20.0
 #: a photo whose background is mostly clear sky is measured against the sky, not its corners
 SKY_SHARE = 0.05
+#: a fitted perspective pose fails its sky gate if more than this share of the model sits on clear sky
+MODEL_IN_SKY_GATE = 0.08
+#: or if the model apex protrudes more than this many pixels into clear sky above structure
+APEX_SKY_GAP_PX = 12.0
 
 PICTURE_KINDS = ("elevation", "plan", "section", "detail_plane", "perspective", "photo", "viewer_screenshot",
                  "screenshot", "sketch")
@@ -421,6 +425,38 @@ def structure_mask(img: np.ndarray) -> np.ndarray:
     return ~sky if sky.mean() >= SKY_SHARE else background_mask(img)
 
 
+def sky_overlap(img: np.ndarray, model_hit: np.ndarray, half_band_px: int = 6) -> tuple[float, float]:
+    """`(model_in_sky_share, apex_gap_px)` for a sky-containing photo.
+
+    Returns `(0.0, 0.0)` when the photo has insufficient clear sky (`< SKY_SHARE`) or no hit pixels.
+    `apex_gap_px` measures how many pixels above the highest non-sky pixel in the model apex column strip
+    the topmost projected model pixel sits — catching uniformly-shifted floating poses like v19 v2.
+    """
+    from .ink import sky_mask
+
+    if not model_hit.any():
+        return 0.0, 0.0
+    sky = sky_mask(img)
+    if sky.mean() < SKY_SHARE:
+        return 0.0, 0.0
+    sky_share = float((sky & model_hit).sum() / model_hit.sum())
+    ys, xs = np.nonzero(model_hit)
+    top_y = int(ys.min())
+    top_xs = np.sort(xs[ys == top_y])
+    splits = np.nonzero(np.diff(top_xs) > 1)[0] + 1
+    components = np.split(top_xs, splits)
+    gaps = []
+    for comp in components:
+        cx = int(comp[len(comp) // 2])
+        x0 = max(0, cx - half_band_px)
+        x1 = min(img.shape[1], cx + half_band_px + 1)
+        non_sky_ys = np.nonzero(~sky[:, x0:x1])[0]
+        above = non_sky_ys[non_sky_ys >= top_y]
+        gaps.append(float(int(above.min()) - top_y) if len(above) else float(img.shape[0] - top_y))
+    apex_gap = max(gaps)
+    return sky_share, apex_gap
+
+
 _LAST_TRIALS: list[tuple[float, float, int]] = []  # (rest residual, left-out error, index) of the last check
 
 
@@ -519,8 +555,11 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
     projected = cam.project(world)
     hit = None
     agree = None
+    sky_info = None
+    sky_bad = False
     if scene is not None:
         from .drone import Drone
+        from .ink import sky_mask
         from .overlay import agreement, outline_agreement
 
         hit = Drone(scene).render(cam).hit
@@ -529,10 +568,15 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
         agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4),
                  "sourceWithinPx": round(a.source_within_px, 4),
                  "outlineWithinPx": round(outline_agreement(structure, hit, TOL_PX), 4)}
+        if sky_mask(img).mean() >= SKY_SHARE:
+            in_sky, apex_gap = sky_overlap(img, hit)
+            sky_info = {"modelInSky": round(in_sky, 4), "apexGapPx": round(apex_gap, 1)}
+            sky_bad = in_sky > MODEL_IN_SKY_GATE or apex_gap > APEX_SKY_GAP_PX
     cams = _read(survey_dir(wd) / CAMERAS, "cameras")
     version = _next_version(cams, source_id)
     passed = (f.residual_px <= gate_px and doubt is None
-              and (agree is None or agree["outlineWithinPx"] >= OUTLINE_GATE))
+              and (agree is None or agree["outlineWithinPx"] >= OUTLINE_GATE)
+              and not sky_bad)
     if doubt is not None and doubt["index"] is None:
         reason = ("the control points disagree with each other, and not one of them alone: more than one label "
                   "(which point on the model) is likely wrong")
@@ -542,6 +586,13 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
     elif agree is not None and agree["outlineWithinPx"] < OUTLINE_GATE:
         reason = (f"{len(points)} control points, PnP {f.residual_px:.1f} px, but only "
                   f"{agree['outlineWithinPx']:.0%} of the picture's outline lies on the model's")
+        if sky_bad and sky_info is not None:
+            reason += (f" (and {sky_info['modelInSky']:.0%} of the model lands in clear sky, "
+                       f"apex gap {sky_info['apexGapPx']:.0f} px)")
+    elif sky_bad and sky_info is not None:
+        reason = (f"{len(points)} control points, PnP {f.residual_px:.1f} px, but "
+                  f"{sky_info['modelInSky']:.0%} of the model lands in clear sky "
+                  f"(apex gap {sky_info['apexGapPx']:.0f} px): check point heights or face labels")
     entry: dict[str, Any] = {
         "source": source_id, "version": version, "camera": cam.to_contract(), "method": "control_points",
         "controlPoints": [{"px": [float(v) for v in p["px"]], "world": [float(v) for v in p["world"]],
@@ -553,6 +604,8 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
     }
     if agree is not None:
         entry["agreement"] = agree
+    if sky_info is not None:
+        entry["skyOverlap"] = sky_info
     _record(wd, entry)
     if not passed:
         options = candidate_poses(wd, source_id, img, points, trials, scene, camera_version=version + 1)
@@ -580,23 +633,87 @@ DISTINCT_TURN_DEG = 3.0  # ... and their views turn less than this
 _COMPASS = ["east", "north-east", "north", "north-west", "west", "south-west", "south", "south-east"]
 
 
+def pose_warnings(camera: dict) -> list[str]:
+    """Flag physically implausible camera poses (underground viewPoint or inverted upVector)."""
+    warnings = []
+    vp = camera.get("viewPoint", [0.0, 0.0, 0.0])
+    up = camera.get("upVector", [0.0, 0.0, 1.0])
+    if len(vp) >= 3 and float(vp[2]) < -5.0:
+        warnings.append(f"camera below z = -5 m (Z = {float(vp[2]):.0f} m)")
+    if len(up) >= 3 and float(up[2]) < 0.0:
+        warnings.append("inverted up-vector")
+    return warnings
+
+
 def pose_label(camera: dict) -> str:
-    """A candidate in words: where the camera stands, seen from the model's origin (x east, y north)."""
-    x, y, _ = camera.get("viewPoint", [0.0, 0.0, 0.0])
+    """A candidate in words: where the camera stands, pitch, vFoV, and Z seen from the model's origin."""
+    x, y, z = (float(v) for v in camera.get("viewPoint", [0.0, 0.0, 0.0]))
+    dx, dy, dz = (float(v) for v in camera.get("direction", [0.0, 1.0, 0.0]))
+    fov = float(camera.get("fieldOfView", 0.0))
     ang = (np.degrees(np.arctan2(y, x)) + 360.0 + 22.5) % 360.0
-    return f"seen from the {_COMPASS[int(ang // 45)]}, {np.hypot(x, y):.0f} m from the centre"
+    pitch = float(np.degrees(np.arctan2(dz, max(float(np.hypot(dx, dy)), 1e-6))))
+    warn = " (below ground)" if z < -5.0 else ""
+    return (f"seen from the {_COMPASS[int(ang // 45)]}, {np.hypot(x, y):.0f} m from the centre, "
+            f"Z {z:.0f} m, pitch {pitch:+.0f}deg, vFoV {fov:.0f}deg{warn}")
+
+
+def _rotate_xy_world(world: np.ndarray, deg: int, center_xy: tuple[float, float] | None = None) -> np.ndarray:
+    rad = np.radians(deg)
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    cx, cy = center_xy if center_xy is not None else (float(world[:, 0].mean()), float(world[:, 1].mean()))
+    dx, dy = world[:, 0] - cx, world[:, 1] - cy
+    out = world.copy()
+    out[:, 0] = cx + c * dx - s * dy
+    out[:, 1] = cy + s * dx + c * dy
+    return out
+
+
+def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_h: int,
+                         scene, img: np.ndarray) -> list[dict]:
+    """Test 90/180/270 deg XY rotations around the model XY center to recover face-swapped fits."""
+    from .drone import Drone
+    from .overlay import outline_agreement
+
+    structure = structure_mask(img)
+    verts = getattr(scene, "vertices", None)
+    center_xy = (
+        (float((verts[:, 0].min() + verts[:, 0].max()) / 2.0),
+         float((verts[:, 1].min() + verts[:, 1].max()) / 2.0))
+        if verts is not None and len(verts) else None
+    )
+    out = []
+    for deg in (90, 180, 270):
+        w_rot = _rotate_xy_world(world, deg, center_xy=center_xy)
+        try:
+            fit = fit_perspective(w_rot, px, image_w, image_h)
+        except ValueError:
+            continue
+        cam = fit.camera
+        hit = Drone(scene).render(cam).hit
+        outline = outline_agreement(structure, hit, TOL_PX)
+        in_sky, _ = sky_overlap(img, hit)
+        fwd = np.asarray(cam.direction) / np.linalg.norm(cam.direction)
+        out.append({"cam": cam, "fwd": fwd, "world": w_rot, "keep": list(range(len(world))),
+                    "residual": fit.residual_px, "outline": outline, "sky": in_sky, "hit": hit,
+                    "rotDeg": deg})
+    return out
 
 
 def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list[dict],
                     trials: list[tuple[float, float, int]], scene, *, camera_version: int) -> list[dict]:
-    """The distinct poses the points allow: all of them, and each leave-one-out fit, ranked by how well the
-    picture's outline lies on the model (by residual without a scene); at most three, each with its overlay
+    """The distinct poses the points allow: all of them, each leave-one-out fit, and (when a scene is
+    supplied) face rotations around Z; ranked by outline agreement minus sky overlap, each with its overlay
     (`sources/{id}.cand-{k}.png`). These are what the person is shown to pick from."""
     h, w = img.shape[:2]
     world = np.array([p["world"] for p in points], dtype=np.float64)
     px = np.array([p["px"] for p in points], dtype=np.float64)
     subsets = [list(range(len(points)))] + [[j for j in range(len(points)) if j != i] for _, _, i in trials]
     found: list[dict] = []
+
+    def _is_dup(cam, fwd) -> bool:
+        return any(np.linalg.norm(np.subtract(cam.position, c["cam"].position)) < DISTINCT_EYE_M
+                   and np.degrees(np.arccos(np.clip(fwd @ c["fwd"], -1, 1))) < DISTINCT_TURN_DEG for c in found)
+
     for keep in subsets:
         if len(keep) < 4:
             continue
@@ -606,10 +723,10 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
             continue
         cam = fit.camera
         fwd = np.asarray(cam.direction) / np.linalg.norm(cam.direction)
-        if any(np.linalg.norm(np.subtract(cam.position, c["cam"].position)) < DISTINCT_EYE_M
-               and np.degrees(np.arccos(np.clip(fwd @ c["fwd"], -1, 1))) < DISTINCT_TURN_DEG for c in found):
+        if _is_dup(cam, fwd):
             continue
         outline = None
+        sky = 0.0
         hit = None
         if scene is not None:
             from .drone import Drone
@@ -617,20 +734,30 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
 
             hit = Drone(scene).render(cam).hit
             outline = outline_agreement(structure_mask(img), hit, TOL_PX)
-        found.append({"cam": cam, "fwd": fwd, "keep": keep, "residual": fit.residual_px, "outline": outline, "hit": hit})
-    found.sort(key=lambda c: (-(c["outline"] or 0.0), c["residual"]))
+            sky, _ = sky_overlap(img, hit)
+        found.append({"cam": cam, "fwd": fwd, "world": world, "keep": keep, "residual": fit.residual_px,
+                      "outline": outline, "sky": sky, "hit": hit, "rotDeg": 0})
+    if scene is not None and len(points) >= 4:
+        base_score = (found[0]["outline"] or 0.0) - 0.5 * found[0]["sky"] if found else -1.0
+        for rc in check_face_rotations(world, px, w, h, scene, img):
+            if rc["outline"] - 0.5 * rc["sky"] > base_score + 0.05 and not _is_dup(rc["cam"], rc["fwd"]):
+                found.append(rc)
+    found.sort(key=lambda c: (-((c["outline"] or 0.0) - 0.5 * c["sky"]), c["residual"]))
     options = []
     for k, c in enumerate(found[:MAX_CANDIDATES], start=1):
+        w_use = c["world"]
         overlay = _save_overlay(workdir, source_id, camera_version, img, c["hit"],
-                                list(zip(px[c["keep"]], c["cam"].project(world[c["keep"]]))), name=f"cand-{k}")
+                                list(zip(px[c["keep"]], c["cam"].project(w_use[c["keep"]]))), name=f"cand-{k}")
         camd = c["cam"].to_contract()
         pose: dict[str, Any] = {"camera": camd, "cameraVersion": camera_version,
-                                "controlPoints": [{"px": [float(v) for v in px[j]], "world": [float(v) for v in world[j]]}
+                                "controlPoints": [{"px": [float(v) for v in px[j]],
+                                                   "world": [float(v) for v in w_use[j]]}
                                                   for j in c["keep"]]}
         if c["outline"] is not None:
             pose["outlineWithinPx"] = round(float(c["outline"]), 4)
-        options.append({"id": f"pose-v{camera_version}-{k}", "label": pose_label(camd), "evidence": [overlay],
-                        "pose": pose})
+        rot_tag = f" [rotated {c['rotDeg']}deg]" if c["rotDeg"] else ""
+        options.append({"id": f"pose-v{camera_version}-{k}", "label": pose_label(camd) + rot_tag,
+                        "evidence": [overlay], "pose": pose})
     return options
 
 
@@ -693,12 +820,19 @@ def answer_align(workdir: str | Path, question_id: str, choice: str, *, now: str
     return out
 
 
-def add_partials(workdir: str | Path, source_id: str, parts: list[dict], *, camera_version: int = 1) -> list[dict]:
+def _latest_passed_camera_version(survey: Path, source_id: str) -> int:
+    cams = _read(survey / CAMERAS, "cameras")["cameras"]
+    passed = [int(c["version"]) for c in cams if c["source"] == source_id and c.get("gate") == "passed"]
+    return max(passed) if passed else 1
+
+
+def add_partials(workdir: str | Path, source_id: str, parts: list[dict], *, camera_version: int | None = None) -> list[dict]:
     """One shot per detail of a picture: `[{"name", "box": [x0, y0, x1, y1], "purpose"}]`. The shot is the crop
     (a perspective camera follows it: `PerspectiveCamera.crop`); ids are `{source}-{name}`; a partial with the
-    same id is replaced."""
+    same id is replaced. Defaults to the latest `gate == "passed"` camera version for `source_id`."""
     s = survey_dir(workdir)
     src = _source(Path(workdir), source_id)
+    ver = int(camera_version) if camera_version is not None else _latest_passed_camera_version(s, src["id"])
     table = _read(s / "shots.json", "shots")
     new = []
     for p in parts:
@@ -706,7 +840,7 @@ def add_partials(workdir: str | Path, source_id: str, parts: list[dict], *, came
         x0, y0, x1, y1 = (int(v) for v in p["box"])
         if not (0 <= x0 < x1 and 0 <= y0 < y1):
             raise IntakeError(f"partial {sid}: box {p['box']} is empty or negative")
-        new.append({"id": sid, "source": src["id"], "cameraVersion": int(camera_version), "cropPx": [x0, y0, x1, y1],
+        new.append({"id": sid, "source": src["id"], "cameraVersion": ver, "cropPx": [x0, y0, x1, y1],
                     "purpose": str(p.get("purpose") or p["name"])[:300]})
     ids = {n["id"] for n in new}
     table["version"] = VERSION
@@ -774,6 +908,7 @@ def write_index(workdir: str | Path, *, now: str) -> dict:
     return idx
 
 
-__all__ = ["IntakeError", "add_partials", "answer_align", "candidate_poses", "pose_label", "add_source", "ask_align", "camera_from_bcfv", "camera_to_bcf",
+__all__ = ["IntakeError", "add_partials", "answer_align", "candidate_poses", "check_face_rotations", "pose_label",
+           "pose_warnings", "sky_overlap", "add_source", "ask_align", "camera_from_bcfv", "camera_to_bcf",
            "check_points", "fit_points", "fit_viewer", "no_fit", "structure_mask", "survey_dir", "write_index",
            "write_photo_ink"]

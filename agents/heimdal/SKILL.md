@@ -141,18 +141,24 @@ they know it was understood.
    holes closed): a lattice that fills the frame puts almost any model pixel on some structure, so the share
    of model pixels stays near 1 for a wrong pose.
 3. A viewer screenshot fits by its own camera. A photo or another program's screenshot needs control
-   points: six is better than four, pixel and world, spread in depth. Find them with code (corners in the
-   ID buffer of a rough view, edges in the picture), not by eye. Write them to
-   `survey/scripts/<id>-points.json`.
+   points: six is better than four, pixel and world, spread in depth. Find them with code (row-by-row
+   non-sky edge scans on cropped strips, zoomed `20 px` crops, or corners in the ID buffer of a rough view),
+   never by eye off a coarse `100 px` full-frame grid (where a uniform 40 px shift passes internal point
+   consistency while floating the model in clear sky). Check `check_vertical_scale(world, px)` on ground-up
+   or near-level views — or pass `camera=fit.camera` for elevated/downward-looking views so foreshortening
+   is normalized against the solved projection — and verify that the fitted ground footprint (`z = 0`) lands on
+   the photo's visible street or waterline horizon before freezing. Write points to `survey/scripts/<id>-points.json`.
 4. **What goes wrong is the label, not the pixel.** On a symmetric structure it is easy to name a corner
    as another (the inner crossbow for the outer corner, the SE corner for the NE) and nothing complains.
-   `add` checks the points against each other: when one disagrees, the fit fails and the person is asked
-   about that point. When points disagree, or the outline does not lie on the model, **ask the person**:
-   their two clicks (a point on the picture, the same point on the model) are cheaper than any search.
-   Do not try other label sets blind. A failed fit offers the person up to three **candidate poses**
-   (the distinct poses the points allow, ranked by outline, each with its overlay) in the `align` question;
-   when they pick one, `python -m tools.survey answer --question Q --choice pose-k` freezes it. Pass
-   `--topic` with `add` so the question names the issue it belongs to.
+   `add` checks the points against each other and checks sky overlap (`MODEL_IN_SKY_GATE`, `APEX_SKY_GAP_PX`):
+   when one disagrees, or the outline/apex lands in clear sky, the fit fails and the person is asked. When
+   points disagree, or the outline does not lie on the model, **ask the person**: their two clicks (a point
+   on the picture, the same point on the model) are cheaper than any search. Do not try other label sets
+   blind. A failed fit offers the person up to three **candidate poses** (distinct subsets and 90°/180°/270°
+   face rotations ranked by outline minus sky overlap, with `Z`, pitch, `vFoV`, and overlays) in the `align`
+   question; inspect full-resolution `fit`/`cand` overlays rather than small contact-sheet thumbnails before
+   picking (`python -m tools.survey answer --question Q --choice pose-k`). Pass `--topic` with `add` so
+   the question names the issue it belongs to.
 4b. **A drawing is orthographic: fit it with `--view`, never with PnP.** An elevation, section or plan shows
    one face at one scale, so the view is known and the points only give scale and offset. `--view south` is
    the south face (looking north); `north`, `east`, `west`, `top` (plan, north up), or `dx,dy,dz`. Read the
@@ -212,9 +218,10 @@ they know it was understood.
    Carport, 2026-11-26: three photos, labels read from rows and the garage and shed behind them, two photos
    fitted together at 6.5 px; 8×8 posts, not 6×6 (the stepladder said so), the two hidden feet dropped.
 6. Cut a picture into **partials**, one per detail you will measure (`python -m tools.survey partials`, a
-   JSON list of `{name, box, purpose}`): each is a crop, and a perspective camera follows it. Give a photo
-   its ink with `python -m tools.survey ink`: structure, and the **openings** (sky seen through the
-   structure), which are what a round scores a lattice on.
+   JSON list of `{name, box, purpose}`): each is a crop, and a perspective camera follows it (`--camera-version`
+   defaults to the latest `gate == "passed"` camera for that source). Give a photo its ink with
+   `python -m tools.survey ink`: structure, and the **openings** (sky seen through the structure), which are
+   what a round scores a lattice on.
 7. `python -m tools.survey index --workdir .` last, after everything else is written.
 
 ## Measuring

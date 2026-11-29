@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     par.add_argument("--workdir", default=".")
     par.add_argument("--source", required=True)
     par.add_argument("--parts", required=True, help='a JSON list [{"name", "box": [x0, y0, x1, y1], "purpose"}]')
-    par.add_argument("--camera-version", type=int, default=1)
+    par.add_argument("--camera-version", type=int, default=None, help="camera version (default: latest passed)")
     ink = sub.add_parser("ink", help="ink for a photo: structure (1) and openings (5, sky seen through it)")
     ink.add_argument("--workdir", default=".")
     ink.add_argument("--source", required=True)

@@ -127,3 +127,113 @@ def chamfer(mask_ref: np.ndarray, mask_model: np.ndarray, tau_px: float) -> floa
     dt_ref = cv2.distanceTransform((~mask_ref).astype(np.uint8), cv2.DIST_L2, 3)
     dt_mod = cv2.distanceTransform((~mask_model).astype(np.uint8), cv2.DIST_L2, 3)
     return float(np.minimum(dt_ref[mask_model], tau_px).mean() + np.minimum(dt_mod[mask_ref], tau_px).mean()) / tau_px
+
+
+def check_vertical_scale(
+    world,
+    px,
+    min_dz_m: float = 5.0,
+    jump_ratio: float = 1.18,
+    camera: PerspectiveCamera | None = None,
+) -> dict | None:
+    """Sanity check on vertical `px/m` scaling across height bands for roughly upright towers/facades.
+
+    Groups control points into Z tiers (`>= min_dz_m` apart) and compares consecutive upward spans.
+    Without `camera`, assumes ground-up or near-level views where perspective scaling shrinks or stays
+    flat with height. For elevated or downward-looking views (where upper spans are closer to the lens
+    and naturally grow in `px/m`), pass `camera` so observed growth is normalized against the expected
+    projection (`ratio / expectedRatio > jump_ratio`).
+    """
+    w = np.asarray(world, dtype=np.float64)
+    p = np.asarray(px, dtype=np.float64)
+    if len(w) < 3:
+        return None
+    order = np.argsort(w[:, 2])
+    groups: list[list[int]] = []
+    cur: list[int] = []
+    for idx in order:
+        if cur and float(w[idx, 2]) - float(w[cur[0], 2]) > 2.0:
+            groups.append(cur)
+            cur = [int(idx)]
+        else:
+            cur.append(int(idx))
+    if cur:
+        groups.append(cur)
+
+    def _spans(y_vals: np.ndarray) -> list[tuple[float, float, float]]:
+        tiers = [(float(np.mean(w[g, 2])), float(np.mean(y_vals[g]))) for g in groups]
+        out: list[tuple[float, float, float]] = []
+        for (z0, y0), (z1, y1) in zip(tiers, tiers[1:]):
+            dz = z1 - z0
+            if dz >= min_dz_m:
+                out.append((z0, z1, abs(y0 - y1) / dz))
+        return out
+
+    spans = _spans(p[:, 1])
+    exp_spans = _spans(camera.project(w)[:, 1]) if camera is not None else None
+    for i in range(len(spans) - 1):
+        z0, z1, s_lo = spans[i]
+        z2, z3, s_hi = spans[i + 1]
+        if s_lo <= 1e-6:
+            continue
+        raw_ratio = s_hi / s_lo
+        exp_ratio = None
+        effective = raw_ratio
+        if exp_spans is not None and i + 1 < len(exp_spans) and exp_spans[i][2] > 1e-6:
+            exp_ratio = exp_spans[i + 1][2] / exp_spans[i][2]
+            if exp_ratio > 1e-6:
+                effective = raw_ratio / exp_ratio
+        if effective > jump_ratio:
+            res: dict[str, object] = {
+                "lowerSpanM": [round(z0, 2), round(z1, 2)],
+                "upperSpanM": [round(z2, 2), round(z3, 2)],
+                "lowerPxPerM": round(s_lo, 3),
+                "upperPxPerM": round(s_hi, 3),
+                "ratio": round(raw_ratio, 3),
+            }
+            if exp_ratio is not None:
+                res["expectedRatio"] = round(exp_ratio, 3)
+                res["normalizedRatio"] = round(effective, 3)
+            return res
+    return None
+
+
+def _rotate_camera(cam: PerspectiveCamera, d_yaw_deg: float, d_pitch_deg: float, d_roll_deg: float,
+                   d_fov_deg: float) -> PerspectiveCamera:
+    import cv2
+
+    fwd = np.asarray(cam.direction, dtype=np.float64)
+    fwd /= np.linalg.norm(fwd)
+    up = np.asarray(cam.up, dtype=np.float64)
+    right = np.cross(fwd, up)
+    right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    basis_m = np.column_stack([right, up, fwd])
+    r_yaw, _ = cv2.Rodrigues(up * np.radians(d_yaw_deg))
+    r_pitch, _ = cv2.Rodrigues(right * np.radians(d_pitch_deg))
+    r_roll, _ = cv2.Rodrigues(fwd * np.radians(d_roll_deg))
+    rot_m = r_roll @ r_pitch @ r_yaw @ basis_m
+    fov = float(np.clip(cam.fov_v_deg + d_fov_deg, 3.0, 140.0))
+    return PerspectiveCamera(cam.position, tuple(rot_m[:, 2].tolist()), tuple(rot_m[:, 1].tolist()),
+                             fov, cam.image_w, cam.image_h, cam.principal_point, cam.distortion)
+
+
+def refine_perspective_silhouette(cam: PerspectiveCamera, target_outline: np.ndarray, scene, *,
+                                  tau_px: float = 15.0, rounds: int = 4) -> PerspectiveCamera:
+    """Coordinate-descent refinement of `(yaw, pitch, roll, fov)` using chamfer on closed silhouettes."""
+    import cv2
+    from .drone import Drone
+
+    drone = Drone(scene)
+    k3 = np.ones((3, 3), np.uint8)
+
+    def score(params: Sequence[float]) -> float:
+        cand = _rotate_camera(cam, params[0], params[1], params[2], params[3])
+        hit = drone.render(cand).hit
+        if not hit.any():
+            return 2.0
+        edge = cv2.morphologyEx(hit.astype(np.uint8), cv2.MORPH_GRADIENT, k3).astype(bool)
+        return chamfer(target_outline, edge, tau_px)
+
+    best_p, _ = refine([0.0, 0.0, 0.0, 0.0], score, steps=[1.0, 1.0, 1.0, 1.5], rounds=rounds, shrink=0.55)
+    return _rotate_camera(cam, best_p[0], best_p[1], best_p[2], best_p[3])

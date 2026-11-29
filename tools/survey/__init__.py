@@ -16,12 +16,14 @@ Optional dependencies: OpenCV, Open3D (`pip install -r tools/survey/requirements
 """
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
-from .fit import Fit, chamfer, fit_ortho, fit_perspective, refine
+from .fit import (
+    Fit, chamfer, check_vertical_scale, fit_ortho, fit_perspective, refine, refine_perspective_silhouette,
+)
 from .ink import ProfileRow, ink_mask, silhouette_profile
 from .overlay import Agreement, agreement, background_mask, draw_polyline
 
 __all__ = [
     "Agreement", "Fit", "OrthoCamera", "PerspectiveCamera", "ProfileRow", "agreement", "background_mask",
-    "basis", "camera_from_contract", "chamfer", "draw_polyline", "fit_ortho", "fit_perspective", "ink_mask",
-    "refine", "silhouette_profile",
+    "basis", "camera_from_contract", "chamfer", "check_vertical_scale", "draw_polyline", "fit_ortho",
+    "fit_perspective", "ink_mask", "refine", "refine_perspective_silhouette", "silhouette_profile",
 ]
