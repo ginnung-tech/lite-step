@@ -92,8 +92,13 @@ export interface NudgeOutcome {
 /** Which open folder, if any, the nudge belongs to. */
 export function routeNudge(issue: IssueSubmitted, folders: Array<{ project: GinnungProject | null }>): NudgeRoute {
   const projects = folders.map((f) => f.project).filter((p): p is GinnungProject => p !== null);
-  if (projects.some((p) => isSameProject(p, issue.project))) return "this-project";
+  if (matchingProject(issue, projects)) return "this-project";
   return projects.length > 0 ? "other-project" : "no-project";
+}
+
+/** The open folder whose descriptor names the nudge's project, if any. */
+export function matchingProject(issue: IssueSubmitted, projects: Array<GinnungProject | null>): GinnungProject | null {
+  return projects.find((p): p is GinnungProject => p !== null && isSameProject(p, issue.project)) ?? null;
 }
 
 function messageOnlySummary(issue: IssueSubmitted, why: string): string {
@@ -135,6 +140,7 @@ export async function handleIssueSubmitted(issue: IssueSubmitted, ui: IssueNudge
   if (route === "this-project") {
     await ui.copy(agentPrompt(issue.project, issue.topic));
     outcome.promptCopied = true;
+    void ui.showInformation(`Prompt copied: "${agentPrompt(issue.project, issue.topic)}". Paste it into your agent.`);
   }
 
   const configured = deps.configuredBcfBaseUrl();
@@ -152,7 +158,10 @@ export async function handleIssueSubmitted(issue: IssueSubmitted, ui: IssueNudge
     return outcome;
   }
   try {
-    const detail = await getIssue(client, { project: issue.project, topic: issue.topic }, { project: null, tempDir: deps.tempDir });
+    // This project's read goes through its descriptor (its BCF project id); another project's by its own id.
+    const own = matchingProject(issue, folders.map((f) => f.project));
+    const args = own ? { topic: issue.topic } : { project: issue.project, topic: issue.topic };
+    const detail = await getIssue(client, args, { project: own, tempDir: deps.tempDir });
     await ui.openMarkdown(issueMarkdown(detail));
     outcome.summary = "fetched";
   } catch (err) {
@@ -160,9 +169,6 @@ export async function handleIssueSubmitted(issue: IssueSubmitted, ui: IssueNudge
     ui.warn(`Lite-STEP: could not read issue ${issue.topic}: ${why}`);
     await ui.openMarkdown(messageOnlySummary(issue, `Not read: ${why}`));
     outcome.summary = "message-only";
-  }
-  if (outcome.promptCopied) {
-    void ui.showInformation(`Prompt copied: "${agentPrompt(issue.project, issue.topic)}". Paste it into your agent.`);
   }
   return outcome;
 }

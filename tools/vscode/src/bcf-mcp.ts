@@ -2,7 +2,7 @@
  * `ginnung-bcf`: the local agent's BCF tools as a stdio MCP server, bundled
  * to `out/bcf-mcp.js`.
  *
- *   claude mcp add --scope user ginnung-bcf -- node ~/.ginnung/bcf-mcp.js
+ *   claude mcp add --scope user ginnung-bcf -- node "$HOME/.ginnung/bcf-mcp.js"
  *
  * ("Ginnung: Set Up Agent Issue Tools" in VS Code copies the script there and
  * the line to the clipboard.) VS Code's own agent gets the same server from
@@ -54,7 +54,8 @@ const BROKER_KINDS: Record<string, BcfError["kind"]> = {
   untrusted_bcf_base_url: "bad_input",
   bad_request: "bad_input",
   timeout: "timeout",
-  transport: "transport",
+  // The broker reached for the server and failed: the request may have landed, so it is never replayed.
+  transport: "server",
 };
 
 /**
@@ -87,9 +88,16 @@ export class BrokerTransport implements BcfTransport {
       });
       data = (await res.json()) as Record<string, unknown>;
     } catch (err) {
+      // Only a refused connection means "the broker is not there", and only then is the
+      // request certainly unsent and safe to try on the next tier. Anything else may
+      // have reached the server (a comment posted twice), so it is reported, not retried.
+      const code = (err as { cause?: { code?: unknown } })?.cause?.code;
+      if (code === "ECONNREFUSED") {
+        throw new BcfError("transport", "VS Code's Lite-STEP extension is not answering: open VS Code, or set GINNUNG_CLIENT_TOKEN.");
+      }
       const e = transportError(err, this._timeoutMs);
       throw e.kind === "transport"
-        ? new BcfError("transport", "VS Code's Lite-STEP extension is not answering: open VS Code, or set GINNUNG_CLIENT_TOKEN.")
+        ? new BcfError("server", "The connection to VS Code's broker broke mid-request; the request may have reached the BCF server. Check before repeating a write.")
         : e;
     } finally {
       clearTimeout(timer);
@@ -154,15 +162,32 @@ export function resolveTransport(
   if (broker) tiers.push(new BrokerTransport(broker, fetchImpl, expected));
   const standalone = readStandaloneClientAuth(undefined, env);
   if (standalone) {
-    const api = env.GINNUNG_API_BASE_URL?.trim() || standalone.apiBaseUrl || DEFAULT_API_BASE_URL;
-    const base = deriveBcfBaseUrl(api, env.GINNUNG_BCF_BASE_URL);
-    tiers.push(
-      expected && !sameBcfBase(expected, base)
-        ? new RefusingTransport(untrustedBase(expected, base, "GINNUNG_BCF_BASE_URL"))
-        : new DirectTransport(base, standalone.token, fetchImpl)
-    );
+    tiers.push(standaloneTier(standalone.token, standalone.apiBaseUrl, expected, env, fetchImpl));
   }
   return new FallbackTransport(tiers);
+}
+
+/** The standalone tier; a bad URL in its configuration refuses that tier only, never the broker. */
+function standaloneTier(
+  token: string,
+  fileApiBaseUrl: string | undefined,
+  expected: string | null,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: typeof fetch
+): BcfTransport {
+  const api = env.GINNUNG_API_BASE_URL?.trim() || fileApiBaseUrl || DEFAULT_API_BASE_URL;
+  let base: string;
+  try {
+    base = deriveBcfBaseUrl(api, env.GINNUNG_BCF_BASE_URL);
+  } catch (err) {
+    return new RefusingTransport(
+      new BcfError("bad_input", `BCF configuration error (GINNUNG_BCF_BASE_URL / GINNUNG_API_BASE_URL): ${err instanceof Error ? err.message : String(err)}`)
+    );
+  }
+  if (expected && !sameBcfBase(expected, base)) {
+    return new RefusingTransport(untrustedBase(expected, base, "GINNUNG_BCF_BASE_URL"));
+  }
+  return new DirectTransport(base, token, fetchImpl);
 }
 
 export function untrustedBase(projectBase: string, configured: string, how: string): BcfError {

@@ -21,6 +21,8 @@ import {
   type BcfStatus,
   type BcfTopic,
   type BcfViewpoint,
+  isDone,
+  sameStatus,
   validateBcfGuid,
   validateBcfProject,
 } from "./bcf-client";
@@ -193,6 +195,8 @@ export interface IssueViewpoint {
   guid: string;
   camera: { kind: "perspective" | "orthogonal"; [k: string]: unknown } | null;
   selection: string[];
+  /** Set when the selection could not be read (then `selection` is empty because unknown, not because none). */
+  selectionNote?: string;
   snapshotPath: string | null;
   /** Why there is no snapshot path: "none" (the viewpoint has none) or the failure. */
   snapshotNote?: string;
@@ -257,17 +261,12 @@ export async function listIssues(client: BcfClient, raw: unknown, ctx: ToolConte
     truncated: listed.truncated,
   };
   for (const t of listed.topics) {
-    if (t.topic_status !== status) continue;
+    if (!sameStatus(t.topic_status, status)) continue;
     if (label !== null && !t.labels.includes(label)) continue;
     if (me !== null && (t.assigned_to ?? "").trim().toLowerCase() !== me.trim().toLowerCase()) continue;
     result.issues.push(listItem(project, t));
   }
   return result;
-}
-
-/** Where a snapshot is saved: one folder per topic under the OS temp dir. */
-export function snapshotDir(baseDir: string, topic: string): string {
-  return path.join(baseDir, "ginnung-bcf", validateBcfGuid(topic));
 }
 
 function cameraOf(vp: BcfViewpoint): IssueViewpoint["camera"] {
@@ -282,15 +281,13 @@ async function saveSnapshot(
   project: string,
   topic: string,
   vp: BcfViewpoint,
-  tempDir: string
+  dir: () => string
 ): Promise<{ path: string } | { note: string }> {
   if (vp.hasSnapshot === false) return { note: "none" };
   try {
     const snap = await client.snapshot(project, topic, vp.guid);
     if (!snap) return { note: "none" };
-    const dir = snapshotDir(tempDir, topic);
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${validateBcfGuid(vp.guid, "viewpoint")}.${snap.kind}`);
+    const file = path.join(dir(), `${validateBcfGuid(vp.guid, "viewpoint")}.${snap.kind}`);
     fs.writeFileSync(file, snap.bytes);
     return { path: file };
   } catch (err) {
@@ -299,10 +296,15 @@ async function saveSnapshot(
   }
 }
 
-async function readViewpoint(client: BcfClient, project: string, topic: string, vp: BcfViewpoint, tempDir: string): Promise<IssueViewpoint> {
-  const selection = await client.selection(project, topic, vp.guid);
-  const snap = await saveSnapshot(client, project, topic, vp, tempDir);
-  const out: IssueViewpoint = { guid: vp.guid, camera: cameraOf(vp), selection, snapshotPath: null };
+async function readViewpoint(client: BcfClient, project: string, topic: string, vp: BcfViewpoint, dir: () => string): Promise<IssueViewpoint> {
+  const out: IssueViewpoint = { guid: vp.guid, camera: cameraOf(vp), selection: [], snapshotPath: null };
+  try {
+    out.selection = await client.selection(project, topic, vp.guid);
+  } catch (err) {
+    // A failed lookup is not an empty selection: say so, and keep the rest of the issue.
+    out.selectionNote = `selection could not be read: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  const snap = await saveSnapshot(client, project, topic, vp, dir);
   if ("path" in snap) out.snapshotPath = snap.path;
   else out.snapshotNote = snap.note;
   return out;
@@ -319,9 +321,13 @@ export async function getIssue(client: BcfClient, raw: unknown, ctx: ToolContext
   const vps = await client.viewpoints(project, topic);
 
   const viewpoints: IssueViewpoint[] = [];
+  // One private folder per call (mkdtemp: unique, owner-only), made on the first snapshot:
+  // a path an earlier result returned is never overwritten by another project's image.
+  let snapshotDir: string | null = null;
+  const dir = () => (snapshotDir ??= fs.mkdtempSync(path.join(tempDir, `ginnung-bcf-${topic.slice(0, 8)}-`)));
   // One viewpoint at a time: a topic has a handful, and the server is spared a burst.
   for (const vp of vps) {
-    viewpoints.push(await readViewpoint(client, project, topic, vp, tempDir));
+    viewpoints.push(await readViewpoint(client, project, topic, vp, dir));
   }
 
   return {
@@ -360,15 +366,24 @@ export async function resolveIssue(
   const topic = validateBcfGuid(a.topic);
   const note = text(a, "comment", false);
 
-  const current = await client.topic(project, topic);
   // The comment goes first: a failed comment throws here and nothing is resolved.
   const commentGuid = note ? (await client.postComment(project, topic, note)).guid : null;
-  if (current.topic_status === "Resolved" || current.topic_status === "Closed") {
-    // A person resolved or closed it meanwhile: leave the status alone, and say so.
-    return { project, topic, status: current.topic_status, comment: commentGuid, alreadyDone: true };
+  let result: Awaited<ReturnType<BcfClient["setStatus"]>>;
+  try {
+    result = await client.setStatus(project, topic, "Resolved");
+  } catch (err) {
+    if (!commentGuid || !(err instanceof BcfError)) throw err;
+    // Say the comment landed, so a retry does not post it twice.
+    throw new BcfError(
+      err.kind,
+      `The comment was posted (${commentGuid}), but the status was not changed: ${err.message} Call resolve again without a comment.`,
+      err.status
+    );
   }
-  const updated = await client.setStatus(project, topic, "Resolved");
-  return { project, topic, status: updated.topic_status, comment: commentGuid };
+  // A person resolved or closed it meanwhile: its status is left alone, and the result says so.
+  return result.changed
+    ? { project, topic, status: result.topic.topic_status, comment: commentGuid }
+    : { project, topic, status: result.topic.topic_status, comment: commentGuid, alreadyDone: true };
 }
 
 export type ToolResult = { ok: true; value: unknown } | { ok: false; error: string; kind: string };
@@ -429,6 +444,7 @@ export function issueMarkdown(d: IssueDetail): string {
     if (v.snapshotPath) lines.push(`  - Snapshot: [${path.basename(v.snapshotPath)}](${encodeURI(pathToFileUri(v.snapshotPath))})`);
     else if (v.snapshotNote && v.snapshotNote !== "none") lines.push(`  - Snapshot: ${v.snapshotNote}`);
     if (v.selection.length) lines.push(`  - Selection: ${v.selection.map(code).join(", ")}`);
+    if (v.selectionNote) lines.push(`  - Selection: ${v.selectionNote}`);
   }
   lines.push("", "## For your agent", "", "```text", agentPrompt(d.project, d.topic), "```", "");
   return lines.join("\n");

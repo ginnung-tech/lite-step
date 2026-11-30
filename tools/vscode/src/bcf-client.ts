@@ -122,10 +122,23 @@ export function deriveBcfBaseUrl(apiBaseUrl: string, override?: string | null): 
 /** Whether two BCF base URLs name the same server (normalised, case-insensitive origin). */
 export function sameBcfBase(a: string, b: string): boolean {
   try {
-    return validateApiBaseUrl(a).toLowerCase() === validateApiBaseUrl(b).toLowerCase();
+    const ua = new URL(validateApiBaseUrl(a));
+    const ub = new URL(validateApiBaseUrl(b));
+    // Scheme and host are case-insensitive; a path is not (two tenants may differ only by case).
+    return ua.origin === ub.origin && ua.pathname === ub.pathname;
   } catch {
     return false;
   }
+}
+
+/** Status values compare without case: BCF servers publish their own lists. */
+export function sameStatus(a: string | null, b: string): boolean {
+  return a !== null && a.toLowerCase() === b.toLowerCase();
+}
+
+/** Resolved or Closed: a topic the agent must not move again. */
+export function isDone(status: string | null): boolean {
+  return sameStatus(status, "Resolved") || sameStatus(status, "Closed");
 }
 
 // ── The routes a client token may be used on, and nothing more ─────────────
@@ -150,8 +163,8 @@ const ALLOWED_ROUTES: Record<BcfMethod, RegExp[]> = {
 
 /** The allow-list the broker enforces: the agent's tools reach these routes and no others. */
 export function isAllowedBcfRoute(method: string, path: string): method is BcfMethod {
-  const patterns = (ALLOWED_ROUTES as Record<string, RegExp[] | undefined>)[method];
-  return Boolean(patterns?.some((re) => re.test(path)));
+  if (!Object.hasOwn(ALLOWED_ROUTES, method)) return false;
+  return ALLOWED_ROUTES[method as BcfMethod].some((re) => re.test(path));
 }
 
 // ── Transports ──────────────────────────────────────────────────────────
@@ -222,7 +235,7 @@ export class DirectTransport implements BcfTransport {
         signal: controller.signal,
         redirect: "error",
       });
-      const bytes = Buffer.from(await res.arrayBuffer());
+      const bytes = await readBounded(res, BCF_RESPONSE_MAX_BYTES);
       return { status: res.status, contentType: res.headers.get("content-type") ?? "", body: bytes };
     } catch (err) {
       throw transportError(err, this._timeoutMs);
@@ -230,6 +243,33 @@ export class DirectTransport implements BcfTransport {
       clearTimeout(timer);
     }
   }
+}
+
+/** Largest answer read: a snapshot (8 MiB on Ginnung) with room for another server's. */
+export const BCF_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Read a body, stopping as soon as it passes `max` bytes. */
+async function readBounded(res: Response, max: number): Promise<Buffer> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel();
+    throw new BcfError("bad_response", `The BCF server's answer is ${declared} bytes, over the ${max}-byte limit.`);
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw new BcfError("bad_response", `The BCF server's answer is over the ${max}-byte limit.`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
 }
 
 /** Map a fetch failure to a BcfError whose message carries no request detail (headers hold the token). */
@@ -447,9 +487,16 @@ export class BcfClient {
     return toComment(json(res, "the new comment"));
   }
 
-  async setStatus(project: string, topic: string, status: BcfStatus): Promise<BcfTopic> {
+  /**
+   * Move a topic to `status`, from a read made right before the write. A topic
+   * already Resolved or Closed in that read is returned untouched (`changed: false`).
+   * BCF-API 2.1 has no precondition header, so an edit landing between that
+   * read and the PUT is the one window left; it is milliseconds wide.
+   */
+  async setStatus(project: string, topic: string, status: BcfStatus): Promise<{ topic: BcfTopic; changed: boolean }> {
     const current = await this.topic(project, topic);
+    if (isDone(current.topic_status)) return { topic: current, changed: false };
     const res = await this._ok("PUT", this._topicPath(project, topic), topicPutBody(current, status));
-    return toTopic(json(res, "the updated topic"));
+    return { topic: toTopic(json(res, "the updated topic")), changed: true };
   }
 }

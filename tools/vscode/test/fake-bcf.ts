@@ -31,6 +31,12 @@ export interface FakeBcf {
   failNextComment: number | null;
   /** Answer every topic list with the same page, ignoring $skip. */
   ignoreSkip: boolean;
+  /** Make the next topic PUT fail with this status. */
+  failNextPut: number | null;
+  /** Answer selection requests with 500. */
+  failSelection: boolean;
+  /** Send this many bytes as the snapshot; `chunked` omits Content-Length so only the streamed count can stop it. */
+  hugeSnapshot: { bytes: number; chunked: boolean } | null;
   close(): Promise<void>;
 }
 
@@ -67,6 +73,9 @@ export async function startFakeBcf(project = "P0003"): Promise<FakeBcf> {
     comments: new Map([[T_MINE, [{ guid: "c0c0c0c0-0000-4000-8000-000000000000", date: "2026-11-30T10:01:00Z", author: ME, comment: "Please keep the roof flat", viewpoint_guid: VP, topic_guid: T_MINE }]]]),
     failNextComment: null,
     ignoreSkip: false,
+    failNextPut: null,
+    failSelection: false,
+    hugeSnapshot: null,
     close: async () => undefined,
   };
   let n = 0;
@@ -110,7 +119,14 @@ export async function startFakeBcf(project = "P0003"): Promise<FakeBcf> {
       if (!rest && req.method === "PUT") {
         const b = body as Record<string, unknown>;
         if ("guid" in b) return json(400, { message: "guid in body" });
-        const next = { ...b, guid, modified_date: "2026-11-30T12:00:00Z" };
+        if (state.failNextPut) {
+          const s = state.failNextPut;
+          state.failNextPut = null;
+          return json(s, { message: "update refused" });
+        }
+        // Whole-topic replace of the writable fields; server-managed ones are kept.
+        const managed = Object.fromEntries(["creation_date", "creation_author", "authorization", "bim_snippet"].map((k) => [k, t[k]]));
+        const next = { ...managed, ...b, guid, modified_date: "2026-11-30T12:00:00Z" };
         state.topics.set(guid, next);
         return json(200, next);
       }
@@ -132,6 +148,14 @@ export async function startFakeBcf(project = "P0003"): Promise<FakeBcf> {
               { guid: VP_NOSNAP, orthogonal_camera: { view_to_world_scale: 10 } },
             ]
           : []);
+      }
+      if (rest === `/viewpoints/${VP}/selection` && state.failSelection) return json(500, { message: "selection store down" });
+      if (rest === `/viewpoints/${VP}/snapshot` && state.hugeSnapshot) {
+        const big = Buffer.concat([PNG, Buffer.alloc(state.hugeSnapshot.bytes)]);
+        if (!state.hugeSnapshot.chunked) return res.writeHead(200, { "Content-Type": "image/png" }).end(big);
+        res.writeHead(200, { "Content-Type": "image/png", "Transfer-Encoding": "chunked" });
+        for (let i = 0; i < big.length; i += 1 << 20) res.write(big.subarray(i, i + (1 << 20)));
+        return res.end();
       }
       if (rest === `/viewpoints/${VP}/selection`) return json(200, { selection: [{ ifc_guid: "2O2Fr$t4X7Zf8NOew3FLOH" }] });
       if (rest === `/viewpoints/${VP}/snapshot`) return res.writeHead(200, { "Content-Type": "image/png" }).end(PNG);

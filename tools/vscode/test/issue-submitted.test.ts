@@ -46,7 +46,7 @@ interface Recorded {
   requests: string[];
 }
 
-function harness(opts: { press?: string; folders?: Array<string | null | "error">; configured?: string; signedIn?: boolean }) {
+function harness(opts: { press?: string; folders?: Array<string | null | "error" | { projectId: string; bcf: string }>; configured?: string; signedIn?: boolean }) {
   const rec: Recorded = { shown: [], opened: [], copied: [], warned: [], clientAsked: 0, requests: [] };
   const ui: IssueNudgeUi = {
     showInformation: async (message, ...actions) => {
@@ -66,11 +66,13 @@ function harness(opts: { press?: string; folders?: Array<string | null | "error"
       return json({ guid: TOPIC, title: "Carport east", topic_status: "Open", labels: ["Local agent"], description: "East side, flat roof" });
     },
   };
-  const folders = (opts.folders ?? ["P0003"]).map((id) =>
-    id === "error"
-      ? { project: null, error: "ginnung.json: schemaVersion 9 is not supported" }
-      : { project: id ? parseGinnungProject(JSON.stringify({ schemaVersion: 1, projectId: id }), path.join(os.tmpdir(), "ginnung.json")) : null }
-  );
+  const file = path.join(os.tmpdir(), "ginnung.json");
+  const folders = (opts.folders ?? ["P0003"]).map((id) => {
+    if (id === "error") return { project: null, error: "ginnung.json: schemaVersion 9 is not supported" };
+    if (id === null) return { project: null };
+    if (typeof id === "string") return { project: parseGinnungProject(JSON.stringify({ schemaVersion: 1, projectId: id }), file) };
+    return { project: parseGinnungProject(JSON.stringify({ schemaVersion: 1, projectId: id.projectId, bcf: { baseUrl: BASE, projectId: id.bcf } }), file) };
+  });
   const deps = {
     folders: () => folders,
     configuredBcfBaseUrl: () => opts.configured ?? BASE,
@@ -132,10 +134,18 @@ describe("handleIssueSubmitted", () => {
     assert.ok(rec.warned.some((w) => /not your BCF server/.test(w)));
   });
 
-  test("not signed in: the summary says so instead of failing silently", async () => {
+  test("not signed in: the summary says so instead of failing silently, and the copied prompt is still confirmed", async () => {
     const { rec, run } = harness({ press: OPEN_FOR_AGENT, signedIn: false });
     const out = await run();
     assert.equal(out.summary, "message-only");
     assert.match(rec.opened[0], /no Ginnung client token/);
+    assert.ok(rec.shown.some((s) => /^Prompt copied/.test(s.message)));
+  });
+
+  test("this folder's issue is read through its descriptor's BCF project", async () => {
+    const { rec, run } = harness({ press: OPEN_FOR_AGENT, folders: [{ projectId: "P0003", bcf: "a1b2c3" }] });
+    const out = await run();
+    assert.equal(out.route, "this-project");
+    assert.ok(rec.requests.length > 0 && rec.requests.every((r) => r.includes("/projects/a1b2c3/")), rec.requests.join("; "));
   });
 });

@@ -47,60 +47,84 @@ const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 
-/** Serve until the input ends. Resolves when it does. */
+type JsonRpcResponse = Record<string, unknown>;
+
+/** Serve until the input ends. Resolves when it does. Single messages and batches (2025-03-26) are both answered. */
 export function serveMcp(input: Readable, output: Writable, opts: McpServerOptions): Promise<void> {
-  const send = (msg: Record<string, unknown>) => {
-    output.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-  };
-  const fail = (id: JsonRpcId, code: number, message: string) => send({ id, error: { code, message } });
+  const write = (payload: JsonRpcResponse | JsonRpcResponse[]) => output.write(JSON.stringify(payload) + "\n");
+  const ok = (id: JsonRpcId, result: unknown): JsonRpcResponse => ({ jsonrpc: "2.0", id, result });
+  const fail = (id: JsonRpcId, code: number, message: string): JsonRpcResponse => ({ jsonrpc: "2.0", id, error: { code, message } });
 
   const pending = new Set<Promise<void>>();
 
-  const handle = async (req: JsonRpcRequest): Promise<void> => {
-    const isNotification = req.id === undefined;
-    const id = req.id ?? null;
-    switch (req.method) {
-      case "initialize": {
-        const asked = (req.params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
-        const version =
-          typeof asked === "string" && (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0];
-        send({
-          id,
-          result: {
-            protocolVersion: version,
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: opts.name, version: opts.version },
-            ...(opts.instructions ? { instructions: opts.instructions } : {}),
-          },
-        });
-        return;
-      }
-      case "ping":
-        if (!isNotification) send({ id, result: {} });
-        return;
-      case "tools/list":
-        send({ id, result: { tools: opts.tools } });
-        return;
-      case "tools/call": {
-        const p = req.params as { name?: unknown; arguments?: unknown } | undefined;
-        if (!p || typeof p.name !== "string") {
-          fail(id, INVALID_PARAMS, "tools/call needs a tool name");
-          return;
-        }
-        if (!opts.tools.some((t) => t.name === p.name)) {
-          fail(id, INVALID_PARAMS, `Unknown tool ${JSON.stringify(p.name)}`);
-          return;
-        }
-        opts.log(`tool ${p.name} called`);
-        const result = await opts.callTool(p.name, p.arguments);
-        opts.log(`tool ${p.name} ${result.isError ? "failed" : "done"}`);
-        send({ id, result });
-        return;
-      }
-      default:
-        // Notifications (initialized, cancelled, …) need no answer.
-        if (!isNotification) fail(id, METHOD_NOT_FOUND, `Method not found: ${req.method}`);
+  const initialize = (id: JsonRpcId, params: unknown): JsonRpcResponse => {
+    const asked = (params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
+    const version =
+      typeof asked === "string" && (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0];
+    return ok(id, {
+      protocolVersion: version,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: opts.name, version: opts.version },
+      ...(opts.instructions ? { instructions: opts.instructions } : {}),
+    });
+  };
+
+  const callTool = async (id: JsonRpcId, params: unknown): Promise<JsonRpcResponse> => {
+    const p = params as { name?: unknown; arguments?: unknown } | undefined;
+    if (!p || typeof p.name !== "string") return fail(id, INVALID_PARAMS, "tools/call needs a tool name");
+    const name = p.name;
+    if (!opts.tools.some((t) => t.name === name)) return fail(id, INVALID_PARAMS, `Unknown tool ${JSON.stringify(name)}`);
+    opts.log(`tool ${name} called`);
+    const result = await opts.callTool(name, p.arguments);
+    opts.log(`tool ${name} ${result.isError ? "failed" : "done"}`);
+    return ok(id, result);
+  };
+
+  /** The answer to one message, or null when none is owed (a notification, or a client's response). */
+  const handle = async (msg: unknown): Promise<JsonRpcResponse | null> => {
+    const req = msg as Partial<JsonRpcRequest> | null;
+    if (!req || typeof req !== "object" || Array.isArray(req) || req.jsonrpc !== "2.0" || typeof req.method !== "string") {
+      // A response from the client (we send no requests) or garbage.
+      const isRequestLike = req && typeof req === "object" && "id" in req && !("result" in req) && !("error" in req);
+      return isRequestLike ? fail((req.id as JsonRpcId) ?? null, INVALID_REQUEST, "Invalid request") : null;
     }
+    if (req.id === undefined || req.id === null) {
+      // A notification (initialized, cancelled, ...) is never answered, and never runs a request-only method.
+      if (!req.method.startsWith("notifications/")) opts.log(`ignored ${req.method} sent without an id`);
+      return null;
+    }
+    const id = req.id;
+    try {
+      switch (req.method) {
+        case "initialize":
+          return initialize(id, req.params);
+        case "ping":
+          return ok(id, {});
+        case "tools/list":
+          return ok(id, { tools: opts.tools });
+        case "tools/call":
+          return await callTool(id, req.params);
+        default:
+          return fail(id, METHOD_NOT_FOUND, `Method not found: ${req.method}`);
+      }
+    } catch (err) {
+      opts.log(`internal error in ${req.method}: ${err instanceof Error ? err.message : String(err)}`);
+      return fail(id, -32603, "Internal error");
+    }
+  };
+
+  const onMessage = async (msg: unknown): Promise<void> => {
+    if (!Array.isArray(msg)) {
+      const answer = await handle(msg);
+      if (answer) write(answer);
+      return;
+    }
+    if (msg.length === 0) {
+      write(fail(null, INVALID_REQUEST, "Empty batch"));
+      return;
+    }
+    const answers = (await Promise.all(msg.map(handle))).filter((a): a is JsonRpcResponse => a !== null);
+    if (answers.length > 0) write(answers);
   };
 
   return new Promise((resolve) => {
@@ -111,21 +135,10 @@ export function serveMcp(input: Readable, output: Writable, opts: McpServerOptio
       try {
         msg = JSON.parse(line);
       } catch {
-        fail(null, PARSE_ERROR, "Parse error");
+        write(fail(null, PARSE_ERROR, "Parse error"));
         return;
       }
-      const req = msg as Partial<JsonRpcRequest>;
-      if (!req || typeof req !== "object" || req.jsonrpc !== "2.0" || typeof req.method !== "string") {
-        // A response from the client (we send no requests) or garbage.
-        if (req && typeof req === "object" && "id" in req && !("result" in req) && !("error" in req)) {
-          fail((req.id as JsonRpcId) ?? null, INVALID_REQUEST, "Invalid request");
-        }
-        return;
-      }
-      const job = handle(req as JsonRpcRequest).catch((err) => {
-        opts.log(`internal error in ${req.method}: ${err instanceof Error ? err.message : String(err)}`);
-        if (req.id !== undefined) fail(req.id ?? null, -32603, "Internal error");
-      });
+      const job = onMessage(msg);
       pending.add(job);
       void job.finally(() => pending.delete(job));
     });

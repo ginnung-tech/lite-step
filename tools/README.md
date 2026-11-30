@@ -331,10 +331,10 @@ A modelling issue is a BCF topic. When you submit one in the Ginnung native app 
 2. In VS Code: **Ginnung: Set Client Token**, and paste it. It is kept in VS Code's secret storage, the same token Ginnung Git uses.
 3. The BCF server is `<litestep.apiBaseUrl>/bcf/2.1` (`https://api.ginnung.tech/bcf/2.1`). For another BCF-API 2.1 server, set `litestep.bcfBaseUrl`. Both are *user* settings only: a workspace cannot send your token elsewhere.
 4. Give your agent the tools:
-   - **VS Code's agent** (VS Code 1.101 or newer) gets them with no setup, as the MCP server *Ginnung issues (BCF)*.
+   - **VS Code's agent** (VS Code 1.101 or newer) gets them with no setup: one MCP server *Ginnung issues (P0003)* per open project folder.
    - **Claude Code or another agent:** run **Ginnung: Set Up Agent Issue Tools (MCP)**. It copies the server to `~/.ginnung/bcf-mcp.js` and puts this line on the clipboard; run it once:
      ```bash
-     claude mcp add --scope user ginnung-bcf -- node "~/.ginnung/bcf-mcp.js"
+     claude mcp add --scope user ginnung-bcf -- node "$HOME/.ginnung/bcf-mcp.js"
      ```
      Run the command again after updating the extension.
 
@@ -353,10 +353,10 @@ The tools work on the project of the folder the agent runs in: its `ginnung.json
 
 | Tool | Does |
 |---|---|
-| `list_issues {project?, assignedToMe=true, label="Local agent", status="Open"}` | The issues waiting for you. `label: ""` for any label |
-| `get_issue {project?, topic}` | Title, description, comments, and each viewpoint: camera, selected IFC GlobalIds, and its snapshot saved to a local PNG path the agent can open |
+| `list_issues {project?, assignedToMe=true, label="Local agent", status="Open"}` | The issues waiting for you. `label: ""` for any label. Statuses compare without case |
+| `get_issue {project?, topic}` | Title, description, comments, and each viewpoint: camera, selected IFC GlobalIds, and its snapshot saved to a local PNG path the agent can open (a new private temp folder per call) |
 | `comment {project?, topic, text}` | Adds a comment |
-| `resolve {project?, topic, comment?}` | Posts the comment (if given), then sets the status to Resolved. A failed comment resolves nothing; an issue someone already resolved or closed is left alone |
+| `resolve {project?, topic, comment?}` | Posts the comment (if given), then sets the status to Resolved. A failed comment resolves nothing. An issue someone already resolved or closed keeps its status (the comment is still posted), and the result says so |
 
 Those are the only writes: the extension relays no other BCF request.
 

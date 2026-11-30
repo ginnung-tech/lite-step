@@ -646,15 +646,22 @@ function registerBcfMcpServer(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
     lm.registerMcpServerDefinitionProvider("litestep.ginnungBcf", {
       onDidChangeMcpServerDefinitions: changed.event,
+      // One server per open Ginnung project folder, so every project a nudge offers
+      // to the agent has its tools; one unscoped server when none is open.
       provideMcpServerDefinitions: () => {
-        const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1" };
-        const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-        if (folder) env.GINNUNG_PROJECT_DIR = folder;
-        if (vscode.workspace.getConfiguration("litestep").get<boolean>("bcfAllowOtherProjects", false)) {
-          env.GINNUNG_BCF_ANY_PROJECT = "1";
-        }
         const script = context.asAbsolutePath(path.join("out", "bcf-mcp.js"));
-        return [new McpStdio("Ginnung issues (BCF)", process.execPath, [script], env, "1.0.0")];
+        const anyProject = vscode.workspace.getConfiguration("litestep").get<boolean>("bcfAllowOtherProjects", false);
+        const define = (label: string, dir?: string) => {
+          const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1" };
+          if (dir) env.GINNUNG_PROJECT_DIR = dir;
+          if (anyProject) env.GINNUNG_BCF_ANY_PROJECT = "1";
+          return new McpStdio(label, process.execPath, [script], env, "1.0.0");
+        };
+        const projects = getWorkspaceProjects()
+          .map((f) => f.project)
+          .filter((p): p is GinnungProject => p !== null);
+        if (projects.length === 0) return [define("Ginnung issues (BCF)", vscode.workspace.workspaceFolders?.[0]?.uri.fsPath)];
+        return projects.map((p) => define(`Ginnung issues (${p.bcf.projectId})`, p.dir));
       },
     })
   );

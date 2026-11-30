@@ -8,7 +8,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { BcfClient, DirectTransport, isAllowedBcfRoute } from "../src/bcf-client";
+import { PassThrough } from "node:stream";
+import { BcfClient, BcfError, type BcfTransport, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "../src/bcf-client";
+import { BrokerTransport, FallbackTransport, resolveTransport } from "../src/bcf-mcp";
+import { serveMcp } from "../src/mcp-stdio";
 import { callTool, type ToolContext } from "../src/bcf-tools";
 import { parseGinnungProject } from "../src/ginnung-project";
 import { GitCredentialBroker } from "../src/git-credential-broker";
@@ -50,7 +53,8 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     console.warn = capture;
     console.error = capture;
   });
-  after(() => {
+  after(async () => {
+    await fake?.close();
     console.log = origLog;
     console.warn = origWarn;
     console.error = origError;
@@ -119,6 +123,44 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.equal(noSnap.snapshotNote, "none");
   });
 
+  test("get_issue keeps the issue when a selection cannot be read, and says so", async () => {
+    fake.failSelection = true;
+    const r = await callTool(client(), "get_issue", { topic: T_MINE }, ctx());
+    assert.ok(r.ok, JSON.stringify(r));
+    const vp = (r.value as { title: string; viewpoints: Array<{ selection: string[]; selectionNote?: string; snapshotPath: string | null }> }).viewpoints[0];
+    assert.deepEqual(vp.selection, []);
+    assert.match(vp.selectionNote ?? "", /selection could not be read/);
+    assert.ok(vp.snapshotPath);
+  });
+
+  test("each get_issue saves its snapshots in a new private folder", async () => {
+    const paths = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await callTool(client(), "get_issue", { topic: T_MINE }, ctx());
+      assert.ok(r.ok);
+      paths.push((r.value as { viewpoints: Array<{ snapshotPath: string }> }).viewpoints[0].snapshotPath);
+    }
+    assert.notEqual(path.dirname(paths[0]), path.dirname(paths[1]));
+    if (process.platform !== "win32") assert.equal(fs.statSync(path.dirname(paths[0])).mode & 0o077, 0);
+  });
+
+  for (const chunked of [false, true]) {
+    test(`an oversized answer is refused while it is read, and reported (${chunked ? "no Content-Length" : "declared length"})`, async () => {
+      fake.hugeSnapshot = { bytes: 17 * 1024 * 1024, chunked };
+      const r = await callTool(client(), "get_issue", { topic: T_MINE }, ctx());
+      assert.ok(r.ok);
+      const vp = (r.value as { viewpoints: Array<{ snapshotPath: string | null; snapshotNote?: string }> }).viewpoints[0];
+      assert.equal(vp.snapshotPath, null);
+      assert.match(vp.snapshotNote ?? "", /over the \d+-byte limit/);
+      // The transport itself stops reading: nothing past the limit is ever buffered or relayed.
+      const transport = new DirectTransport(fake.url, TOKEN, fetch, 5000);
+      await assert.rejects(
+        transport.request("GET", `/projects/P0003/topics/${T_MINE}/viewpoints/${VP}/snapshot`),
+        (e: unknown) => e instanceof BcfError && e.kind === "bad_response" && /limit/.test(e.message)
+      );
+    });
+  }
+
   test("comment posts the text, and nothing else is written", async () => {
     const r = await callTool(client(), "comment", { topic: T_MINE, text: "  Done in abc123  " }, ctx());
     assert.ok(r.ok, JSON.stringify(r));
@@ -146,6 +188,28 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     for (const k of ["guid", "bim_snippet", "authorization", "creation_date", "modified_date", "creation_author"]) {
       assert.ok(!(k in put), `${k} must not be in the PUT`);
     }
+    const stored = fake.topics.get(T_MINE)!;
+    assert.equal(stored.topic_status, "Resolved");
+    assert.equal(stored.title, "Carport east");
+    assert.equal(stored.creation_author, ME);
+  });
+
+  test("resolve: a status write that fails after the comment says the comment landed", async () => {
+    fake.failNextPut = 500;
+    const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
+    assert.equal(r.ok, false);
+    const posted = fake.comments.get(T_MINE)!.at(-1)!.guid as string;
+    assert.match(!r.ok ? r.error : "", new RegExp(`comment was posted \\(${posted}\\).*without a comment`));
+  });
+
+  test("statuses compare without case: a server's lower-case open is listed, its closed is not reopened", async () => {
+    fake.topics.get(T_MINE)!.topic_status = "open";
+    const r = await callTool(client(), "list_issues", {}, ctx());
+    assert.deepEqual(r.ok && (r.value as { issues: Array<{ topic: string }> }).issues.map((i) => i.topic), [T_MINE]);
+    fake.topics.get(T_MINE)!.topic_status = "closed";
+    const done = await callTool(client(), "resolve", { topic: T_MINE }, ctx());
+    assert.equal(done.ok && (done.value as { alreadyDone: boolean }).alreadyDone, true);
+    assert.ok(!fake.requests.some((q) => q.method === "PUT"));
   });
 
   test("resolve does not resolve when its comment fails, and leaves a topic someone already resolved alone", async () => {
@@ -215,6 +279,62 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.equal(old.name, "Harbour Pavilion");
   });
 
+  test("two BCF servers are the same only with the same path case; host case does not matter", () => {
+    assert.ok(sameBcfBase("https://API.example.com/bcf/2.1/", "https://api.example.com/bcf/2.1"));
+    assert.ok(!sameBcfBase("https://api.example.com/TenantA/bcf/2.1", "https://api.example.com/tenanta/bcf/2.1"));
+  });
+
+  test("a write is never replayed on the standalone tier after the broker may have sent it", async () => {
+    let second = 0;
+    const spy: BcfTransport = {
+      request: async () => {
+        second++;
+        return { status: 201, contentType: "application/json", body: Buffer.from("{}") };
+      },
+    };
+    const brokerFailed = (async () => new Response(JSON.stringify({ code: "transport", message: "upstream dropped" }), { status: 502 })) as typeof fetch;
+    const viaBroker = new FallbackTransport([new BrokerTransport({ port: 1, secret: "s", pid: 0, apiBaseUrl: "" }, brokerFailed), spy]);
+    await assert.rejects(viaBroker.request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" }), (e: unknown) => e instanceof BcfError && e.kind === "server");
+    assert.equal(second, 0);
+
+    // A broker that is not running at all (connection refused) is certainly unsent: the next tier answers.
+    const closed = await new Promise<number>((resolve) => {
+      const srv = require("node:net").createServer();
+      srv.listen(0, "127.0.0.1", () => {
+        const port = srv.address().port;
+        srv.close(() => resolve(port));
+      });
+    });
+    const absent = new FallbackTransport([new BrokerTransport({ port: closed, secret: "s", pid: 0, apiBaseUrl: "" }), spy]);
+    await absent.request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" });
+    assert.equal(second, 1);
+  });
+
+  test("MCP: a batch is answered as a batch; a request without an id runs nothing", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let called = 0;
+    const lines: string[] = [];
+    output.on("data", (d) => lines.push(...String(d).split("\n").filter(Boolean)));
+    const done = serveMcp(input, output, {
+      name: "t",
+      version: "0",
+      tools: [{ name: "list_issues", description: "", inputSchema: {} }],
+      callTool: async () => {
+        called++;
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+      log: () => undefined,
+    });
+    input.write(JSON.stringify([{ jsonrpc: "2.0", id: 7, method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }]) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "list_issues", arguments: {} } }) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/list" }) + "\n");
+    input.end();
+    await done;
+    assert.deepEqual(lines.map((l) => JSON.parse(l)), [[{ jsonrpc: "2.0", id: 7, result: {} }]]);
+    assert.equal(called, 0);
+  });
+
   test("where the token goes is a user setting only: a workspace cannot redirect it", () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf-8"));
     const props = pkg.contributes.configuration.properties;
@@ -228,7 +348,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     for (const [m, p] of [["GET", "/current-user"], ["GET", `/projects/P0003/topics?$top=100&$skip=0`], ["GET", t], ["GET", `${t}/comments`], ["GET", `${t}/viewpoints`], ["GET", `${t}/viewpoints/${VP}/snapshot`], ["POST", `${t}/comments`], ["PUT", t]]) {
       assert.ok(isAllowedBcfRoute(m, p), `${m} ${p}`);
     }
-    for (const [m, p] of [["POST", "/projects/P0003/topics"], ["DELETE", t], ["POST", `${t}/viewpoints`], ["PUT", `${t}/files`], ["POST", "/projects/P0003/documents"], ["GET", "/projects"], ["GET", `${t}/../../x`], ["GET", `/projects/P0003/topics?$filter=x`], ["PUT", `${t}/comments`]]) {
+    for (const [m, p] of [["constructor", "/current-user"], ["__proto__", "/current-user"], ["toString", "/current-user"], ["POST", "/projects/P0003/topics"], ["DELETE", t], ["POST", `${t}/viewpoints`], ["PUT", `${t}/files`], ["POST", "/projects/P0003/documents"], ["GET", "/projects"], ["GET", `${t}/../../x`], ["GET", `/projects/P0003/topics?$filter=x`], ["PUT", `${t}/comments`]]) {
       assert.ok(!isAllowedBcfRoute(m, p), `${m} ${p} must be refused`);
     }
   });
@@ -270,6 +390,12 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     });
 
     test("refused: other routes, a wrong secret, unknown fields, a project naming another BCF server, no token", async () => {
+      const raw = (body: string) =>
+        fetch(`http://127.0.0.1:${broker.brokerFile!.port}/bcf`, { method: "POST", headers: { "X-Broker-Secret": broker.brokerFile!.secret }, body });
+      assert.equal((await raw("null")).status, 400);
+      assert.equal((await raw("[1]")).status, 400);
+      assert.equal((await relay({ method: "constructor", path: "/current-user" })).status, 403);
+      assert.equal((await relay({ method: "__proto__", path: "/current-user" })).status, 403);
       assert.equal((await relay({ method: "POST", path: "/projects/P0003/topics", body: { title: "x" } })).status, 403);
       assert.equal((await relay({ method: "DELETE", path: `/projects/P0003/topics/${T_MINE}` })).status, 403);
       assert.equal((await relay({ method: "GET", path: "/current-user" }, "wrong")).status, 401);
@@ -278,8 +404,9 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       const untrusted = await relay({ method: "GET", path: "/current-user", baseUrl: "https://bcf.example.com/bcf/2.1" });
       assert.equal(untrusted.status, 403);
       assert.equal(((await untrusted.json()) as { code: string }).code, "untrusted_bcf_base_url");
+      assert.equal(fake.requests.length, 0, "nothing refused reached the server");
       assert.equal((await relay({ method: "GET", path: "/current-user", baseUrl: fake.url })).status, 200);
-      assert.equal(fake.requests.filter((q) => q.url !== "/bcf/2.1/current-user").length, 0, "nothing refused reached the server");
+      assert.equal(fake.requests.length, 1, "the permitted call did");
       token = undefined;
       try {
         const no = await relay({ method: "GET", path: "/current-user" });
@@ -287,6 +414,19 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
         assert.equal(((await no.json()) as { code: string }).code, "not_signed_in");
       } finally {
         token = TOKEN;
+      }
+      assert.equal(fake.requests.length, 1);
+    });
+
+    test("a bad standalone BCF URL does not stop a working broker", async () => {
+      const saved = process.env.GINNUNG_CONFIG_DIR;
+      process.env.GINNUNG_CONFIG_DIR = cfgDir;
+      try {
+        const t = resolveTransport(null, { GINNUNG_CLIENT_TOKEN: "other", GINNUNG_BCF_BASE_URL: "http://evil.example/bcf/2.1" });
+        assert.equal((await new BcfClient(t).currentUser()).id, ME);
+      } finally {
+        if (saved === undefined) delete process.env.GINNUNG_CONFIG_DIR;
+        else process.env.GINNUNG_CONFIG_DIR = saved;
       }
     });
 
@@ -381,8 +521,11 @@ function runMcp(cwd: string, env: Record<string, string>, calls: Array<[string, 
         callNext();
       }
     });
-    child.on("exit", () => {
+    child.on("close", (code) => {
       clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`MCP server exited ${code}; stderr: ${stderr}`));
+      const missing = [1, 2, ...calls.map((_, i) => 100 + i)].filter((id) => !byId.has(id));
+      if (missing.length) return reject(new Error(`no answer to ${missing.join(", ")}; stderr: ${stderr}`));
       const init = byId.get(1) as { result?: { protocolVersion?: string } } | undefined;
       if (init?.result?.protocolVersion !== "2025-06-18") return reject(new Error(`bad initialize: ${JSON.stringify(init)}`));
       const tools = ((byId.get(2) as { result: { tools: Array<{ name: string }> } }).result.tools ?? []).map((t) => t.name);

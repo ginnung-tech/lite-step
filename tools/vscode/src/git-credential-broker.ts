@@ -219,23 +219,32 @@ export class GitCredentialBroker {
   }
 
   private async _readRequestBody(req: http.IncomingMessage, maxBytes = 32 * 1024): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; code: string; message: string }> {
-    let raw = "";
+    // Bytes are counted and decoded once, so a character split across chunks survives.
+    const chunks: Buffer[] = [];
+    let total = 0;
     try {
       for await (const chunk of req) {
-        raw += typeof chunk === "string" ? chunk : (chunk as Buffer).toString("utf-8");
-        if (raw.length > maxBytes) {
+        const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf-8") : (chunk as Buffer);
+        total += buf.length;
+        if (total > maxBytes) {
           return { ok: false, status: 413, code: "payload_too_large", message: "Request body too large" };
         }
+        chunks.push(buf);
       }
     } catch {
       return { ok: false, status: 400, code: "bad_request", message: "Failed reading body" };
     }
+    const raw = Buffer.concat(chunks).toString("utf-8");
+    let parsed: unknown;
     try {
-      const body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, unknown>;
-      return { ok: true, body };
+      parsed = raw.trim() ? JSON.parse(raw) : {};
     } catch {
       return { ok: false, status: 400, code: "bad_request", message: "Invalid JSON body" };
     }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, status: 400, code: "bad_request", message: "The body must be a JSON object" };
+    }
+    return { ok: true, body: parsed as Record<string, unknown> };
   }
 
   private _parseTokenRequest(body: Record<string, unknown>): GitTokenRequest {
@@ -368,7 +377,14 @@ export class GitCredentialBroker {
       return;
     }
     const { method, path: bcfPath, base } = check;
-    const clientToken = (await this._getClientToken())?.trim();
+    let clientToken: string | undefined;
+    try {
+      clientToken = (await this._getClientToken())?.trim();
+    } catch (err) {
+      console.warn(`[Lite-STEP] BCF relay: the token could not be read from secret storage: ${err instanceof Error ? err.name : "error"}`);
+      send(500, { code: "token_unavailable", message: "VS Code could not read the Ginnung token from its secret storage; try again, or set the token again" });
+      return;
+    }
     if (!clientToken) {
       send(401, { code: "not_signed_in", message: 'Not signed in to Ginnung (run "Ginnung: Set Client Token" in VS Code)' });
       return;
