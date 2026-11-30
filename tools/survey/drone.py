@@ -47,7 +47,7 @@ def rays(cam: OrthoCamera | PerspectiveCamera) -> np.ndarray:
 
 
 class _Embree:
-    """embreex (Embree 4, numpy only): the small backend, and the one the groa-worker image carries."""
+    """embreex (Embree 4, numpy only): the small backend, and the one the server image carries."""
 
     name = "embreex"
     CHUNK = 1 << 20  # rays per call: bounds the memory of a large shot

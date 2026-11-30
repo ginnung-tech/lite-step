@@ -1,6 +1,6 @@
 """Cameras that map the model's world (metres, Z up) to a source's pixels (x right, y down).
 
-Two kinds, both serialised in the shapes of the Ginnung `survey` contract (`orthoCamera`,
+Two kinds, both serialised in the shapes of the `survey` contract (`orthoCamera`,
 `perspectiveCamera`):
 
 - `OrthoCamera` for drawings: ``px = ax + k*s*u``, ``py = c - s*v`` with ``(u, v)`` the world coordinates

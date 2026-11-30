@@ -289,7 +289,7 @@ def _now() -> str:
 
 
 def _add(args) -> int:
-    """One picture in; prints the intake's answer for it (groa-cli SurveyIntakeResult, one source).
+    """One picture in; prints the intake's answer for it (the host's SurveyIntakeResult, one source).
 
     Every path is inside the working directory: the picture, the viewpoint, the points and the model."""
     from .intake import add_source, confined
