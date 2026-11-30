@@ -1,16 +1,19 @@
-"""The leak guard's boundary rule, in both directions.
+"""The leak guard's word list and boundary rule, in both directions.
 
-The guard keeps downstream product names out of this public tree. Getting
-its word boundary wrong fails silently in whichever direction it is wrong:
-a false positive blocks a legitimate compiled artefact, and a false
-negative ships the name it exists to catch. Neither shows up in any other
+The guard keeps the staging deployment's domain, the maintainer's and the
+bot's account handles, and a private package name out of this public tree.
+Product and agent names (Ginnung, Freja, Heimdal, minions, ...) are NOT
+leaks: the tools work against Ginnung out of the box. Getting either the
+word list or the word boundary wrong fails silently in whichever direction
+it is wrong: a false positive blocks a legitimate file, and a false negative
+ships the name the guard exists to catch. Neither shows up in any other
 test, so both are pinned here.
 
 The interesting cases are all about what counts as an edge:
 
 * An IFC GUID is 22 random base64 characters, so a banned name lands
-  inside one by chance. A shipped corpus model really does carry
-  a GUID containing one of them, and the scan is case-insensitive.
+  inside one by chance (a shipped corpus model really does carry a GUID
+  with a name inside it), and the scan is case-insensitive.
   ``\\b`` cannot reject that: the neighbouring characters are letters, so
   there is no word boundary to anchor on.
 * ``_`` is a word character, so a ``\\b``-delimited name does NOT match
@@ -52,53 +55,91 @@ GUARD = _load_guard()
 #: thing *is* rather than what it is called. Assembling them here keeps
 #: every literal below out of the file.
 _NAMES = {
-    "compiler_host": "gr" + "oa",
-    "org": "gi" + "nnung",
-    "assistant": "Fr" + "eja",
-    "agent_loop": "bi" + "frost",
     "domain": "grab.tech" + "nology",
     "bot_account": "mr" + "claudeanderson",
+    "maintainer": "ar" + "birk",
+    "agent_loop": "bi" + "frost",
 }
 
 
 @pytest.mark.parametrize(
     "template, key, why",
     [
-        ("{}_worker", "compiler_host", "underscore suffix — the spelling `\\b` missed"),
-        ("{}-tech/lite-step", "org", "hyphenated org in a repo URL"),
-        ("import {}.security", "compiler_host", "module import"),
-        ("from {} import loop", "agent_loop", "bare word in an import"),
-        ("{} answered", "assistant", "prose"),
+        ("https://staging.{}", "domain", "the staging origin a user adds themselves"),
         ("staging.{}", "domain", "deployment domain"),
+        ("STAGING.{}", "domain", "the scan folds case"),
         ("committed by {}", "bot_account", "bot handle"),
-        ("FLY_{}_WORKER_APP", "compiler_host", "env var, and the scan folds case"),
+        ("{} <{}@users.noreply.github.com>", "bot_account", "bot commit author"),
+        ("--reviewer {}", "maintainer", "maintainer handle"),
+        ("@{} please review", "maintainer", "a mention"),
+        ("github.com/{}/blueprint", "maintainer", "handle in a URL path"),
+        ("{}_review_queue", "maintainer", "underscore suffix — the spelling `\\b` missed"),
+        ("from {} import loop", "agent_loop", "bare word in an import"),
+        ("{}-loop", "agent_loop", "hyphenated"),
     ],
 )
 def test_guard_catches_real_leaks(template, key, why):
-    text = template.format(_NAMES[key])
-    assert GUARD._BANNED.search(text) is not None, f"should have flagged ({why}): {text}"
+    text = template.replace("{}", _NAMES[key])
+    assert GUARD.line_leaks(text), f"should have flagged ({why}): {text}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Push the model to Ginnung",
+        "https://ginnung.tech",
+        "git clone https://github.com/ginnung-tech/lite-step",
+        "ginnung_tech_origin = 1",
+        "Freja answered",
+        "Freya answered",
+        "Heimdal surveyed the site",
+        "a minion flew the camera",
+        "two minions flew the camera",
+        "Groa compiled it",
+        'choices=["person", "heimdal", "groa", "minion", "surveyor"]',
+    ],
+)
+def test_guard_allows_product_and_agent_names(text):
+    """Product and agent names are not leaks; the tools work against them."""
+    assert not GUARD.line_leaks(text), f"false positive on a product name: {text}"
+
+
+def test_copyright_notice_is_exempt_exactly():
+    """The LICENSE line naming the copyright holder passes, and only it."""
+    surname = "Ar" + "birk"
+    notice = f"Copyright (c) 2026 David {surname}"
+    assert not GUARD.line_leaks(notice)
+    assert not GUARD.line_leaks(f"  {notice}  "), "surrounding spaces are stripped"
+    for text in (
+        f"{notice} and {_NAMES['maintainer']}",
+        f"{notice} -- see staging.{_NAMES['domain']}",
+        f"# Copyright (c) 2026 David {surname}",
+        f"David {surname} wrote this",
+        f"Copyright (c) 26 David {surname}",
+    ):
+        assert GUARD.line_leaks(text), f"exemption is too wide: {text}"
 
 
 @pytest.mark.parametrize(
     "guid, key",
     [
-        ("1o$ja2_XD1PfREjAP_1ASf", "assistant"),
-        ("1MPaiw3lX9YPBZ9Y6fgrOa", "compiler_host"),
+        ("1o$jXAr" + "BirKXD1PfREjA_1", "maintainer"),
+        ("3FBi" + "Frost9Za8_qwErTyU0", "agent_loop"),
     ],
 )
 def test_guard_does_not_flag_ifc_guids(guid, key):
     """A random GUID that happens to contain a banned name is not a leak.
 
-    Both GUIDs are real: the first ships in the window skill's
-    ``output.ifc``, the second cost an earlier debugging pass. The
-    containment check folds case, because the casing inside a GUID is
-    arbitrary and the guard is case-insensitive anyway.
+    A shipped corpus model really does carry a GUID with a (since allowed)
+    name inside it; these two are built the same way for the names still
+    banned, assembled so the literal stays out of this file. The scan folds case, and the casing inside a GUID is arbitrary, so the
+    containment check folds case too.
     """
     assert _NAMES[key].lower() in guid.lower(), (
         "fixture drifted — this GUID does not contain the name, so the test "
         "would pass without exercising anything"
     )
-    assert GUARD._BANNED.search(guid) is None, f"false positive on IFC GUID {guid}"
+    assert not GUARD.line_leaks(guid), f"false positive on IFC GUID {guid}"
 
 
 def test_tracked_tree_is_clean():
@@ -131,7 +172,7 @@ def test_tracked_tree_is_clean():
         except (UnicodeDecodeError, OSError):
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
-            if GUARD._BANNED.search(line):
+            if GUARD.line_leaks(line):
                 offenders.append(f"{rel}:{lineno}: {line.strip()[:100]}")
 
     assert not offenders, "leaked identifiers:\n" + "\n".join(offenders[:20])

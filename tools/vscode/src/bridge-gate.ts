@@ -28,8 +28,8 @@ export function makeVerifyClient(allowlist: Allowlist, port: number) {
       // Loud locally, bare to the page: a refused page learns nothing.
       console.warn(
         `[Lite-STEP] Refused connection from origin ${JSON.stringify(info.req.headers.origin ?? null)} ` +
-          `(host ${JSON.stringify(info.req.headers.host ?? null)}); a web origin is accepted only when ` +
-          "listed in the user setting litestep.allowedOrigins"
+          `(host ${JSON.stringify(info.req.headers.host ?? null)}); a web origin other than the built-in ` +
+          "https://ginnung.tech is accepted only when listed in the user setting litestep.allowedOrigins"
       );
       done(false, 403, "");
     } else {

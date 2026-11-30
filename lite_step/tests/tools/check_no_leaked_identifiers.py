@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
-"""Refuse downstream identifiers in this tree.
+"""Refuse private deployment and account identifiers in this tree.
 
     python -m lite_step.tests.tools.check_no_leaked_identifiers $(git ls-files)
 
 Exit 0 clean, 1 on a match, 2 if given nothing to scan. Files are passed in
 rather than walked: an untracked scratch file is not shipped and must not
 fail the build.
+
+WHAT IS BANNED, AND WHAT IS NOT
+
+Product and agent names are not leaks: the tools work against Ginnung out of
+the box, so ``ginnung``, ``ginnung-tech``, ``ginnung.tech``, ``Freja`` /
+``Freya``, ``Heimdal``, ``Groa`` and ``minion(s)`` may appear anywhere. What
+this tree must not carry is
+
+* the staging deployment's domain -- a user adds it as an origin themselves;
+* the maintainer's and the bot's account handles;
+* the name of the private agent-loop package.
+
+One line is exempt by exact match: the copyright notice in the LICENSE files,
+which names the copyright holder because the licence requires it. Anything
+else on such a line, or the surname anywhere else, is still flagged.
 
 The banned names are assembled from fragments so this file passes its own
 scan; the allow-list entry below is the actual guarantee.
@@ -38,15 +53,25 @@ def _bare(name: str) -> str:
 
 _BANNED = re.compile(
     "|".join((
-        _bare(r"gi" + r"nnung"),
         r"grab\.tech" + r"nology",
-        _bare(r"Fr" + r"eja"),
-        _bare(r"gr" + r"oa"),
-        _bare(r"bi" + r"frost"),
         _bare(r"mr" + r"claudeanderson"),
+        _bare(r"ar" + r"birk"),
+        _bare(r"bi" + r"frost"),
     )),
     re.IGNORECASE,
 )
+
+#: Whole lines that may name what ``_BANNED`` matches, compared after
+#: stripping. Exact, so nothing can ride along on the same line.
+_EXEMPT_LINES = re.compile(r"Copyright \(c\) \d{4} David Ar" + r"birk")
+
+
+def line_leaks(line: str) -> bool:
+    """Whether ``line`` names a banned identifier and is not an exempt line."""
+    if _BANNED.search(line) is None:
+        return False
+    return _EXEMPT_LINES.fullmatch(line.strip()) is None
+
 
 #: This file names the patterns it scans for, so it cannot scan itself.
 _ALLOW_LIST = frozenset({
@@ -99,13 +124,14 @@ def check(paths: list[str]) -> int:
         except OSError:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
-            if _BANNED.search(line):
+            if line_leaks(line):
                 bad.append((rel, lineno, line.strip()))
 
     if bad:
         sys.stderr.write(
-            "\nLeak guard: these files name downstream infrastructure, which "
-            "this tree must not carry. Parameterise via an env var instead.\n\n"
+            "\nLeak guard: these files name the staging domain, an account "
+            "handle or a private package, which this tree must not carry. "
+            "Parameterise via an env var or a user setting instead.\n\n"
         )
         for rel, lineno, line in bad[:50]:
             sys.stderr.write(f"  {rel}:{lineno}: {line[:200]}\n")
