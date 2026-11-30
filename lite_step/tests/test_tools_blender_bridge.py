@@ -131,11 +131,12 @@ def test_the_server_warns_about_each_ignored_entry_and_still_starts(caplog):
                      allowed_origins=["http://app.example.com", APP, "https://*.example.com"])
     try:
         assert server.is_running()
-        assert len(server.rejected_origins) == 2
-        warned = [r.getMessage() for r in caplog.records if "Ignored allowed-origin entry" in r.getMessage()]
-        assert len(warned) == 2, warned
-        assert any("http://app.example.com" in w and "https" in w for w in warned)
-        assert any("wildcards" in w for w in warned)
+        assert server.rejected_origins == [
+            "'http://app.example.com': must be https (http is accepted only on localhost or 127.0.0.1)",
+            "'https://*.example.com': wildcards are not supported; list each origin",
+        ]
+        warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert warned == [f"Ignored allowed-origin entry {p}" for p in server.rejected_origins]
     finally:
         server.stop()
 
