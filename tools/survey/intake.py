@@ -403,7 +403,7 @@ def _record(workdir: Path, cam_entry: dict) -> None:
 
 
 def _result(source: dict, cam_entry: dict) -> dict:
-    """One source of the intake's answer (groa-cli SurveyIntakeResult)."""
+    """One source of the intake's answer (the host's SurveyIntakeResult)."""
     r: dict[str, Any] = {"id": source["id"], "sha256": source["sha256"],
                          "fit": "passed" if cam_entry["gate"] == "passed" else "failed",
                          "cameraVersion": cam_entry["version"], "residualMm": cam_entry["residualMm"],

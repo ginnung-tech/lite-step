@@ -42,7 +42,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("bridge-cli", { timeout: 15000 }, () => {
   before(async () => {
-    child = spawn(process.execPath, [CLI, "--port", String(PORT), "--allow", "https://app.example.com"], { stdio: ["pipe", "pipe", "ignore"] });
+    child = spawn(process.execPath, [CLI, "--port", String(PORT), "--allow", "http://app.example.com", "--allow", "https://app.example.com", "--allow", "https://*.example.com"], { stdio: ["pipe", "pipe", "ignore"] });
     readline.createInterface({ input: child.stdout! }).on("line", (l) => events.push(JSON.parse(l)));
     await next((e) => e.event === "listening");
   });
@@ -58,13 +58,25 @@ describe("bridge-cli", { timeout: 15000 }, () => {
     ws.close();
   });
 
+  test("malformed entries are ignored with one warning naming each, and never widen the list", async () => {
+    const warn = await next((e) => e.event === "warn" && String(e.message).includes("litestep.allowedOrigins"));
+    const message = String(warn.message);
+    assert.match(message, /ignored 2 entries/);
+    assert.match(message, /"http:\/\/app\.example\.com": must be https/);
+    assert.match(message, /wildcards are not supported/);
+    await assert.rejects(connect("http://app.example.com"), /status 403/);
+    await assert.rejects(connect("https://sub.example.com"), /status 403/);
+    const { ws } = await connect("https://app.example.com");
+    ws.close();
+  });
+
   test("Push with no page connected fails and sends nothing", async () => {
     child.stdin!.write(JSON.stringify({ cmd: "push", py: "x = 1", ifc: "ISO" }) + "\n");
     assert.deepEqual(await next((e) => e.event === "pushed"), { event: "pushed", ok: false });
   });
 
   test("Push sends the pair, no command: the page replaces its current project's model", async () => {
-    const page = await connect("https://ginnung.tech");
+    const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected", capabilities: ["file.push", "command", "new:project"] }));
     await wait(100);
     child.stdin!.write(JSON.stringify({ cmd: "push", py: "x = 1", ifc: "ISO-10303-21;" }) + "\n");
@@ -78,7 +90,7 @@ describe("bridge-cli", { timeout: 15000 }, () => {
   });
 
   test("Push as New Project: one frame, then the pair once to the new project's page by batch id", async () => {
-    const page = await connect("https://ginnung.tech");
+    const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected", capabilities: ["file.push", "command", "new:project"] }));
     await wait(100);
     child.stdin!.write(JSON.stringify({ cmd: "push-new", py: "x = 2", ifc: "ISO-2", name: "Carport study" }) + "\n");
@@ -94,7 +106,7 @@ describe("bridge-cli", { timeout: 15000 }, () => {
     page.ws.close();
 
     // The new project's page asks for that batch by id: the pair, once, no command.
-    const moved = await connect("https://ginnung.tech");
+    const moved = await connect("https://app.example.com");
     moved.ws.send(JSON.stringify({ type: "status", id: "s2", status: "connected", wantsModel: true, awaitingBatchId: cmd.batchId }));
     await wait(200);
     const files = moved.frames.filter((f) => f.type === "file.push");
@@ -102,7 +114,7 @@ describe("bridge-cli", { timeout: 15000 }, () => {
     assert.ok(files.every((f) => f.command === undefined));
     moved.ws.close();
 
-    const again = await connect("https://ginnung.tech");
+    const again = await connect("https://app.example.com");
     again.ws.send(JSON.stringify({ type: "status", id: "s3", status: "connected", wantsModel: true, awaitingBatchId: cmd.batchId }));
     await wait(200);
     assert.equal(again.frames.filter((f) => f.type === "file.push").length, 0);
@@ -110,7 +122,7 @@ describe("bridge-cli", { timeout: 15000 }, () => {
   });
 
   test("Push as New Project is not sent to a page that cannot open projects", async () => {
-    const page = await connect("https://ginnung.tech");
+    const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected", capabilities: ["file.push", "command"] }));
     await wait(100);
     child.stdin!.write(JSON.stringify({ cmd: "push-new", py: "x", ifc: "I", name: "n" }) + "\n");
@@ -121,16 +133,16 @@ describe("bridge-cli", { timeout: 15000 }, () => {
   });
 
   test("a refusal from the page reaches the user", async () => {
-    const page = await connect("https://ginnung.tech");
+    const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected" }));
-    page.ws.send(JSON.stringify({ type: "error", version: "1.4", id: "newproj-1", error: "Projects are not available on this Ginnung page." }));
+    page.ws.send(JSON.stringify({ type: "error", version: "1.4", id: "newproj-1", error: "Projects are not available on this page." }));
     const warn = await next((e) => e.event === "warn" && String(e.message).includes("Projects are not available"));
     assert.ok(warn);
     page.ws.close();
   });
 
   test("a file pushed from the page is reported, not written", async () => {
-    const page = await connect("https://ginnung.tech");
+    const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected" }));
     page.ws.send(JSON.stringify({ type: "file.push", id: "f1", version: "1.3", direction: "to-vscode", filename: "output.py", fileType: "python", content: "y = 2", sizeBytes: 5 }));
     const got = await next((e) => e.event === "received");

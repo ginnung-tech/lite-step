@@ -8,6 +8,8 @@ import { ClientGate, makeVerifyClient, roleOf } from "../src/bridge-gate";
 import { parseAllowlist } from "../src/origin-policy";
 
 const TIMEOUT_MS = 150;
+/** The origin these tests allow. No web origin is built in, so it is configured. */
+const APP = "https://app.example.com";
 let wss: WebSocketServer;
 let port: number;
 let gate: ClientGate;
@@ -16,7 +18,7 @@ let handled: string[];
 beforeEach(async () => {
   handled = [];
   gate = new ClientGate(TIMEOUT_MS);
-  const allowlist = parseAllowlist([]);
+  const allowlist = parseAllowlist([APP]);
   // Port 0 is only known after listen, so the check reads it lazily.
   wss = new WebSocketServer({
     host: "127.0.0.1",
@@ -55,9 +57,43 @@ function attempt(headers: Record<string, string>): Promise<{ ws: WebSocket | nul
 const closed = (ws: WebSocket) => new Promise<number>((r) => ws.on("close", (code) => r(code)));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+describe("upgrade with the setting left empty", { timeout: 5000 }, () => {
+  test("every web origin gets a bare 403, and a local program still gets hello", async () => {
+    const empty = parseAllowlist(undefined);
+    let emptyPort = 0;
+    const bare = new WebSocketServer({
+      host: "127.0.0.1",
+      port: 0,
+      verifyClient: (info, done) => makeVerifyClient(empty, emptyPort)(info, done),
+    });
+    await new Promise<void>((r) => bare.once("listening", () => r()));
+    emptyPort = (bare.address() as AddressInfo).port;
+    bare.on("connection", (ws) => ws.send(JSON.stringify({ type: "hello" })));
+    const knock = (headers: Record<string, string>) =>
+      new Promise<number | "hello" | null>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${emptyPort}`, { headers });
+        ws.on("unexpected-response", (_q, res) => resolve(res.statusCode ?? null));
+        ws.on("error", () => resolve(null));
+        ws.on("message", () => {
+          ws.close();
+          resolve("hello");
+        });
+      });
+    try {
+      for (const origin of [APP, "https://example.com", "http://localhost:5173", "null"]) {
+        assert.equal(await knock({ Origin: origin }), 403, origin);
+      }
+      assert.equal(await knock({}), "hello");
+    } finally {
+      for (const c of bare.clients) c.terminate();
+      await new Promise<void>((r) => bare.close(() => r()));
+    }
+  });
+});
+
 describe("upgrade", { timeout: 5000 }, () => {
   test("a rogue or look-alike origin gets a bare 403 and no hello", async () => {
-    for (const origin of ["https://evil.example", "https://ginnung.tech.evil.example", "http://localhost:5173", "null"]) {
+    for (const origin of ["https://evil.example", "https://app.example.com.evil.example", "http://localhost:5173", "null"]) {
       const got = await attempt({ Origin: origin });
       assert.equal(got.status, 403, origin);
       assert.equal(got.hello, false, origin);
@@ -65,12 +101,12 @@ describe("upgrade", { timeout: 5000 }, () => {
   });
 
   test("a forged Host is refused even with the right Origin", async () => {
-    const got = await attempt({ Origin: "https://ginnung.tech", Host: `evil.example:${port}` });
+    const got = await attempt({ Origin: APP, Host: `evil.example:${port}` });
     assert.equal(got.status, 403);
   });
 
   test("the allowed origin and a local program both get hello", async () => {
-    const web = await attempt({ Origin: "https://ginnung.tech" });
+    const web = await attempt({ Origin: APP });
     assert.equal(web.hello, true);
     const local = await attempt({});
     assert.equal(local.hello, true);
@@ -81,26 +117,26 @@ describe("upgrade", { timeout: 5000 }, () => {
 
 describe("handshake", { timeout: 5000 }, () => {
   test("a web client that stays silent is closed after the timeout", async () => {
-    const { ws } = await attempt({ Origin: "https://ginnung.tech" });
+    const { ws } = await attempt({ Origin: APP });
     assert.equal(await closed(ws!), 1008);
   });
 
   test("a web client that sends anything before status: connected is closed, and the frame is not handled", async () => {
-    const { ws } = await attempt({ Origin: "https://ginnung.tech" });
+    const { ws } = await attempt({ Origin: APP });
     ws!.send(JSON.stringify({ type: "file.push", filename: "x.py", content: "x" }));
     assert.equal(await closed(ws!), 1008);
     assert.deepEqual(handled, []);
   });
 
   test("after status: connected a web client stays open and its frames are handled", async () => {
-    const { ws } = await attempt({ Origin: "https://ginnung.tech" });
+    const { ws } = await attempt({ Origin: APP });
     assert.deepEqual(gate.webOrigins(), []);
     ws!.send(JSON.stringify({ type: "status", status: "connected" }));
     ws!.send(JSON.stringify({ type: "file.push" }));
     await wait(TIMEOUT_MS * 2);
     assert.equal(ws!.readyState, WebSocket.OPEN);
     assert.deepEqual(handled, ["status", "file.push"]);
-    assert.deepEqual(gate.webOrigins(), ["https://ginnung.tech"]);
+    assert.deepEqual(gate.webOrigins(), [APP]);
     ws!.close();
   });
 

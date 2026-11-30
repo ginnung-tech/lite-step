@@ -11,11 +11,13 @@
  * extension pushing to Blender, a script). It belongs to the same user as
  * the editor and is accepted.
  *
+ * No web origin is built in. The allowlist is the user's
+ * `litestep.allowedOrigins` setting and nothing else, so with it empty every
+ * web page is refused: which site may drive this editor is the user's
+ * choice, not this repository's.
+ *
  * No `vscode` import: this file is tested on its own.
  */
-
-/** Web origins accepted without any setting. */
-export const BUILT_IN_ORIGINS: readonly string[] = ["https://ginnung.tech"];
 
 /** `local` = no Origin (a program on this computer). `web` = an allowed page. */
 export type Role = "local" | "web";
@@ -64,9 +66,9 @@ export function entryProblem(entry: unknown): string | null {
   return "must be https (http is accepted only on localhost or 127.0.0.1)";
 }
 
-/** The built-in origins plus the user's valid entries. */
+/** The user's valid entries: the whole allowlist, since none is built in. */
 export function parseAllowlist(userEntries: readonly unknown[] | undefined): Allowlist {
-  const origins = new Set<string>(BUILT_IN_ORIGINS);
+  const origins = new Set<string>();
   const rejected: string[] = [];
   for (const entry of userEntries ?? []) {
     const problem = entryProblem(entry);

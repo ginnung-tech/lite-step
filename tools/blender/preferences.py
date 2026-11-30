@@ -29,7 +29,7 @@ class LiteStepPreferences(AddonPreferences):
     allowed_origins: StringProperty(
         name="Allowed web origins",
         description=(
-            "Extra web origins allowed to connect, besides the built-in https://ginnung.tech. "
+            "Web origins allowed to connect. None is built in: while this is empty, every web page is refused. "
             "Separate with commas. Each is a bare origin matched exactly, e.g. https://app.example.com; "
             "it must be https (http only on localhost or 127.0.0.1). Restart the server after changing it"
         ),

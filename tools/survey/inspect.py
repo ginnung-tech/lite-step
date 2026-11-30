@@ -3,7 +3,7 @@
 Reads only the working directory (the model file the request names, and `survey/` with `sources.json`,
 `cameras.json`, `shots.json` and the ink masks `ink/{source}.png`) and writes only
 `survey/rounds/{n}/`: one report and one overlay per shot, `consensus.json`, and `round.json` LAST, whose
-presence means the round ended. Shapes: Ginnung contract `survey` 1.1 (`roundRequest`, `shotReport`,
+presence means the round ended. Shapes: contract `survey` 1.1 (`roundRequest`, `shotReport`,
 `round`).
 
 Deterministic and CPU only: ray casting (Open3D), distance transforms (OpenCV), no model calls. A shot's
