@@ -38,7 +38,7 @@ A rich language and tooling extension for authoring buildings in Python with Lit
 - **Lite-STEP Compilation**: Compiles Lite-STEP Python scripts directly into valid IFC4X3 models with automatic environment resolution.
 - **3D Preview**: In-editor Webview panel rendering models with ThatOpen Components and Web-IFC WASM.
 - **Direct Push to Blender**: Push models directly to the running Blender instance over `ws://127.0.0.1:9876`.
-- **Push to the Ginnung web app** over `ws://127.0.0.1:9877`, two ways:
+- **Push to a web app** over `ws://127.0.0.1:9877`, two ways. The page's origin must be in `litestep.allowedOrigins` first; none is built in (see [4. Who may connect](#4-who-may-connect-blender-and-vs-code)):
   - **Push Model to Web** replaces the current project's model with yours (`output.py` + `output.ifc`); the chat and everything else stay.
   - **Push Model to Web as New Project** asks for a name, opens a new project in the page, and loads the model there. It needs a page with projects on; otherwise it says so and nothing changes.
 - **Editor Ergonomics**: CodeLens compile triggers, file decorations, hover docs, and a dedicated status sidebar.
@@ -300,7 +300,15 @@ Both tools listen on this computer only (`127.0.0.1`), and a web page can reach 
 | Any other web page | No: refused with a bare `403`, before anything is sent |
 | A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` | No (this stops DNS rebinding) |
 
-- **The allowlist** has one built-in entry, `https://ginnung.tech`. Add your own in the VS Code setting `litestep.allowedOrigins`, or in Blender under Preferences > Add-ons > Lite-STEP > *Allowed web origins* (separate with commas). Restart the server afterwards.
+- **The allowlist is empty until you fill it.** No web origin is built in, so out of the box every web page is refused and only programs on this computer connect. To let a web app connect, add its origin:
+  - **VS Code:** in your *user* settings (`settings.json`), for example
+    ```json
+    "litestep.allowedOrigins": ["https://app.example.com"]
+    ```
+    It is a user setting only: a workspace's `.vscode/settings.json` cannot add an origin, so opening someone else's folder never lets a site in.
+  - **Blender:** Preferences > Add-ons > Lite-STEP > *Allowed web origins*, for example `https://app.example.com` (separate several with commas).
+
+  Restart the server afterwards. A refused page is logged locally with its origin and a pointer to this setting.
 - **An entry is one exact origin**, such as `https://app.example.com`. It must be `https://`; `http://` is accepted only on `localhost` or `127.0.0.1` (for example `http://localhost:5173` for a dev server). Wildcards, paths and a trailing slash are refused, and the tool tells you which entries it ignored.
 - **Why this is enough.** A page cannot set or forge its `Origin` header, and a browser sends `Origin: https://app.example.com` only for a page it loaded from that site over verified TLS. That is why entries must be `https://`, and why there is no token, pairing code or call to any server.
 - **The handshake.** The tool sends `hello`. A web page must answer `status: "connected"` within 5 seconds and send nothing before it; until then it is sent nothing else.

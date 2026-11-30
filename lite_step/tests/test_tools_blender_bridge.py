@@ -41,46 +41,59 @@ _load("protocol")
 server_module = _load("server")
 
 PORT = 9876
-BUILT_IN = policy.parse_allowlist()
+#: The origin these tests allow. Neutral on purpose: no web origin is built
+#: into the tools, so every one a test accepts is one it configured.
+APP = "https://app.example.com"
+NO_SETTING = policy.parse_allowlist()
+ALLOW_APP = policy.parse_allowlist([APP])
 
 
 # ── the rules ────────────────────────────────────────────────────────
 
 
-def test_the_built_in_origin_is_a_web_client_by_exact_match():
-    assert policy.check_upgrade(f"127.0.0.1:{PORT}", "https://ginnung.tech", PORT, BUILT_IN) == policy.WEB
-    assert policy.check_upgrade(f"localhost:{PORT}", "https://ginnung.tech", PORT, BUILT_IN) == policy.WEB
+@pytest.mark.parametrize("origin", [APP, "https://example.com", "http://localhost:5173", "null"])
+def test_with_no_setting_every_web_origin_is_refused(origin):
+    assert NO_SETTING.origins == frozenset()
+    assert NO_SETTING.rejected == []
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", origin, PORT, NO_SETTING) is None
+
+
+def test_a_configured_origin_is_a_web_client_by_exact_match():
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", APP, PORT, ALLOW_APP) == policy.WEB
+    assert policy.check_upgrade(f"localhost:{PORT}", APP, PORT, ALLOW_APP) == policy.WEB
 
 
 def test_no_origin_is_a_program_on_this_computer():
-    assert policy.check_upgrade(f"127.0.0.1:{PORT}", None, PORT, BUILT_IN) == policy.LOCAL
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", None, PORT, NO_SETTING) == policy.LOCAL
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", None, PORT, ALLOW_APP) == policy.LOCAL
 
 
 @pytest.mark.parametrize("origin", [
-    "https://ginnung.tech.evil.example",
-    "https://evilginnung.tech",
-    "https://www.ginnung.tech",
-    "http://ginnung.tech",
-    "https://ginnung.tech:8443",
-    "https://GINNUNG.tech",
-    "https://ginnung.tech/",
+    "https://app.example.com.evil.example",
+    "https://evilapp.example.com",
+    "https://www.app.example.com",
+    "http://app.example.com",
+    "https://app.example.com:8443",
+    "https://APP.example.com",
+    "https://app.example.com/",
     "http://localhost:5173",
     "null",
     "https://example.com",
 ])
 def test_look_alike_and_unlisted_origins_are_refused(origin):
-    assert policy.check_upgrade(f"127.0.0.1:{PORT}", origin, PORT, BUILT_IN) is None
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", origin, PORT, ALLOW_APP) is None
 
 
 @pytest.mark.parametrize("host", [None, "", "evil.example", f"evil.example:{PORT}", "127.0.0.1:9999", "127.0.0.1"])
 def test_a_host_that_is_not_this_loopback_port_is_refused(host):
-    assert policy.check_upgrade(host, "https://ginnung.tech", PORT, BUILT_IN) is None
-    assert policy.check_upgrade(host, None, PORT, BUILT_IN) is None
+    assert policy.check_upgrade(host, APP, PORT, ALLOW_APP) is None
+    assert policy.check_upgrade(host, None, PORT, ALLOW_APP) is None
 
 
 def test_a_user_entry_is_allowed_and_only_that_exact_origin():
     allow = policy.parse_allowlist(policy.split_entries("https://app.example.com, http://localhost:5173"))
     assert allow.rejected == []
+    assert allow.origins == frozenset({APP, "http://localhost:5173"})
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "https://app.example.com", PORT, allow) == policy.WEB
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "http://localhost:5174", PORT, allow) is None
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "https://app.example.com.evil.example", PORT, allow) is None
@@ -103,9 +116,28 @@ def test_a_user_entry_is_allowed_and_only_that_exact_origin():
     None,
 ])
 def test_a_bad_entry_is_ignored_with_a_reason_and_never_widens_the_list(entry):
-    allow = policy.parse_allowlist([entry])
-    assert len(allow.rejected) == 1
-    assert allow.origins == frozenset({"https://ginnung.tech"})
+    alone = policy.parse_allowlist([entry])
+    assert len(alone.rejected) == 1
+    assert alone.origins == frozenset()
+    beside_a_good_one = policy.parse_allowlist([entry, "https://other.example.org"])
+    assert len(beside_a_good_one.rejected) == 1
+    assert beside_a_good_one.origins == frozenset({"https://other.example.org"})
+
+
+def test_the_server_warns_about_each_ignored_entry_and_still_starts(caplog):
+    server = server_module.LiteStepServer()
+    with caplog.at_level("WARNING", logger=server_module.logger.name):
+        server.start(port=_free_port(), version="1.3",
+                     allowed_origins=["http://app.example.com", APP, "https://*.example.com"])
+    try:
+        assert server.is_running()
+        assert len(server.rejected_origins) == 2
+        warned = [r.getMessage() for r in caplog.records if "Ignored allowed-origin entry" in r.getMessage()]
+        assert len(warned) == 2, warned
+        assert any("http://app.example.com" in w and "https" in w for w in warned)
+        assert any("wildcards" in w for w in warned)
+    finally:
+        server.stop()
 
 
 def test_a_web_page_may_push_ifc_only():
@@ -123,15 +155,14 @@ def _free_port():
         return s.getsockname()[1]
 
 
-@pytest.fixture
-def running():
+def _start(allowed_origins=()):
     """A started server on a free port, with what it was asked to load."""
     server = server_module.LiteStepServer()
     server.handshake_timeout = 0.3
     loaded = []
     server.on_file_received = lambda data, filename, blend_path=None: loaded.append((filename, blend_path))
     port = _free_port()
-    server.start(port=port, version="1.3")
+    server.start(port=port, version="1.3", allowed_origins=allowed_origins)
     deadline = time.time() + 5
     while time.time() < deadline:
         try:
@@ -139,6 +170,21 @@ def running():
             break
         except OSError:
             time.sleep(0.05)
+    return server, port, loaded
+
+
+@pytest.fixture
+def running():
+    """A server whose user allowed ``APP``."""
+    server, port, loaded = _start([APP])
+    yield server, port, loaded
+    server.stop()
+
+
+@pytest.fixture
+def unconfigured():
+    """A server started with the setting left empty, as it ships."""
+    server, port, loaded = _start()
     yield server, port, loaded
     server.stop()
 
@@ -161,7 +207,16 @@ def _upgrade_status(port, origin=None, host=None):
     return reply.split("\r\n", 1)[0], reply
 
 
-@pytest.mark.parametrize("origin", ["https://evil.example", "https://ginnung.tech.evil.example", "http://localhost:5173", "null"])
+def test_with_no_setting_a_web_page_gets_a_bare_403_and_a_local_program_still_connects(unconfigured):
+    _, port, _ = unconfigured
+    status, reply = _upgrade_status(port, origin=APP)
+    assert status.startswith("HTTP/1.1 403"), status
+    assert "hello" not in reply
+    status, _ = _upgrade_status(port)
+    assert status.startswith("HTTP/1.1 101"), status
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "https://app.example.com.evil.example", "http://localhost:5173", "null"])
 def test_a_rogue_origin_gets_a_bare_403(running, origin):
     _, port, _ = running
     status, reply = _upgrade_status(port, origin=origin)
@@ -171,13 +226,13 @@ def test_a_rogue_origin_gets_a_bare_403(running, origin):
 
 def test_a_forged_host_is_refused_even_with_the_right_origin(running):
     _, port, _ = running
-    status, _ = _upgrade_status(port, origin="https://ginnung.tech", host=f"evil.example:{port}")
+    status, _ = _upgrade_status(port, origin=APP, host=f"evil.example:{port}")
     assert status.startswith("HTTP/1.1 403"), status
 
 
 def test_the_allowed_origin_is_upgraded(running):
     _, port, _ = running
-    status, _ = _upgrade_status(port, origin="https://ginnung.tech")
+    status, _ = _upgrade_status(port, origin=APP)
     assert status.startswith("HTTP/1.1 101"), status
 
 
@@ -194,7 +249,7 @@ def test_a_silent_web_page_is_closed_after_the_timeout(running):
     _, port, loaded = running
 
     async def go():
-        async with websockets.connect(f"ws://127.0.0.1:{port}", origin="https://ginnung.tech") as ws:
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
             assert json.loads(await ws.recv())["type"] == "hello"
             with pytest.raises(websockets.exceptions.ConnectionClosed) as closed:
                 await ws.recv()
@@ -208,7 +263,7 @@ def test_a_web_page_that_pushes_before_the_handshake_is_closed_and_nothing_loads
     _, port, loaded = running
 
     async def go():
-        async with websockets.connect(f"ws://127.0.0.1:{port}", origin="https://ginnung.tech") as ws:
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
             await ws.recv()
             await ws.send(json.dumps(PUSH))
             with pytest.raises(websockets.exceptions.ConnectionClosed):
@@ -222,7 +277,7 @@ def test_a_web_page_after_the_handshake_loads_ifc_but_never_names_a_blend_file(r
     _, port, loaded = running
 
     async def go():
-        async with websockets.connect(f"ws://127.0.0.1:{port}", origin="https://ginnung.tech") as ws:
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
             await ws.recv()
             await ws.send(json.dumps(CONNECTED))
             await ws.send(json.dumps(PUSH))
@@ -238,7 +293,7 @@ def test_a_refused_header_closes_the_connection_so_its_binary_payload_never_load
     _, port, loaded = running
 
     async def go():
-        async with websockets.connect(f"ws://127.0.0.1:{port}", origin="https://ginnung.tech") as ws:
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
             await ws.recv()
             await ws.send(json.dumps(CONNECTED))
             await ws.send(json.dumps({"type": "ifc.push", "id": "b1", "filename": "output.py", "sizeBytes": 3}))
@@ -255,7 +310,7 @@ def test_a_bare_binary_frame_from_a_web_page_is_not_loaded(running):
     _, port, loaded = running
 
     async def go():
-        async with websockets.connect(f"ws://127.0.0.1:{port}", origin="https://ginnung.tech") as ws:
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
             await ws.recv()
             await ws.send(json.dumps(CONNECTED))
             await ws.send(b"ISO-10303-21;")
@@ -283,8 +338,8 @@ def test_a_local_program_needs_no_handshake_and_may_name_a_blend_file(running):
 # ── the open repo names no private environment ───────────────────────
 
 
-def test_the_tools_name_only_the_public_origin():
-    """Other environments are a user setting, never a default in this repo."""
+def test_the_tools_name_no_private_environment():
+    """Every web origin is a user setting, never a default in this repo."""
     tools = BLENDER_DIR.parent
     private_zone = "grab" + "." + "technology"
     skip = {"node_modules", "out", "out-test", "wheels", "__pycache__"}
@@ -299,4 +354,3 @@ def test_the_tools_name_only_the_public_origin():
         if private_zone in text:
             hits.append(str(path.relative_to(tools)))
     assert hits == []
-    assert policy.BUILT_IN_ORIGINS == ("https://ginnung.tech",)

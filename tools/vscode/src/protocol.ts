@@ -46,7 +46,7 @@ export interface ErrorMessage {
   type: "error";
   version: string;
   id: string | null;
-  /** What the Ginnung page sends (local-bridge 1.4). */
+  /** What a web page sends (local-bridge 1.4). */
   error?: string;
   /** What older tools sent. */
   message?: string;

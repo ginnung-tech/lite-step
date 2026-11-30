@@ -39,7 +39,7 @@ export type OnFileReceived = (file: IncomingFile) => void;
  * `vscode` out of this file is what lets that test run the real server.
  */
 export interface ServerHost {
-  /** The user's extra allowed web origins (`litestep.allowedOrigins`). */
+  /** The web origins the user allowed (`litestep.allowedOrigins`); none is built in. */
   allowedOrigins(): readonly unknown[];
   warn(message: string): void;
   error(message: string): void;
@@ -506,8 +506,8 @@ export class LiteStepServer {
           // A page refused something we sent (local-bridge 1.4), e.g. a
           // new project it could not open. Say so to the user.
           const text = msg.error ?? msg.message ?? "unknown error";
-          console.warn(`[Lite-STEP] Ginnung refused push ${String(msg.id)}: ${text}`);
-          this._host.warn(`Lite-STEP: Ginnung did not accept the push: ${text}`);
+          console.warn(`[Lite-STEP] The web page refused push ${String(msg.id)}: ${text}`);
+          this._host.warn(`Lite-STEP: the web page did not accept the push: ${text}`);
           break;
         }
       }

@@ -9,14 +9,15 @@ no pairing, no network call.
 A connection with no ``Origin`` is a program on this computer (the VS Code
 extension, a script). It belongs to the same user as Blender and is accepted.
 
+No web origin is built in. The allowlist is the user's setting and nothing
+else, so with the setting empty every web page is refused: which site may
+drive this computer's Blender is the user's choice, not this repository's.
+
 No ``bpy`` import: this module is tested outside Blender. The VS Code
 extension has the same rules in ``tools/vscode/src/origin-policy.ts``.
 """
 from typing import FrozenSet, Iterable, List, NamedTuple, Optional
 from urllib.parse import urlsplit
-
-#: Web origins accepted without any setting.
-BUILT_IN_ORIGINS = ("https://ginnung.tech",)
 
 #: A program on this computer (no Origin) / an allowed web page.
 LOCAL = "local"
@@ -74,8 +75,8 @@ def split_entries(text: str) -> List[str]:
 
 
 def parse_allowlist(user_entries: Iterable[object] = ()) -> Allowlist:
-    """The built-in origins plus the user's valid entries."""
-    origins = set(BUILT_IN_ORIGINS)
+    """The user's valid entries: the whole allowlist, since none is built in."""
+    origins = set()
     rejected: List[str] = []
     for entry in user_entries:
         problem = entry_problem(entry)
