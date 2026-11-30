@@ -90,13 +90,13 @@ export async function startFakeBcf(project = "P0003"): Promise<FakeBcf> {
       }
       if (auth !== `Bearer ${TOKEN}`) return; // the edge's tarpit: no answer at all
       const json = (status: number, v: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(v));
-      const url = new URL(req.url ?? "/", "http://x");
+      const url = new URL(req.url ?? "/", "file:///");
       const base = "/bcf/2.1";
       if (!url.pathname.startsWith(base)) return json(404, { message: "no" });
       const p = url.pathname.slice(base.length);
       if (p === "/current-user") return json(200, { id: ME, name: "Person" });
-      const m = p.match(/^\/projects\/([^/]+)\/topics(?:\/([^/]+)(\/.*)?)?$/);
-      if (!m || m[1] !== project) return json(404, { message: "project not found" });
+      const m = /^\/projects\/([^/]+)\/topics(?:\/([^/]+)(\/.*)?)?$/.exec(p);
+      if (m?.[1] !== project) return json(404, { message: "project not found" });
       const [, , guid, rest] = m;
       if (!guid) {
         const all = [...state.topics.values()];

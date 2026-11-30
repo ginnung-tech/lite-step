@@ -137,7 +137,7 @@ const TOPIC = `/projects/${SEG_P}/topics/${SEG_G}`;
 const ALLOWED_ROUTES: Record<BcfMethod, RegExp[]> = {
   GET: [
     /^\/current-user$/,
-    new RegExp(`^/projects/${SEG_P}/topics\\?\\$top=\\d{1,4}&\\$skip=\\d{1,7}$`),
+    new RegExp(String.raw`^/projects/${SEG_P}/topics\?\$top=\d{1,4}&\$skip=\d{1,7}$`),
     new RegExp(`^${TOPIC}$`),
     new RegExp(`^${TOPIC}/comments$`),
     new RegExp(`^${TOPIC}/viewpoints$`),
@@ -243,10 +243,8 @@ export function transportError(err: unknown, timeoutMs: number): BcfError {
     );
   }
   const code = (err as { cause?: { code?: unknown } })?.cause?.code;
-  return new BcfError(
-    "transport",
-    `Could not reach the BCF server${typeof code === "string" ? ` (${code})` : ""}. Check the network and the BCF URL.`
-  );
+  const detail = typeof code === "string" ? " (" + code + ")" : "";
+  return new BcfError("transport", `Could not reach the BCF server${detail}. Check the network and the BCF URL.`);
 }
 
 // ── Shapes: strict on what we read, everything else ignored ─────────────
@@ -307,8 +305,13 @@ function toViewpoint(v: unknown): BcfViewpoint {
     perspective_camera: obj(o.perspective_camera),
     orthogonal_camera: obj(o.orthogonal_camera),
     // BCF-API lists `snapshot: {snapshot_type}` when there is one; absent means unknown, not none.
-    hasSnapshot: snap ? true : "snapshot" in o ? false : null,
+    hasSnapshot: snapshotListed(o, snap),
   };
+}
+
+function snapshotListed(o: Record<string, unknown>, snap: Record<string, unknown> | null): boolean | null {
+  if (snap) return true;
+  return "snapshot" in o ? false : null;
 }
 
 function arrayOf<T>(v: unknown, what: string, map: (x: unknown) => T): T[] {

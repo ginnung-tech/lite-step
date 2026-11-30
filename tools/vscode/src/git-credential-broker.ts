@@ -24,7 +24,7 @@ import {
   validateApiBaseUrl,
   validateProjectId,
 } from "./git-remote";
-import { BcfError, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "./bcf-client";
+import { BcfError, type BcfMethod, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "./bcf-client";
 
 /** Largest body `/bcf` accepts: a comment (10 000 chars) or a whole topic, with room to spare. */
 const BCF_RELAY_MAX_BODY = 256 * 1024;
@@ -319,43 +319,55 @@ export class GitCredentialBroker {
    * comment, and the topic PUT that resolves it). The answer is the server's
    * status and bytes, base64, in a 200; a non-200 is the broker's own refusal.
    */
-  private async _relayBcf(body: Record<string, unknown>, send: (status: number, body: Record<string, unknown>) => void): Promise<void> {
-    for (const key of Object.keys(body)) {
-      if (key !== "method" && key !== "path" && key !== "body" && key !== "baseUrl") {
-        send(400, { code: "bad_request", message: `Unknown field ${JSON.stringify(key)}` });
-        return;
-      }
+  /** The relay request, or the refusal to send. The base URL is the one set in VS Code. */
+  private _checkBcfRelay(
+    body: Record<string, unknown>
+  ): { ok: true; method: BcfMethod; path: string; base: string } | { ok: false; status: number; code: string; message: string } {
+    const unknown = Object.keys(body).find((k) => !["method", "path", "body", "baseUrl"].includes(k));
+    if (unknown !== undefined) {
+      return { ok: false, status: 400, code: "bad_request", message: `Unknown field ${JSON.stringify(unknown)}` };
     }
     const { method, path: bcfPath } = body;
     if (typeof method !== "string" || typeof bcfPath !== "string" || !isAllowedBcfRoute(method, bcfPath)) {
-      console.warn(`[Lite-STEP] BCF relay refused ${JSON.stringify(method)} ${JSON.stringify(typeof bcfPath === "string" ? bcfPath.slice(0, 200) : bcfPath)}: not an agent route`);
-      send(403, { code: "route_not_allowed", message: "Only the local agent's BCF routes are relayed" });
-      return;
+      const shown = typeof bcfPath === "string" ? bcfPath.slice(0, 200) : typeof bcfPath;
+      console.warn(`[Lite-STEP] BCF relay refused ${JSON.stringify(method)} ${JSON.stringify(shown)}: not an agent route`);
+      return { ok: false, status: 403, code: "route_not_allowed", message: "Only the local agent's BCF routes are relayed" };
     }
     if ((method === "GET") !== (body.body === undefined)) {
-      send(400, { code: "bad_request", message: method === "GET" ? "A GET has no body" : `A ${method} needs a body` });
-      return;
+      return { ok: false, status: 400, code: "bad_request", message: method === "GET" ? "A GET has no body" : `A ${method} needs a body` };
     }
     if (!this._getBcfBaseUrl) {
-      send(404, { code: "not_found", message: "The BCF relay is not enabled" });
-      return;
+      return { ok: false, status: 404, code: "not_found", message: "The BCF relay is not enabled" };
     }
     let base: string;
     try {
       base = validateApiBaseUrl(this._getBcfBaseUrl());
     } catch (err) {
-      send(500, { code: "bad_config", message: err instanceof Error ? err.message : String(err) });
-      return;
+      return { ok: false, status: 500, code: "bad_config", message: err instanceof Error ? err.message : String(err) };
     }
     // The project's ginnung.json names its BCF server; the token goes only to the one set in VS Code.
-    if (body.baseUrl !== undefined && (typeof body.baseUrl !== "string" || !sameBcfBase(body.baseUrl, base))) {
-      console.warn(`[Lite-STEP] BCF relay refused: the project names ${JSON.stringify(String(body.baseUrl).slice(0, 200))}, VS Code is set up for ${base}`);
-      send(403, {
-        code: "untrusted_bcf_base_url",
-        message: `This project's ginnung.json names the BCF server ${String(body.baseUrl).slice(0, 200)}, but VS Code is set up for ${base}. The token is not sent to a server a repository names: set litestep.bcfBaseUrl (user settings) to it if you trust it.`,
-      });
+    if (body.baseUrl !== undefined) {
+      const named = typeof body.baseUrl === "string" ? body.baseUrl.slice(0, 200) : `(${typeof body.baseUrl})`;
+      if (typeof body.baseUrl !== "string" || !sameBcfBase(body.baseUrl, base)) {
+        console.warn(`[Lite-STEP] BCF relay refused: the project names ${JSON.stringify(named)}, VS Code is set up for ${base}`);
+        return {
+          ok: false,
+          status: 403,
+          code: "untrusted_bcf_base_url",
+          message: `This project's ginnung.json names the BCF server ${named}, but VS Code is set up for ${base}. The token is not sent to a server a repository names: set litestep.bcfBaseUrl (user settings) to it if you trust it.`,
+        };
+      }
+    }
+    return { ok: true, method, path: bcfPath, base };
+  }
+
+  private async _relayBcf(body: Record<string, unknown>, send: (status: number, body: Record<string, unknown>) => void): Promise<void> {
+    const check = this._checkBcfRelay(body);
+    if (!check.ok) {
+      send(check.status, { code: check.code, message: check.message });
       return;
     }
+    const { method, path: bcfPath, base } = check;
     const clientToken = (await this._getClientToken())?.trim();
     if (!clientToken) {
       send(401, { code: "not_signed_in", message: 'Not signed in to Ginnung (run "Ginnung: Set Client Token" in VS Code)' });

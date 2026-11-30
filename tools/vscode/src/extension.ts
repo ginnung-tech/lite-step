@@ -18,7 +18,7 @@ import { compileLiteStep, readIfcFile, findLiteStepRepo } from "./compiler";
 import { isLiteStepFile, clearCache } from "./detection";
 import { PreviewPanel } from "./preview-panel";
 import { pushIfcToBlender } from "./blender-client";
-import { GitCredentialBroker } from "./git-credential-broker";
+import { GitCredentialBroker, getGinnungConfigDir } from "./git-credential-broker";
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_REMOTE_NAME,
@@ -40,7 +40,6 @@ import {
 import { BcfClient, DirectTransport, deriveBcfBaseUrl } from "./bcf-client";
 import { MCP_SERVER_NAME } from "./bcf-tools";
 import { type GinnungProject, findGinnungProject } from "./ginnung-project";
-import { getGinnungConfigDir } from "./git-credential-broker";
 import { handleIssueSubmitted } from "./issue-submitted";
 import { LiteStepCodeLensProvider } from "./providers/codelens";
 import { LiteStepHoverProvider } from "./providers/hover";

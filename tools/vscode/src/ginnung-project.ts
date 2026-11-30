@@ -64,30 +64,32 @@ export function parseGinnungProject(text: string, file: string): GinnungProject 
   if (typeof o.projectId !== "string" || !BCF_PROJECT_RE.test(o.projectId)) {
     throw new GinnungProjectError(file, `projectId ${JSON.stringify(o.projectId)} is missing or malformed`);
   }
-  const name = typeof o.name === "string" ? o.name : typeof o.title === "string" ? o.title : null;
+  return { dir: path.dirname(file), projectId: o.projectId, name: nameOf(o), bcf: parseBcfSection(o.bcf, o.projectId, file) };
+}
 
-  let bcf: GinnungProject["bcf"] = { projectId: o.projectId, baseUrl: null };
-  if (o.bcf !== undefined) {
-    const b = o.bcf;
-    if (b === null || typeof b !== "object" || Array.isArray(b)) {
-      throw new GinnungProjectError(file, "bcf must be an object with baseUrl and projectId");
-    }
-    const { baseUrl, projectId } = b as Record<string, unknown>;
-    if (typeof projectId !== "string" || !BCF_PROJECT_RE.test(projectId)) {
-      throw new GinnungProjectError(file, `bcf.projectId ${JSON.stringify(projectId)} is missing or malformed`);
-    }
-    if (typeof baseUrl !== "string") {
-      throw new GinnungProjectError(file, "bcf.baseUrl is missing");
-    }
-    let normalised: string;
-    try {
-      normalised = validateApiBaseUrl(baseUrl);
-    } catch (err) {
-      throw new GinnungProjectError(file, `bcf.baseUrl: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    bcf = { projectId, baseUrl: normalised };
+/** `name`, or `title` in descriptors written before `name`. */
+function nameOf(o: Record<string, unknown>): string | null {
+  if (typeof o.name === "string") return o.name;
+  return typeof o.title === "string" ? o.title : null;
+}
+
+function parseBcfSection(b: unknown, projectId: string, file: string): GinnungProject["bcf"] {
+  if (b === undefined) return { projectId, baseUrl: null };
+  if (b === null || typeof b !== "object" || Array.isArray(b)) {
+    throw new GinnungProjectError(file, "bcf must be an object with baseUrl and projectId");
   }
-  return { dir: path.dirname(file), projectId: o.projectId, name, bcf };
+  const section = b as Record<string, unknown>;
+  if (typeof section.projectId !== "string" || !BCF_PROJECT_RE.test(section.projectId)) {
+    throw new GinnungProjectError(file, `bcf.projectId ${JSON.stringify(section.projectId)} is missing or malformed`);
+  }
+  if (typeof section.baseUrl !== "string") {
+    throw new GinnungProjectError(file, "bcf.baseUrl is missing");
+  }
+  try {
+    return { projectId: section.projectId, baseUrl: validateApiBaseUrl(section.baseUrl) };
+  } catch (err) {
+    throw new GinnungProjectError(file, `bcf.baseUrl: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** Read `<dir>/ginnung.json`: null when there is none, the project, or a thrown `GinnungProjectError`. */

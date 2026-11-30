@@ -33,9 +33,11 @@ export interface McpServerOptions {
   log(message: string): void;
 }
 
+type JsonRpcId = string | number | null;
+
 interface JsonRpcRequest {
   jsonrpc: "2.0";
-  id?: string | number | null;
+  id?: JsonRpcId;
   method: string;
   params?: unknown;
 }
@@ -50,7 +52,7 @@ export function serveMcp(input: Readable, output: Writable, opts: McpServerOptio
   const send = (msg: Record<string, unknown>) => {
     output.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
   };
-  const fail = (id: string | number | null, code: number, message: string) => send({ id, error: { code, message } });
+  const fail = (id: JsonRpcId, code: number, message: string) => send({ id, error: { code, message } });
 
   const pending = new Set<Promise<void>>();
 
@@ -116,7 +118,7 @@ export function serveMcp(input: Readable, output: Writable, opts: McpServerOptio
       if (!req || typeof req !== "object" || req.jsonrpc !== "2.0" || typeof req.method !== "string") {
         // A response from the client (we send no requests) or garbage.
         if (req && typeof req === "object" && "id" in req && !("result" in req) && !("error" in req)) {
-          fail((req.id as string | number | null) ?? null, INVALID_REQUEST, "Invalid request");
+          fail((req.id as JsonRpcId) ?? null, INVALID_REQUEST, "Invalid request");
         }
         return;
       }
@@ -128,7 +130,7 @@ export function serveMcp(input: Readable, output: Writable, opts: McpServerOptio
       void job.finally(() => pending.delete(job));
     });
     lines.on("close", () => {
-      void Promise.all([...pending]).then(() => resolve());
+      void Promise.all(pending).then(() => resolve());
     });
   });
 }

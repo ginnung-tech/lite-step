@@ -20,6 +20,7 @@ import {
   LOCAL_AGENT_LABEL,
   type BcfStatus,
   type BcfTopic,
+  type BcfViewpoint,
   validateBcfGuid,
   validateBcfProject,
 } from "./bcf-client";
@@ -226,17 +227,27 @@ function listItem(project: string, t: BcfTopic): IssueListItem {
   };
 }
 
+/** `label`: the Local agent label by default; "" for any label. */
+function labelFilter(a: Args): string | null {
+  if (a.label === undefined) return LOCAL_AGENT_LABEL;
+  if (typeof a.label !== "string") throw new BcfError("bad_input", "label must be a string.");
+  return a.label === "" ? null : a.label;
+}
+
+function statusFilter(a: Args): BcfStatus {
+  const raw = a.status === undefined ? "Open" : a.status;
+  if (typeof raw !== "string" || !(BCF_STATUSES as readonly string[]).includes(raw)) {
+    throw new BcfError("bad_input", `status must be one of ${BCF_STATUSES.join(", ")}.`);
+  }
+  return raw as BcfStatus;
+}
+
 export async function listIssues(client: BcfClient, raw: unknown, ctx: ToolContext): Promise<ListIssuesResult> {
   const a = args(raw, ["project", "assignedToMe", "label", "status"]);
   const project = scopedProject(ctx, a.project);
   const assignedToMe = bool(a, "assignedToMe", true);
-  if (a.label !== undefined && typeof a.label !== "string") throw new BcfError("bad_input", "label must be a string.");
-  const label = a.label === undefined ? LOCAL_AGENT_LABEL : (a.label as string) === "" ? null : (a.label as string);
-  const statusRaw = a.status === undefined ? "Open" : a.status;
-  if (typeof statusRaw !== "string" || !(BCF_STATUSES as readonly string[]).includes(statusRaw)) {
-    throw new BcfError("bad_input", `status must be one of ${BCF_STATUSES.join(", ")}.`);
-  }
-  const status = statusRaw as BcfStatus;
+  const label = labelFilter(a);
+  const status = statusFilter(a);
   const me = assignedToMe ? (await client.currentUser()).id : null;
 
   const listed = await client.topics(project);
@@ -259,6 +270,44 @@ export function snapshotDir(baseDir: string, topic: string): string {
   return path.join(baseDir, "ginnung-bcf", validateBcfGuid(topic));
 }
 
+function cameraOf(vp: BcfViewpoint): IssueViewpoint["camera"] {
+  if (vp.perspective_camera) return { kind: "perspective", ...vp.perspective_camera };
+  if (vp.orthogonal_camera) return { kind: "orthogonal", ...vp.orthogonal_camera };
+  return null;
+}
+
+/** Save a viewpoint's snapshot; the path, or why there is none ("none", or the failure). */
+async function saveSnapshot(
+  client: BcfClient,
+  project: string,
+  topic: string,
+  vp: BcfViewpoint,
+  tempDir: string
+): Promise<{ path: string } | { note: string }> {
+  if (vp.hasSnapshot === false) return { note: "none" };
+  try {
+    const snap = await client.snapshot(project, topic, vp.guid);
+    if (!snap) return { note: "none" };
+    const dir = snapshotDir(tempDir, topic);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${validateBcfGuid(vp.guid, "viewpoint")}.${snap.kind}`);
+    fs.writeFileSync(file, snap.bytes);
+    return { path: file };
+  } catch (err) {
+    // The rest of the issue is still useful; say loudly what is missing.
+    return { note: `snapshot could not be read: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+async function readViewpoint(client: BcfClient, project: string, topic: string, vp: BcfViewpoint, tempDir: string): Promise<IssueViewpoint> {
+  const selection = await client.selection(project, topic, vp.guid);
+  const snap = await saveSnapshot(client, project, topic, vp, tempDir);
+  const out: IssueViewpoint = { guid: vp.guid, camera: cameraOf(vp), selection, snapshotPath: null };
+  if ("path" in snap) out.snapshotPath = snap.path;
+  else out.snapshotNote = snap.note;
+  return out;
+}
+
 export async function getIssue(client: BcfClient, raw: unknown, ctx: ToolContext): Promise<IssueDetail> {
   const tempDir = ctx.tempDir ?? os.tmpdir();
   const a = args(raw, ["project", "topic"]);
@@ -270,34 +319,9 @@ export async function getIssue(client: BcfClient, raw: unknown, ctx: ToolContext
   const vps = await client.viewpoints(project, topic);
 
   const viewpoints: IssueViewpoint[] = [];
+  // One viewpoint at a time: a topic has a handful, and the server is spared a burst.
   for (const vp of vps) {
-    const camera = vp.perspective_camera
-      ? { kind: "perspective" as const, ...vp.perspective_camera }
-      : vp.orthogonal_camera
-        ? { kind: "orthogonal" as const, ...vp.orthogonal_camera }
-        : null;
-    const out: IssueViewpoint = { guid: vp.guid, camera, selection: [], snapshotPath: null };
-    out.selection = await client.selection(project, topic, vp.guid);
-    if (vp.hasSnapshot === false) {
-      out.snapshotNote = "none";
-    } else {
-      try {
-        const snap = await client.snapshot(project, topic, vp.guid);
-        if (snap) {
-          const dir = snapshotDir(tempDir, topic);
-          fs.mkdirSync(dir, { recursive: true });
-          const file = path.join(dir, `${validateBcfGuid(vp.guid, "viewpoint")}.${snap.kind}`);
-          fs.writeFileSync(file, snap.bytes);
-          out.snapshotPath = file;
-        } else {
-          out.snapshotNote = "none";
-        }
-      } catch (err) {
-        // The rest of the issue is still useful; say loudly what is missing.
-        out.snapshotNote = `snapshot could not be read: ${err instanceof Error ? err.message : String(err)}`;
-      }
-    }
-    viewpoints.push(out);
+    viewpoints.push(await readViewpoint(client, project, topic, vp, tempDir));
   }
 
   return {
@@ -377,30 +401,40 @@ export function agentPrompt(project: string, topic: string): string {
 
 /** A readable summary of an issue (the extension opens it as a Markdown document). */
 export function issueMarkdown(d: IssueDetail): string {
-  const lines: string[] = [];
-  lines.push(`# ${d.title}`, "");
-  lines.push(`- Project: \`${d.project}\``);
-  lines.push(`- Topic: \`${d.topic}\``);
-  lines.push(`- Status: ${d.status ?? "unknown"} · Type: ${d.type ?? "unknown"}`);
-  lines.push(`- Labels: ${d.labels.length ? d.labels.join(", ") : "none"}`);
-  lines.push(`- Assigned to: ${d.assigned_to ?? "nobody"}`);
-  lines.push("", "## Description", "", d.description?.trim() || "_No description._");
-  lines.push("", `## Comments (${d.comments.length})`, "");
+  const code = (s: string) => "`" + s + "`";
+  const labels = d.labels.length ? d.labels.join(", ") : "none";
+  const lines: string[] = [
+    `# ${d.title}`,
+    "",
+    `- Project: ${code(d.project)}`,
+    `- Topic: ${code(d.topic)}`,
+    `- Status: ${d.status ?? "unknown"} · Type: ${d.type ?? "unknown"}`,
+    `- Labels: ${labels}`,
+    `- Assigned to: ${d.assigned_to ?? "nobody"}`,
+    "",
+    "## Description",
+    "",
+    d.description?.trim() || "_No description._",
+    "",
+    `## Comments (${d.comments.length})`,
+    "",
+  ];
   for (const c of d.comments) {
     lines.push(`- **${c.author ?? "unknown"}** ${c.date ?? ""}: ${c.comment.replace(/\r?\n/g, " ")}`);
   }
   lines.push("", `## Viewpoints (${d.viewpoints.length})`, "");
   for (const v of d.viewpoints) {
-    lines.push(`- \`${v.guid}\`: ${v.camera ? `${v.camera.kind} camera` : "no camera"}, ${v.selection.length} selected element(s)`);
+    const camera = v.camera ? v.camera.kind + " camera" : "no camera";
+    lines.push(`- ${code(v.guid)}: ${camera}, ${v.selection.length} selected element(s)`);
     if (v.snapshotPath) lines.push(`  - Snapshot: [${path.basename(v.snapshotPath)}](${encodeURI(pathToFileUri(v.snapshotPath))})`);
     else if (v.snapshotNote && v.snapshotNote !== "none") lines.push(`  - Snapshot: ${v.snapshotNote}`);
-    if (v.selection.length) lines.push(`  - Selection: ${v.selection.map((g) => `\`${g}\``).join(", ")}`);
+    if (v.selection.length) lines.push(`  - Selection: ${v.selection.map(code).join(", ")}`);
   }
   lines.push("", "## For your agent", "", "```text", agentPrompt(d.project, d.topic), "```", "");
   return lines.join("\n");
 }
 
 function pathToFileUri(p: string): string {
-  const forward = p.replace(/\\/g, "/");
+  const forward = p.replaceAll("\\", "/");
   return forward.startsWith("/") ? `file://${forward}` : `file:///${forward}`;
 }
