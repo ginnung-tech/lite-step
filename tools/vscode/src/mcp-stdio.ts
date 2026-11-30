@@ -84,9 +84,12 @@ export function serveMcp(input: Readable, output: Writable, opts: McpServerOptio
   const handle = async (msg: unknown): Promise<JsonRpcResponse | null> => {
     const req = msg as Partial<JsonRpcRequest> | null;
     if (!req || typeof req !== "object" || Array.isArray(req) || req.jsonrpc !== "2.0" || typeof req.method !== "string") {
-      // A response from the client (we send no requests) or garbage.
-      const isRequestLike = req && typeof req === "object" && "id" in req && !("result" in req) && !("error" in req);
-      return isRequestLike ? fail((req.id as JsonRpcId) ?? null, INVALID_REQUEST, "Invalid request") : null;
+      // A client's response (we send no requests, so it is dropped) or anything else: Invalid Request,
+      // alone or as a batch member (JSON-RPC 2.0: `[1]` is answered with -32600).
+      const isObject = req !== null && typeof req === "object" && !Array.isArray(req);
+      if (isObject && ("result" in req || "error" in req)) return null;
+      const id = isObject && (typeof req.id === "string" || typeof req.id === "number") ? req.id : null;
+      return fail(id, INVALID_REQUEST, "Invalid request");
     }
     if (req.id === undefined || req.id === null) {
       // A notification (initialized, cancelled, ...) is never answered, and never runs a request-only method.

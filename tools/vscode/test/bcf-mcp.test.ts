@@ -329,9 +329,16 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     input.write(JSON.stringify([{ jsonrpc: "2.0", id: 7, method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }]) + "\n");
     input.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "list_issues", arguments: {} } }) + "\n");
     input.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/list" }) + "\n");
+    // Invalid members get -32600, alone or beside a valid request; a client's response is dropped.
+    input.write("[1]\n");
+    input.write(JSON.stringify([{ jsonrpc: "2.0", id: 8, method: "ping" }, { foo: 1 }]) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 3, result: {} }) + "\n");
     input.end();
     await done;
-    assert.deepEqual(lines.map((l) => JSON.parse(l)), [[{ jsonrpc: "2.0", id: 7, result: {} }]]);
+    const invalid = { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } };
+    const got = lines.map((l) => JSON.stringify(JSON.parse(l))).sort();
+    const want = [[{ jsonrpc: "2.0", id: 7, result: {} }], [invalid], [{ jsonrpc: "2.0", id: 8, result: {} }, invalid]].map((x) => JSON.stringify(x)).sort();
+    assert.deepEqual(got, want);
     assert.equal(called, 0);
   });
 
