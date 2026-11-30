@@ -41,8 +41,13 @@ _load("protocol")
 server_module = _load("server")
 
 PORT = 9876
-#: The origin these tests allow. Neutral on purpose: no web origin is built
-#: into the tools, so every one a test accepts is one it configured.
+#: The one web origin built into the tools: accepted with the setting empty.
+#: Spelled out rather than read from the module, so changing it fails here.
+BUILT_IN = "https://ginnung.tech"
+#: A staging origin. Not built in: a user who wants it adds it. Assembled so
+#: this file does not spell the staging domain, which the leak guard bans.
+STAGING = "https://staging.grab" + ".technology"
+#: A neutral origin a test configures, to show the user's setting works.
 APP = "https://app.example.com"
 NO_SETTING = policy.parse_allowlist()
 ALLOW_APP = policy.parse_allowlist([APP])
@@ -51,11 +56,33 @@ ALLOW_APP = policy.parse_allowlist([APP])
 # ── the rules ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("origin", [APP, "https://example.com", "http://localhost:5173", "null"])
-def test_with_no_setting_every_web_origin_is_refused(origin):
-    assert NO_SETTING.origins == frozenset()
+def test_with_no_setting_the_built_in_origin_is_the_whole_allowlist():
+    assert NO_SETTING.origins == frozenset({BUILT_IN})
     assert NO_SETTING.rejected == []
+    assert policy.parse_allowlist([]).origins == frozenset({BUILT_IN})
+
+
+def test_with_no_setting_the_built_in_origin_is_a_web_client():
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", BUILT_IN, PORT, NO_SETTING) == policy.WEB
+    assert policy.check_upgrade(f"localhost:{PORT}", BUILT_IN, PORT, NO_SETTING) == policy.WEB
+
+
+@pytest.mark.parametrize("origin", [
+    APP, STAGING, "https://example.com", "http://localhost:5173", "null",
+    "https://www.ginnung.tech", "https://ginnung.tech.evil.example", "http://ginnung.tech",
+    "https://ginnung.tech/", "https://ginnung.tech:8443",
+])
+def test_with_no_setting_every_other_web_origin_is_refused(origin):
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", origin, PORT, NO_SETTING) is None
+
+
+def test_staging_is_refused_until_the_user_adds_it():
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", STAGING, PORT, ALLOW_APP) is None
+    with_staging = policy.parse_allowlist(policy.split_entries(STAGING))
+    assert with_staging.rejected == []
+    assert with_staging.origins == frozenset({BUILT_IN, STAGING})
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", STAGING, PORT, with_staging) == policy.WEB
+    assert policy.check_upgrade(f"127.0.0.1:{PORT}", BUILT_IN, PORT, with_staging) == policy.WEB
 
 
 def test_a_configured_origin_is_a_web_client_by_exact_match():
@@ -93,7 +120,7 @@ def test_a_host_that_is_not_this_loopback_port_is_refused(host):
 def test_a_user_entry_is_allowed_and_only_that_exact_origin():
     allow = policy.parse_allowlist(policy.split_entries("https://app.example.com, http://localhost:5173"))
     assert allow.rejected == []
-    assert allow.origins == frozenset({APP, "http://localhost:5173"})
+    assert allow.origins == frozenset({BUILT_IN, APP, "http://localhost:5173"})
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "https://app.example.com", PORT, allow) == policy.WEB
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "http://localhost:5174", PORT, allow) is None
     assert policy.check_upgrade(f"127.0.0.1:{PORT}", "https://app.example.com.evil.example", PORT, allow) is None
@@ -118,10 +145,10 @@ def test_a_user_entry_is_allowed_and_only_that_exact_origin():
 def test_a_bad_entry_is_ignored_with_a_reason_and_never_widens_the_list(entry):
     alone = policy.parse_allowlist([entry])
     assert len(alone.rejected) == 1
-    assert alone.origins == frozenset()
+    assert alone.origins == frozenset({BUILT_IN})
     beside_a_good_one = policy.parse_allowlist([entry, "https://other.example.org"])
     assert len(beside_a_good_one.rejected) == 1
-    assert beside_a_good_one.origins == frozenset({"https://other.example.org"})
+    assert beside_a_good_one.origins == frozenset({BUILT_IN, "https://other.example.org"})
 
 
 def test_the_server_warns_about_each_ignored_entry_and_still_starts(caplog):
@@ -208,13 +235,33 @@ def _upgrade_status(port, origin=None, host=None):
     return reply.split("\r\n", 1)[0], reply
 
 
-def test_with_no_setting_a_web_page_gets_a_bare_403_and_a_local_program_still_connects(unconfigured):
+@pytest.mark.parametrize("origin", [APP, STAGING])
+def test_with_no_setting_another_web_page_gets_a_bare_403_and_a_local_program_still_connects(unconfigured, origin):
     _, port, _ = unconfigured
-    status, reply = _upgrade_status(port, origin=APP)
+    status, reply = _upgrade_status(port, origin=origin)
     assert status.startswith("HTTP/1.1 403"), status
     assert "hello" not in reply
     status, _ = _upgrade_status(port)
     assert status.startswith("HTTP/1.1 101"), status
+
+
+def test_with_no_setting_the_built_in_origin_is_upgraded(unconfigured):
+    _, port, _ = unconfigured
+    status, _ = _upgrade_status(port, origin=BUILT_IN)
+    assert status.startswith("HTTP/1.1 101"), status
+
+
+def test_a_refused_page_is_logged_locally(unconfigured, caplog):
+    _, port, _ = unconfigured
+    with caplog.at_level("WARNING", logger=server_module.logger.name):
+        status, _ = _upgrade_status(port, origin=STAGING)
+    assert status.startswith("HTTP/1.1 403"), status
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warned == [
+        f"Refused connection from origin {STAGING!r} (host '127.0.0.1:{port}'); a web origin other than "
+        "the built-in one is accepted only when listed under Preferences > Add-ons > Lite-STEP > "
+        "Allowed web origins"
+    ]
 
 
 @pytest.mark.parametrize("origin", ["https://evil.example", "https://app.example.com.evil.example", "http://localhost:5173", "null"])

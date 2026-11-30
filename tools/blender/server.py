@@ -43,9 +43,9 @@ class LiteStepServer:
     def start(self, port: int, version: str, allowed_origins: Iterable[str] = ()) -> None:
         """Start the WebSocket server in a background thread.
 
-        ``allowed_origins`` are the web origins the user allowed (see
-        ``origin_policy``); none is built in, so without them every web page
-        is refused. Invalid entries are ignored and reported.
+        ``allowed_origins`` are the user's extra web origins, besides the
+        built-in one (see ``origin_policy``). Invalid entries are ignored and
+        reported.
         """
         if self.is_running():
             return
@@ -55,9 +55,6 @@ class LiteStepServer:
         for problem in self._allowlist.rejected:
             print(f"Lite-STEP: ignored allowed-origin entry {problem}")
             logger.warning("Ignored allowed-origin entry %s", problem)
-        if not self._allowlist.origins:
-            logger.info("No web origin is allowed; web pages are refused until one is added "
-                        "under Preferences > Add-ons > Lite-STEP > Allowed web origins")
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
@@ -126,8 +123,9 @@ class LiteStepServer:
             host, origin = None, "invalid"
         role = check_upgrade(host, origin, self.port, self._allowlist)
         if role is None:
-            logger.warning("Refused connection from origin %r (host %r); a web origin is accepted only "
-                           "when listed under Preferences > Add-ons > Lite-STEP > Allowed web origins",
+            logger.warning("Refused connection from origin %r (host %r); a web origin other than the built-in "
+                           "one is accepted only when listed under Preferences > Add-ons > Lite-STEP > "
+                           "Allowed web origins",
                            origin, host)
             return connection.respond(http.HTTPStatus.FORBIDDEN, "")
         connection.litestep_role = role

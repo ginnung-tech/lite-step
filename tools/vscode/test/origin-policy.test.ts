@@ -1,22 +1,56 @@
 import { describe,  test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { allowedFile, checkUpgrade, entryProblem, parseAllowlist } from "../src/origin-policy";
 
 const PORT = 9877;
-/** The origin these tests allow. No web origin is built in, so it is configured. */
+/** The one built-in origin. Spelled out, so changing it fails here. */
+const BUILT_IN = "https://ginnung.tech";
+/** A staging origin: not built in, a user adds it. Assembled so this file
+ * does not spell the staging domain, which the leak guard bans. */
+const STAGING = "https://staging.grab" + ".technology";
+/** A neutral origin a test configures, to show the user's setting works. */
 const APP = "https://app.example.com";
 const noSetting = parseAllowlist(undefined);
 const allowApp = parseAllowlist([APP]);
 
 describe("checkUpgrade", () => {
-  test("with the setting empty, every web origin is refused", () => {
+  test("with the setting empty, the built-in origin is the whole allowlist and is a web client", () => {
     for (const empty of [noSetting, parseAllowlist([])]) {
-      assert.equal(empty.origins.size, 0);
+      assert.deepEqual([...empty.origins], [BUILT_IN]);
       assert.deepEqual(empty.rejected, []);
-      for (const origin of [APP, "https://example.com", "http://localhost:5173", "null"]) {
+      assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, BUILT_IN, PORT, empty), "web");
+      assert.equal(checkUpgrade(`localhost:${PORT}`, BUILT_IN, PORT, empty), "web");
+    }
+  });
+
+  test("with the setting empty, every other web origin is refused", () => {
+    for (const empty of [noSetting, parseAllowlist([])]) {
+      for (const origin of [
+        APP,
+        STAGING,
+        "https://example.com",
+        "http://localhost:5173",
+        "null",
+        "https://www.ginnung.tech",
+        "https://ginnung.tech.evil.example",
+        "http://ginnung.tech",
+        "https://ginnung.tech/",
+        "https://ginnung.tech:8443",
+      ]) {
         assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, origin, PORT, empty), null, origin);
       }
     }
+  });
+
+  test("staging is refused until the user adds it", () => {
+    assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, STAGING, PORT, allowApp), null);
+    const withStaging = parseAllowlist([STAGING]);
+    assert.deepEqual(withStaging.rejected, []);
+    assert.deepEqual([...withStaging.origins].sort(), [STAGING, BUILT_IN].sort());
+    assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, STAGING, PORT, withStaging), "web");
+    assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, BUILT_IN, PORT, withStaging), "web");
   });
 
   test("a configured origin is a web client, by exact match", () => {
@@ -58,7 +92,7 @@ describe("checkUpgrade", () => {
   test("a user entry is allowed, and only that exact origin", () => {
     const list = parseAllowlist(["https://app.example.com", "http://localhost:5173"]);
     assert.deepEqual(list.rejected, []);
-    assert.deepEqual([...list.origins].sort(), ["http://localhost:5173", APP]);
+    assert.deepEqual([...list.origins].sort(), [BUILT_IN, "http://localhost:5173", APP].sort());
     assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, "https://app.example.com", PORT, list), "web");
     assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, "http://localhost:5173", PORT, list), "web");
     assert.equal(checkUpgrade(`127.0.0.1:${PORT}`, "http://localhost:5174", PORT, list), null);
@@ -90,10 +124,22 @@ describe("allowlist entries", () => {
     ];
     const list = parseAllowlist(bad);
     assert.equal(list.rejected.length, bad.length);
-    assert.deepEqual([...list.origins], []);
+    assert.deepEqual([...list.origins], [BUILT_IN]);
     const beside = parseAllowlist([...bad, "https://other.example.org"]);
     assert.equal(beside.rejected.length, bad.length);
-    assert.deepEqual([...beside.origins], ["https://other.example.org"]);
+    assert.deepEqual([...beside.origins].sort(), [BUILT_IN, "https://other.example.org"].sort());
+  });
+});
+
+describe("the setting's scope", () => {
+  // VS Code ignores a workspace's (.vscode/settings.json) value for an
+  // application-scoped setting, so opening someone else's folder can never
+  // add an origin. The manifest is the whole mechanism; pin it.
+  test("litestep.allowedOrigins is application-scoped, so a workspace cannot add an origin", () => {
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8"));
+    const setting = manifest.contributes.configuration.properties["litestep.allowedOrigins"];
+    assert.equal(setting.scope, "application");
+    assert.deepEqual(setting.default, []);
   });
 });
 

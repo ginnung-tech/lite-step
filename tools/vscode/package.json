@@ -222,7 +222,7 @@
           },
           "default": [],
           "scope": "application",
-          "markdownDescription": "Web origins allowed to connect to the local server. None is built in: while this is empty, every web page is refused. A user setting only; a workspace cannot add an origin. Each entry is a bare origin matched exactly, for example `https://app.example.com`. It must be `https://`; `http://` is accepted only on `localhost` or `127.0.0.1` (for example `http://localhost:5173`). No wildcards, paths or trailing slash. Restart the server after changing it."
+          "markdownDescription": "Extra web origins allowed to connect to the local server, besides the built-in `https://ginnung.tech` (the Ginnung web app, which works without any setting). A user setting only; a workspace cannot add an origin. Each entry is a bare origin matched exactly, for example `https://app.example.com`. It must be `https://`; `http://` is accepted only on `localhost` or `127.0.0.1` (for example `http://localhost:5173`). No wildcards, paths or trailing slash. Restart the server after changing it."
         },
         "litestep.autoStartServer": {
           "type": "boolean",

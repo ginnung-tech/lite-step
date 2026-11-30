@@ -38,7 +38,7 @@ A rich language and tooling extension for authoring buildings in Python with Lit
 - **Lite-STEP Compilation**: Compiles Lite-STEP Python scripts directly into valid IFC4X3 models with automatic environment resolution.
 - **3D Preview**: In-editor Webview panel rendering models with ThatOpen Components and Web-IFC WASM.
 - **Direct Push to Blender**: Push models directly to the running Blender instance over `ws://127.0.0.1:9876`.
-- **Push to a web app** over `ws://127.0.0.1:9877`, two ways. The page's origin must be in `litestep.allowedOrigins` first; none is built in (see [4. Who may connect](#4-who-may-connect-blender-and-vs-code)):
+- **Push to the Ginnung web app** (or another web app you allow) over `ws://127.0.0.1:9877`, two ways. `https://ginnung.tech` works out of the box; any other page's origin must be in `litestep.allowedOrigins` first (see [4. Who may connect](#4-who-may-connect-blender-and-vs-code)):
   - **Push Model to Web** replaces the current project's model with yours (`output.py` + `output.ifc`); the chat and everything else stay.
   - **Push Model to Web as New Project** asks for a name, opens a new project in the page, and loads the model there. It needs a page with projects on; otherwise it says so and nothing changes.
 - **Editor Ergonomics**: CodeLens compile triggers, file decorations, hover docs, and a dedicated status sidebar.
@@ -300,7 +300,8 @@ Both tools listen on this computer only (`127.0.0.1`), and a web page can reach 
 | Any other web page | No: refused with a bare `403`, before anything is sent |
 | A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` | No (this stops DNS rebinding) |
 
-- **The allowlist is empty until you fill it.** No web origin is built in, so out of the box every web page is refused and only programs on this computer connect. To let a web app connect, add its origin:
+- **Production works out of the box.** One origin is built in, `https://ginnung.tech` (the Ginnung web app), so it connects with no setting. Every other web page is refused until you add its origin; nothing else is built in, not even a staging or self-hosted deployment of the same app.
+- **Extra origins** go in a setting, added to the built-in one:
   - **VS Code:** in your *user* settings (`settings.json`), for example
     ```json
     "litestep.allowedOrigins": ["https://app.example.com"]

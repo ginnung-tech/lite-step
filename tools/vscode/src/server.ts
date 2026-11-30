@@ -39,7 +39,7 @@ export type OnFileReceived = (file: IncomingFile) => void;
  * `vscode` out of this file is what lets that test run the real server.
  */
 export interface ServerHost {
-  /** The web origins the user allowed (`litestep.allowedOrigins`); none is built in. */
+  /** The user's extra web origins (`litestep.allowedOrigins`), besides the built-in one. */
   allowedOrigins(): readonly unknown[];
   warn(message: string): void;
   error(message: string): void;

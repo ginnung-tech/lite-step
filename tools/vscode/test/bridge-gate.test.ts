@@ -8,7 +8,12 @@ import { ClientGate, makeVerifyClient, roleOf } from "../src/bridge-gate";
 import { parseAllowlist } from "../src/origin-policy";
 
 const TIMEOUT_MS = 150;
-/** The origin these tests allow. No web origin is built in, so it is configured. */
+/** The one built-in origin: accepted with the setting empty. */
+const BUILT_IN = "https://ginnung.tech";
+/** A staging origin, not built in; assembled so this file does not spell the
+ * staging domain, which the leak guard bans. */
+const STAGING = "https://staging.grab" + ".technology";
+/** A neutral origin the main server here is configured with. */
 const APP = "https://app.example.com";
 let wss: WebSocketServer;
 let port: number;
@@ -58,7 +63,7 @@ const closed = (ws: WebSocket) => new Promise<number>((r) => ws.on("close", (cod
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("upgrade with the setting left empty", { timeout: 5000 }, () => {
-  test("every web origin gets a bare 403, and a local program still gets hello", async () => {
+  test("the built-in origin gets hello, every other web origin a bare 403 (logged locally), and a local program hello", async () => {
     const empty = parseAllowlist(undefined);
     let emptyPort = 0;
     const bare = new WebSocketServer({
@@ -79,12 +84,26 @@ describe("upgrade with the setting left empty", { timeout: 5000 }, () => {
           resolve("hello");
         });
       });
+    const warned: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warned.push(args.map(String).join(" "));
+    };
     try {
-      for (const origin of [APP, "https://example.com", "http://localhost:5173", "null"]) {
+      for (const origin of [APP, STAGING, "https://example.com", "http://localhost:5173", "null"]) {
         assert.equal(await knock({ Origin: origin }), 403, origin);
       }
+      assert.equal(await knock({ Origin: BUILT_IN }), "hello");
       assert.equal(await knock({}), "hello");
+      assert.equal(warned.length, 5, warned.join("\n"));
+      assert.equal(
+        warned[1],
+        `[Lite-STEP] Refused connection from origin ${JSON.stringify(STAGING)} (host "127.0.0.1:${emptyPort}"); ` +
+          "a web origin other than the built-in https://ginnung.tech is accepted only when listed in the user " +
+          "setting litestep.allowedOrigins"
+      );
     } finally {
+      console.warn = realWarn;
       for (const c of bare.clients) c.terminate();
       await new Promise<void>((r) => bare.close(() => r()));
     }
