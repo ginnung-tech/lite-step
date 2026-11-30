@@ -60,7 +60,7 @@ function harness(opts: { press?: string; folders?: Array<string | null | "error"
   const transport: BcfTransport = {
     request: async (method, p): Promise<BcfResponse> => {
       rec.requests.push(`${method} ${p}`);
-      const json = (v: unknown): BcfResponse => ({ status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(v)) });
+      const json = (v: unknown): BcfResponse => ({ status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(v)), etag: null });
       if (p.endsWith("/comments")) return json([]);
       if (p.endsWith("/viewpoints")) return json([]);
       return json({ guid: TOPIC, title: "Carport east", topic_status: "Open", labels: ["Local agent"], description: "East side, flat roof" });

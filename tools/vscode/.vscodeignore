@@ -7,3 +7,4 @@ esbuild.config.mjs
 out-test/**
 test/**
 out-cli/**
+scripts/**

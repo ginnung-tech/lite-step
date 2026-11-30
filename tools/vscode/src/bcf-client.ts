@@ -31,12 +31,36 @@ export interface BcfResponse {
   status: number;
   contentType: string;
   body: Buffer;
+  /** The answer's `ETag` header, as sent; null when there is none (lists, third-party servers). */
+  etag: string | null;
 }
+
+export interface BcfRequestOptions {
+  /** Sent as `If-Match` (bcf-api "Preconditions"): the PUT lands only if the topic still has this ETag. PUT only. */
+  ifMatch?: string;
+}
+
+/**
+ * An entity tag as an `If-Match` value: one quoted tag, strong or weak, of
+ * visible ASCII only (no `"`, no CR/LF), so it can never split a header.
+ */
+export const BCF_ETAG_RE = /^(W\/)?"[!#-~]{0,200}"$/;
 
 /** How a request reaches the server: directly with a token, or through the extension's broker. */
 export interface BcfTransport {
   /** `path` is relative to the BCF base URL (`…/bcf/2.1`) and starts with `/`. */
-  request(method: BcfMethod, path: string, body?: unknown): Promise<BcfResponse>;
+  request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse>;
+}
+
+/** Refuse an `If-Match` that is not one entity tag, or on anything but a PUT. */
+export function checkIfMatch(method: BcfMethod, opts: BcfRequestOptions | undefined): string | null {
+  const v = opts?.ifMatch;
+  if (v === undefined) return null;
+  if (method !== "PUT") throw new BcfError("bad_input", `If-Match is sent on a topic PUT only, not on ${method}.`);
+  if (typeof v !== "string" || !BCF_ETAG_RE.test(v)) {
+    throw new BcfError("bad_input", `Invalid If-Match ${JSON.stringify(String(v).slice(0, 80))}: expected one quoted entity tag.`);
+  }
+  return v;
 }
 
 export type BcfErrorKind =
@@ -192,6 +216,8 @@ export function errorForStatus(status: number, body: Buffer): BcfError {
       return new BcfError("not_found", `Not found${said}: the project or topic does not exist, or it is not yours.`, status);
     case 409:
       return new BcfError("conflict", `Conflict${said}.`, status);
+    case 412:
+      return new BcfError("conflict", `The topic changed since it was read (HTTP 412)${said}. Read it again before writing.`, status);
     default:
       if (status >= 500) {
         return new BcfError("server", `The BCF server failed (HTTP ${status})${said}. Try again later.`, status);
@@ -216,10 +242,11 @@ export class DirectTransport implements BcfTransport {
     }
   }
 
-  async request(method: BcfMethod, path: string, body?: unknown): Promise<BcfResponse> {
+  async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
     if (!path.startsWith("/")) {
       throw new BcfError("bad_input", "BCF path must start with /");
     }
+    const ifMatch = checkIfMatch(method, opts);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this._timeoutMs);
     try {
@@ -228,6 +255,7 @@ export class DirectTransport implements BcfTransport {
         Accept: "application/json, image/png, image/jpeg",
       };
       if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (ifMatch !== null) headers["If-Match"] = ifMatch;
       const res = await this._fetch(`${this._base}${path}`, {
         method,
         headers,
@@ -236,7 +264,7 @@ export class DirectTransport implements BcfTransport {
         redirect: "error",
       });
       const bytes = await readBounded(res, BCF_RESPONSE_MAX_BYTES);
-      return { status: res.status, contentType: res.headers.get("content-type") ?? "", body: bytes };
+      return { status: res.status, contentType: res.headers.get("content-type") ?? "", body: bytes, etag: res.headers.get("etag") };
     } catch (err) {
       throw transportError(err, this._timeoutMs);
     } finally {
@@ -446,7 +474,13 @@ export class BcfClient {
   }
 
   async topic(project: string, topic: string): Promise<BcfTopic> {
-    return toTopic(json(await this._ok("GET", this._topicPath(project, topic)), "a topic"));
+    return (await this._topicRead(project, topic)).topic;
+  }
+
+  /** The single topic and its ETag (bcf-api "Preconditions": list entries carry none). */
+  private async _topicRead(project: string, topic: string): Promise<{ topic: BcfTopic; etag: string | null }> {
+    const res = await this._ok("GET", this._topicPath(project, topic));
+    return { topic: toTopic(json(res, "a topic")), etag: res.etag };
   }
 
   async comments(project: string, topic: string): Promise<BcfComment[]> {
@@ -488,15 +522,50 @@ export class BcfClient {
   }
 
   /**
-   * Move a topic to `status`, from a read made right before the write. A topic
-   * already Resolved or Closed in that read is returned untouched (`changed: false`).
-   * BCF-API 2.1 has no precondition header, so an edit landing between that
-   * read and the PUT is the one window left; it is milliseconds wide.
+   * Move a topic to `status`, from a read made right before the write, with
+   * `If-Match: <that read's ETag>` (bcf-api "Preconditions", orchestrator#727).
+   *
+   * - Resolved or Closed in the read: returned untouched (`changed: false`).
+   * - 412 (someone wrote in between): the 412 body is the current topic and its
+   *   `ETag` the current tag, so it is the fresh read. Done there: `changed: false`.
+   *   Else the PUT is sent once more, built from that read (their edit is kept).
+   * - A second 412: a `conflict` error. Nothing else is written here, so a
+   *   caller's comment, posted before, is never posted again by this method.
+   *
+   * A server that sends no ETag (a third-party BCF server) gets the PUT without
+   * `If-Match`: last writer wins, as BCF-API 2.1 defines it. That is warned.
    */
   async setStatus(project: string, topic: string, status: BcfStatus): Promise<{ topic: BcfTopic; changed: boolean }> {
-    const current = await this.topic(project, topic);
-    if (isDone(current.topic_status)) return { topic: current, changed: false };
-    const res = await this._ok("PUT", this._topicPath(project, topic), topicPutBody(current, status));
-    return { topic: toTopic(json(res, "the updated topic")), changed: true };
+    const path = this._topicPath(project, topic);
+    let read = await this._topicRead(project, topic);
+    for (let attempt = 1; ; attempt++) {
+      if (isDone(read.topic.topic_status)) return { topic: read.topic, changed: false };
+      if (read.etag === null) {
+        console.warn(`[Lite-STEP] BCF topic ${read.topic.guid} came without an ETag; its PUT is sent without If-Match (last writer wins)`);
+      }
+      const opts = read.etag === null ? undefined : { ifMatch: read.etag };
+      const res = await this._t.request("PUT", path, topicPutBody(read.topic, status), opts);
+      if (res.status >= 200 && res.status < 300) {
+        return { topic: toTopic(json(res, "the updated topic")), changed: true };
+      }
+      if (res.status !== 412) throw errorForStatus(res.status, res.body);
+      if (attempt >= 2) {
+        console.warn(`[Lite-STEP] BCF topic ${read.topic.guid}: PUT refused with 412 twice; giving up`);
+        throw new BcfError(
+          "conflict",
+          `The topic kept changing while it was being set to ${status} (HTTP 412 twice); its status was not changed. Read it again, then retry.`,
+          412
+        );
+      }
+      if (res.etag === null || !BCF_ETAG_RE.test(res.etag)) {
+        throw new BcfError("bad_response", "The BCF server refused the write with 412 but sent no usable ETag; its status was not changed. Read it again, then retry.", 412);
+      }
+      const fresh = toTopic(json(res, "the current topic (412)"));
+      if (fresh.guid.toLowerCase() !== read.topic.guid.toLowerCase()) {
+        throw new BcfError("bad_response", "The BCF server's 412 answer is a different topic; its status was not changed.", 412);
+      }
+      console.warn(`[Lite-STEP] BCF topic ${fresh.guid}: PUT refused with 412 (changed since read; now ${JSON.stringify(fresh.topic_status)}); retrying once from the 412 body`);
+      read = { topic: fresh, etag: res.etag };
+    }
   }
 }

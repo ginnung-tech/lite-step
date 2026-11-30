@@ -15,7 +15,8 @@ import { serveMcp } from "../src/mcp-stdio";
 import { callTool, type ToolContext } from "../src/bcf-tools";
 import { parseGinnungProject } from "../src/ginnung-project";
 import { GitCredentialBroker } from "../src/git-credential-broker";
-import { EXPIRED, ME, PNG, T_MINE, T_NOLABEL, T_OTHER, T_RESOLVED, TOKEN, VP, VP_NOSNAP, startFakeBcf, type FakeBcf } from "./fake-bcf";
+import { CAPTURED, EXPIRED, ME, PNG, T_MINE, T_NOLABEL, T_OTHER, T_RESOLVED, TOKEN, VP, VP_NOSNAP, startFakeBcf, type FakeBcf } from "./fake-bcf";
+import { VENDORED, contractsDir, driftFrom, fixture, writeFields } from "./bcf-fixtures";
 
 const MCP = path.resolve(__dirname, "..", "out", "bcf-mcp.js");
 
@@ -114,7 +115,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     const [vp, noSnap] = d.viewpoints;
     assert.equal(vp.guid, VP);
     assert.equal(vp.camera?.kind, "perspective");
-    assert.deepEqual(vp.selection, ["2O2Fr$t4X7Zf8NOew3FLOH"]);
+    assert.deepEqual(vp.selection, fixture<{ selection: Array<{ ifc_guid: string }> }>("selection.json").selection.map((c) => c.ifc_guid));
     assert.ok(vp.snapshotPath && vp.snapshotPath.endsWith(".png"));
     assert.deepEqual(fs.readFileSync(vp.snapshotPath), PNG);
     assert.equal(noSnap.guid, VP_NOSNAP);
@@ -185,7 +186,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.deepEqual(put.labels, ["Local agent"]);
     assert.equal(put.assigned_to, ME);
     assert.equal(put.priority, "High");
-    for (const k of ["guid", "bim_snippet", "authorization", "creation_date", "modified_date", "creation_author"]) {
+    for (const k of ["guid", "bim_snippet", "authorization", "creation_date", "modified_date", "creation_author", "modified_author"]) {
       assert.ok(!(k in put), `${k} must not be in the PUT`);
     }
     const stored = fake.topics.get(T_MINE)!;
@@ -223,6 +224,191 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.ok(done.ok);
     assert.equal((done.value as { alreadyDone: boolean }).alreadyDone, true);
     assert.ok(!fake.requests.some((q) => q.method === "PUT"));
+  });
+
+  // ── Preconditions: If-Match on the status PUT (bcf-api "Preconditions", orchestrator#727) ──
+
+  const puts = () => fake.requests.filter((q) => q.method === "PUT");
+  const commentPosts = () => fake.requests.filter((q) => q.method === "POST" && q.url.endsWith("/comments"));
+
+  test("resolve sends the ETag of its single-topic read as If-Match", async () => {
+    const before = fake.etag(T_MINE);
+    const r = await callTool(client(), "resolve", { topic: T_MINE }, ctx());
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.deepEqual(puts().map((q) => q.ifMatch), [before]);
+    assert.notEqual(fake.etag(T_MINE), before, "the PUT moved the ETag");
+    // The read right before it is the single topic (a list entry carries no ETag).
+    const reads = fake.requests.filter((q) => q.method === "GET");
+    assert.equal(reads.at(-1)?.url, `/bcf/2.1/projects/P0003/topics/${T_MINE}`);
+  });
+
+  test("resolve after its own comment: the comment moves the ETag, the read comes after it, and the PUT lands first time", async () => {
+    const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.deepEqual(fake.requests.filter((q) => q.method !== "GET").map((q) => q.method), ["POST", "PUT"]);
+    assert.equal(puts()[0].ifMatch, `"${T_MINE.slice(0, 8)}-v2"`);
+  });
+
+  test("412, still open: the 412 body is the fresh read, and the PUT is sent once more with its ETag, keeping the other edit", async () => {
+    fake.beforePut = (guid, n) => {
+      if (n === 1) fake.edit(guid, { title: "Carport east, 600 mm wider" });
+    };
+    const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal((r.value as { status: string }).status, "Resolved");
+    assert.equal(puts().length, 2);
+    const [first, second] = puts();
+    assert.notEqual(first.ifMatch, second.ifMatch);
+    assert.equal(second.ifMatch, `"${T_MINE.slice(0, 8)}-v3"`, "the retry matches the 412's ETag");
+    assert.equal((second.body as { title: string }).title, "Carport east, 600 mm wider", "the retry is built from the 412 body");
+    const stored = fake.topics.get(T_MINE)!;
+    assert.equal(stored.title, "Carport east, 600 mm wider");
+    assert.equal(stored.topic_status, "Resolved");
+    assert.equal(fake.requests.filter((q) => q.method === "GET").length, 1, "no extra read: the 412 answer is the read");
+    assert.equal(commentPosts().length, 1);
+  });
+
+  for (const done of ["Resolved", "Closed"]) {
+    test(`412, someone set it ${done} meanwhile: left alone, alreadyDone, no second PUT`, async () => {
+      fake.beforePut = (guid) => fake.edit(guid, { topic_status: done });
+      const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.deepEqual(r.value, { project: "P0003", topic: T_MINE, status: done, comment: fake.comments.get(T_MINE)!.at(-1)!.guid, alreadyDone: true });
+      assert.equal(puts().length, 1);
+      assert.equal(fake.topics.get(T_MINE)!.topic_status, done);
+      assert.equal(commentPosts().length, 1);
+    });
+  }
+
+  test("a second 412: a conflict error, the comment posted once, and the advice to call resolve again without one", async () => {
+    let n = 0;
+    fake.beforePut = (guid) => fake.edit(guid, { title: `edited ${++n}` });
+    const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
+    assert.equal(r.ok, false);
+    assert.equal(!r.ok && r.kind, "conflict");
+    const posted = fake.comments.get(T_MINE)!.at(-1)!.guid as string;
+    assert.match(!r.ok ? r.error : "", new RegExp(`comment was posted \\(${posted}\\).*412 twice.*without a comment`));
+    assert.equal(puts().length, 2, "one retry, never a third PUT");
+    assert.equal(commentPosts().length, 1, "the comment is never posted twice");
+    assert.equal(fake.topics.get(T_MINE)!.topic_status, "Open");
+
+    // Called again without a comment, as the error says: it lands, and still one comment.
+    fake.beforePut = null;
+    const again = await callTool(client(), "resolve", { topic: T_MINE }, ctx());
+    assert.ok(again.ok, JSON.stringify(again));
+    assert.equal(commentPosts().length, 1);
+    assert.equal(fake.topics.get(T_MINE)!.topic_status, "Resolved");
+  });
+
+  test("a 412 without an ETag is not retried blind", async () => {
+    fake.no412Etag = true;
+    fake.beforePut = (guid, n) => {
+      if (n === 1) fake.edit(guid, { title: "changed" });
+    };
+    const r = await callTool(client(), "resolve", { topic: T_MINE }, ctx());
+    assert.equal(!r.ok && r.kind, "bad_response");
+    assert.match(!r.ok ? r.error : "", /412 but sent no usable ETag/);
+    assert.equal(puts().length, 1);
+  });
+
+  test("a server without ETags (another BCF server) gets the PUT without If-Match, and that is warned", async () => {
+    fake.noEtags = true;
+    logs.length = 0;
+    const r = await callTool(client(), "resolve", { topic: T_MINE }, ctx());
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.deepEqual(puts().map((q) => q.ifMatch), [undefined]);
+    assert.ok(logs.some((l) => /without an ETag; its PUT is sent without If-Match/.test(l)), logs.join("\n"));
+  });
+
+  test("If-Match is checked before it is sent: a PUT only, one entity tag, no header splitting", async () => {
+    const t = new DirectTransport(fake.url, TOKEN, fetch, 2000);
+    const tp = `/projects/P0003/topics/${T_MINE}`;
+    for (const bad of ['"a"\r\nX-Evil: 1', "abc", '"a", "b"', "*", `"${"x".repeat(201)}"`]) {
+      await assert.rejects(t.request("PUT", tp, { title: "x" }, { ifMatch: bad }), (e: unknown) => e instanceof BcfError && e.kind === "bad_input", JSON.stringify(bad));
+    }
+    await assert.rejects(t.request("GET", tp, undefined, { ifMatch: '"a"' }), (e: unknown) => e instanceof BcfError && e.kind === "bad_input");
+    assert.equal(fake.requests.length, 0, "nothing refused reached the server");
+  });
+
+  // ── The fake replays the contract's captured fixtures ──
+
+  describe("captured fixtures (bcf-api, TESTING.md layer 2)", () => {
+    const captured = (over: Partial<ToolContext> = {}): ToolContext => ({ project: project(CAPTURED.project), tempDir: tmp, ...over });
+
+    beforeEach(async () => {
+      if (fake) await fake.close();
+      fake = await startFakeBcf({ captured: true });
+    });
+
+    test("the fake serves the captured bodies unchanged, with an ETag on the single topic only", async () => {
+      const t = new DirectTransport(fake.url, TOKEN, fetch, 2000);
+      const get = async (p: string) => {
+        const res = await t.request("GET", p);
+        return { body: JSON.parse(res.body.toString("utf-8")) as unknown, etag: res.etag };
+      };
+      const tp = `/projects/${CAPTURED.project}/topics`;
+      const one = await get(`${tp}/${CAPTURED.open}`);
+      assert.deepEqual(one.body, fixture("topic-open.json"));
+      assert.match(one.etag ?? "", /^"[^"]+"$/);
+      const list = await get(`${tp}?$top=100&$skip=0`);
+      assert.deepEqual(list.body, fixture("topics-list.json"));
+      assert.equal(list.etag, null);
+      assert.deepEqual((await get(`${tp}/${CAPTURED.resolved}`)).body, fixture("topic-resolved.json"));
+      assert.deepEqual((await get(`${tp}/${CAPTURED.resolved}/comments`)).body, fixture("comments-list.json"));
+      assert.deepEqual((await get(`${tp}/${CAPTURED.open}/viewpoints`)).body, fixture("viewpoints-list.json"));
+      assert.deepEqual((await get(`${tp}/${CAPTURED.open}/viewpoints/${CAPTURED.viewpoint}/selection`)).body, fixture("selection.json"));
+      assert.deepEqual((await get("/current-user")).body, fixture("current-user.json"));
+    });
+
+    test("the tools read the captured topics: list, and get_issue with its viewpoint and selection", async () => {
+      const all = await callTool(client(), "list_issues", { assignedToMe: false, label: "", status: "Resolved" }, captured());
+      assert.ok(all.ok, JSON.stringify(all));
+      const want = fixture<Array<{ guid: string; topic_status: string }>>("topics-list.json").filter((t) => t.topic_status === "Resolved").map((t) => t.guid);
+      assert.ok(want.length > 0);
+      assert.deepEqual((all.value as { issues: Array<{ topic: string }> }).issues.map((i) => i.topic).sort(), want.sort());
+
+      const d = await callTool(client(), "get_issue", { topic: CAPTURED.open }, captured());
+      assert.ok(d.ok, JSON.stringify(d));
+      const v = d.value as { title: string; status: string; viewpoints: Array<{ guid: string; camera: { kind: string } | null; selection: string[] }> };
+      assert.equal(v.title, fixture<{ title: string }>("topic-open.json").title);
+      assert.equal(v.status, "Open");
+      assert.deepEqual(v.viewpoints.map((p) => [p.guid, p.camera?.kind, p.selection]), [[CAPTURED.viewpoint, "perspective", ["3EXAMPLE00000000000001"]]]);
+    });
+
+    test("resolve on the captured open topic: If-Match, a PUT body inside the contract's topicWrite, Resolved", async () => {
+      const r = await callTool(client(), "resolve", { topic: CAPTURED.open, comment: "Bench placed ✓ ÆØÅ" }, captured());
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.equal((r.value as { status: string }).status, "Resolved");
+      const [comment] = commentPosts();
+      const { allowed: commentFields } = writeFields("commentWrite");
+      assert.deepEqual(Object.keys(comment.body as object).filter((k) => !commentFields.has(k)), [], "every comment field is a commentWrite field");
+      const [put] = puts();
+      assert.match(put.ifMatch ?? "", /^"[^"]+"$/);
+      const body = put.body as Record<string, unknown>;
+      const { allowed } = writeFields("topicWrite");
+      assert.deepEqual(Object.keys(body).filter((k) => !allowed.has(k)), [], "every PUT field is a topicWrite field");
+      // The captured status PUT is a whole-topic PUT: ours carries at least its fields.
+      for (const k of Object.keys(fixture("topicwrite-status-in-progress.json"))) assert.ok(k in body, `${k} is in the PUT`);
+      const open = fixture("topic-open.json");
+      for (const k of ["title", "description", "topic_type", "labels", "assigned_to"]) assert.deepEqual(body[k], open[k], k);
+      assert.equal(fake.topics.get(CAPTURED.open)!.topic_status, "Resolved");
+    });
+
+    test("the captured Resolved topic is left alone", async () => {
+      const r = await callTool(client(), "resolve", { topic: CAPTURED.resolved }, captured());
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.equal((r.value as { alreadyDone: boolean }).alreadyDone, true);
+      assert.equal(puts().length, 0);
+    });
+
+    test("the vendored bcf-api fixtures match the contract", (t) => {
+      const { dir, looked } = contractsDir();
+      if (!dir) {
+        t.skip(`no infrastructure/contracts checkout (looked in ${looked.join(", ")}; set GINNUNG_CONTRACTS_DIR); the vendored copy in ${VENDORED} is used as is`);
+        return;
+      }
+      assert.deepEqual(driftFrom(dir), [], `the vendored fixtures drifted from ${dir}: run "npm run sync:bcf-fixtures"`);
+    });
   });
 
   test("auth failure: an expired token says to mint a new one; silence (the tarpit) times out with the same advice", async () => {
@@ -289,7 +475,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     const spy: BcfTransport = {
       request: async () => {
         second++;
-        return { status: 201, contentType: "application/json", body: Buffer.from("{}") };
+        return { status: 201, contentType: "application/json", body: Buffer.from("{}"), etag: null };
       },
     };
     const brokerFailed = (async () => new Response(JSON.stringify({ code: "transport", message: "upstream dropped" }), { status: 502 })) as typeof fetch;
@@ -425,6 +611,33 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       assert.equal(fake.requests.length, 1);
     });
 
+    test("If-Match crosses the broker on a topic PUT and the ETag comes back; on anything else, or malformed, it is refused", async () => {
+      const tp = `/projects/P0003/topics/${T_MINE}`;
+      const read = (await (await relay({ method: "GET", path: tp })).json()) as { status: number; etag?: string };
+      assert.equal(read.status, 200);
+      assert.equal(read.etag, fake.etag(T_MINE));
+      const stale = (await (await relay({ method: "PUT", path: tp, body: { title: "x" }, ifMatch: '"stale"' })).json()) as { status: number; etag?: string };
+      assert.equal(stale.status, 412);
+      assert.equal(stale.etag, fake.etag(T_MINE), "the 412's ETag is relayed");
+      assert.equal(fake.requests.at(-1)?.ifMatch, '"stale"');
+      const n = fake.requests.length;
+      for (const bad of [
+        { method: "GET", path: tp, ifMatch: read.etag },
+        { method: "POST", path: `${tp}/comments`, body: { comment: "x" }, ifMatch: read.etag },
+        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: '"a"\r\nX-Evil: 1' },
+        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: 7 },
+        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: "*" },
+      ]) {
+        const res = await relay(bad);
+        assert.equal(res.status, 400, JSON.stringify(bad));
+        assert.equal(((await res.json()) as { code: string }).code, "bad_request");
+      }
+      assert.equal(fake.requests.length, n, "nothing refused reached the server");
+      const ok = (await (await relay({ method: "PUT", path: tp, body: { title: "x", topic_status: "Resolved" }, ifMatch: read.etag })).json()) as { status: number; etag?: string };
+      assert.equal(ok.status, 200);
+      assert.equal(ok.etag, fake.etag(T_MINE));
+    });
+
     test("a bad standalone BCF URL does not stop a working broker", async () => {
       const saved = process.env.GINNUNG_CONFIG_DIR;
       process.env.GINNUNG_CONFIG_DIR = cfgDir;
@@ -448,6 +661,9 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       assert.deepEqual(out.results.map((r) => r.isError ?? false), [false, false, false], JSON.stringify(out.results));
       assert.match(out.results[0].content[0].text, new RegExp(T_MINE));
       assert.equal(fake.topics.get(T_MINE)?.topic_status, "Resolved");
+      const put = fake.requests.filter((q) => q.method === "PUT");
+      assert.equal(put.length, 1);
+      assert.match(put[0].ifMatch ?? "", /^"[^"]+"$/, "If-Match crossed the broker");
       assertNoToken(out.stdout + out.stderr, "the MCP server's output");
       assertNoToken(logs.join("\n"), "the broker's log");
     });

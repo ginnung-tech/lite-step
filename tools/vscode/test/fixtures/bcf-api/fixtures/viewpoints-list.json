@@ -1,0 +1,27 @@
+[
+  {
+    "guid": "bbbbbbbb-0000-4000-8000-000000000002",
+    "index": 0,
+    "perspective_camera": {
+      "camera_view_point": {
+        "x": 4.2,
+        "y": -5.5,
+        "z": 2.6
+      },
+      "camera_direction": {
+        "x": -0.55,
+        "y": 0.75,
+        "z": -0.36
+      },
+      "camera_up_vector": {
+        "x": 0,
+        "y": 0,
+        "z": 1
+      },
+      "field_of_view": 60
+    },
+    "snapshot": {
+      "snapshot_type": "png"
+    }
+  }
+]

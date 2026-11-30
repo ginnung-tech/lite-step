@@ -32,7 +32,9 @@ import {
   BcfError,
   type BcfMethod,
   type BcfResponse,
+  type BcfRequestOptions,
   type BcfTransport,
+  checkIfMatch,
   DirectTransport,
   deriveBcfBaseUrl,
   sameBcfBase,
@@ -71,11 +73,13 @@ export class BrokerTransport implements BcfTransport {
     private readonly _timeoutMs: number = BCF_REQUEST_TIMEOUT_MS + 5_000
   ) {}
 
-  async request(method: BcfMethod, path: string, body?: unknown): Promise<BcfResponse> {
+  async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
+    const ifMatch = checkIfMatch(method, opts);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this._timeoutMs);
     const relay: Record<string, unknown> = { method, path };
     if (body !== undefined) relay.body = body;
+    if (ifMatch !== null) relay.ifMatch = ifMatch;
     if (this._expectedBaseUrl) relay.baseUrl = this._expectedBaseUrl;
     let res: Response;
     let data: Record<string, unknown>;
@@ -114,6 +118,8 @@ export class BrokerTransport implements BcfTransport {
       status: data.status,
       contentType: typeof data.contentType === "string" ? data.contentType : "",
       body: Buffer.from(data.bodyBase64, "base64"),
+      // An older broker relays no ETag: the PUT then goes without If-Match (BcfClient.setStatus).
+      etag: typeof data.etag === "string" ? data.etag : null,
     };
   }
 }
@@ -130,14 +136,14 @@ export class RefusingTransport implements BcfTransport {
 export class FallbackTransport implements BcfTransport {
   constructor(private readonly _tiers: BcfTransport[]) {}
 
-  async request(method: BcfMethod, path: string, body?: unknown): Promise<BcfResponse> {
+  async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
     let last: unknown = new BcfError(
       "not_signed_in",
       'No Ginnung token: open VS Code with the Lite-STEP extension signed in ("Ginnung: Set Client Token"), or set GINNUNG_CLIENT_TOKEN.'
     );
     for (const tier of this._tiers) {
       try {
-        return await tier.request(method, path, body);
+        return await tier.request(method, path, body, opts);
       } catch (err) {
         // Only "this tier is not there" falls through; a real answer (or a timeout) is the answer.
         if (err instanceof BcfError && (err.kind === "transport" || err.kind === "not_signed_in")) {

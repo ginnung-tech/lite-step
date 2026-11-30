@@ -1,0 +1,3 @@
+{
+  "message": "unknown field \"guid\": this server accepts BCF-API 2.1 fields only; guids are assigned by the server (BCF-API 2.1), so leave it out"
+}

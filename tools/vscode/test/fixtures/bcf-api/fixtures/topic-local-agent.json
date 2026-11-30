@@ -1,0 +1,23 @@
+{
+  "guid": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+  "title": "Steel beam between the two selected columns",
+  "description": "HEA 200, top flush with the column tops.",
+  "topic_type": "Request",
+  "topic_status": "Open",
+  "assigned_to": "anne@example.com",
+  "creation_date": "2026-11-12T10:00:58Z",
+  "creation_author": "anne@example.com",
+  "modified_date": "2026-11-12T10:02:10Z",
+  "modified_author": "anne@example.com",
+  "labels": [
+    "Local agent"
+  ],
+  "bim_snippet": null,
+  "authorization": {
+    "topic_actions": [
+      "update",
+      "createViewpoint",
+      "createComment"
+    ]
+  }
+}

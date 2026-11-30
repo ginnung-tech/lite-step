@@ -1,0 +1,24 @@
+{
+  "_note": "Vendored from infrastructure/contracts/bcf-api by scripts/sync-bcf-fixtures.mjs; edit the contract, then sync. The fake BCF server (test/fake-bcf.ts) answers from these.",
+  "files": [
+    "schema.json",
+    "fixtures/current-user.json",
+    "fixtures/topics-list.json",
+    "fixtures/topic-open.json",
+    "fixtures/topic-resolved.json",
+    "fixtures/topic-in-progress.json",
+    "fixtures/topic-local-agent.json",
+    "fixtures/topic-error-closed.json",
+    "fixtures/topicwrite-status-in-progress.json",
+    "fixtures/comments-list.json",
+    "fixtures/commentwrite.json",
+    "fixtures/comment-created.json",
+    "fixtures/viewpoints-list.json",
+    "fixtures/selection.json",
+    "fixtures/error-topic-not-found.json",
+    "fixtures/error-project-not-found.json",
+    "fixtures/error-comment-empty.json",
+    "fixtures/error-unknown-field.json",
+    "fixtures/error-guid-in-body.json"
+  ]
+}

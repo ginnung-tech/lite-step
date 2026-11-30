@@ -1,0 +1,1113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://ginnung.tech/contracts/bcf-api/schema.json",
+  "title": "bcf-api",
+  "description": "Wire shapes of Ginnung's BCF-API 2.1 server. Plain BCF-API 2.1, nothing added: the 2026-11-10 model-task profile is retracted (models: contracts/models, work: contracts/tasks). Snake_case exactly as BCF-API 2.1 writes them. Response shapes are closed (additionalProperties false) so a producer cannot drift silently. Write shapes accept every BCF-API 2.1 field (stored and round-tripped even when unused) and reject anything that is not BCF-API 2.1. See README.md.",
+  "definitions": {
+    "topicGuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Lowercase UUID. The same value as bcf-issue issueRecord.guid."
+    },
+    "ifcGuid": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z_$]{22}$",
+      "description": "IFC base64 GlobalId, exactly 22 characters."
+    },
+    "isoDate": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "userIdType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "A value from extensions.user_id_type: the project owner's account e-mail (their user id only when the e-mail cannot be resolved). On write the user id is also accepted; the server stores the user id either way. Assignment is stored and means nothing to the server; it never starts work."
+    },
+    "topicTypeOut": {
+      "type": "string",
+      "enum": [
+        "Request",
+        "Error",
+        "Clash",
+        "Issue",
+        "Warning",
+        "Inquiry",
+        "Comment",
+        "Info"
+      ],
+      "description": "Served types, as written (README Types). extensions.topic_type advertises all eight."
+    },
+    "topicTypeIn": {
+      "type": "string",
+      "enum": [
+        "Request",
+        "Error",
+        "Issue",
+        "Fault",
+        "Clash",
+        "Inquiry",
+        "RFI",
+        "Question",
+        "Comment",
+        "Info",
+        "Remark",
+        "Warning"
+      ],
+      "description": "What a client may write. Aliases per README: Issue/Fault -> Error, RFI/Question -> Inquiry, Info/Remark -> Comment, Warning -> Error until inspection ships. Anything else is 400."
+    },
+    "topicLabel": {
+      "type": "string",
+      "enum": [
+        "Model change",
+        "Validation",
+        "Visual inspection",
+        "Local agent"
+      ],
+      "description": "Labels a topic may carry. `Model change` and `Local agent` are advertised and writable; `Validation` and `Visual inspection` are reserved for inspection tasks and served only. Case-sensitive. A filter for people, except `Local agent`, which makes the task runner refuse a Gróa task (conflict)."
+    },
+    "topicStatus": {
+      "type": "string",
+      "enum": [
+        "Open",
+        "In Progress",
+        "Resolved",
+        "Closed"
+      ]
+    },
+    "versionsResponse": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version_id"
+        ],
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "enum": [
+              "2.1"
+            ]
+          },
+          "detailed_version": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "authResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "supported_oauth2_flows",
+        "http_basic_supported"
+      ],
+      "properties": {
+        "oauth2_auth_url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "oauth2_token_url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "oauth2_dynamic_client_reg_url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "http_basic_supported": {
+          "type": "boolean",
+          "const": false
+        },
+        "supported_oauth2_flows": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "authorization_code_grant"
+            ]
+          },
+          "description": "Empty until the sign-in popup ships (milestone 2): the client then offers a pasted access token."
+        }
+      }
+    },
+    "currentUser": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "name",
+        "authorization"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "pattern": "^P[0-9]{4,6}$",
+          "description": "A Ginnung project id (contracts/projects). The pre-2026-11-10 literal `ginnung` is no longer an id."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "project_actions"
+          ],
+          "properties": {
+            "project_actions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "createTopic",
+                  "createDocument"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "topic_type",
+        "topic_status",
+        "topic_label",
+        "user_id_type",
+        "snippet_type",
+        "topic_actions",
+        "comment_actions",
+        "project_actions"
+      ],
+      "properties": {
+        "topic_type": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/topicTypeOut"
+          }
+        },
+        "topic_status": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/topicStatus"
+          }
+        },
+        "topic_label": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/topicLabel"
+          }
+        },
+        "priority": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stage": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "user_id_type": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/userIdType"
+          }
+        },
+        "snippet_type": {
+          "type": "array",
+          "maxItems": 0,
+          "description": "Snippets are not supported."
+        },
+        "project_actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "topic_actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "comment_actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "topic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guid",
+        "title",
+        "topic_type",
+        "topic_status",
+        "creation_date",
+        "creation_author",
+        "modified_date",
+        "authorization"
+      ],
+      "properties": {
+        "guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic_type": {
+          "$ref": "#/definitions/topicTypeOut"
+        },
+        "topic_status": {
+          "$ref": "#/definitions/topicStatus"
+        },
+        "assigned_to": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/userIdType"
+            }
+          ]
+        },
+        "creation_date": {
+          "$ref": "#/definitions/isoDate"
+        },
+        "creation_author": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modified_date": {
+          "$ref": "#/definitions/isoDate"
+        },
+        "modified_author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/topicLabel"
+          }
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/isoDate"
+            }
+          ]
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reference_links": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bim_snippet": {
+          "type": "null",
+          "description": "Snippets are not supported; always null."
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "topic_actions"
+          ],
+          "properties": {
+            "topic_actions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "update",
+                  "updateRelatedTopics",
+                  "updateFiles",
+                  "createViewpoint",
+                  "createComment"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "topicWrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "description": "POST and PUT body. Every BCF-API 2.1 topic field is accepted; fields outside BCF-API 2.1 are 400. `bim_snippet` must be null: snippets are not supported, and a dropped non-null value would be silent loss.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4000
+        },
+        "topic_type": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicTypeIn"
+            }
+          ]
+        },
+        "topic_status": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicStatus"
+            }
+          ]
+        },
+        "assigned_to": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 0
+            },
+            {
+              "$ref": "#/definitions/userIdType"
+            }
+          ],
+          "description": "Empty string is accepted as 'unassigned' because clients send it from an emptied text field. Stored only; never starts work."
+        },
+        "labels": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/definitions/topicLabelWritable"
+          }
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "due_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 40
+            }
+          ]
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reference_links": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "maxItems": 50
+        },
+        "bim_snippet": {
+          "type": "null"
+        }
+      }
+    },
+    "comment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guid",
+        "date",
+        "author",
+        "comment",
+        "topic_guid"
+      ],
+      "properties": {
+        "guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "date": {
+          "$ref": "#/definitions/isoDate"
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "topic_guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "viewpoint_guid": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicGuid"
+            }
+          ]
+        },
+        "reply_to_comment_guid": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicGuid"
+            }
+          ]
+        },
+        "modified_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/isoDate"
+            }
+          ]
+        },
+        "modified_author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "commentWrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "comment"
+      ],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "pattern": "\\S"
+        },
+        "viewpoint_guid": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicGuid"
+            }
+          ]
+        },
+        "reply_to_comment_guid": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/topicGuid"
+            }
+          ]
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "description": "Metres, Z-up."
+    },
+    "componentRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ifc_guid"
+      ],
+      "properties": {
+        "ifc_guid": {
+          "$ref": "#/definitions/ifcGuid"
+        },
+        "originating_system": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "authoring_tool_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "description": "A component without ifc_guid is 400: nothing on our side can resolve an authoring-tool id alone."
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selection": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/definitions/componentRef"
+          }
+        },
+        "coloring": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "color",
+              "components"
+            ],
+            "properties": {
+              "color": {
+                "type": "string",
+                "pattern": "^([0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$"
+              },
+              "components": {
+                "type": "array",
+                "maxItems": 512,
+                "items": {
+                  "$ref": "#/definitions/componentRef"
+                }
+              }
+            }
+          }
+        },
+        "visibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default_visibility": {
+              "type": "boolean"
+            },
+            "exceptions": {
+              "type": "array",
+              "maxItems": 4096,
+              "items": {
+                "$ref": "#/definitions/componentRef"
+              }
+            },
+            "view_setup_hints": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "spaces_visible": {
+                  "type": "boolean"
+                },
+                "space_boundaries_visible": {
+                  "type": "boolean"
+                },
+                "openings_visible": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "camera_view_point",
+        "camera_direction",
+        "camera_up_vector"
+      ],
+      "properties": {
+        "camera_view_point": {
+          "$ref": "#/definitions/point"
+        },
+        "camera_direction": {
+          "$ref": "#/definitions/point"
+        },
+        "camera_up_vector": {
+          "$ref": "#/definitions/point"
+        },
+        "field_of_view": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 180
+        },
+        "view_to_world_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "aspect_ratio": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "viewpointWrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "POST body. Exactly one camera. `snapshot_data` is base64 PNG or JPEG, at most 8 MB decoded; it is ALWAYS re-encoded before storing.",
+      "oneOf": [
+        {
+          "required": [
+            "perspective_camera"
+          ],
+          "not": {
+            "required": [
+              "orthogonal_camera"
+            ]
+          }
+        },
+        {
+          "required": [
+            "orthogonal_camera"
+          ],
+          "not": {
+            "required": [
+              "perspective_camera"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "perspective_camera": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/camera"
+            },
+            {
+              "required": [
+                "field_of_view"
+              ]
+            }
+          ]
+        },
+        "orthogonal_camera": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/camera"
+            },
+            {
+              "required": [
+                "view_to_world_scale"
+              ]
+            }
+          ]
+        },
+        "lines": {
+          "type": "array",
+          "maxItems": 256
+        },
+        "clipping_planes": {
+          "type": "array",
+          "maxItems": 6
+        },
+        "bitmaps": {
+          "type": "array",
+          "maxItems": 0,
+          "description": "Not supported; a non-empty list is 400 rather than dropped."
+        },
+        "snapshot": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "snapshot_type",
+            "snapshot_data"
+          ],
+          "properties": {
+            "snapshot_type": {
+              "type": "string",
+              "enum": [
+                "png",
+                "jpg"
+              ]
+            },
+            "snapshot_data": {
+              "type": "string",
+              "maxLength": 11200000
+            }
+          }
+        },
+        "components": {
+          "$ref": "#/definitions/components"
+        }
+      }
+    },
+    "viewpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guid"
+      ],
+      "description": "GET list entry. Components are served by the selection/coloring/visibility subresources, as BCF-API 2.1 does.",
+      "properties": {
+        "guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "perspective_camera": {
+          "$ref": "#/definitions/camera"
+        },
+        "orthogonal_camera": {
+          "$ref": "#/definitions/camera"
+        },
+        "lines": {
+          "type": "array"
+        },
+        "clipping_planes": {
+          "type": "array"
+        },
+        "snapshot": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "snapshot_type"
+          ],
+          "properties": {
+            "snapshot_type": {
+              "type": "string",
+              "const": "png"
+            }
+          }
+        }
+      }
+    },
+    "headerFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file_name"
+      ],
+      "properties": {
+        "ifc_project": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/ifcGuid"
+            }
+          ]
+        },
+        "ifc_spatial_structure_element": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/ifcGuid"
+            }
+          ]
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 40
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000,
+          "description": "Stored and round-tripped. Pointing it at a Documents API `document_version` URL (contracts/models) is how a topic names the model version it is about; the server does not interpret it."
+        }
+      }
+    },
+    "headerFilesWrite": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/definitions/headerFile"
+      }
+    },
+    "documentCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guid",
+        "filename"
+      ],
+      "properties": {
+        "guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      }
+    },
+    "documentReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guid",
+        "document_guid",
+        "description"
+      ],
+      "properties": {
+        "guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "document_guid": {
+          "$ref": "#/definitions/topicGuid"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "projectsResponse": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/definitions/project"
+      },
+      "description": "GET /projects — all the user's projects, lastActiveAt descending."
+    },
+    "topicsResponse": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/definitions/topic"
+      }
+    },
+    "commentsResponse": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/comment"
+      }
+    },
+    "viewpointsResponse": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/viewpoint"
+      }
+    },
+    "selectionResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selection"
+      ],
+      "properties": {
+        "selection": {
+          "$ref": "#/definitions/components/properties/selection"
+        }
+      }
+    },
+    "coloringResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coloring"
+      ],
+      "properties": {
+        "coloring": {
+          "$ref": "#/definitions/components/properties/coloring"
+        }
+      }
+    },
+    "visibilityResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "visibility"
+      ],
+      "properties": {
+        "visibility": {
+          "$ref": "#/definitions/components/properties/visibility"
+        }
+      }
+    },
+    "headerFilesResponse": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/definitions/headerFile"
+      }
+    },
+    "documentReferencesResponse": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/definitions/documentReference"
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "description": "Body of every 4xx to an authenticated request. The message says what was wrong and what to do."
+    },
+    "topicLabelWritable": {
+      "type": "string",
+      "enum": [
+        "Model change",
+        "Local agent"
+      ],
+      "description": "Labels a client may write (topicWrite)."
+    }
+  }
+}
