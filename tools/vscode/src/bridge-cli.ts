@@ -15,6 +15,7 @@
  *   {"event":"received","filename":"output.py","sizeBytes":5,"content":"..."}
  *   {"event":"pushed","ok":true}                       after push
  *   {"event":"pushed-new","result":"sent"|"not-connected"|"unsupported"}
+ *   {"event":"issue","project":"P0003","topic":"…","bcfBaseUrl":"…","title":"…"}  a valid issue.submitted
  *
  * stdin, one JSON object per line:
  *   {"cmd":"push","py":"...","ifc":"..."}                  Push (replace the current project's model)
@@ -77,6 +78,9 @@ function main(): void {
       sizeBytes: file.sizeBytes,
       content: file.data.toString("utf-8"),
     });
+  };
+  server.onIssueSubmitted = (issue) => {
+    emit({ event: "issue", project: issue.project, topic: issue.topic, bcfBaseUrl: issue.bcfBaseUrl, title: issue.title });
   };
   server.start();
 

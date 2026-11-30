@@ -15,6 +15,7 @@ import { WebSocketServer, WebSocket, RawData } from "ws";
 import { ClientGate, makeVerifyClient, roleOf } from "./bridge-gate";
 import { allowedFile, parseAllowlist, type Allowlist } from "./origin-policy";
 import { OutstandingBatches, type ModelPair } from "./batches";
+import { parseIssueSubmitted, type IssueSubmitted } from "./issue-submitted";
 import {
   buildHello,
   buildStatus,
@@ -32,6 +33,9 @@ export interface IncomingFile {
 }
 
 export type OnFileReceived = (file: IncomingFile) => void;
+
+/** A validated `issue.submitted` from a local program (local-bridge, 2026-11-30). */
+export type OnIssueSubmitted = (issue: IssueSubmitted) => void;
 
 /**
  * What the server needs from whatever runs it: VS Code (`vscode-host.ts`) or
@@ -56,6 +60,7 @@ export class LiteStepServer {
   private readonly _clients: Set<WebSocket> = new Set();
   private _port: number;
   private _onFileReceived: OnFileReceived | null = null;
+  private _onIssueSubmitted: OnIssueSubmitted | null = null;
   private readonly _gate = new ClientGate();
   private _allowlist: Allowlist = parseAllowlist([]);
   /** `/delete:all` batches still owed to the pages that ran them (`batches.ts`). */
@@ -100,6 +105,10 @@ export class LiteStepServer {
 
   set onFileReceived(cb: OnFileReceived | null) {
     this._onFileReceived = cb;
+  }
+
+  set onIssueSubmitted(cb: OnIssueSubmitted | null) {
+    this._onIssueSubmitted = cb;
   }
 
   start(port?: number): void {
@@ -491,6 +500,10 @@ export class LiteStepServer {
       if (!this._gate.accept(ws, msg.type, status)) {
         return;
       }
+      if ((msg as { type: string }).type === "issue.submitted") {
+        this._handleIssueSubmitted(ws, msg);
+        return;
+      }
       switch (msg.type) {
         case "file.push":
         case "ifc.push":
@@ -514,6 +527,38 @@ export class LiteStepServer {
     } catch (e) {
       console.error(`[Lite-STEP] Error parsing message: ${e}`);
       ws.send(buildError(null, `Parse error: ${e}`));
+    }
+  }
+
+  /**
+   * `issue.submitted`: only a local program (the native app) may send it, and
+   * only with exactly the contract's fields. A refusal is an error frame and a
+   * log line; nothing reaches the user.
+   */
+  private _handleIssueSubmitted(ws: WebSocket, msg: unknown): void {
+    if (this._gate.roleFor(ws) !== "local") {
+      console.warn("[Lite-STEP] Refused issue.submitted from a web page: only a local program may send it");
+      ws.send(buildError(null, "issue.submitted is accepted from local programs only"));
+      return;
+    }
+    let issue: IssueSubmitted;
+    try {
+      issue = parseIssueSubmitted(msg);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      console.warn(`[Lite-STEP] Refused issue.submitted: ${reason}`);
+      ws.send(buildError(null, `Refused: ${reason}`));
+      return;
+    }
+    console.log(`[Lite-STEP] issue.submitted: project ${issue.project}, topic ${issue.topic}`);
+    if (!this._onIssueSubmitted) {
+      console.warn("[Lite-STEP] issue.submitted received, but nothing is listening for it; dropped");
+      return;
+    }
+    try {
+      this._onIssueSubmitted(issue);
+    } catch (e) {
+      console.error(`[Lite-STEP] issue.submitted handler failed: ${e}`);
     }
   }
 

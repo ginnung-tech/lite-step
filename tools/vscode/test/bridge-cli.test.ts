@@ -141,6 +141,45 @@ describe("bridge-cli", { timeout: 15000 }, () => {
     page.ws.close();
   });
 
+  const ISSUE = {
+    type: "issue.submitted",
+    project: "P0003",
+    topic: "11111111-1111-4111-8111-111111111111",
+    bcfBaseUrl: "https://api.ginnung.tech/bcf/2.1",
+    title: "Carport east",
+  };
+
+  test("issue.submitted from a local program reaches the extension", async () => {
+    const app = await connect();
+    app.ws.send(JSON.stringify(ISSUE));
+    const got = await next((e) => e.event === "issue");
+    assert.deepEqual(got, { event: "issue", project: "P0003", topic: ISSUE.topic, bcfBaseUrl: ISSUE.bcfBaseUrl, title: "Carport east" });
+    app.ws.close();
+  });
+
+  test("a malformed issue.submitted is refused with an error frame and never reaches the extension", async () => {
+    const app = await connect();
+    app.ws.send(JSON.stringify({ ...ISSUE, token: "x" }));
+    app.ws.send(JSON.stringify({ ...ISSUE, topic: "nope" }));
+    await wait(200);
+    const errors = app.frames.filter((f) => f.type === "error").map((f) => String(f.message));
+    assert.equal(errors.length, 2);
+    assert.match(errors[0], /unknown field "token"/);
+    assert.match(errors[1], /not a guid/);
+    assert.equal(events.filter((e) => e.event === "issue").length, 0);
+    app.ws.close();
+  });
+
+  test("a web page may not send issue.submitted", async () => {
+    const page = await connect("https://app.example.com");
+    page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected" }));
+    page.ws.send(JSON.stringify(ISSUE));
+    await wait(200);
+    assert.match(String(page.frames.find((f) => f.type === "error")?.message), /local programs only/);
+    assert.equal(events.filter((e) => e.event === "issue").length, 0);
+    page.ws.close();
+  });
+
   test("a file pushed from the page is reported, not written", async () => {
     const page = await connect("https://app.example.com");
     page.ws.send(JSON.stringify({ type: "status", id: "s", status: "connected" }));

@@ -24,6 +24,10 @@ import {
   validateApiBaseUrl,
   validateProjectId,
 } from "./git-remote";
+import { BcfError, type BcfMethod, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "./bcf-client";
+
+/** Largest body `/bcf` accepts: a comment (10 000 chars) or a whole topic, with room to spare. */
+const BCF_RELAY_MAX_BODY = 256 * 1024;
 
 export interface BrokerFile {
   port: number;
@@ -107,6 +111,7 @@ export class GitCredentialBroker {
   private readonly _getClientToken: () => Promise<string | undefined>;
   private readonly _getApiBaseUrl: () => string;
   private readonly _getAllowedProjects?: () => Promise<ReadonlySet<string>>;
+  private readonly _getBcfBaseUrl?: () => string;
   private readonly _configDir: string;
   private readonly _fetchImpl: typeof fetch;
   private readonly _cache = new Map<string, GitTokenResponse>();
@@ -117,12 +122,15 @@ export class GitCredentialBroker {
     getClientToken: () => Promise<string | undefined>;
     getApiBaseUrl: () => string;
     getAllowedProjects?: () => Promise<ReadonlySet<string>>;
+    /** The BCF server the `/bcf` relay talks to; without it the relay is off. */
+    getBcfBaseUrl?: () => string;
     configDir?: string;
     fetchImpl?: typeof fetch;
   }) {
     this._getClientToken = opts.getClientToken;
     this._getApiBaseUrl = opts.getApiBaseUrl;
     this._getAllowedProjects = opts.getAllowedProjects;
+    this._getBcfBaseUrl = opts.getBcfBaseUrl;
     this._configDir = getGinnungConfigDir(opts.configDir);
     this._fetchImpl = opts.fetchImpl ?? fetch;
   }
@@ -210,24 +218,33 @@ export class GitCredentialBroker {
     }
   }
 
-  private async _readRequestBody(req: http.IncomingMessage): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; code: string; message: string }> {
-    let raw = "";
+  private async _readRequestBody(req: http.IncomingMessage, maxBytes = 32 * 1024): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; code: string; message: string }> {
+    // Bytes are counted and decoded once, so a character split across chunks survives.
+    const chunks: Buffer[] = [];
+    let total = 0;
     try {
       for await (const chunk of req) {
-        raw += typeof chunk === "string" ? chunk : (chunk as Buffer).toString("utf-8");
-        if (raw.length > 32 * 1024) {
+        const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf-8") : (chunk as Buffer);
+        total += buf.length;
+        if (total > maxBytes) {
           return { ok: false, status: 413, code: "payload_too_large", message: "Request body too large" };
         }
+        chunks.push(buf);
       }
     } catch {
       return { ok: false, status: 400, code: "bad_request", message: "Failed reading body" };
     }
+    const raw = Buffer.concat(chunks).toString("utf-8");
+    let parsed: unknown;
     try {
-      const body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, unknown>;
-      return { ok: true, body };
+      parsed = raw.trim() ? JSON.parse(raw) : {};
     } catch {
       return { ok: false, status: 400, code: "bad_request", message: "Invalid JSON body" };
     }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, status: 400, code: "bad_request", message: "The body must be a JSON object" };
+    }
+    return { ok: true, body: parsed as Record<string, unknown> };
   }
 
   private _parseTokenRequest(body: Record<string, unknown>): GitTokenRequest {
@@ -304,6 +321,86 @@ export class GitCredentialBroker {
     return { ok: true, apiBaseUrl: configuredBase };
   }
 
+  /**
+   * `POST /bcf {method, path, body?, baseUrl?}`: one BCF-API request on the user's
+   * behalf, for the local agent's MCP server. The client token stays here;
+   * only the routes in `isAllowedBcfRoute` are relayed (the agent's reads, a
+   * comment, and the topic PUT that resolves it). The answer is the server's
+   * status and bytes, base64, in a 200; a non-200 is the broker's own refusal.
+   */
+  /** The relay request, or the refusal to send. The base URL is the one set in VS Code. */
+  private _checkBcfRelay(
+    body: Record<string, unknown>
+  ): { ok: true; method: BcfMethod; path: string; base: string } | { ok: false; status: number; code: string; message: string } {
+    const unknown = Object.keys(body).find((k) => !["method", "path", "body", "baseUrl"].includes(k));
+    if (unknown !== undefined) {
+      return { ok: false, status: 400, code: "bad_request", message: `Unknown field ${JSON.stringify(unknown)}` };
+    }
+    const { method, path: bcfPath } = body;
+    if (typeof method !== "string" || typeof bcfPath !== "string" || !isAllowedBcfRoute(method, bcfPath)) {
+      const shown = typeof bcfPath === "string" ? bcfPath.slice(0, 200) : typeof bcfPath;
+      console.warn(`[Lite-STEP] BCF relay refused ${JSON.stringify(method)} ${JSON.stringify(shown)}: not an agent route`);
+      return { ok: false, status: 403, code: "route_not_allowed", message: "Only the local agent's BCF routes are relayed" };
+    }
+    if ((method === "GET") !== (body.body === undefined)) {
+      return { ok: false, status: 400, code: "bad_request", message: method === "GET" ? "A GET has no body" : `A ${method} needs a body` };
+    }
+    if (!this._getBcfBaseUrl) {
+      return { ok: false, status: 404, code: "not_found", message: "The BCF relay is not enabled" };
+    }
+    let base: string;
+    try {
+      base = validateApiBaseUrl(this._getBcfBaseUrl());
+    } catch (err) {
+      return { ok: false, status: 500, code: "bad_config", message: err instanceof Error ? err.message : String(err) };
+    }
+    // The project's ginnung.json names its BCF server; the token goes only to the one set in VS Code.
+    if (body.baseUrl !== undefined) {
+      const named = typeof body.baseUrl === "string" ? body.baseUrl.slice(0, 200) : `(${typeof body.baseUrl})`;
+      if (typeof body.baseUrl !== "string" || !sameBcfBase(body.baseUrl, base)) {
+        console.warn(`[Lite-STEP] BCF relay refused: the project names ${JSON.stringify(named)}, VS Code is set up for ${base}`);
+        return {
+          ok: false,
+          status: 403,
+          code: "untrusted_bcf_base_url",
+          message: `This project's ginnung.json names the BCF server ${named}, but VS Code is set up for ${base}. The token is not sent to a server a repository names: set litestep.bcfBaseUrl (user settings) to it if you trust it.`,
+        };
+      }
+    }
+    return { ok: true, method, path: bcfPath, base };
+  }
+
+  private async _relayBcf(body: Record<string, unknown>, send: (status: number, body: Record<string, unknown>) => void): Promise<void> {
+    const check = this._checkBcfRelay(body);
+    if (!check.ok) {
+      send(check.status, { code: check.code, message: check.message });
+      return;
+    }
+    const { method, path: bcfPath, base } = check;
+    let clientToken: string | undefined;
+    try {
+      clientToken = (await this._getClientToken())?.trim();
+    } catch (err) {
+      console.warn(`[Lite-STEP] BCF relay: the token could not be read from secret storage: ${err instanceof Error ? err.name : "error"}`);
+      send(500, { code: "token_unavailable", message: "VS Code could not read the Ginnung token from its secret storage; try again, or set the token again" });
+      return;
+    }
+    if (!clientToken) {
+      send(401, { code: "not_signed_in", message: 'Not signed in to Ginnung (run "Ginnung: Set Client Token" in VS Code)' });
+      return;
+    }
+    try {
+      const res = await new DirectTransport(base, clientToken, this._fetchImpl).request(method, bcfPath, body.body);
+      console.log(`[Lite-STEP] BCF relay ${method} ${bcfPath} -> ${res.status} (${res.body.length} bytes)`);
+      send(200, { status: res.status, contentType: res.contentType, bodyBase64: res.body.toString("base64") });
+    } catch (err) {
+      const kind = err instanceof BcfError ? err.kind : "transport";
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[Lite-STEP] BCF relay ${method} ${bcfPath} failed: ${kind}`);
+      send(502, { code: kind, message });
+    }
+  }
+
   private async _handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -317,7 +414,7 @@ export class GitCredentialBroker {
       res.end(JSON.stringify(body));
     };
 
-    if (req.method !== "POST" || req.url !== "/token") {
+    if (req.method !== "POST" || (req.url !== "/token" && req.url !== "/bcf")) {
       send(404, { code: "not_found", message: "Unknown broker route" });
       return;
     }
@@ -333,13 +430,17 @@ export class GitCredentialBroker {
       return;
     }
 
-    const parsedBody = await this._readRequestBody(req);
+    const parsedBody = await this._readRequestBody(req, req.url === "/bcf" ? BCF_RELAY_MAX_BODY : undefined);
     if (!parsedBody.ok) {
       send(parsedBody.status, { code: parsedBody.code, message: parsedBody.message });
       return;
     }
 
     const body = parsedBody.body;
+    if (req.url === "/bcf") {
+      await this._relayBcf(body, send);
+      return;
+    }
     let tokenReq: GitTokenRequest;
     try {
       tokenReq = this._parseTokenRequest(body);
@@ -481,7 +582,7 @@ function isAllowedArtifactsHost(hostWithPort: string): boolean {
   return bareHost.endsWith(".artifacts.cloudflare.net") || isLoopbackHostname(bareHost);
 }
 
-function readBrokerFile(configDir?: string): BrokerFile | null {
+export function readBrokerFile(configDir?: string): BrokerFile | null {
   const filePath = getBrokerFilePath(configDir);
   if (!fs.existsSync(filePath)) return null;
   try {
@@ -506,7 +607,7 @@ function readBrokerFile(configDir?: string): BrokerFile | null {
   return null;
 }
 
-function readStandaloneClientAuth(
+export function readStandaloneClientAuth(
   configDir?: string,
   env: NodeJS.ProcessEnv = process.env
 ): { token: string; apiBaseUrl?: string } | null {
