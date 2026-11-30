@@ -54,11 +54,20 @@ const credentialHelperConfig = {
   },
 };
 
+/** @type {esbuild.BuildOptions} */
+const bcfMcpConfig = {
+  ...credentialHelperConfig,
+  entryPoints: ["src/bcf-mcp.ts"],
+  outfile: "out/bcf-mcp.js",
+};
+
 copyVendorAssets();
 if (isWatch) {
   const extCtx = await esbuild.context(extensionConfig);
   const webCtx = await esbuild.context(webviewConfig);
   const helperCtx = await esbuild.context(credentialHelperConfig);
+  const mcpCtx = await esbuild.context(bcfMcpConfig);
+  await mcpCtx.watch();
   await extCtx.watch();
   await webCtx.watch();
   await helperCtx.watch();
@@ -67,5 +76,6 @@ if (isWatch) {
   await esbuild.build(extensionConfig);
   await esbuild.build(webviewConfig);
   await esbuild.build(credentialHelperConfig);
+  await esbuild.build(bcfMcpConfig);
   console.log("[esbuild] build complete.");
 }

@@ -37,6 +37,11 @@ import {
   validateProjectId,
   validateRemoteName,
 } from "./git-remote";
+import { BcfClient, DirectTransport, deriveBcfBaseUrl } from "./bcf-client";
+import { MCP_SERVER_NAME } from "./bcf-tools";
+import { type GinnungProject, findGinnungProject } from "./ginnung-project";
+import { getGinnungConfigDir } from "./git-credential-broker";
+import { handleIssueSubmitted } from "./issue-submitted";
 import { LiteStepCodeLensProvider } from "./providers/codelens";
 import { LiteStepHoverProvider } from "./providers/hover";
 import { LiteStepDecorationProvider } from "./providers/decoration";
@@ -102,6 +107,35 @@ export function activate(context: vscode.ExtensionContext) {
     })();
   };
 
+  // The native app's nudge after a Submit with resolver "Local IDE" (local-bridge, issue.submitted).
+  server.onIssueSubmitted = (issue) => {
+    void handleIssueSubmitted(
+      issue,
+      {
+        showInformation: (message, ...actions) => Promise.resolve(vscode.window.showInformationMessage(message, ...actions)),
+        openMarkdown: async (text) => {
+          const doc = await vscode.workspace.openTextDocument({ language: "markdown", content: text });
+          await vscode.window.showTextDocument(doc, { preview: true });
+        },
+        copy: (text) => Promise.resolve(vscode.env.clipboard.writeText(text)),
+        warn: (message) => {
+          console.warn(`[Lite-STEP] ${message}`);
+          void vscode.window.showWarningMessage(message);
+        },
+      },
+      {
+        folders: () => getWorkspaceProjects(),
+        configuredBcfBaseUrl: () => getConfiguredBcfBaseUrl(),
+        client: async () => {
+          const token = (await context.secrets.get(GIT_TOKEN_SECRET_KEY))?.trim();
+          return token ? new BcfClient(new DirectTransport(getConfiguredBcfBaseUrl(), token)) : null;
+        },
+      }
+    ).catch((err) => {
+      console.error(`[Lite-STEP] issue.submitted handling failed: ${err}`);
+    });
+  };
+
   // Auto-start by default
   if (config.get<boolean>("autoStartServer", true)) {
     server.start(port);
@@ -112,7 +146,9 @@ export function activate(context: vscode.ExtensionContext) {
     getClientToken: async () => context.secrets.get(GIT_TOKEN_SECRET_KEY),
     getApiBaseUrl: () => getConfiguredApiBaseUrl(),
     getAllowedProjects: () => getAllowedWorkspaceProjectIds(),
+    getBcfBaseUrl: () => getConfiguredBcfBaseUrl(),
   });
+  registerBcfMcpServer(context);
   void gitBroker.start().catch((err) => {
     console.warn(`[Lite-STEP] Failed to start Ginnung Git credential broker: ${err}`);
   });
@@ -249,8 +285,8 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand("litestep.gitSignIn", async () => {
       const entered = await vscode.window.showInputBox({
-        title: "Ginnung Git: Set Client Token",
-        prompt: "Paste your Ginnung client token (with git:read / git:write scope)",
+        title: "Ginnung: Set Client Token",
+        prompt: "Paste your Ginnung client token (git:read / git:write for Git; bcf:read / bcf:write for modelling issues)",
         password: true,
         ignoreFocusOut: true,
         validateInput: (val) => (val.trim().length > 0 ? null : "Token cannot be empty"),
@@ -266,6 +302,9 @@ export function activate(context: vscode.ExtensionContext) {
       gitBroker?.clearCache();
       sidebarProvider.refresh();
       vscode.window.showInformationMessage("Ginnung Git: client token cleared.");
+    }),
+    vscode.commands.registerCommand("litestep.setupAgentTools", async () => {
+      await setUpAgentTools(context);
     }),
     vscode.commands.registerCommand("litestep.gitLinkRemote", async () => {
       await linkWorkspaceToGinnung(context);
@@ -563,6 +602,89 @@ function getConfiguredApiBaseUrl(): string {
   } catch {
     return DEFAULT_API_BASE_URL;
   }
+}
+
+function getConfiguredBcfBaseUrl(): string {
+  const cfg = vscode.workspace.getConfiguration("litestep");
+  try {
+    return deriveBcfBaseUrl(getConfiguredApiBaseUrl(), cfg.get<string>("bcfBaseUrl", ""));
+  } catch (err) {
+    console.warn(`[Lite-STEP] litestep.bcfBaseUrl ignored: ${err instanceof Error ? err.message : String(err)}`);
+    return deriveBcfBaseUrl(getConfiguredApiBaseUrl());
+  }
+}
+
+/** Each open folder's `ginnung.json` (contract git-workspace): the project, none, or why it was refused. */
+function getWorkspaceProjects(): Array<{ project: GinnungProject | null; error?: string }> {
+  return (vscode.workspace.workspaceFolders ?? []).map((folder) => {
+    try {
+      return { project: findGinnungProject(folder.uri.fsPath) };
+    } catch (err) {
+      return { project: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+}
+
+/**
+ * VS Code's own agent: the bundled stdio server, offered through the MCP
+ * server definition API (VS Code 1.101+), run by VS Code's runtime as Node.
+ * Older VS Code has no such API; the server is then set up by hand
+ * ("Ginnung: Set Up Agent Issue Tools").
+ */
+function registerBcfMcpServer(context: vscode.ExtensionContext): void {
+  const lm = (vscode as unknown as { lm?: Partial<typeof vscode.lm> }).lm;
+  const McpStdio = (vscode as unknown as { McpStdioServerDefinition?: typeof vscode.McpStdioServerDefinition }).McpStdioServerDefinition;
+  if (!lm?.registerMcpServerDefinitionProvider || !McpStdio) {
+    console.log("[Lite-STEP] This VS Code has no MCP server API; use 'Ginnung: Set Up Agent Issue Tools' for your agent.");
+    return;
+  }
+  const changed = new vscode.EventEmitter<void>();
+  context.subscriptions.push(
+    changed,
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("litestep.bcfAllowOtherProjects")) changed.fire();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
+    lm.registerMcpServerDefinitionProvider("litestep.ginnungBcf", {
+      onDidChangeMcpServerDefinitions: changed.event,
+      provideMcpServerDefinitions: () => {
+        const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1" };
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        if (folder) env.GINNUNG_PROJECT_DIR = folder;
+        if (vscode.workspace.getConfiguration("litestep").get<boolean>("bcfAllowOtherProjects", false)) {
+          env.GINNUNG_BCF_ANY_PROJECT = "1";
+        }
+        const script = context.asAbsolutePath(path.join("out", "bcf-mcp.js"));
+        return [new McpStdio("Ginnung issues (BCF)", process.execPath, [script], env, "1.0.0")];
+      },
+    })
+  );
+}
+
+/**
+ * Any other agent (Claude Code, ...): copy the server to a stable path, so an
+ * extension update does not break the agent's configuration, and copy the
+ * command that registers it.
+ */
+async function setUpAgentTools(context: vscode.ExtensionContext): Promise<void> {
+  const source = context.asAbsolutePath(path.join("out", "bcf-mcp.js"));
+  const dir = getGinnungConfigDir();
+  const target = path.join(dir, "bcf-mcp.js");
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.copyFileSync(source, target);
+  } catch (err) {
+    vscode.window.showErrorMessage(`Ginnung: could not copy the issue tools to ${target}: ${err}`);
+    return;
+  }
+  const anyProject = vscode.workspace.getConfiguration("litestep").get<boolean>("bcfAllowOtherProjects", false);
+  const line = `claude mcp add --scope user ${anyProject ? "-e GINNUNG_BCF_ANY_PROJECT=1 " : ""}${MCP_SERVER_NAME} -- node "${target}"`;
+  await vscode.env.clipboard.writeText(line);
+  const token = (await context.secrets.get(GIT_TOKEN_SECRET_KEY))?.trim();
+  vscode.window.showInformationMessage(
+    `Ginnung: issue tools copied to ${target}. Copied to the clipboard: ${line}` +
+      (token ? "" : ' Then run "Ginnung: Set Client Token" (bcf:read, bcf:write).')
+  );
 }
 
 function getConfiguredRemoteName(): string {

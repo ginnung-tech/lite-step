@@ -41,6 +41,7 @@ A rich language and tooling extension for authoring buildings in Python with Lit
 - **Push to the Ginnung web app** (or another web app you allow) over `ws://127.0.0.1:9877`, two ways. `https://ginnung.tech` works out of the box; any other page's origin must be in `litestep.allowedOrigins` first (see [4. Who may connect](#4-who-may-connect-blender-and-vs-code)):
   - **Push Model to Web** replaces the current project's model with yours (`output.py` + `output.ifc`); the chat and everything else stay.
   - **Push Model to Web as New Project** asks for a name, opens a new project in the page, and loads the model there. It needs a page with projects on; otherwise it says so and nothing changes.
+- **Modelling issues for your own agent**: BCF issues as MCP tools (`list_issues`, `get_issue`, `comment`, `resolve`) and a nudge when the native app submits one. See [4b. Resolve issues with your own agent](#4b-resolve-issues-with-your-own-agent-vs-code).
 - **Editor Ergonomics**: CodeLens compile triggers, file decorations, hover docs, and a dedicated status sidebar.
 
 ### Installation
@@ -317,6 +318,58 @@ Both tools listen on this computer only (`127.0.0.1`), and a web page can reach 
 - **A push is your action.** VS Code sends your model only when you press Push (or Push as New Project), and only to pages that completed the handshake. Saving a file sends nothing, and neither does a page connecting. If no page is connected, the push fails and says so; nothing is queued. The tool never asks a page to erase anything.
 
 Programs on this computer run as you and are trusted; these rules are about web pages.
+
+---
+
+## 4b. Resolve issues with your own agent (VS Code)
+
+A modelling issue is a BCF topic. When you submit one in the Ginnung native app with the resolver **Local IDE**, it is published Open, assigned to you and labelled `Local agent`, and nothing starts on the server. Your own coding agent (Claude Code, VS Code's agent, any MCP client) picks it up here, on your own subscription.
+
+### Connect once
+
+1. In Ginnung, *Connected apps*: mint a client token with `bcf:read` and `bcf:write` (the *Developer* preset has them, plus Git).
+2. In VS Code: **Ginnung: Set Client Token**, and paste it. It is kept in VS Code's secret storage, the same token Ginnung Git uses.
+3. The BCF server is `<litestep.apiBaseUrl>/bcf/2.1` (`https://api.ginnung.tech/bcf/2.1`). For another BCF-API 2.1 server, set `litestep.bcfBaseUrl`. Both are *user* settings only: a workspace cannot send your token elsewhere.
+4. Give your agent the tools:
+   - **VS Code's agent** (VS Code 1.101 or newer) gets them with no setup, as the MCP server *Ginnung issues (BCF)*.
+   - **Claude Code or another agent:** run **Ginnung: Set Up Agent Issue Tools (MCP)**. It copies the server to `~/.ginnung/bcf-mcp.js` and puts this line on the clipboard; run it once:
+     ```bash
+     claude mcp add --scope user ginnung-bcf -- node "~/.ginnung/bcf-mcp.js"
+     ```
+     Run the command again after updating the extension.
+
+The server holds no token. It asks the running extension, which adds the token and relays only the tools' requests. Without VS Code, it uses `GINNUNG_CLIENT_TOKEN` (or `~/.ginnung/client-token.json`, as `git-credential-ginnung` does), with `GINNUNG_BCF_BASE_URL` or `<GINNUNG_API_BASE_URL>/bcf/2.1`. The token never appears in a result or a log.
+
+### The project
+
+The tools work on the project of the folder the agent runs in: its `ginnung.json` (the project descriptor every Ginnung project repository carries), looked up from the folder to the clone's root.
+
+- `bcf.projectId` is the default project. Naming another project is refused unless you turn on `litestep.bcfAllowOtherProjects` (or `GINNUNG_BCF_ANY_PROJECT=1` for a server you started yourself).
+- `bcf.baseUrl` must be the BCF server your token is set up for. If it names another server, every call is refused and says which setting to change: a file in a repository never decides where your token goes.
+- No `ginnung.json`: each tool needs an explicit `project`, and says so.
+- A `ginnung.json` with an unknown `schemaVersion` or no `projectId` is refused with the reason. Update the extension.
+
+### The tools
+
+| Tool | Does |
+|---|---|
+| `list_issues {project?, assignedToMe=true, label="Local agent", status="Open"}` | The issues waiting for you. `label: ""` for any label |
+| `get_issue {project?, topic}` | Title, description, comments, and each viewpoint: camera, selected IFC GlobalIds, and its snapshot saved to a local PNG path the agent can open |
+| `comment {project?, topic, text}` | Adds a comment |
+| `resolve {project?, topic, comment?}` | Posts the comment (if given), then sets the status to Resolved. A failed comment resolves nothing; an issue someone already resolved or closed is left alone |
+
+Those are the only writes: the extension relays no other BCF request.
+
+### The flow
+
+1. You submit an issue in the native app. If VS Code is open, it shows **1 modelling issue ready: \<title\>**. **Open for agent** copies the prompt `Resolve Ginnung issue <topic> in <project>` and opens a summary. Nothing starts by itself.
+   - An issue for a project other than the open folder's is shown as *Issue for another project*, with a summary and no prompt.
+   - If VS Code was closed, nothing is lost: the issue is on the BCF server.
+2. You tell your agent "check and execute open modelling issues", or paste the prompt.
+3. The agent reads the issue (`list_issues`, `get_issue`), changes the model in your clone, commits and pushes (`git push ginnung`).
+4. It comments what it did and resolves the issue (`resolve`).
+
+The nudge comes over the local bridge from the native app (a program on this computer). A web page cannot send it, and a nudge with any field beyond `type`, `project`, `topic`, `bcfBaseUrl` and `title` is refused.
 
 ---
 
