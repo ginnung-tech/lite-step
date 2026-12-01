@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -106,9 +107,17 @@ def _geometry_of(elem: Any) -> Optional[Any]:
     return layered_body_child(elem) or _body_of(elem)
 
 
-def _context(elem: Any) -> tuple[Optional[str], Optional[Any]]:
+def _parent_of(node: Any, slices: dict) -> Optional[Any]:
+    """The element above ``node``. A layer slice is a detached copy with no
+    parent; ``slices`` (``EntityCache.slice_containers``) names its container."""
+    parent = getattr(node, "_parent", None)
+    return parent if parent is not None else slices.get(id(node))
+
+
+def _context(elem: Any, slices: Optional[dict] = None) -> tuple[Optional[str], Optional[Any]]:
     """``wall`` / ``roof`` / ``slab`` from the nearest such container at or above
     ``elem``, with that container. A beam or a column above it ends the search."""
+    slices = slices or {}
     node, seen = elem, set()
     while node is not None and id(node) not in seen:
         seen.add(id(node))
@@ -125,7 +134,7 @@ def _context(elem: Any) -> tuple[Optional[str], Optional[Any]]:
                     and str(getattr(node, "predefined_type", "") or "").upper()
                     in ("CEILING", "FLOORING")):
                 return "slab", node
-        node = getattr(node, "_parent", None)
+        node = _parent_of(node, slices)
     return None, None
 
 
@@ -235,7 +244,11 @@ def _run(geo: Any, context: Optional[str], container: Optional[Any]) -> dict:
         own = getattr(geo, "_frame", None)
         frame = own if own is not None and str(own.rule).startswith("wall") else None
     if frame is not None:
-        return {"origin": tuple(frame.origin), "u": tuple(frame.along), "v": _Z}
+        # The frame is in its owner's coordinates, not in those of the element
+        # being laid: a member inside a window uses the WALL's placement here.
+        owner = container if frame is getattr(container, "_frame", None) else geo
+        return {"origin": tuple(frame.origin), "u": tuple(frame.along), "v": _Z,
+                "owner": owner}
 
     # Not part of a wall: the element's own vertical plane, if it has one.
     from lite_step.compiler.frames import (
@@ -347,7 +360,8 @@ def auto_lay(mdef: Any, context: Optional[str]) -> str:
 _TO_MM = 1000.0
 
 
-def _world_matrix(elem: Any, matrices: dict, opening_frames: dict) -> Any:
+def _world_matrix(elem: Any, matrices: dict, opening_frames: dict,
+                  slices: Optional[dict] = None) -> Any:
     """4x4 authoring -> world (tree units) for ``elem``, or ``None`` for identity.
 
     The nearest placed ancestor's matrix. Anything inside a ``Window``/``Door``
@@ -378,7 +392,7 @@ def _world_matrix(elem: Any, matrices: dict, opening_frames: dict) -> Any:
         if found is not None:
             found = np.asarray(found, dtype=float)
             return found if matrix is None else found @ matrix
-        node = getattr(node, "_parent", None)
+        node = _parent_of(node, slices or {})
     return matrix
 
 
@@ -488,18 +502,21 @@ def _elements_by_name(proj: Any) -> dict:
 
 
 def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
-                  opening_frames: Optional[dict] = None) -> SurfacePlan:
+                  opening_frames: Optional[dict] = None,
+                  slice_containers: Optional[dict] = None) -> SurfacePlan:
     """Resolve every recorded material association to a sidecar entry.
 
     ``uses`` holds ``(ifc product, DSL element or None, Material selection)`` in
     emission order, read after GlobalIds are final. ``None`` for the element
     means "the one this product is named after" (a layered container).
-    ``placement_matrices`` is ``placement.resolve_placement_matrices``'s result
-    and ``opening_frames`` the generator's ``opening_child_frames``.
+    ``placement_matrices`` is ``placement.resolve_placement_matrices``'s result,
+    ``opening_frames`` the generator's ``opening_child_frames`` and
+    ``slice_containers`` its ``slice_containers`` (a layer slice's container).
     """
     from lite_step.materials import registry_definition
 
     plan = SurfacePlan()
+    slices = slice_containers or {}
     flat: set[str] = set()
     index: Optional[dict] = None
 
@@ -529,7 +546,7 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
         try:
             if elem is None:
                 raise _Unresolved("no model element carries its name")
-            context, container = _context(elem)
+            context, container = _context(elem, slices)
             if word == "auto":
                 word = auto_lay(mdef, context)
             lay = None
@@ -547,8 +564,9 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
                     lay = _span(geo)
             matrix = None
             if lay is not None:
-                matrix = _world_matrix(_geometry_of(elem), placement_matrices,
-                                       opening_frames or {})
+                owner = lay.pop("owner", None)
+                matrix = _world_matrix(owner if owner is not None else _geometry_of(elem),
+                                       placement_matrices, opening_frames or {}, slices)
             if lay is not None and "path" in lay and lay_override is not None and (
                     lay_override.turn_cdeg or any(lay_override.shift_mm)):
                 plan.warnings.append(
@@ -590,9 +608,11 @@ def write_surfaces(ifc_path: Path, plan: Optional[SurfacePlan]) -> Optional[Path
     from lite_step.surfaces import sidecar
 
     target = sidecar_path(ifc_path)
+    # The sidecar an earlier compile left describes a model that is gone. It goes
+    # first, so a failure below leaves no sidecar rather than a stale one.
+    if target.is_file():
+        target.unlink()
     if plan is None or not plan.materials:
-        if target.is_file():
-            target.unlink()
         return None
 
     textures: dict[str, dict] = {}
@@ -619,4 +639,11 @@ def write_surfaces(ifc_path: Path, plan: Optional[SurfacePlan]) -> Optional[Path
         "elements": {gid: dict(sorted(plan.elements[gid].items()))
                      for gid in sorted(plan.elements)},
     }
-    return sidecar.dump(doc, target)
+    partial = target.with_name(target.name + ".part")
+    try:
+        sidecar.dump(doc, partial)
+        os.replace(partial, target)
+    finally:
+        if partial.is_file():
+            partial.unlink()
+    return target

@@ -1522,10 +1522,12 @@ def generate_ifc(
             # a dangling pointer that segfaults on access. Must capture the return value.
             reassigned_site_products = []
             for site_elem in site_products:
+                old_step_id = site_elem.id()
                 new_elem = run("root.reassign_class", model,
                     product=site_elem,
                     ifc_class="IfcGeographicElement",
                     predefined_type="TERRAIN")
+                cache.rebind_surface_product(old_step_id, new_elem)
                 reassigned_site_products.append(new_elem)
 
             # Assign site elements to IfcSite (not storey) for BIM category filtering
@@ -1621,10 +1623,12 @@ def generate_ifc(
         # reassign_class returns a NEW reference — the old one dangles.
         reassigned_building_site_products = []
         for site_elem in building_site_products:
+            old_step_id = site_elem.id()
             new_elem = run("root.reassign_class", model,
                 product=site_elem,
                 ifc_class="IfcGeographicElement",
                 predefined_type="TERRAIN")
+            cache.rebind_surface_product(old_step_id, new_elem)
             reassigned_building_site_products.append(new_elem)
         _assign_container(model, site, reassigned_building_site_products)
         _set_relative_placements(reassigned_building_site_products, site.ObjectPlacement)
@@ -1789,7 +1793,7 @@ def _plan_surfaces(proj, cache: EntityCache, placement_matrices):
     from lite_step.surfaces.resolve import SurfacePlan, plan_surfaces
     try:
         return plan_surfaces(proj, uses, placement_matrices,
-                             cache.opening_child_frames)
+                             cache.opening_child_frames, cache.slice_containers)
     except Exception as exc:
         return SurfacePlan(warnings=[
             f"surfaces: the sidecar could not be resolved "
@@ -3642,6 +3646,7 @@ def _create_slab(model, context, slab: Slab, cache: EntityCache):
     # Layered slab (v15.2): the single body child is replaced by per-layer
     # slices; the buildup data rides the IfcMaterialLayerSetUsage chain.
     sliced = _layered_children(slab)
+    cache.note_slices(sliced, slab)
     if slab.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(slab)
@@ -4319,6 +4324,7 @@ def _create_roof(model, context, roof: Roof, cache: EntityCache):
 
     # Layered roof (v15.2): single body child → per-layer slices + usage chain.
     sliced = _layered_children(roof)
+    cache.note_slices(sliced, roof)
     if roof.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(roof)
@@ -5106,7 +5112,7 @@ def _apply_registry_material(model, product, solid_item, elem, cache: EntityCach
 
     ifc_material = cache.get_or_create_ifc_material(mat.key, mdef)
     cache.associate_material(product, ifc_material)
-    cache.surface_uses.append((product, elem, mat))
+    cache.record_surface_use(product, elem, mat)
 
     if mdef is None or solid_item is None:
         return False
@@ -7045,13 +7051,14 @@ def _create_element_generic(model, context, elem: 'Element', cache: EntityCache)
         wrapper_mdef = registry_definition(wrapper_mat.key)
         ifc_material = cache.get_or_create_ifc_material(wrapper_mat.key, wrapper_mdef)
         cache.associate_material(ifc_el, ifc_material)
-        cache.surface_uses.append((ifc_el, elem, wrapper_mat))
+        cache.record_surface_use(ifc_el, elem, wrapper_mat)
         if wrapper_mdef is not None and not getattr(elem, "color", None):
             registry_render = wrapper_mdef.render
 
     # Layered planar Element (v15.2): single body child → per-layer slices +
     # usage chain (planar ifc_class enforced at construction).
     sliced = _layered_children(elem)
+    cache.note_slices(sliced, elem)
     if elem.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(elem)

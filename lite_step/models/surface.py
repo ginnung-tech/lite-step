@@ -115,6 +115,14 @@ class Surface(_Strict):
             raise ValueError(
                 f"surface {self.asset!r}: units_in_image needs {' and '.join(missing)} "
                 f"on the material")
+        facts = {"geometry.module_length_mm": module_length,
+                 "geometry.masonry_module.module_height_mm": module.module_height_mm,
+                 "geometry.masonry_module.courses_per_module": module.courses_per_module}
+        bad = [name for name, value in facts.items() if value <= 0]
+        if bad or columns <= 0 or rows <= 0:
+            raise ValueError(
+                f"surface {self.asset!r}: units_in_image needs positive numbers "
+                f"({', '.join(bad) or 'units_in_image'} is not)")
         height = rows * module.module_height_mm
         if height % module.courses_per_module:
             raise ValueError(

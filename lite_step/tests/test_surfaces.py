@@ -23,8 +23,8 @@ from lite_step.materials.dk import (
     MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface,
 )
 from lite_step.models import (
-    Box, Extrude, LayerSet, Material, Mesh, Point, Project, Roof, Slab, Storey, Sweep, Wall,
-    Window,
+    Box, Element, Extrude, LayerSet, Material, Mesh, Point, Project, Roof, Site, Slab, Storey,
+    Sweep, Wall, Window,
 )
 from lite_step.surfaces import mapping, sidecar
 from lite_step.surfaces.bundled import BUNDLED, TEXTURES_DIR
@@ -479,3 +479,102 @@ def test_model_without_a_surfaced_material_writes_no_sidecar(build):
 def test_recompiling_without_surfaces_removes_the_old_sidecar(build):
     assert build(_wall()).sidecar_path.is_file()
     assert not build(_wall(material="Chipboard_P6")).sidecar_path.exists()
+
+
+# ------------------------------------------------- found in review (PR #87)
+
+def test_layered_roof_slices_lie_up_the_slope(build):
+    """A layer slice is a detached copy; it still lies as its container says."""
+    roof = Roof(name="roof", layers=LayerSet(outward=(0, -8, 15), layers=[
+        Material(key="ClayTile_Black_Engobed", thickness_mm=50),
+        Material(key="Gypsum_Standard", thickness_mm=13)]))
+    roof.add(Extrude(name="south_slope", thickness=63,
+                     contour=[Point(x=0, y=0, z=2400), Point(x=6000, y=0, z=2400),
+                              Point(x=6000, y=3000, z=4000), Point(x=0, y=3000, z=4000)]))
+    out = build(roof)
+    lays = [by["ClayTile_Black_Engobed"] for by in out.doc.elements.values()
+            if "ClayTile_Black_Engobed" in by]
+    assert len(lays) >= 2, "the container and its tile slice both carry the tile"
+    assert {lay.lay for lay in lays} == {"fall"}        # the slice too, never the world frame
+    slope = math.hypot(3000, 1600)
+    for lay in lays:
+        assert lay.u == pytest.approx((1.0, 0.0, 0.0))
+        assert lay.v == pytest.approx((0.0, 3000 / slope, 1600 / slope), abs=1e-6)
+
+def test_a_run_lay_inside_a_window_uses_the_walls_frame_once(build):
+    """The wall's frame goes through the wall's placement, not the opening's as well."""
+    wall = _wall(name="east", start=(5000, 0, 0), end=(5200, 4000, 2400))
+    window = Window(name="w", width=1000, height=1000)
+    window.add(Sweep(name="sill", material=Material(key="Timber_C24", profile_mm=(45, 45), lay="run"),
+                     path=[Point(x=0, y=0, z=20), Point(x=1000, y=0, z=20)]))
+    wall.opening(window, along_center=1500, up=900)
+    out = build(wall)
+    lay = out.lay("sweep:sill:window:w:wall:east:storey:ground", "Timber_C24")
+    wall_lay = out.lay("wall:east:storey:ground", "Brick_Red_DK")
+    assert lay.lay == "run"
+    assert lay.origin == wall_lay.origin                # the wall's own start corner
+    assert lay.u == pytest.approx(wall_lay.u)
+    assert lay.v == pytest.approx((0.0, 0.0, 1.0))
+
+
+def test_surfaced_terrain_under_the_site_is_resolved_after_its_class_changes(tmp_path, capsys):
+    """Terrain products are replaced by root.reassign_class; the record follows the live one."""
+    proj = Project(name="surfaces")
+    storey = Storey(name="ground", elevation=0)
+    proj.add_storey(storey)
+    storey.add(_wall())
+    site = Site(name="plot")
+    site.add(Box(name="gravel_bed", start=Point(x=-2000, y=-2000, z=-300),
+                 end=Point(x=8000, y=6000, z=0), material="Timber_C24"))
+    proj.add(site)
+    source = tmp_path / "output.py"
+    source.write_text("# compiled by test_surfaces\n", encoding="utf-8")
+    compile_main(result=proj, source_path=str(source))
+    err = capsys.readouterr().err
+    assert "could not be resolved" not in err
+    out = _Compiled(tmp_path, err)
+    assert "Timber_C24" in out.doc.materials
+    terrain = [p for p in out.model.by_type("IfcGeographicElement")]
+    assert terrain, "the box under the site did not become terrain"
+    assert any("Timber_C24" in out.doc.elements.get(p.GlobalId, {}) for p in terrain)
+
+
+def test_units_in_image_refuses_a_module_that_is_not_positive():
+    geometry = MassGeometry(form="mass", module_length_mm=0,
+                            masonry_module=MasonryModule(courses_per_module=3, module_height_mm=200))
+    with pytest.raises(ValueError, match="module_length_mm"):
+        Surface(asset="red_brick", units_in_image=(5, 9)).size_from(geometry)
+
+
+@pytest.mark.parametrize("change, path", [
+    ({"path": [[0, 0, 0], [0, 0, 0]]}, "path"),                  # a segment with no length
+    ({"path": [[0, 0, 0], [1000, 0, 0]], "v": [1, 0, 0]}, "v"),  # v along the path, not across
+])
+def test_sidecar_refuses_an_axis_lay_the_mapping_cannot_use(change, path):
+    doc = json.loads((FIXTURES / "sidecar-valid.json").read_text(encoding="utf-8"))
+    gid, material = "0jf0rYHfX3RAB3bSIRjmoa", "Glulam_GL28h"
+    doc["elements"][gid][material].update(change)
+    with pytest.raises(sidecar.SidecarError) as refused:
+        sidecar.loads(json.dumps(doc))
+    assert refused.value.path == f"elements.{gid}.{material}.{path}"
+
+
+def test_sidecar_refuses_an_identifier_with_a_trailing_newline():
+    doc = json.loads((FIXTURES / "sidecar-valid.json").read_text(encoding="utf-8"))
+    entry = doc["textures"]["red_brick"]["files"]["diff"]["1k"]
+    entry["sha256"] += "\n"
+    with pytest.raises(sidecar.SidecarError) as refused:
+        sidecar.loads(json.dumps(doc))
+    assert refused.value.path == "textures.red_brick.files.diff.1k.sha256"
+
+
+def test_a_failed_write_leaves_no_stale_sidecar(build, monkeypatch):
+    first = build(_wall())
+    assert first.sidecar_path.is_file()
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(sidecar, "dump", refuse)
+    second = build(_wall())
+    assert "surfaces sidecar not written" in second.err
+    assert not second.sidecar_path.exists()

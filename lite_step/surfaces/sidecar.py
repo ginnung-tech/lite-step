@@ -104,7 +104,7 @@ def _norm(vec: tuple[float, float, float]) -> float:
 def _check_rules(doc: Sidecar) -> None:
     for slug, texture in doc.textures.items():
         at = f"textures.{slug}"
-        if not _SLUG.match(slug):
+        if not _SLUG.fullmatch(slug):
             raise SidecarError(at, "a texture key is a slug ([a-z0-9_]+)")
         if "diff" not in texture.files:
             raise SidecarError(f"{at}.files", "the diff map is required")
@@ -119,7 +119,7 @@ def _check_rules(doc: Sidecar) -> None:
                     raise SidecarError(
                         f"{here}.path",
                         "must be relative to the sidecar, forward slashes, no '..'")
-                if not _SHA256.match(file.sha256):
+                if not _SHA256.fullmatch(file.sha256):
                     raise SidecarError(f"{here}.sha256", "must be 64 lower-case hex digits")
         if texture.source == "polyhaven":
             if not texture.authors:
@@ -147,7 +147,7 @@ def _check_rules(doc: Sidecar) -> None:
                                f"repeat kind {repeat.kind!r} takes no fraction")
 
     for global_id, by_material in doc.elements.items():
-        if not _GLOBAL_ID.match(global_id):
+        if not _GLOBAL_ID.fullmatch(global_id):
             raise SidecarError(f"elements.{global_id}", "a GlobalId is 22 characters")
         for name, lay in by_material.items():
             at = f"elements.{global_id}.{name}"
@@ -168,10 +168,18 @@ def _check_rules(doc: Sidecar) -> None:
                         raise SidecarError(f"{at}.{field}", f"a {lay.lay} lay needs {field}")
             if lay.path is not None and len(lay.path) < 2:
                 raise SidecarError(f"{at}.path", "a path has two or more points")
+            if lay.path is not None and any(a == b for a, b in zip(lay.path, lay.path[1:])):
+                raise SidecarError(f"{at}.path", "two neighbouring points are the same")
             if lay.u is not None and abs(_norm(lay.u) - 1.0) > _TOLERANCE:
                 raise SidecarError(f"{at}.u", "must be a unit vector")
             if abs(_norm(lay.v) - 1.0) > _TOLERANCE:
                 raise SidecarError(f"{at}.v", "must be a unit vector")
+            if lay.path is not None:
+                for a, b in zip(lay.path, lay.path[1:]):
+                    seg = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+                    along = (seg[0] * lay.v[0] + seg[1] * lay.v[1] + seg[2] * lay.v[2]) / _norm(seg)
+                    if abs(along) > 1.0 - _TOLERANCE:
+                        raise SidecarError(f"{at}.v", "runs along a segment of the path, not across it")
             if lay.u is not None:
                 across = lay.u[0] * lay.v[0] + lay.u[1] * lay.v[1] + lay.u[2] * lay.v[2]
                 if abs(across) > _TOLERANCE:
