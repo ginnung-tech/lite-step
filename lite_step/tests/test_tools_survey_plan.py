@@ -582,3 +582,51 @@ def test_an_item_heimdal_wrote_unverified_is_reported_without_inventing_pictures
     assert report == [{"id": "rafter-width", "name": "Rafter width", "pictures": [], "named": True}]
     assert sp.evidence_open(wd, report, has_model=False) == [
         {"kind": "missing", "text": "Rafter width: unverified on this model (so marked in the plan)."}]
+
+
+def test_matching_ids_is_one_pass_over_a_large_evidence_file():
+    # CodeRabbit on lite-step#81: 10,000 references to each of two ids, one inside the other, stay cheap
+    import time
+
+    ids = ["carport-a", "carport-a-outside"]
+    text = "carport-a-outside carport-a " * 10_000
+    t0 = time.perf_counter()
+    assert sp._named(text, ids) == ids
+    assert time.perf_counter() - t0 < 1.0
+
+
+def test_an_unreadable_evidence_file_is_said_and_not_fatal(tmp_path, monkeypatch, caplog):
+    wd = _e6(tmp_path, "run5-round3")
+    real_open = Path.open
+
+    def refuse(self, *a, **kw):
+        if self.name == "round2-measure.json":
+            raise PermissionError("denied")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with caplog.at_level("WARNING"):
+        found = {u["id"]: u for u in sp.mark_unverified(wd, sp.read_plan(wd))}
+    assert "could not be read" in caplog.text
+    # bay-along names only the file: it falls back to "measured, names no picture", so all three
+    assert found["bay-along"]["named"] is False
+
+
+def test_a_report_that_fails_leaves_the_round_open(tmp_path, monkeypatch):
+    # CodeRabbit on lite-step#81: the round is counted only once its report is built
+    wd = _e6(tmp_path, "run5-round3")
+    (wd / "output.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    plan = sp.read_plan(wd)
+    (wd / "survey" / "plan.json").unlink()
+    sp.begin_round(wd, plan["decision"]["request"])
+    plan["decision"]["round"] = 1
+    (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    def broken(*a, **kw):
+        raise RuntimeError("report failed")
+
+    monkeypatch.setattr(sp, "evidence_open", broken)
+    with pytest.raises(RuntimeError):
+        sp.record_round(wd, "2026-12-01T11:00:00Z")
+    assert (wd / "survey" / sp.ROUND_FILE).exists()
+    assert sp.iterations(wd) == []

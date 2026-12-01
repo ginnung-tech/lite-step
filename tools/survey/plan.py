@@ -527,15 +527,13 @@ def picture_fits(workdir: Path) -> dict[str, dict[str, Any]]:
 def _named(text: str, ids: Iterable[str]) -> list[str]:
     """The ids `text` names, each as a whole id; one inside a file name counts (``carport-a-points.json``). A match
     inside a longer id's match is that id, not the shorter one: ``carport-a-outside`` does not name ``carport-a``."""
-    claimed: list[tuple[int, int]] = []
-    out = []
-    for i in sorted(set(ids), key=lambda x: (-len(x), x)):
-        spans = [m.span() for m in re.finditer(rf"(?<![a-z0-9_]){re.escape(i)}(?![a-z0-9_])", text)]
-        free = [sp for sp in spans if not any(a <= sp[0] and sp[1] <= b for a, b in claimed)]
-        claimed += spans
-        if free:
-            out.append(i)
-    return sorted(out)
+    alts = sorted(set(ids), key=lambda x: (-len(x), x))
+    if not alts:
+        return []
+    # one left-to-right pass, longest alternative first at each position: a match consumes its text, so a
+    # shorter id inside it is never seen, while a separate occurrence of the shorter one still is
+    pattern = re.compile(rf"(?<![a-z0-9_])(?:{'|'.join(re.escape(i) for i in alts)})(?![a-z0-9_])")
+    return sorted({m.group(0) for m in pattern.finditer(text)})
 
 
 def _survey_files(workdir: Path, text: str) -> list[Path]:
@@ -558,8 +556,13 @@ def rests_on(workdir: Path, item: dict[str, Any], fits: dict[str, dict[str, Any]
     text = str(item.get("source") or "")
     pics = set(_named(text, fits))
     for f in _survey_files(workdir, text):
-        with f.open("rb") as fh:
-            pics.update(_named(fh.read(MAX_EVIDENCE_BYTES).decode("utf-8", errors="replace"), fits))
+        try:
+            with f.open("rb") as fh:
+                pics.update(_named(fh.read(MAX_EVIDENCE_BYTES).decode("utf-8", errors="replace"), fits))
+        except OSError as exc:
+            # the pictures it names are unknown: said, and the item rests on what its own source names
+            logger.warning("survey plan: evidence file %s could not be read (%s); the pictures it names are not "
+                           "counted", _log_id(f.name), type(exc).__name__)
     if pics:
         return sorted(pics), True
     return (sorted(fits), False) if item.get("sure") == "measured" else ([], True)
@@ -893,7 +896,8 @@ def record_round(workdir: Path, at: str) -> dict[str, Any]:
     # a met item whose pictures are not lined up is unverified, written back before the round is counted
     plan, _ = mark_unverified_file(workdir)
     assert plan is not None
+    # the report first: a failure here leaves the round open to fix and record again
+    evidence = evidence_open(workdir, unverified_report(workdir, plan), has_model=st.get("modelSha256") is not None)
     row = append_iteration(workdir, plan, at, st.get("modelSha256"))
     (workdir / "survey" / ROUND_FILE).unlink()
-    evidence = evidence_open(workdir, unverified_report(workdir, plan), has_model=st.get("modelSha256") is not None)
     return {"iteration": row, "round": round_summary(st["plan"], plan, evidence)}
