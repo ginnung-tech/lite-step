@@ -674,12 +674,12 @@ def _round1_citing_the_snapshot() -> dict:
     return p
 
 
-def test_987_citing_the_viewer_screenshot_says_to_ask_when_the_person_gave_no_picture(tmp_path):
+def test_987_citing_the_viewer_screenshot_says_to_cite_the_request_when_the_person_gave_no_picture(tmp_path):
     wd = _viewer_only(tmp_path)
     bad = sp.check_evidence(wd, _round1_citing_the_snapshot(), {})
     assert len(bad) == 1, bad
     assert "source snapshot is a viewer screenshot" in bad[0]
-    assert "decide ask" in bad[0] and "instead of removing the check" in bad[0], bad[0]
+    assert "cite `request`" in bad[0] and "never remove the check" in bad[0], bad[0]
 
 
 def test_987_citing_the_viewer_screenshot_names_the_persons_pictures_to_cite_instead(tmp_path):
@@ -688,28 +688,68 @@ def test_987_citing_the_viewer_screenshot_names_the_persons_pictures_to_cite_ins
     assert any("cite one of the person's pictures instead (site-photo)" in b for b in bad), bad
 
 
-def test_987_asking_is_the_round_that_keeps_every_rule_with_only_the_viewer_screenshot(tmp_path):
+# groa-worker#988 (arbirk, 2026-12-01): "Heimdal needs to be able to handle any context." With no picture of the
+# person's own, the request itself is the check's source and the check is measured on the model.
+
+def _round1_citing_the_request() -> dict:
+    p = _first_round(REQ)
+    p["decision"].update(
+        instruction="Lower the terrain at the north edge by 1000 mm, falling to it from the middle of the site. "
+                    "Keep everything else.",
+        check="The terrain's north edge is 1000 mm below where it stood in the version the person saw.",
+        checkSpec={"sources": [sp.REQUEST_SOURCE], "quantity": "drop of the terrain's north edge against the "
+                   "version the person saw", "expected": 1000, "tolerance": 100, "unit": "mm"})
+    return p
+
+
+def test_988_the_viewer_request_instructs_with_the_request_as_its_source(tmp_path):
+    """The regression case: "Lower the terrain at the north edge ... by about a metre", only the screenshot."""
     wd = _viewer_only(tmp_path)
-    plan = _round1_citing_the_snapshot()
-    dropped = copy.deepcopy(plan)
-    dropped["decision"].pop("checkSpec")  # what the repair did on staging
+    plan = _round1_citing_the_request()
+    assert sp.check_rounds(None, plan, round_n=1, request=REQ) == []
+    assert sp.check_evidence(wd, plan, {}) == []
+
+
+def test_988_a_words_only_request_instructs_too(tmp_path):
+    (tmp_path / "survey").mkdir()
+    (tmp_path / "survey" / "sources.json").write_text(json.dumps({"sources": [{"id": "brief", "kind": "text"}]}))
+    assert sp.check_evidence(tmp_path, _round1_citing_the_request(), {}) == []
+
+
+def test_988_with_a_photo_of_the_persons_the_request_is_refused(tmp_path):
+    wd = _viewer_only(tmp_path, photo=True)
+    bad = sp.check_evidence(wd, _round1_citing_the_request(), {})
+    assert len(bad) == 1 and "source request is the request itself" in bad[0] and "site-photo" in bad[0], bad
+
+
+def test_988_a_reported_result_on_the_request_needs_no_camera_but_its_file(tmp_path):
+    wd = _viewer_only(tmp_path)
+    (wd / "survey" / "measure").mkdir()
+    (wd / "survey" / "measure" / "round-2.json").write_text("{}")
+    plan = _round1_citing_the_request()
+    plan["decision"]["checkResult"] = {**plan["decision"]["checkSpec"], "measured": 980, "output": "measure/round-2.json"}
+    assert sp.check_evidence(wd, plan, {}) == []
+    import hashlib
+
+    assert any("not written this round" in b for b in sp.check_evidence(
+        wd, plan, {"measure/round-2.json": hashlib.sha256(b"{}").hexdigest()}))
+
+
+def test_987_dropping_checkspec_still_breaks_the_rules(tmp_path):
+    dropped = _round1_citing_the_request()
+    dropped["decision"].pop("checkSpec")
     assert any("decision instruct needs checkSpec" in b for b in sp.check_rounds(None, dropped, round_n=1, request=REQ))
-    asked = copy.deepcopy(plan)
-    asked["decision"].update(kind="ask", question="Is there a photo of the north edge as it stands, so I can measure "
-                                                   "the drop on it, or is 1 m from the current terrain what you want?")
-    asked["decision"].pop("checkSpec")
-    assert sp.check_rounds(None, asked, round_n=1, request=REQ) == []
-    assert sp.check_evidence(wd, asked, {}) == []
 
 
 def test_987_a_round_begun_by_hand_says_which_pictures_a_check_may_cite(tmp_path, capsys):
     wd = _viewer_only(tmp_path)
     assert main(["plan", "begin", "--workdir", str(wd), "--request", REQ]) == 0
     rules = json.loads(capsys.readouterr().out)["rules"]
-    assert any("no picture of the person's own" in r and "decide ask" in r for r in rules), rules
+    assert any("no picture of the person's own" in r and "`request`" in r for r in rules), rules
     assert sp.check_sources_rule(["site-photo"]).startswith("A check's sources are the person's own pictures: site-photo")
 
 
 def test_987_the_field_list_says_a_viewer_screenshot_is_never_a_checks_source():
     rules = "\n".join(sp.field_rules())
     assert "never a `viewer_screenshot`" in rules and "`instruct` always carries `checkSpec`" in rules
+    assert "the source is `request`" in rules

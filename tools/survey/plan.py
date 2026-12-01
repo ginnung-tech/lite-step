@@ -12,6 +12,7 @@ The rules that span two versions of the plan are checked here, in code, not aske
   is a ``changes`` entry for this round with ``from``, ``to`` and a reason;
 - the round is counted per request; at ``MAX_ROUNDS`` the decision is ``converged`` or ``ask``;
 - a check is a number measured on the person's own pictures, with its file written this round (survey 1.5).
+  With no picture of the person's own, its source is the request itself, measured on the model (groa-worker#988).
 """
 from __future__ import annotations
 
@@ -38,6 +39,9 @@ SURE = ("sure", "measured", "guess", "unreliable")
 MODEL_STATES = ("met", "not_met", "unverified", "unknown")
 UNITS = ("mm", "deg", "count", "ratio")
 OPEN_KINDS = ("contradiction", "question", "missing")
+#: the check source that is the request itself (survey 1.6): allowed only while the survey holds no picture of the
+#: person's own, the check then measured on the model (what must differ between the version seen and the next)
+REQUEST_SOURCE = "request"
 
 Plan = dict[str, Any]
 
@@ -172,8 +176,9 @@ def field_rules() -> list[str]:
         "it was measured: lined-up pictures, or the survey/ file of the run that gave it.",
         "- A check's `sources` (`checkSpec`, `checkResult`) are ids of the person's own pictures in sources.json, "
         "never a `viewer_screenshot` (the model as the person saw it), a `text` source or a picture you made. "
-        "`instruct` always carries `checkSpec`: with no picture of the person's own to measure on, decide `ask` "
-        "instead.",
+        f"When sources.json holds no picture of the person's own (only a viewer screenshot, or words), the source is "
+        f"`{REQUEST_SOURCE}`, the request itself, and the check is measured on the model: what must differ between "
+        "the version the person saw and the next one. `instruct` always carries `checkSpec`.",
     ]
 
 
@@ -473,9 +478,11 @@ def check_sources_rule(pictures: list[str]) -> str:
         return (f"A check's sources are the person's own pictures: {', '.join(pictures[:20])}"
                 f"{' and more' if len(pictures) > 20 else ''}, and any picture of theirs you take in this round. "
                 "A viewer screenshot is the model as the person saw it, so it never checks the model.")
-    return ("survey/sources.json holds no picture of the person's own. A viewer screenshot is the model as the person "
-            "saw it, so it never checks the model: unless you take in a picture of theirs this round, no instruction "
-            "can carry its checkSpec, so decide ask, for a picture that would check it.")
+    return ("survey/sources.json holds no picture of the person's own (a viewer screenshot is the model as the person "
+            f"saw it, so it never checks the model). Instruct anyway: the check's source is `{REQUEST_SOURCE}`, the "
+            "request itself, and the check is measured on the model: what must differ between the version the person "
+            "saw and the next one (a size, a height, a count), with its tolerance. If you take in a picture of theirs "
+            "this round, measure on it instead.")
 
 
 def _cite_instead(workdir: Path) -> str:
@@ -483,8 +490,9 @@ def _cite_instead(workdir: Path) -> str:
     if pics:
         return (f"cite one of the person's pictures instead ({', '.join(pics[:12])}{' ...' if len(pics) > 12 else ''})"
                 "; never remove the check")
-    return ("survey/sources.json holds no picture of the person's own, so no check can be measured: decide ask, for "
-            "a picture that would check it, instead of removing the check from an instruction")
+    return (f"survey/sources.json holds no picture of the person's own, so cite `{REQUEST_SOURCE}` (the request "
+            "itself) and state the check on the model: what must differ between the version the person saw and the "
+            "next one; never remove the check from an instruction")
 
 
 def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) -> list[str]:
@@ -497,12 +505,23 @@ def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) ->
     srcs = {s["id"]: s for s in _rows(workdir, "sources.json", "sources") if isinstance(s.get("id"), str)}
     passed = {c.get("source") for c in _rows(workdir, "cameras.json", "cameras") if c.get("gate") == "passed"}
     bad: list[str] = []
+    pictures: list[str] | None = None  # read once, only when a check cites the request
     for name in ("checkSpec", "checkResult"):
         c = d.get(name)
         if not isinstance(c, dict):
             continue
         for sid in c.get("sources") or []:
             s = srcs.get(sid)
+            if sid == REQUEST_SOURCE and s is None:
+                # groa-worker#988 (arbirk, 2026-12-01: "Heimdal needs to be able to handle any context"): with no
+                # picture of the person's own, the request itself is the check's source, measured on the model.
+                # With their pictures on hand the 1.5 rule stands: a check is measured on them.
+                pictures = persons_pictures(workdir) if pictures is None else pictures
+                if pictures:
+                    bad.append(f"decision.{name}: source {REQUEST_SOURCE} is the request itself, which a check may "
+                               "cite only while the survey holds no picture of the person's own; it holds "
+                               f"{', '.join(pictures[:12])}{' ...' if len(pictures) > 12 else ''}: measure on those")
+                continue
             if s is None:
                 bad.append(f"decision.{name}: source {sid} is not in survey/sources.json")
             elif s.get("illustrative") or s.get("kind") in _NOT_PICTURES:
