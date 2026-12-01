@@ -1,0 +1,53 @@
+{
+  "points": "1.0",
+  "count": 152,
+  "compression": "gzip",
+  "bounds": {
+    "min": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "max": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "attributes": [
+    "rgb",
+    "deviation_mm"
+  ],
+  "levels": [
+    {
+      "level": 0,
+      "spacingM": 0.4,
+      "tiles": 1,
+      "points": 152
+    }
+  ],
+  "tiles": [
+    {
+      "id": "L0/0_0_0",
+      "level": 0,
+      "box": {
+        "min": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "max": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "points": 152,
+      "sha256": {
+        "pos": "65781f0c7cafee4ae7bf53a688ddab3e07f759fb1efcfb4197f0c4c2be2d9372",
+        "rgb": "57f181f44e1cf01f42ced43afffc569bcf92a9d45bb4bfa3bab388e8523d290a",
+        "deviation_mm": "5cc55042a88fe62d41b67ef99e237440dced3ab8d6dda48fdbc8697a08ba61bd"
+      }
+    }
+  ]
+}

@@ -211,6 +211,38 @@ few noisy pixels cannot make or hide one. Writes `survey/depth/{source}-v{camera
 blue behind, grey within tolerance). Recesses, set-backs, courtyards and balconies sit inside an outline and need
 this. Tests: `test_tools_survey_depth.py`.
 
+### Layers and evidence scenes: showing a person how it was measured
+
+```bash
+python -m tools.survey layer --workdir . --id site-2026-11-28 --points recon/dense/fused.ply --align survey/scripts/align.json \
+    [--frames all | --frames f0113,f0120] [--source-kind video|lidar|photos|other] [--tool "colmap + openmvs"]
+python -m tools.survey scene --workdir . --id balcony-depth-r12 --spec survey/scripts/balcony.json \
+    [--points recon/dense/fused.ply --align survey/scripts/align.json] [--frames f0113]
+```
+
+A viewer (the Ginnung native app) draws these; it prepares nothing itself. So the preparation happens here.
+
+- **`layer`** writes `model/layers/<id>/`: the cloud as tiles a viewer can draw at once, the frames as thumbnails with their
+  cameras, and `layer.json` with the alignment. The PLY is in the reconstruction's own frame (x y z; `red green blue`,
+  `deviation_mm` and `confidence` are taken along when it has them). `--align` is the same file `cameras` takes, and its gate
+  is recorded: a failed gate still writes the layer, and the viewer shows it as not aligned.
+  - **Tiles:** an octree, each level adding points to the ones above, every tile at most 65,536 points, positions as 16-bit
+    integers in the tile's own box (well under a millimetre), one gzip-wrapped `.npy` per array. A point is stored once, at
+    the coarsest level whose grid has a free cell for it. The same input gives the same tiles and hashes.
+  - **The tiles stay in the reconstruction's frame.** `layer.json` carries the transform to the model's, so a better
+    alignment changes twelve numbers and no tile.
+  - **`--frames`** takes the survey's sources that have a passed perspective camera (their latest version); a drawing's
+    orthographic camera is not a frame. Frames alone, with no cloud, is a valid layer: the pictures stand where they were taken.
+- **`scene`** writes `model/evidence/<id>/`: one claim with what is needed to see it. The spec file states the claim, the
+  box and the measurements: `{title, sourceKind, claim: {text, refs, valueMm, toleranceMm, method, from: {tool, round,
+  finding}}, box: {min, max}, measurements: [{id, from, to, evidenceMm, modelMm, label}], view? | viewDirection?, section?,
+  layer?}`. The tool crops the cloud to the box, checks the record and writes it. **It measures nothing**: the numbers are
+  the ones `depth`, `shape` or `inspect` reported, and the label is shown as written.
+  - Small by rule: at most 250,000 points and 4 frames. More points inside the box is refused with the count: tighten the box.
+  - A scene names the model commit it was measured on (`--model-commit`, else the working directory's `HEAD`).
+
+Shapes: the `layers` contract, 1.0. Tests: `test_tools_survey_layers.py` (the contract's own fixtures, which the native
+engine reads too).
 ### Shape: a freeform mesh against a picture's outline
 
 ```bash

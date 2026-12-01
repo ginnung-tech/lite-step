@@ -6,3 +6,6 @@
 *.ifc  -text
 *.jpg  binary
 *.blend binary
+*.gz   binary
+*.npy  binary
+*.png  binary

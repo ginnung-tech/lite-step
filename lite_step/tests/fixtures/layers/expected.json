@@ -1,0 +1,251 @@
+{
+  "note": "World positions (model frame, metres) of points that are in the box clouds; tolerance 1e-4 m (16-bit quantisation of a 1-unit box scaled by 2 is 3e-5 m).",
+  "transform": {
+    "scale": 2.0,
+    "rotation": [
+      [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "translation": [
+      10.0,
+      20.0,
+      0.0
+    ],
+    "to": "ifc",
+    "units": "m"
+  },
+  "points": [
+    {
+      "name": "origin corner",
+      "own": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        10.0,
+        20.0,
+        0.0
+      ]
+    },
+    {
+      "name": "x corner",
+      "own": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        10.0,
+        22.0,
+        0.0
+      ]
+    },
+    {
+      "name": "top far corner",
+      "own": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "world": [
+        8.0,
+        22.0,
+        2.0
+      ]
+    },
+    {
+      "name": "centre of top",
+      "own": [
+        0.5,
+        0.5,
+        1.0
+      ],
+      "world": [
+        9.0,
+        21.0,
+        2.0
+      ]
+    }
+  ],
+  "box-layer": {
+    "count": 602,
+    "levels": [
+      {
+        "level": 0,
+        "spacingM": 0.4,
+        "tiles": 1,
+        "points": 152
+      },
+      {
+        "level": 1,
+        "spacingM": 0.2,
+        "tiles": 8,
+        "points": 450
+      }
+    ],
+    "tiles": [
+      {
+        "id": "L0/0_0_0",
+        "points": 152
+      },
+      {
+        "id": "L1/0_0_0",
+        "points": 72
+      },
+      {
+        "id": "L1/0_0_1",
+        "points": 61
+      },
+      {
+        "id": "L1/0_1_0",
+        "points": 61
+      },
+      {
+        "id": "L1/0_1_1",
+        "points": 51
+      },
+      {
+        "id": "L1/1_0_0",
+        "points": 61
+      },
+      {
+        "id": "L1/1_0_1",
+        "points": 51
+      },
+      {
+        "id": "L1/1_1_0",
+        "points": 51
+      },
+      {
+        "id": "L1/1_1_1",
+        "points": 42
+      }
+    ],
+    "topPoints": 121,
+    "topDeviationMm": 12
+  },
+  "box-evidence": {
+    "count": 152,
+    "tiles": [
+      {
+        "id": "L0/0_0_0",
+        "points": 152
+      }
+    ]
+  },
+  "arrays": [
+    {
+      "file": "u1-pad64.npy",
+      "ok": true,
+      "descr": "|u1",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "file": "u2-pad16.npy",
+      "ok": true,
+      "descr": "<u2",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "file": "i2-pad64.npy",
+      "ok": true,
+      "descr": "<i2",
+      "shape": [
+        3
+      ]
+    },
+    {
+      "file": "u4-pad64.npy",
+      "ok": true,
+      "descr": "<u4",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "file": "f2-pad64.npy",
+      "ok": true,
+      "descr": "<f2",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "file": "f4-pad64.npy",
+      "ok": true,
+      "descr": "<f4",
+      "shape": [
+        2,
+        2
+      ]
+    },
+    {
+      "file": "u2-pad64.npy.gz",
+      "ok": true,
+      "descr": "<u2",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "file": "bad-magic.npy",
+      "ok": false,
+      "why": "magic"
+    },
+    {
+      "file": "bad-version.npy",
+      "ok": false,
+      "why": "version"
+    },
+    {
+      "file": "bad-short.npy",
+      "ok": false,
+      "why": "length"
+    },
+    {
+      "file": "bad-long.npy",
+      "ok": false,
+      "why": "length"
+    },
+    {
+      "file": "bad-dtype-f8.npy",
+      "ok": false,
+      "why": "descr"
+    },
+    {
+      "file": "bad-big-endian.npy",
+      "ok": false,
+      "why": "descr"
+    },
+    {
+      "file": "bad-fortran.npy",
+      "ok": false,
+      "why": "fortran_order"
+    },
+    {
+      "file": "bad-shape-zero.npy",
+      "ok": false,
+      "why": "shape"
+    }
+  ]
+}
