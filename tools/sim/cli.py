@@ -2,6 +2,7 @@
 
     lite-step sim solvers [--project DIR]
     lite-step sim run SCENARIO.json [--ifc output.ifc] [--project DIR] [--keep [--name NAME]] [--fresh] [--out RUN_DIR]
+                      [--builtin-only] [--runs DIR]
     lite-step sim check RESULT_DIR
     lite-step sim keep RUN_DIR --project DIR [--name NAME]
     lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels] [--cell 0.25] [--floor Z]
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -31,13 +33,16 @@ def _project(given: str | None, near: Path) -> Path | None:
     return Path(given).resolve() if given else runner.find_project(near)
 
 
-def _ifc(given: str | None, project: Path | None) -> Path:
+def _ifc(given: str | None, project: Path | None, scenario: Path | None = None) -> Path:
     if given:
         return Path(given).resolve()
+    # Beside the simulations/ folder the scenario is in: a clone's model/, or a workspace that is model/ itself.
+    if scenario is not None and scenario.parent.name == "simulations" and (scenario.parent.parent / "output.ifc").is_file():
+        return scenario.parent.parent / "output.ifc"
     if project is not None and (project / "model" / "output.ifc").is_file():
         return project / "model" / "output.ifc"
-    raise SimError("--ifc", "name the compiled model (--ifc output.ifc): no model/output.ifc in the project. "
-                   "Compile first: lite-step model/output.py")
+    raise SimError("--ifc", "name the compiled model (--ifc output.ifc): no output.ifc beside the scenario's simulations/ "
+                   "folder and no model/output.ifc in the project. Compile first: lite-step model/output.py")
 
 
 def _print_summary(s: dict) -> None:
@@ -73,9 +78,11 @@ def _cmd_solvers(a: argparse.Namespace) -> int:
 def _cmd_run(a: argparse.Namespace) -> int:
     scenario = Path(a.scenario).resolve()
     project = _project(a.project, scenario.parent)
-    s = runner.run_scenario(scenario, ifc=_ifc(a.ifc, project), project=project,
+    if a.runs:
+        os.environ["LITE_STEP_SIM_RUNS"] = str(Path(a.runs).resolve())
+    s = runner.run_scenario(scenario, ifc=_ifc(a.ifc, project, scenario), project=project,
                             run_dir=Path(a.out).resolve() if a.out else None, fresh=a.fresh,
-                            keep_result=a.keep, keep_as=a.name)
+                            keep_result=a.keep, keep_as=a.name, builtin_only=a.builtin_only)
     print(json.dumps(s, indent=2)) if a.json else _print_summary(s)
     return 0
 
@@ -91,10 +98,11 @@ def _cmd_check(a: argparse.Namespace) -> int:
 
 
 def _cmd_keep(a: argparse.Namespace) -> int:
-    project = _project(a.project, Path(a.run).resolve())
-    if project is None:
-        raise SimError("--project", "name the project to keep the result in")
-    target = runner.keep(Path(a.run).resolve(), project, a.name)
+    if a.into:
+        into = Path(a.into).resolve()
+    else:
+        into = runner.results_dir(None, _project(a.project, Path(a.run).resolve()))
+    target = runner.keep(Path(a.run).resolve(), into, a.name)
     print(json.dumps({"kept": str(target)}) if a.json else f"kept: {target}")
     return 0
 
@@ -125,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--project", help="the project folder (default: found from the scenario's folder)")
     p.add_argument("--out", help="the run folder (default: one per run under the user's cache)")
     p.add_argument("--fresh", action="store_true", help="run again even when this exact run was made before")
-    p.add_argument("--keep", action="store_true", help="copy the result into model/simulations/results/<name>/")
+    p.add_argument("--keep", action="store_true", help="copy the result into results/<name>/ beside the scenario")
+    p.add_argument("--builtin-only", action="store_true", help="run only solvers that ship with this runner, never a project's own")
+    p.add_argument("--runs", help="where run folders and the read model are kept (default: the user's cache)")
     p.add_argument("--name", help="the kept result's name (default: the scenario's)")
     p.set_defaults(fn=_cmd_run)
 
@@ -136,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("keep", parents=[common], help="copy a run's result into the project")
     p.add_argument("run")
-    p.add_argument("--project")
+    p.add_argument("--project", help="keep in this project's model/simulations/results/")
+    p.add_argument("--into", help="keep in this folder instead")
     p.add_argument("--name")
     p.set_defaults(fn=_cmd_keep)
 

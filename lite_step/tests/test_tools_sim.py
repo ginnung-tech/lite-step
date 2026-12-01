@@ -180,8 +180,36 @@ def test_a_result_is_kept_in_the_project_and_a_strangers_folder_is_left_alone(pr
     stranger.mkdir()
     (stranger / "todo.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(SimError, match="not a kept result"):
-        runner.keep(Path(s["folder"]), project, "notes")
+        runner.keep(Path(s["folder"]), runner.results_dir(None, project), "notes")
     assert (stranger / "todo.txt").read_text(encoding="utf-8") == "mine"
+
+
+WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
+
+
+def test_a_workspace_that_is_the_model_folder_keeps_beside_the_scenario_and_runs_built_ins_only(project, tmp_path, capsys):
+    """Ginnung's own machines work in the project's ``model/`` folder with no project around it."""
+    work = tmp_path / "workdir"
+    (work / "simulations").mkdir(parents=True)
+    shutil.copyfile(project / "model" / "output.ifc", work / "output.ifc")
+    path = scenario(work / "simulations", "leave", {"occupants": [{"space": SPACE, "count": 3}], "duration_s": 60})
+    assert cli.main(["run", str(path), "--keep", "--builtin-only", "--runs", str(work / ".sim-runs"), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert Path(out["kept"]) == work / "simulations" / "results" / "leave"
+    assert check_result(work / "simulations" / "results" / "leave")["people"] == 3
+    assert (work / ".sim-runs").is_dir(), "run folders go where they were told to, not into a home folder"
+
+    own_solver(project)
+    theirs = scenario(project / "model" / "simulations", "theirs", WARM, solver="acme.warm-air")
+    assert cli.main(["run", str(theirs), "--builtin-only", "--runs", str(work / ".sim-runs")]) == 1
+    assert "only built-in solvers run here" in capsys.readouterr().err
+    shutil.rmtree(project / "simulations" / "solvers" / "acme.warm-air")
+
+
+def test_keeping_is_refused_before_the_run_when_there_is_nowhere_to_keep(project, tmp_path):
+    loose = scenario(tmp_path, "loose", {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60})
+    with pytest.raises(SimError, match="name the project"):
+        runner.run_scenario(loose, ifc=project / "model" / "output.ifc", project=None, keep_result=True)
 
 
 def own_solver(project: Path, mutate=None) -> Path:
@@ -198,7 +226,6 @@ def own_solver(project: Path, mutate=None) -> Path:
     return folder
 
 
-WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
 
 
 def test_a_projects_own_solver_runs_without_a_token_and_its_result_is_checked(project, tmp_path, monkeypatch):
