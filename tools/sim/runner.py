@@ -12,6 +12,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -327,9 +328,14 @@ def keep(result_dir: Path, into: Path, name: Optional[str] = None) -> Path:
     if (result_dir / "out" / "result.json").is_file():
         result_dir = result_dir / "out"
     checked = check_result(result_dir)
-    name = name or checked["record"]["sim"]["scenario"]
-    check_scenario({"scenario": "1.0", "name": name, "title": "-", "solver": "a.b", "inputs": {}})
-    target = Path(into) / name
+    # The folder's name is a plain name and nothing else, whoever gave it: the caller, or the result's own record.
+    plain = re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", str(name or checked["record"]["sim"]["scenario"]))
+    if plain is None:
+        raise SimError("name", "a kept result's name is of a-z, 0-9 and -, at most 63 long")
+    base = Path(into).resolve()
+    target = base / plain.group(0)
+    if target.parent != base:
+        raise SimError("name", "a kept result lies directly in the results folder")
     if target.exists():
         if not (target / "result.json").is_file():
             raise SimError(str(target), "exists and is not a kept result: it is left alone")

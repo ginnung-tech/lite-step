@@ -183,6 +183,10 @@ def test_a_result_is_kept_in_the_project_and_a_strangers_folder_is_left_alone(pr
     with pytest.raises(SimError, match="not a kept result"):
         runner.keep(Path(s["folder"]), runner.results_dir(None, project), "notes")
     assert (stranger / "todo.txt").read_text(encoding="utf-8") == "mine"
+    for bad in ("../escape", "Up", "a/b", ""):
+        with pytest.raises(SimError):
+            runner.keep(Path(s["folder"]), runner.results_dir(None, project), bad) if bad else runner.keep(Path(s["folder"]), runner.results_dir(None, project), "..")
+    assert not (project / "model" / "simulations" / "escape").exists()
 
 
 WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
