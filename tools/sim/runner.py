@@ -12,6 +12,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -143,8 +144,9 @@ class Run:
 
 
 def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, run_dir: Optional[Path] = None,
-            fresh: bool = False) -> Run:
-    """Validates the scenario, picks its solver and fills ``<run>/in``."""
+            fresh: bool = False, builtin_only: bool = False) -> Run:
+    """Validates the scenario, picks its solver and fills ``<run>/in``. With ``builtin_only`` a project's
+    own solvers are not looked at: only what ships with this runner may run."""
     scenario_path = Path(scenario_path)
     try:
         doc = json.loads(scenario_path.read_text(encoding="utf-8"))
@@ -153,11 +155,12 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
     except ValueError as exc:
         raise SimError(str(scenario_path), f"is not JSON ({exc})") from exc
     check_scenario(doc)
-    found, refused = solvers(project)
+    found, refused = solvers(None if builtin_only else project)
     solver = next((s for s in found if s.id == doc["solver"]), None)
     if solver is None:
         why = next((f"; {r['file']} was refused at {r['at']}: {r['reason']}" for r in refused), "")
-        raise SimError("solver", f"no solver '{doc['solver']}' (known: {', '.join(s.id for s in found) or 'none'}){why}")
+        only = "; only built-in solvers run here" if builtin_only else ""
+        raise SimError("solver", f"no solver '{doc['solver']}' (known: {', '.join(s.id for s in found) or 'none'}){why}{only}")
     check_scenario(doc, solver.record)
     inputs = with_defaults(solver.record["inputs"], doc["inputs"])
     budget = solver.record["budget"] or {}
@@ -180,7 +183,8 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
 
     scenario = {**doc, "inputs": inputs}
     scenario_sha = canonical_sha256(doc)
-    staging = (run_dir or runs_dir()) / f".staging-{os.getpid()}"
+    # Beside the run folder, never in it: a named run folder holds in/, out/ and log.txt and nothing else.
+    staging = (Path(run_dir).resolve().parent if run_dir else runs_dir()) / f".staging-{os.getpid()}"
     if staging.exists():
         shutil.rmtree(staging)
     try:
@@ -308,15 +312,31 @@ def summary(checked: dict, folder: Path, *, cached: bool = False) -> dict:
             "unresolvedRefs": checked["unresolvedRefs"], "cached": cached, "folder": str(folder)}
 
 
-def keep(result_dir: Path, project: Path, name: Optional[str] = None) -> Path:
-    """Copies a checked result into the project: ``model/simulations/results/<name>/``."""
+def results_dir(scenario_path: Optional[Path], project: Optional[Path]) -> Path:
+    """Where kept results live: ``results/`` beside the scenario when it lies in a ``simulations`` folder
+    (a clone's ``model/simulations/``, or a workspace that is the ``model/`` folder itself), else the
+    project's ``model/simulations/results/``."""
+    if scenario_path is not None and Path(scenario_path).resolve().parent.name == "simulations":
+        return Path(scenario_path).resolve().parent / "results"
+    if project is None:
+        raise SimError("project", "a result is kept beside a scenario in a simulations/ folder, or in a project: name the project")
+    return Path(project) / "model" / "simulations" / "results"
+
+
+def keep(result_dir: Path, into: Path, name: Optional[str] = None) -> Path:
+    """Copies a checked result into ``into/<name>/`` (see :func:`results_dir`)."""
     result_dir = Path(result_dir)
     if (result_dir / "out" / "result.json").is_file():
         result_dir = result_dir / "out"
     checked = check_result(result_dir)
-    name = name or checked["record"]["sim"]["scenario"]
-    check_scenario({"scenario": "1.0", "name": name, "title": "-", "solver": "a.b", "inputs": {}})
-    target = Path(project) / "model" / "simulations" / "results" / name
+    # The folder's name is a plain name and nothing else, whoever gave it: the caller, or the result's own record.
+    plain = re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", str(name or checked["record"]["sim"]["scenario"]))
+    if plain is None:
+        raise SimError("name", "a kept result's name is of a-z, 0-9 and -, at most 63 long")
+    base = Path(into).resolve()
+    target = base / plain.group(0)
+    if target.parent != base:
+        raise SimError("name", "a kept result lies directly in the results folder")
     if target.exists():
         if not (target / "result.json").is_file():
             raise SimError(str(target), "exists and is not a kept result: it is left alone")
@@ -335,13 +355,13 @@ def keep(result_dir: Path, project: Path, name: Optional[str] = None) -> Path:
 
 
 def run_scenario(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, run_dir: Optional[Path] = None,
-                 fresh: bool = False, keep_as: Optional[str] = None, keep_result: bool = False) -> dict:
+                 fresh: bool = False, keep_as: Optional[str] = None, keep_result: bool = False,
+                 builtin_only: bool = False) -> dict:
     """Scenario to checked result in one call. Returns :func:`summary`, with ``kept`` when kept."""
-    run = prepare(scenario_path, ifc=ifc, project=project, run_dir=run_dir, fresh=fresh)
+    into = results_dir(scenario_path, project) if keep_result else None   # refused before the run, not after
+    run = prepare(scenario_path, ifc=ifc, project=project, run_dir=run_dir, fresh=fresh, builtin_only=builtin_only)
     execute(run)
     out: dict[str, Any] = check(run)
-    if keep_result:
-        if project is None:
-            raise SimError("project", "a result is kept in a project: name it")
-        out["kept"] = str(keep(run.folder, project, keep_as))
+    if into is not None:
+        out["kept"] = str(keep(run.folder, into, keep_as))
     return out

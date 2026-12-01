@@ -355,7 +355,8 @@ lite-step sim export --ifc model/output.ifc --out inputs/ --needs spaces opening
 - **The model** is `model/output.ifc` of the project the scenario is in, or `--ifc`. Compile first (`lite-step model/output.py`). Any IFC serves, not only Lite-STEP's.
 - **The first run on a model reads its geometry** (about 40 s for a detailed house); what was read is kept per file content, so later runs start in seconds. The same scenario on the same model with the same solver is not run twice: the earlier result is given back (`--fresh` runs it again).
 - **`--json`** prints one JSON object. Exit code 1 means refused or failed, and stderr says where and why (`inputs.occupants[0].count: must be at least 1`).
-- **Kept results** hold `result.json` and its arrays, nothing else. A folder of that name that is not a kept result is left alone.
+- **Kept results** hold `result.json` and its arrays, nothing else, in `results/<name>/` beside the scenario (a scenario lies in a `simulations/` folder; `output.ifc` is looked for beside that folder too). A folder of that name that is not a kept result is left alone.
+- **`--builtin-only`** runs only solvers that ship with the runner, never a project's own: what Ginnung's own machines use. **`--runs DIR`** says where run folders and the read model are kept (default: the user's cache folder).
 
 ### A scenario
 

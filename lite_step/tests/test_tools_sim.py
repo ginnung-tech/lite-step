@@ -62,6 +62,7 @@ if __name__ == "__main__":
 '''
 DOOR, WINDOW, SPACE = "door:main:wall:south", "window:north:wall:north", "space:room"
 DOOR_WIDTH_M, DOOR_FLOW = 0.9, 1.3
+SHUFFLE_8_SEED_1 = [4, 3, 2, 7, 5, 6, 0, 1]
 
 
 @pytest.fixture(scope="module")
@@ -180,8 +181,53 @@ def test_a_result_is_kept_in_the_project_and_a_strangers_folder_is_left_alone(pr
     stranger.mkdir()
     (stranger / "todo.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(SimError, match="not a kept result"):
-        runner.keep(Path(s["folder"]), project, "notes")
+        runner.keep(Path(s["folder"]), runner.results_dir(None, project), "notes")
     assert (stranger / "todo.txt").read_text(encoding="utf-8") == "mine"
+    for bad in ("../escape", "Up", "a/b", ""):
+        with pytest.raises(SimError):
+            runner.keep(Path(s["folder"]), runner.results_dir(None, project), bad) if bad else runner.keep(Path(s["folder"]), runner.results_dir(None, project), "..")
+    assert not (project / "model" / "simulations" / "escape").exists()
+
+
+WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
+
+
+def test_a_workspace_that_is_the_model_folder_keeps_beside_the_scenario_and_runs_built_ins_only(project, tmp_path, capsys):
+    """Ginnung's own machines work in the project's ``model/`` folder with no project around it."""
+    work = tmp_path / "workdir"
+    (work / "simulations").mkdir(parents=True)
+    shutil.copyfile(project / "model" / "output.ifc", work / "output.ifc")
+    path = scenario(work / "simulations", "leave", {"occupants": [{"space": SPACE, "count": 3}], "duration_s": 60})
+    assert cli.main(["run", str(path), "--keep", "--builtin-only", "--runs", str(work / ".sim-runs"), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert Path(out["kept"]) == work / "simulations" / "results" / "leave"
+    assert check_result(work / "simulations" / "results" / "leave")["people"] == 3
+    assert (work / ".sim-runs").is_dir(), "run folders go where they were told to, not into a home folder"
+
+    own_solver(project)
+    theirs = scenario(project / "model" / "simulations", "theirs", WARM, solver="acme.warm-air")
+    assert cli.main(["run", str(theirs), "--builtin-only", "--runs", str(work / ".sim-runs")]) == 1
+    assert "only built-in solvers run here" in capsys.readouterr().err
+    shutil.rmtree(project / "simulations" / "solvers" / "acme.warm-air")
+
+
+def test_a_named_run_folder_is_used_and_used_again(project, tmp_path):
+    inputs = {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60}
+    named = tmp_path / "my-run"
+    first = run(project, tmp_path, "named", inputs, run_dir=named)
+    assert Path(first["folder"]) == named / "out" and sorted(p.name for p in named.iterdir()) == ["in", "out"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".staging")) == [], "nothing is left beside it"
+    again = run(project, tmp_path, "named", {**inputs, "walking_speed_m_s": 0.9}, run_dir=named)
+    assert again["runId"] != first["runId"] and (named / "out" / "result.json").is_file(), "another run takes the folder over"
+    (named / "notes.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(SimError, match="not an empty folder or a run folder"):
+        run(project, tmp_path, "named", inputs, run_dir=named, fresh=True)
+
+
+def test_keeping_is_refused_before_the_run_when_there_is_nowhere_to_keep(project, tmp_path):
+    loose = scenario(tmp_path, "loose", {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60})
+    with pytest.raises(SimError, match="name the project"):
+        runner.run_scenario(loose, ifc=project / "model" / "output.ifc", project=None, keep_result=True)
 
 
 def own_solver(project: Path, mutate=None) -> Path:
@@ -198,7 +244,6 @@ def own_solver(project: Path, mutate=None) -> Path:
     return folder
 
 
-WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
 
 
 def test_a_projects_own_solver_runs_without_a_token_and_its_result_is_checked(project, tmp_path, monkeypatch):
@@ -359,3 +404,12 @@ def test_the_vendored_fixtures_are_the_contracts():
     drift = [str(p.relative_to(CONTRACT)) for p in sorted(CONTRACT.rglob("*")) if p.is_file()
              and (not (live / p.relative_to(CONTRACT)).is_file() or (live / p.relative_to(CONTRACT)).read_bytes().replace(b"\r\n", b"\n") != p.read_bytes().replace(b"\r\n", b"\n"))]
     assert drift == [], "copy these again from infrastructure/contracts/sim-solver/fixtures"
+
+
+def test_placement_uses_a_shuffle_any_implementation_can_repeat():
+    from tools.sim.egress import shuffled
+    assert shuffled(10, 1) == shuffled(10, 1) and sorted(shuffled(10, 1)) == list(range(10))
+    assert shuffled(10, 1) != shuffled(10, 2)
+    # Pinned: the C++ engine of this solver must give these exact orders.
+    assert shuffled(8, 1) == SHUFFLE_8_SEED_1
+    assert shuffled(1, 5) == [0] and shuffled(0, 5) == []
