@@ -72,7 +72,7 @@ model against it, decide.
 - `purpose`: `capture` (something that exists), `design` (something new), or `mix`.
 - `items`: one per part, count, layout or size, with a stable `id`, the reading's `source`, how `sure` you are, and
   `model`: does the current model meet it. A size is a number with its unit and `uncertainty`; a layout or a direction
-  is short text, and text has no unit: leave the `unit` key out.
+  is short text, which needs no unit: leave the `unit` key out.
 - `open`: what you cannot settle, each with a `kind`: `contradiction` (with at least two `readings`, each with its
   source), `question` (for the person), `missing` (no material shows it); its `text` says what is open, and `since`
   is the round it was opened.
@@ -90,7 +90,7 @@ refused):
 <!-- plan-fields:begin (generated: python -m tools.survey plan fields) -->
 - `version` is "1.5"; `purpose` is one of capture, design, mix.
 - `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` (3 to 300 characters), `sure` (one of sure, measured, guess, unreliable), `model` (one of met, not_met, unknown).
-- An item's `value` is a number with `unit` one of mm, deg, count, ratio (mm in whole numbers), or short text (1 to 200 characters) for a layout or a direction, with no `unit` key at all: not null, not "". `uncertainty`, when given, is a number of at least 0 in the item's unit.
+- An item's `value` is a number with `unit` one of mm, deg, count, ratio (mm in whole numbers), or short text (1 to 200 characters) for a layout or a direction, which needs no unit: leave the `unit` key out (null and "" are not units). `uncertainty`, when given, is a number of at least 0 in the item's unit.
 - `open[]`: `id`, `kind` (one of contradiction, question, missing), `text` (3 to 600 characters), `since` (the round it was opened). A `contradiction` also has `readings`: at least two, each with `value` and `source`.
 - `closed[]`: `id`, `reason` (3 to 600 characters), `round`. `changes[]`: `item`, `from`, `to`, `reason`, `round`.
 - `decision.kind` is one of converged, instruct, ask; `decision.previousCheck` is one of passed, failed, not_checked.

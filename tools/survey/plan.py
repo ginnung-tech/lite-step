@@ -158,7 +158,8 @@ def field_rules() -> list[str]:
         "- `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` "
         f"(3 to 300 characters), `sure` (one of {_one_of(SURE)}), `model` (one of {_one_of(MODEL_STATES)}).",
         f"- An item's `value` is a number with `unit` one of {_one_of(UNITS)} (mm in whole numbers), or short text "
-        "(1 to 200 characters) for a layout or a direction, with no `unit` key at all: not null, not \"\". "
+        "(1 to 200 characters) for a layout or a direction, which needs no unit: leave the `unit` key out (null and "
+        "\"\" are not units). "
         "`uncertainty`, when given, is a number of at least 0 in the item's unit.",
         f"- `open[]`: `id`, `kind` (one of {_one_of(OPEN_KINDS)}), `text` (3 to 600 characters), `since` (the round "
         "it was opened). A `contradiction` also has `readings`: at least two, each with `value` and `source`.",
@@ -175,9 +176,9 @@ _UNIT_SPELLINGS = {
     "count": "count", "counts": "count",
     "ratio": "ratio",
 }
-# Units that carry a measurement the contract does not take as is: never dropped from a text item, since the text
-# may lean on them ("about 3" in m). The checker refuses them and says so.
-_FOREIGN_UNITS = ("m", "cm", "dm", "km", "in", "inch", "inches", "ft", "feet", "foot", "rad", "%", "percent", "px")
+# What is written where a unit goes but names none: dropped from a text item (text needs no unit). Any other word
+# is kept, since it may carry a measurement the text leans on ("about 3" in metres); the checker refuses it.
+_NOT_A_UNIT = ("", "none", "null", "n/a", "na", "-", "text", "layout", "string", "label", "description", "direction")
 _OPEN_KIND_SPELLINGS = {k: k for k in OPEN_KINDS} | {k + "s": k for k in OPEN_KINDS if not k.endswith("s")}
 
 
@@ -192,7 +193,7 @@ def _normalize_unit(i: dict[str, Any]) -> str | None:
         i["unit"] = spelled
         return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} written as \"{spelled}\""
     text_value = isinstance(i.get("value"), str)
-    if text_value and (unit is None or (word is not None and word not in _FOREIGN_UNITS)):
+    if text_value and (unit is None or word in _NOT_A_UNIT):
         del i["unit"]
         return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} dropped (a text value has no unit)"
     return None
@@ -216,7 +217,7 @@ def _rows_of(plan: Plan, key: str) -> list[dict[str, Any]]:
 def normalize(plan: Plan) -> list[str]:
     """Rewrite what is a pure spelling of an allowed value, in place, before the checker; returns one note per
     rewrite (said, never silent). A unit is lowercased and spelled as the contract spells it; a text item's
-    null, empty or non-unit `unit` ("layout") is dropped, since text has no unit; an open entry's kind is
+    null, empty or placeholder `unit` ("layout", ``_NOT_A_UNIT``) is dropped, since text needs none; an open entry's kind is
     lowercased and singular. Nothing that changes a value or guesses a missing field is done here."""
     notes = [_normalize_unit(i) for i in _rows_of(plan, "items") if "unit" in i]
     notes += [_normalize_kind(o) for o in _rows_of(plan, "open") if isinstance(o.get("kind"), str)]
@@ -266,7 +267,8 @@ def _field(where: str, e: dict[str, Any], key: str, lo: int, hi: int) -> list[st
     if not isinstance(v, str):
         return [f"{where}: `{key}` is {_got(v)}, not text ({lo} to {hi} characters)"]
     if not _text(v, lo, hi):
-        return [f"{where}: `{key}` is {len(v.strip())} characters; it is {lo} to {hi}"]
+        n = len(v) if len(v) > hi else len(v.strip())  # the length that broke the bound
+        return [f"{where}: `{key}` is {n} characters; it is {lo} to {hi}"]
     return []
 
 

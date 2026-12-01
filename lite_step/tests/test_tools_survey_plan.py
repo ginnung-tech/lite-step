@@ -336,7 +336,7 @@ def test_the_field_list_names_every_allowed_value():
     rules = "\n".join(sp.field_rules())
     for values in (sp.UNITS, sp.OPEN_KINDS, sp.SURE, sp.MODEL_STATES, sp.DECISIONS, sp.PREVIOUS, sp.PURPOSES):
         assert all(v in rules for v in values), values
-    for named in ("`kind`", "`text`", "no `unit` key at all"):
+    for named in ("`kind`", "`text`", "leave the `unit` key out"):
         assert named in rules
 
 
@@ -370,11 +370,11 @@ def test_spellings_are_rewritten_and_said_and_nothing_else_is():
 
 def test_a_unit_that_carries_a_measurement_is_never_dropped():
     plan = _load("plan_1_5.json")
-    plan["items"][0].update(value="about 3", unit="m")
+    plan["items"][0].update(value="about 3", unit="metres")  # any word not known as a placeholder is kept
     plan["items"][1]["unit"] = None  # a number without a unit: nothing to rewrite it to
     assert sp.normalize(plan) == []
     bad = sp.check_shape(plan)
-    assert any(b.startswith('item layout: `unit` is "m"') for b in bad)
+    assert any(b.startswith('item layout: `unit` is "metres"') for b in bad)
     assert any(b.startswith("item bay: `unit` is null; a number's unit is one of mm, deg, count, ratio") for b in bad)
 
 
@@ -422,3 +422,9 @@ def test_a_plan_outside_the_survey_is_never_written_through(tmp_path, monkeypatc
     monkeypatch.setattr(sp, "plan_path", lambda wd: outside)
     assert sp.normalize_file(tmp_path) == []
     assert json.loads(outside.read_text(encoding="utf-8"))["items"][1]["unit"] == "MM"
+
+
+def test_a_length_over_the_bound_is_reported_as_written():
+    plan = _load("plan_1_5.json")
+    plan["items"][0]["name"] = "abc" + " " * 118
+    assert "item layout: `name` is 121 characters; it is 3 to 120" in sp.check_shape(plan)
