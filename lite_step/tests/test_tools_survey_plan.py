@@ -650,3 +650,66 @@ def test_a_report_that_fails_leaves_the_round_open(tmp_path, monkeypatch):
         sp.record_round(wd, "2026-12-01T11:00:00Z")
     assert (wd / "survey" / sp.ROUND_FILE).exists()
     assert sp.iterations(wd) == []
+
+
+# -- groa-worker#987: the person's only picture is the viewer screenshot on the request -------------------------
+#
+# Staging 2026-12-01 (task 6f6fe492, issue 5a79604b): a request made from the viewer ("lower the terrain at the
+# north edge") carried one picture, the viewer screenshot `snapshot`. Round 1 cited it in checkSpec and was refused
+# with "source snapshot is not the person's picture; a check is measured on what the person gave"; the repair then
+# removed checkSpec and broke "decision instruct needs checkSpec". The message said what was wrong, not what to do.
+
+def _viewer_only(tmp_path: Path, *, photo: bool = False) -> Path:
+    s = tmp_path / "survey"
+    s.mkdir()
+    sources = [{"id": "snapshot", "kind": "viewer_screenshot"}] + ([{"id": "site-photo", "kind": "photo"}] if photo else [])
+    (s / "sources.json").write_text(json.dumps({"sources": sources}), encoding="utf-8")
+    (s / "cameras.json").write_text(json.dumps({"cameras": [{"source": "snapshot", "gate": "passed"}]}), encoding="utf-8")
+    return tmp_path
+
+
+def _round1_citing_the_snapshot() -> dict:
+    p = _first_round(REQ)
+    p["decision"]["checkSpec"]["sources"] = ["snapshot"]
+    return p
+
+
+def test_987_citing_the_viewer_screenshot_says_to_ask_when_the_person_gave_no_picture(tmp_path):
+    wd = _viewer_only(tmp_path)
+    bad = sp.check_evidence(wd, _round1_citing_the_snapshot(), {})
+    assert len(bad) == 1, bad
+    assert "source snapshot is a viewer screenshot" in bad[0]
+    assert "decide ask" in bad[0] and "instead of removing the check" in bad[0], bad[0]
+
+
+def test_987_citing_the_viewer_screenshot_names_the_persons_pictures_to_cite_instead(tmp_path):
+    wd = _viewer_only(tmp_path, photo=True)
+    bad = sp.check_evidence(wd, _round1_citing_the_snapshot(), {})
+    assert any("cite one of the person's pictures instead (site-photo)" in b for b in bad), bad
+
+
+def test_987_asking_is_the_round_that_keeps_every_rule_with_only_the_viewer_screenshot(tmp_path):
+    wd = _viewer_only(tmp_path)
+    plan = _round1_citing_the_snapshot()
+    dropped = copy.deepcopy(plan)
+    dropped["decision"].pop("checkSpec")  # what the repair did on staging
+    assert any("decision instruct needs checkSpec" in b for b in sp.check_rounds(None, dropped, round_n=1, request=REQ))
+    asked = copy.deepcopy(plan)
+    asked["decision"].update(kind="ask", question="Is there a photo of the north edge as it stands, so I can measure "
+                                                   "the drop on it, or is 1 m from the current terrain what you want?")
+    asked["decision"].pop("checkSpec")
+    assert sp.check_rounds(None, asked, round_n=1, request=REQ) == []
+    assert sp.check_evidence(wd, asked, {}) == []
+
+
+def test_987_a_round_begun_by_hand_says_which_pictures_a_check_may_cite(tmp_path, capsys):
+    wd = _viewer_only(tmp_path)
+    assert main(["plan", "begin", "--workdir", str(wd), "--request", REQ]) == 0
+    rules = json.loads(capsys.readouterr().out)["rules"]
+    assert any("no picture of the person's own" in r and "decide ask" in r for r in rules), rules
+    assert sp.check_sources_rule(["site-photo"]).startswith("A check's sources are the person's own pictures: site-photo")
+
+
+def test_987_the_field_list_says_a_viewer_screenshot_is_never_a_checks_source():
+    rules = "\n".join(sp.field_rules())
+    assert "never a `viewer_screenshot`" in rules and "`instruct` always carries `checkSpec`" in rules
