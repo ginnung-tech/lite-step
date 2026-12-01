@@ -34,6 +34,7 @@ from tools.sim.records import SimError, gz, npy_bytes, write_json
 
 BODY_M = 0.2             # a body's half width: solid cells are widened by this much
 SPACING_M = 0.4          # people keep this far apart
+PLACE_APART_M = 0.45     # and start at least this far apart
 DOOR_FLOW = 1.3          # persons per metre of clear width per second
 WINDOW_SPEED = 0.3       # m/s over a sill
 STEP_S = 0.1             # the method's own time step
@@ -65,6 +66,11 @@ def _inside(poly: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         crosses = ((y0 > y) != (y1 > y)) & (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0)
         inside ^= crosses
     return inside
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    """``v`` at length 1, by a plain square root (never a library norm: every engine must agree)."""
+    return v / max(1e-9, math.sqrt(float(v[0]) * float(v[0]) + float(v[1]) * float(v[1])))
 
 
 def _widen(blocked: np.ndarray, cells: int) -> np.ndarray:
@@ -121,8 +127,8 @@ class Floor:
             if not is_door and o["globalId"] not in usable:
                 continue
             # The way through stays open past the wall's widened faces; the jambs keep their widening.
-            along = (corners[1] - corners[0]) / max(1e-9, float(np.linalg.norm(corners[1] - corners[0])))
-            through = (corners[3] - corners[0]) / max(1e-9, float(np.linalg.norm(corners[3] - corners[0])))
+            along = _unit(corners[1] - corners[0])
+            through = _unit(corners[3] - corners[0])
             inset = min(BODY_M, max(0.0, float(o["widthM"]) / 2 - 0.3))
             reach = BODY_M + self.cell
             blocked &= ~self._cells(np.array([corners[0] + along * inset - through * reach, corners[1] - along * inset - through * reach,
@@ -253,7 +259,7 @@ def _place(floor: Floor, spaces: dict, occupants: list[dict]) -> tuple[list[tupl
         placed = 0
         for k in order:
             x, y = floor.centre(int(cells[k][0]), int(cells[k][1]))
-            if all((x - a) ** 2 + (y - b) ** 2 >= 0.45 ** 2 for a, b in taken):
+            if all((x - a) * (x - a) + (y - b) * (y - b) >= PLACE_APART_M * PLACE_APART_M for a, b in taken):
                 taken.append((x, y))
                 groups.append(ref)
                 placed += 1
@@ -319,7 +325,8 @@ class Crowd:
         reach = int(round(NEAR_DOOR_M / floor.cell))
         for a in np.nonzero(self.present)[0]:
             x, y = self.pos[a]
-            if (x - way["centre"][0]) ** 2 + (y - way["centre"][1]) ** 2 > (NEAR_DOOR_M + way["width"] / 2) ** 2:
+            dx, dy, near = x - way["centre"][0], y - way["centre"][1], NEAR_DOOR_M + way["width"] / 2
+            if dx * dx + dy * dy > near * near:
                 continue
             i, j = floor.cell_of(x, y)
             if (floor.way[max(0, i - reach):i + reach + 1, max(0, j - reach):j + reach + 1] == k + 1).any():
@@ -370,7 +377,7 @@ class Crowd:
 
     @staticmethod
     def _bucket(x: float, y: float) -> tuple[int, int]:
-        return (int(x // SPACING_M), int(y // SPACING_M))
+        return (int(math.floor(x / SPACING_M)), int(math.floor(y / SPACING_M)))
 
     def _goals(self, i: int, j: int) -> list[tuple[float, float]]:
         """Where a person in cell (i, j) aims: a few cells down the way out, else the very next cell."""
@@ -392,7 +399,8 @@ class Crowd:
         for ox in (-1, 0, 1):
             for oy in (-1, 0, 1):
                 for b in buckets.get((bx + ox, by + oy), ()):
-                    if b == a or (x - self.pos[b, 0]) ** 2 + (y - self.pos[b, 1]) ** 2 >= SPACING_M ** 2:
+                    dx, dy = x - self.pos[b, 0], y - self.pos[b, 1]
+                    if b == a or dx * dx + dy * dy >= SPACING_M * SPACING_M:
                         continue
                     ahead = self.floor.dist[self.floor.cell_of(self.pos[b, 0], self.pos[b, 1])]
                     if ahead < here or (ahead == here and b < a):
