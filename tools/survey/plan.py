@@ -512,7 +512,8 @@ def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) ->
             continue
         for sid in c.get("sources") or []:
             s = srcs.get(sid)
-            if sid == REQUEST_SOURCE and s is None:
+            # a `text` entry named `request` (written before intake reserved the id) is the request too
+            if sid == REQUEST_SOURCE and (s is None or s.get("kind") == "text"):
                 # groa-worker#988 (arbirk, 2026-12-01: "Heimdal needs to be able to handle any context"): with no
                 # picture of the person's own, the request itself is the check's source, measured on the model.
                 # With their pictures on hand the 1.5 rule stands: a check is measured on them.

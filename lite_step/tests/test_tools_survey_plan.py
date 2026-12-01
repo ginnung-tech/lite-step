@@ -753,3 +753,23 @@ def test_987_the_field_list_says_a_viewer_screenshot_is_never_a_checks_source():
     rules = "\n".join(sp.field_rules())
     assert "never a `viewer_screenshot`" in rules and "`instruct` always carries `checkSpec`" in rules
     assert "the source is `request`" in rules
+
+
+# lite-step#83 review: a `text` source with the id `request` turned the words-only exception into a refusal that
+# cited `request` again. Intake reserves the id; a text entry written before that is the request itself.
+
+def test_988_intake_reserves_the_request_id(tmp_path):
+    from tools.survey.intake import IntakeError, add_source
+
+    words = tmp_path / "request.txt"
+    words.write_text("Lower the terrain at the north edge by about a metre.", encoding="utf-8")
+    with pytest.raises(IntakeError, match="'request' is reserved"):
+        add_source(tmp_path, words, kind="text", title="The request", now="2026-12-01T15:05:00Z", source_id="request")
+    entry = add_source(tmp_path, words, kind="text", title="The request", now="2026-12-01T15:05:00Z")
+    assert entry["id"] == "request-2", "a file named request.txt does not take the reserved id"
+
+
+def test_988_a_text_entry_named_request_is_the_request_itself(tmp_path):
+    (tmp_path / "survey").mkdir()
+    (tmp_path / "survey" / "sources.json").write_text(json.dumps({"sources": [{"id": "request", "kind": "text"}]}))
+    assert sp.check_evidence(tmp_path, _round1_citing_the_request(), {}) == []
