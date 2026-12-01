@@ -89,11 +89,12 @@ refused):
 
 <!-- plan-fields:begin (generated: python -m tools.survey plan fields) -->
 - `version` is "1.5"; `purpose` is one of capture, design, mix.
-- `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` (3 to 300 characters), `sure` (one of sure, measured, guess, unreliable), `model` (one of met, not_met, unknown).
+- `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` (3 to 300 characters), `sure` (one of sure, measured, guess, unreliable), `model` (one of met, not_met, unverified, unknown).
 - An item's `value` is a number with `unit` one of mm, deg, count, ratio (mm in whole numbers), or short text (1 to 200 characters) for a layout or a direction, which needs no unit: leave the `unit` key out (null and "" are not units). `uncertainty`, when given, is a number of at least 0 in the item's unit.
 - `open[]`: `id`, `kind` (one of contradiction, question, missing), `text` (3 to 600 characters), `since` (the round it was opened). A `contradiction` also has `readings`: at least two, each with `value` and `source`.
 - `closed[]`: `id`, `reason` (3 to 600 characters), `round`. `changes[]`: `item`, `from`, `to`, `reason`, `round`.
 - `decision.kind` is one of converged, instruct, ask; `decision.previousCheck` is one of passed, failed, not_checked.
+- `model` is `met` only on what stands on this model: an item whose `source` names a picture (or a survey/ file that does), and a `measured` item, need each such picture lined up (its latest camera passed); the checker marks any other `met` item `unverified`. An instruction that calls a value measured names where it was measured: lined-up pictures, or the survey/ file of the run that gave it.
 <!-- plan-fields:end -->
 
 Rules, checked in code after you finish (a plan that breaks one is handed back once, then the round fails):
@@ -121,6 +122,14 @@ Rules, checked in code after you finish (a plan that breaks one is handed back o
 6. **A direction in a picture is not an axis.** "Left to right", "in front", "behind" are as seen in that picture; they
    name model axes only once the picture's camera is fitted. Until then, say which picture they come from and keep
    the reading open.
+7. **`met` stands on lined-up pictures.** An item whose `source` names a picture (or a survey/ file that does), and
+   every `measured` item, is `met` only while each such picture has a lined-up camera (its latest camera in
+   `cameras.json` passed). Otherwise the checker marks it `unverified`, and the request shows it as not verified
+   with the picture's fit reason: a fit that failed this round leaves nothing it could show. Name the pictures in
+   `source`, so only the ones it rests on count.
+8. **"Measured" says what it was measured on.** An instruction that calls a value measured names the lined-up
+   pictures it was measured on, or the survey/ file of the run that gave it (`survey/measure/<run>.json`).
+   `measure` solves its own cameras with the sizes free; its `ok` is not a lined-up camera.
 
 The plan is posted on the request: what changed and why, what is open, the decision. Gróa reads the instruction there.
 
@@ -204,7 +213,8 @@ they know it was understood.
    The reconstruction's frame is its own (no real origin, up or metre), so `--align` gives the similarity transform
    onto the model: points known in both (four or more), a transform worked out elsewhere, or identity with the
    reason. Without it the command refuses. Workflows and the why: `agents/reconstruction/SKILL.md`.
-5. A failed fit leaves an `align` question in `questions/`. Say so plainly; never pass a fit you made up.
+5. A failed fit leaves an `align` question in `questions/` and says why in its `cameras.json` `reason` (the gate
+   it missed and by how much). Say so plainly, with that reason; never pass a fit you made up.
 5b. **When the model is a first build from this very picture, measure it instead of fitting to it.** Its
    sizes are Gróa's guesses, so even correctly labelled points disagree and the fit can only fail (a carport
    built from one photo, 2026-11-26: 150 mm posts on a 3 m grid against ~300 mm posts in the picture).
@@ -215,7 +225,11 @@ they know it was understood.
    in the script; put points on the reference context too (the garage opening's corners, the house corner,
    the shed), not only on the repeating structure. Hold one length for scale (`--fix`), one of the two from
    step 5 of assembling, and say which.
-   Read `verdict` first. `ok`: hand the seen dimensions to Gróa as the edit, with their spread; never the
+   Its cameras are its own, solved together with the sizes, so a picture it measured is not lined up: only
+   `add` lines a picture up (`cameras.json`, gate passed; 4 px mean against `measure`'s 15 px). Carport,
+   2026-12-01: `measure` said `ok` at 7.6 and 14 px, and `add` then failed on the model built from its sizes.
+   Read `verdict` first. `ok`: hand the seen dimensions to Gróa as the edit, with their spread and the file
+   they came from (`survey/measure/<run>.json`); never the
    unseen ones (`seen: false`). `labels_suspect`: points on one straight line of the model are not on one
    line in the picture, or not in order (`labelChecks` names them): a label is wrong, however small `rmsPx`
    is. Relabel from the lines and the context and run again; if it stays, ask the person about that element.

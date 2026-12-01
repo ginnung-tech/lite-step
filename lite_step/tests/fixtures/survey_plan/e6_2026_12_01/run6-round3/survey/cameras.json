@@ -1,0 +1,25 @@
+{
+  "version": "1.2",
+  "cameras": [
+    {
+      "source": "carport-a-outside",
+      "version": 1,
+      "method": "control_points",
+      "gate": "failed",
+      "residualMm": 59.3,
+      "frozenAt": "2026-12-01T09:55:40Z",
+      "reason": "7 control points, PnP; mean 7.6 px",
+      "overlay": "sources/carport-a-outside.fit-v1.png"
+    },
+    {
+      "source": "carport-b-inside",
+      "version": 1,
+      "method": "control_points",
+      "gate": "failed",
+      "residualMm": 40.6,
+      "frozenAt": "2026-12-01T09:55:40Z",
+      "reason": "7 control points, PnP; mean 13.9 px",
+      "overlay": "sources/carport-b-inside.fit-v1.png"
+    }
+  ]
+}

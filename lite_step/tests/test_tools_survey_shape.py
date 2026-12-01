@@ -180,3 +180,15 @@ def test_one_figure_of_a_sheet_is_cropped_into_a_picture_of_its_own(tmp_path):
     assert cv2.imread(str(out)).shape[:2] == (400, 200)
     with pytest.raises(IntakeError, match="not inside"):
         crop_picture(tmp_path, pic, [100, 100, 900, 500])
+
+
+def test_a_drawing_fit_that_misses_on_its_mean_names_the_gate(tmp_path):
+    """A failure says which gate it missed (groa-worker#983): points read a few pixels off all round, no one of them
+    the doubt, fail the mean and the reason says so."""
+    src = _survey_with_drawing(tmp_path)
+    pts = _points([[-1, 0, 0], [1, 0, 10], [1, 0, 0], [-1, 0, 10], [0, 0, 5]])
+    for p, (dx, dy) in zip(pts, [(7, 7), (-7, 7), (7, -7), (-7, -7), (0, 9)]):
+        p["px"] = [p["px"][0] + dx, p["px"][1] + dy]
+    r = fit_points_ortho(tmp_path, src["id"], pts, view="south", now=NOW)
+    entry = json.loads((tmp_path / "survey" / "cameras.json").read_text())["cameras"][-1]
+    assert r["fit"] == "failed" and "over the 4 px gate" in entry["reason"], entry["reason"]

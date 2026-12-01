@@ -1,0 +1,18 @@
+{
+  "verdict": "ok",
+  "pictures": [
+    {
+      "name": "survey/scripts/carport-a-outside-points.json",
+      "verdict": "ok",
+      "rmsPx": 7.69,
+      "poorFitPx": 15.0
+    },
+    {
+      "name": "survey/scripts/carport-b-inside-points.json",
+      "verdict": "ok",
+      "rmsPx": 14.4,
+      "poorFitPx": 15.0
+    }
+  ],
+  "dimensions": []
+}

@@ -205,3 +205,27 @@ def test_heimdal_is_the_default_author_and_the_older_name_is_still_read(tmp_path
     cam = table(tmp_path, "cameras.json")["cameras"][-1]
     by = [cp["by"] for cp in (cam.get("controlPoints") or cam.get("registration", {}).get("controlPoints", []))]
     assert by and by[0] == "surveyor" and set(by[1:]) == {"heimdal"}
+
+
+def test_a_fit_failed_on_its_mean_alone_names_the_gate_it_missed(tmp_path):
+    """E6 runs 5 and 6 (2026-12-01): every photo's fit failed, and a fit that missed only the mean was recorded as
+    "N control points, PnP; mean X px", which reads like a pass. A model whose sizes are a few percent off the
+    photo puts the points a few pixels off: no one point is the doubt, and the mean misses the gate."""
+    pic = screenshot(tmp_path)
+    src = add_source(tmp_path, pic, kind="photo", title="Photo", now=NOW)
+    world = corners()
+    # the photo's beam is twice the model's (a size the first build guessed): PnP cannot absorb it, ~6 px mean
+    px = CAM.project([[x * 2.0 if abs(x) == 6 else x, y, z] for x, y, z in world])
+    pts = [{"px": p.tolist(), "world": w} for p, w in zip(px, world)]
+    r = fit_points(tmp_path, src["id"], pts, now=NOW)
+    cam = table(tmp_path, "cameras.json")["cameras"][-1]
+    assert r["fit"] == "failed" and cam["gate"] == "failed"
+    assert "over the 4 px gate" in cam["reason"] and "disagrees" not in cam["reason"], cam["reason"]
+
+
+def test_a_viewer_screenshot_that_misses_says_by_how_much(tmp_path):
+    pic = screenshot(tmp_path, cam=PerspectiveCamera.look_at((14.0, -22.0, 9.0), (4.0, 0.0, 6.0), 45.0, W, H))
+    src = add_source(tmp_path, pic, kind="viewer_screenshot", title="Grab", now=NOW, viewer_camera=CAM.to_contract())
+    fit_viewer(tmp_path, src["id"], scene(), now=NOW)
+    cam = table(tmp_path, "cameras.json")["cameras"][-1]
+    assert cam["gate"] == "failed" and "under the 80% gate" in cam["reason"], cam["reason"]

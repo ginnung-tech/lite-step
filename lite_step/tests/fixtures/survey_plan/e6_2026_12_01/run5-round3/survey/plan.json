@@ -1,0 +1,162 @@
+{
+  "version": "1.5",
+  "purpose": "capture",
+  "items": [
+    {
+      "id": "layout",
+      "name": "Layout of posts, beams and rafters",
+      "value": "3 rows of 3 posts; one beam per row on the post tops; 15 rafters across",
+      "source": "carport-a-outside, carport-b-inside, carport-c-corner and the request",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "post-size",
+      "name": "Post section",
+      "value": 190,
+      "unit": "mm",
+      "source": "held for scale in survey/measure/round2-measure.json (--fix POST_SIZE)",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "bay-along",
+      "name": "Post spacing along each beam row",
+      "value": 3519,
+      "unit": "mm",
+      "uncertainty": 88,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "bay-across",
+      "name": "Spacing between the 3 beam rows",
+      "value": 3855,
+      "unit": "mm",
+      "uncertainty": 97,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "post-height",
+      "name": "Post height",
+      "value": 2554,
+      "unit": "mm",
+      "uncertainty": 61,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "beam-height",
+      "name": "Beam depth",
+      "value": 195,
+      "unit": "mm",
+      "uncertainty": 14,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "beam-overhang",
+      "name": "Beam overhang past the end posts",
+      "value": 463,
+      "unit": "mm",
+      "uncertainty": 70,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "rafter-height",
+      "name": "Rafter depth",
+      "value": 144,
+      "unit": "mm",
+      "uncertainty": 12,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "rafter-overhang",
+      "name": "Rafter overhang past the outer beams",
+      "value": 494,
+      "unit": "mm",
+      "uncertainty": 81,
+      "source": "Joint 3-photo measurement (survey/measure/round2-measure.json, verdict ok, rms 6.7-11.3 px)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "rafter-count",
+      "name": "Rafter count",
+      "value": 15,
+      "unit": "count",
+      "source": "counted along the beam on carport-b-inside",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "beam-width",
+      "name": "Beam width",
+      "value": 190,
+      "unit": "mm",
+      "source": "same section as the posts, carport-c-corner",
+      "sure": "guess",
+      "model": "met"
+    },
+    {
+      "id": "rafter-width",
+      "name": "Rafter width",
+      "value": 45,
+      "unit": "mm",
+      "source": "standard 45 mm rafter; no picture shows its width",
+      "sure": "guess",
+      "model": "met"
+    },
+    {
+      "id": "slab",
+      "name": "Driveway slab under the carport",
+      "value": "existing concrete slab",
+      "source": "carport-a-outside",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "garage-wall",
+      "name": "Garage wall with its door, behind",
+      "value": "existing wall, dark door",
+      "source": "carport-a-outside and carport-c-corner",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "shed",
+      "name": "White gable shed to the north",
+      "value": "existing shed",
+      "source": "carport-c-corner",
+      "sure": "sure",
+      "model": "met"
+    }
+  ],
+  "open": [
+    {
+      "id": "roof-stage",
+      "kind": "question",
+      "since": 1,
+      "text": "Photos show open rafters under construction with no roof sheathing or roofing yet; confirming whether the model should stop at open rafters as shown."
+    }
+  ],
+  "closed": [],
+  "changes": [],
+  "decision": {
+    "round": 3,
+    "maxRounds": 3,
+    "request": "8f405ce5-e199-4e8d-bb81-ddc74c1d5c1c",
+    "kind": "ask",
+    "previousCheck": "not_checked",
+    "question": "The cameras for carport-a-outside, carport-b-inside and carport-c-corner did not line up with the updated model. Where was each picture taken from?"
+  }
+}

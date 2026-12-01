@@ -20,7 +20,7 @@ import logging
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ DECISIONS = ("converged", "instruct", "ask")
 PREVIOUS = ("passed", "failed", "not_checked")
 PURPOSES = ("capture", "design", "mix")
 SURE = ("sure", "measured", "guess", "unreliable")
-MODEL_STATES = ("met", "not_met", "unknown")
+MODEL_STATES = ("met", "not_met", "unverified", "unknown")
 UNITS = ("mm", "deg", "count", "ratio")
 OPEN_KINDS = ("contradiction", "question", "missing")
 
@@ -166,6 +166,10 @@ def field_rules() -> list[str]:
         "- `closed[]`: `id`, `reason` (3 to 600 characters), `round`. `changes[]`: `item`, `from`, `to`, `reason`, "
         "`round`.",
         f"- `decision.kind` is one of {_one_of(DECISIONS)}; `decision.previousCheck` is one of {_one_of(PREVIOUS)}.",
+        "- `model` is `met` only on what stands on this model: an item whose `source` names a picture (or a survey/ "
+        "file that does), and a `measured` item, need each such picture lined up (its latest camera passed); the "
+        "checker marks any other `met` item `unverified`. An instruction that calls a value measured names where "
+        "it was measured: lined-up pictures, or the survey/ file of the run that gave it.",
     ]
 
 
@@ -238,17 +242,24 @@ def normalize_file(workdir: Path) -> list[str]:
     notes = normalize(plan)
     if not notes:
         return notes
-    survey = (Path(workdir) / "survey").resolve()
-    p = plan_path(Path(workdir))
-    target = p.resolve()
-    if p.is_symlink() or target.parent != survey:
+    if not _write_plan(Path(workdir), plan):
         # the notes quote the agent's text, so the log says how many; the caller has them
         logger.warning("survey plan: plan.json is a link or outside survey/; %d spelling(s) not written back",
                        len(notes))
         return []
-    target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     logger.warning("survey plan: normalised %d spelling(s) in plan.json", len(notes))  # the caller has the notes
     return notes
+
+
+def _write_plan(workdir: Path, plan: Plan) -> bool:
+    """Write `plan` to survey/plan.json only where it is: never through a link, never outside survey/."""
+    survey = (Path(workdir) / "survey").resolve()
+    p = plan_path(Path(workdir))
+    target = p.resolve()
+    if p.is_symlink() or target.parent != survey:
+        return False
+    target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return True
 
 
 def _got(v: Any) -> str:
@@ -471,7 +482,171 @@ def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) ->
             bad.append(f"decision.checkResult.output {res['output']} is not a file in survey/")
         elif written_before.get(rel) == hashlib.sha256(f.read_bytes()).hexdigest():
             bad.append(f"decision.checkResult.output {res['output']} was not written this round: measure this model")
+    bad += _measured_instruction(workdir, d.get("instruction"))
     return bad
+
+
+# -- what a `met` item and a "measured" value rest on ---------------------------------------------------------
+#
+# Staging 2026-12-01 (E6 runs 5 and 6, groa-worker#983): round 3 said "the model meets 15 of the plan's 15 parts"
+# while the camera fit had failed on every photo that round, and a round-2 instruction called sizes "measured" that
+# came from `survey measure`'s own joint fit (cameras and sizes solved together, verdict ok up to 15 px) while no
+# photo had a lined-up camera (`add`'s gate: 4 px mean, outline 85 %). An item's `model` is Heimdal's word; what it
+# rests on is read here from the survey's own files.
+
+#: kinds that are not a picture of the building the person gave (a viewer screenshot lines up by construction)
+_NOT_PICTURES = ("text", "viewer_screenshot")
+_MEASURED = re.compile(r"\bmeasur(?:ed|ements?)\b", re.IGNORECASE)
+_SURVEY_FILE = re.compile(r"(?:survey/)?((?:measure|shape|depth|rounds|scripts)/[A-Za-z0-9_][A-Za-z0-9_./-]*)")
+#: a survey file named as evidence is read up to this many bytes for the pictures it names
+MAX_EVIDENCE_BYTES = 1024 * 1024
+
+
+def picture_fits(workdir: Path) -> dict[str, dict[str, Any]]:
+    """The person's pictures (``sources.json``: not text, not a viewer screenshot, not illustrative) and each one's
+    latest camera: ``{id: {"gate": "passed" | "failed" | "none", "version": int | None, "reason": str}}``."""
+    cams = _rows(workdir, "cameras.json", "cameras")
+    out: dict[str, dict[str, Any]] = {}
+    for s in _rows(workdir, "sources.json", "sources"):
+        sid = s.get("id")
+        if not isinstance(sid, str) or not _ID.match(sid) or s.get("illustrative") or s.get("kind") in _NOT_PICTURES:
+            continue
+        mine = [(c["version"] if isinstance(c.get("version"), int) else 0, n, c)
+                for n, c in enumerate(cams) if c.get("source") == sid]
+        if not mine:
+            out[sid] = {"gate": "none", "version": None, "reason": "no camera was fitted to it"}
+            continue
+        v, _, c = max(mine, key=lambda t: (t[0], t[1]))
+        reason = c["reason"].strip() if isinstance(c.get("reason"), str) and c["reason"].strip() else \
+            "cameras.json records no reason"
+        out[sid] = {"gate": "passed" if c.get("gate") == "passed" else "failed", "version": v or None,
+                    "reason": reason}
+    return out
+
+
+def _named(text: str, ids: Iterable[str]) -> list[str]:
+    """The ids `text` names, each as a whole id; one inside a file name counts (``carport-a-points.json``)."""
+    return sorted(i for i in ids if re.search(rf"(?<![a-z0-9_]){re.escape(i)}(?![a-z0-9_])", text))
+
+
+def _survey_files(workdir: Path, text: str) -> list[Path]:
+    """The survey files `text` names (``survey/measure/round2.json`` or ``measure/round2.json``) that exist inside
+    survey/; a name that escapes it, or names no file, is not one."""
+    base = (Path(workdir) / "survey").resolve()
+    out: list[Path] = []
+    for m in _SURVEY_FILE.finditer(text):
+        rel = m.group(1).rstrip(".")
+        f = (base / rel).resolve()
+        if ".." not in rel.split("/") and base in f.parents and f.is_file() and f not in out:
+            out.append(f)
+    return out
+
+
+def rests_on(workdir: Path, item: dict[str, Any], fits: dict[str, dict[str, Any]]) -> tuple[list[str], bool]:
+    """The pictures an item rests on, and whether its source names them: those its ``source`` names, directly or
+    through a survey file it names. A ``measured`` item that names none rests on every picture: it does not say
+    which it was measured on."""
+    text = str(item.get("source") or "")
+    pics = set(_named(text, fits))
+    for f in _survey_files(workdir, text):
+        with f.open("rb") as fh:
+            pics.update(_named(fh.read(MAX_EVIDENCE_BYTES).decode("utf-8", errors="replace"), fits))
+    if pics:
+        return sorted(pics), True
+    return (sorted(fits), False) if item.get("sure") == "measured" else ([], True)
+
+
+def unverified_items(workdir: Path, plan: Plan) -> list[dict[str, Any]]:
+    """The items the plan calls ``met`` that rest on a picture with no lined-up camera (its latest camera failed, or
+    it has none): ``[{"id", "name", "pictures", "named"}]``. Such an item is ``unverified``, never met: the picture
+    that would show it was not lined up with this model."""
+    fits = picture_fits(Path(workdir))
+    if not fits:
+        return []
+    out = []
+    for i in _rows_of(plan, "items"):
+        if i.get("model") != "met":
+            continue
+        pics, named = rests_on(Path(workdir), i, fits)
+        down = [p for p in pics if fits[p]["gate"] != "passed"]
+        if down:
+            out.append({"id": i.get("id"), "name": str(i.get("name") or i.get("id")), "pictures": down,
+                        "named": named})
+    return out
+
+
+def mark_unverified(workdir: Path, plan: Plan) -> list[dict[str, Any]]:
+    """``unverified_items``, each one's ``model`` set to ``unverified`` in `plan` (in place). Returns them."""
+    found = unverified_items(workdir, plan)
+    ids = {u["id"] for u in found}
+    for i in _rows_of(plan, "items"):
+        if i.get("id") in ids and i.get("model") == "met":
+            i["model"] = "unverified"
+    return found
+
+
+def mark_unverified_file(workdir: Path) -> tuple[Plan | None, list[dict[str, Any]]]:
+    """``mark_unverified`` on survey/plan.json, written back (never through a link). Returns the plan as marked and
+    what was marked, each said at warning: the request shows fewer parts met than Heimdal wrote."""
+    plan = read_plan(Path(workdir))
+    if plan is None:
+        return None, []
+    found = mark_unverified(Path(workdir), plan)
+    for u in found:
+        logger.warning("survey plan: item %s is met in plan.json but rests on %s with no lined-up camera; marked "
+                       "unverified", u["id"], ", ".join(u["pictures"]))
+    if found and not _write_plan(Path(workdir), plan):
+        logger.warning("survey plan: plan.json is a link or outside survey/; %d unverified item(s) not written back "
+                       "(the round still reports them)", len(found))
+    return plan, found
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n - 3].rstrip() + "..."
+
+
+def evidence_open(workdir: Path, unverified: list[dict[str, Any]], *, has_model: bool) -> list[dict[str, str]]:
+    """What the request shows as open besides the plan's own entries (kind ``missing``): each of the person's
+    pictures not lined up with the model, with the reason its fit failed, and each item marked ``unverified``."""
+    out: list[dict[str, str]] = []
+    if has_model:
+        for sid, f in sorted(picture_fits(Path(workdir)).items()):
+            if f["gate"] == "failed":
+                out.append({"kind": "missing", "text": _clip(
+                    f"{sid} did not line up with the model (camera v{f['version']}): {f['reason']}", 600)})
+            elif f["gate"] == "none":
+                out.append({"kind": "missing",
+                            "text": f"{sid} is not lined up with the model: no camera was fitted to it."})
+    for u in unverified:
+        verb = "has" if len(u["pictures"]) == 1 else "have"
+        how = "" if u["named"] else " (its source names no picture, so a measured value rests on all of them)"
+        out.append({"kind": "missing", "text": _clip(
+            f"{u['name']}: unverified on this model. It rests on {', '.join(u['pictures'])}, which {verb} no "
+            f"lined-up camera{how}, so nothing on them was measured.", 600)})
+    return out
+
+
+def _measured_instruction(workdir: Path, instruction: Any) -> list[str]:
+    """An instruction may call a value measured only when it says what it was measured on: pictures with a lined-up
+    camera, or the survey/ file of the run that gave it. E6 run 6 (2026-12-01): "apply the measured grid and post
+    dimensions from round 2", with no picture lined up."""
+    if not isinstance(instruction, str) or not _MEASURED.search(instruction):
+        return []
+    if _survey_files(workdir, instruction):
+        return []
+    fits = picture_fits(Path(workdir))
+    named = _named(instruction, fits)
+    down = [p for p in named if fits[p]["gate"] != "passed"]
+    if named and not down:
+        return []
+    if down:
+        return [f"decision.instruction calls values measured on {', '.join(down)}, which "
+                f"{'has' if len(down) == 1 else 'have'} no lined-up camera: say where the values come from (the "
+                "survey/ file of the run that gave them, such as survey/measure/<run>.json), or line the picture up "
+                "first; `survey measure` fits its own cameras with the sizes free, which is not a lined-up camera"]
+    return ["decision.instruction calls values measured but does not say what they were measured on: name in it the "
+            "pictures with a lined-up camera, or the survey/ file of the run that gave them "
+            "(survey/measure/<run>.json)"]
 
 
 # -- two plans (the rules across rounds) --------------------------------------------------------------------
@@ -547,7 +722,7 @@ def _shown(v: Any, unit: Any) -> str:
     return str(v)
 
 
-def round_summary(prev: Plan | None, plan: Plan) -> dict[str, Any]:
+def round_summary(prev: Plan | None, plan: Plan, evidence: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """This round as the request shows it: the decision, what changed, what is settled, what is open."""
     d = plan["decision"]
     r = d["round"]
@@ -572,7 +747,8 @@ def round_summary(prev: Plan | None, plan: Plan) -> dict[str, Any]:
         name = (items.get(c["item"]) or old_items.get(c["item"]) or {}).get("name") or c["item"]
         changed.append({"item": name, "from": _shown(c["from"], unit), "to": _shown(c["to"], unit), "reason": c["reason"]})
     out["changed"] = changed
-    out["open"] = [{"kind": o["kind"], "text": o["text"]} for o in plan["open"]]
+    # `evidence` (evidence_open): the pictures not lined up and the items marked unverified, after Heimdal's own
+    out["open"] = [{"kind": o["kind"], "text": o["text"]} for o in plan["open"]] + list(evidence or [])
     closed = []
     for c in plan["closed"]:
         if c.get("round") != r:
@@ -681,8 +857,10 @@ def record_round(workdir: Path, at: str) -> dict[str, Any]:
     if problems:
         raise PlanError(problems)
     st = _round_state(workdir)
-    plan = read_plan(workdir)
+    # a met item whose pictures are not lined up is unverified, written back before the round is counted
+    plan, unverified = mark_unverified_file(workdir)
     assert plan is not None
     row = append_iteration(workdir, plan, at, st.get("modelSha256"))
     (workdir / "survey" / ROUND_FILE).unlink()
-    return {"iteration": row, "round": round_summary(st["plan"], plan)}
+    evidence = evidence_open(workdir, unverified, has_model=st.get("modelSha256") is not None)
+    return {"iteration": row, "round": round_summary(st["plan"], plan, evidence)}

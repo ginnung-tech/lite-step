@@ -1,0 +1,100 @@
+{
+  "version": "1.5",
+  "purpose": "capture",
+  "items": [
+    {
+      "id": "post-grid",
+      "name": "Post grid",
+      "value": "3 x 3 posts",
+      "source": "carport-a-outside, carport-b-inside, carport-c-corner",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "post-width",
+      "name": "Post width",
+      "value": 200,
+      "unit": "mm",
+      "source": "held for scale (--fix POST_WIDTH)",
+      "sure": "sure",
+      "model": "met"
+    },
+    {
+      "id": "post-height",
+      "name": "Post height",
+      "value": 2683,
+      "unit": "mm",
+      "uncertainty": 70,
+      "source": "Measured from carport-a-outside and carport-b-inside with POST_WIDTH=200 mm fixed (survey/measure/round2-measure.json, rmsPx 7.69 and 14.4)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "bay-along",
+      "name": "Post spacing along each beam row",
+      "value": 3839,
+      "unit": "mm",
+      "uncertainty": 110,
+      "source": "Measured from carport-a-outside and carport-b-inside with POST_WIDTH=200 mm fixed (survey/measure/round2-measure.json, rmsPx 7.69 and 14.4)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "bay-across",
+      "name": "Spacing between the three beam rows",
+      "value": 4103,
+      "unit": "mm",
+      "uncertainty": 120,
+      "source": "Measured from carport-a-outside and carport-b-inside with POST_WIDTH=200 mm fixed (survey/measure/round2-measure.json, rmsPx 7.69 and 14.4)",
+      "sure": "measured",
+      "model": "met"
+    },
+    {
+      "id": "rafter-count",
+      "name": "Rafter count",
+      "value": 15,
+      "unit": "count",
+      "source": "counted on carport-b-inside",
+      "sure": "sure",
+      "model": "not_met"
+    }
+  ],
+  "open": [],
+  "closed": [],
+  "changes": [
+    {
+      "item": "bay-along",
+      "from": 3000,
+      "to": 3839,
+      "round": 2,
+      "reason": "Measured from carport-a-outside and carport-b-inside with POST_WIDTH=200 mm fixed (survey/measure/round2-measure.json, rmsPx 7.69 and 14.4)"
+    },
+    {
+      "item": "bay-across",
+      "from": 3000,
+      "to": 4103,
+      "round": 2,
+      "reason": "Measured from carport-a-outside and carport-b-inside with POST_WIDTH=200 mm fixed (survey/measure/round2-measure.json, rmsPx 7.69 and 14.4)"
+    }
+  ],
+  "decision": {
+    "round": 2,
+    "maxRounds": 3,
+    "request": "6c1f7a52-3d0e-4b8a-9e41-2f5d8a7c9b10",
+    "kind": "instruct",
+    "previousCheck": "not_checked",
+    "instruction": "Update output.py to fix the 90-degree beam/rafter orientation and apply the measured grid and post dimensions from round 2: (1) Keep POST_WIDTH=200 mm and update POST_HEIGHT=2683 mm; (2) Set post center-to-center spacing along Y (parallel to the West garage wall, the beam direction) to 3839 mm and along X (perpendicular to the West garage wall, the rafter direction) to 4103 mm; (3) Rotate the 3 primary beams and 15 open rafters by 90 degrees so the 3 beams run along Y (North-South, parallel to the West garage wall) on top of the 3 columns of posts (c0, c1, c2), and the 15 rafters run along X (East-West, perpendicular to the West garage wall) on top of the 3 beams, overhanging past the East (+X) and West (-X) outer beams; (4) Keep the driveway slab, galvanized post bases, West garage wall with dark door, and North white gable garden shed unchanged in structure, adjusting slab/context margins as needed for the updated footprint.",
+    "check": "Fit cameras to carport-a-outside, carport-b-inside, and carport-c-corner and verify reprojection RMS error and outline alignment against the updated 3x3 post grid, beams, and rafters.",
+    "checkSpec": {
+      "sources": [
+        "carport-a-outside",
+        "carport-b-inside",
+        "carport-c-corner"
+      ],
+      "quantity": "reprojection error of the post grid control points",
+      "expected": 0,
+      "tolerance": 15,
+      "unit": "px"
+    }
+  }
+}
