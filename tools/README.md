@@ -17,6 +17,7 @@ An extension for Blender 5.0+ that runs a local WebSocket server (`ws://127.0.0.
 ### Capabilities
 - **Real-Time Sync**: Listens for incoming IFC models pushed from VS Code or web clients.
 - **Bonsai Integration**: Automatically loads received IFC models into the active scene via Bonsai.
+- **Surfaces**: when the compile's `<name>.surfaces.json` lies beside the IFC, the model is textured: each surfaced material gets its picture, lying the way the compile resolved for that element (a wall's run, a member's path, a roof's fall line). The UVs are baked with the same mapping the Ginnung native app uses, so the two look alike. **Apply Lite-STEP Surfaces** in the panel does it for the IFC Bonsai has open; run it again after editing an element (Bonsai rebuilds the mesh). A texture file that is missing or changed is refused and named, and its elements keep their flat colour. A push from a web page carries the IFC alone, so it stays flat.
 - **Presentation Shell (`model.blend`)**: Automatically locates and opens Lite-STEP's presentation shell (`lite_step/assets/model.blend`), binding PBR master shaders, environmental lighting, and floor plan CSS stylesheets.
 
 ### Installation

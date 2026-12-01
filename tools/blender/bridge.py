@@ -198,6 +198,20 @@ def _remap_materials_to_pbr() -> None:
         print(f"Lite-STEP: Remapped {remapped_count} material slots to master PBR materials.")
 
 
+def _apply_surfaces(target_ifc_path: str) -> None:
+    """Texture the model when the compile's surfaces file lies beside the IFC. A push from a web page
+    carries the IFC alone, so there is none then and the model keeps its flat colours."""
+    from .surfaces import SurfacesError, apply, sidecar_for
+    sidecar = sidecar_for(target_ifc_path)
+    if not os.path.isfile(sidecar):
+        return
+    try:
+        apply(sidecar)
+    except SurfacesError as e:
+        print(f"Lite-STEP Warning: surfaces not applied: {e}")
+        logger.warning("surfaces not applied: %s", e)
+
+
 def _set_shading_material_preview() -> None:
     for area in bpy.context.screen.areas:
         if area.type != 'VIEW_3D':
@@ -212,6 +226,7 @@ def _run_post_load_setup(target_ifc_path: str) -> None:
         _wire_scene_properties(target_ifc_path)
         _execute_embedded_sidecars(target_ifc_path)
         _remap_materials_to_pbr()
+        _apply_surfaces(target_ifc_path)
         _set_shading_material_preview()
     except Exception as e:
         print(f"Lite-STEP Warning: Post-load setup error: {e}")

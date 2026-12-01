@@ -34,6 +34,11 @@ def build_blender():
                 rel_file = os.path.relpath(abs_file, BLENDER_DIR)
                 zf.write(abs_file, rel_file)
                 print(f"  + {rel_file}")
+        # The one UV mapping, shared with the native app's bundler: the extension carries a copy,
+        # because Blender's Python has no lite_step.
+        mapping = os.path.join(REPO_ROOT, "lite_step", "surfaces", "mapping.py")
+        zf.write(mapping, "surfaces_mapping.py")
+        print("  + surfaces_mapping.py (lite_step/surfaces/mapping.py)")
 
     print(f"[Blender] Created {zip_path} ({os.path.getsize(zip_path):,} bytes)")
 

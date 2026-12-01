@@ -1,0 +1,246 @@
+"""Lite-STEP surfaces in Blender: textures on materials, lying the way the compile says.
+
+A Lite-STEP compile writes ``<ifc stem>.surfaces.json`` beside the IFC (the ``surfaces`` contract):
+which picture each material shows, how large one repeat is, and the direction it lies in on each
+element. This module applies it to a model Bonsai has loaded:
+
+- a UV layer ``LiteStepSurface`` is baked on every textured element with the SAME mapping the
+  native app's bundler uses (``lite_step.surfaces.mapping``), so the two look alike;
+- each surfaced material becomes one Principled BSDF with the picture on that UV layer.
+
+Nothing here guesses a direction from geometry, downloads anything, or touches Blender's settings.
+An element that carries several surfaced materials on one product keeps its flat colour, and says so.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from typing import Any, Callable, Optional
+
+UV_LAYER = "LiteStepSurface"
+MATERIAL_PREFIX = "LiteStep "
+VERSION = "1.0"
+RESOLUTIONS = ("1k", "2k", "4k")
+TOP_KEYS = {"surfaces", "frame", "units", "textures", "materials", "elements"}
+MATERIAL_KEYS = {"texture", "sizeMm", "grain", "repeat", "roughness", "metallic"}
+ELEMENT_KEYS = {"lay", "origin", "u", "v", "path"}
+
+
+class SurfacesError(ValueError):
+    """The sidecar cannot be applied; the message names the file or the field."""
+
+
+def _mapping():
+    """``lite_step.surfaces.mapping``: the copy the extension was built with, else the checkout this
+    file lives in (a development install)."""
+    try:
+        from . import surfaces_mapping as mapping    # written into the zip by tools/build.py
+        return mapping
+    except ImportError:
+        pass
+    import importlib.util
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    source = os.path.normpath(os.path.join(here, "..", "..", "lite_step", "surfaces", "mapping.py"))
+    if not os.path.isfile(source):
+        raise SurfacesError("the surfaces mapping is not in this extension (rebuild it with tools/build.py)")
+    spec = importlib.util.spec_from_file_location("lite_step_surfaces_mapping", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sidecar_for(ifc_path: str) -> str:
+    """``output.ifc`` -> ``output.surfaces.json``, beside it."""
+    return os.path.splitext(ifc_path)[0] + ".surfaces.json"
+
+
+def read_sidecar(path: str) -> dict:
+    """The sidecar, checked for what this reader relies on: its version, frame and units, no key it
+    does not know, and paths that stay beside it. (The full contract check is the compile's and the
+    bundler's; Blender has no pydantic.)"""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise SurfacesError(f"{os.path.basename(path)} cannot be read: {exc}") from exc
+    if not isinstance(doc, dict) or set(doc) - TOP_KEYS:
+        raise SurfacesError(f"{os.path.basename(path)}: unknown keys {sorted(set(doc) - TOP_KEYS)}")
+    for key, want in (("surfaces", VERSION), ("frame", "z-up"), ("units", "mm")):
+        if doc.get(key) != want:
+            raise SurfacesError(f"{os.path.basename(path)}: {key} must be {want!r}, got {doc.get(key)!r}")
+    for name, material in doc.get("materials", {}).items():
+        if set(material) - MATERIAL_KEYS or material.get("texture") not in doc.get("textures", {}):
+            raise SurfacesError(f"{os.path.basename(path)}: materials.{name} is not a surface material of this contract")
+    for gid, by_material in doc.get("elements", {}).items():
+        for name, lay in by_material.items():
+            if set(lay) - ELEMENT_KEYS or name not in doc["materials"]:
+                raise SurfacesError(f"{os.path.basename(path)}: elements.{gid}.{name} is not a lay of this contract")
+    return doc
+
+
+def texture_files(doc: dict, sidecar_path: str) -> tuple[dict, dict]:
+    """``({slug: absolute path}, {slug: why refused})``: the colour map of each texture at the lowest
+    listed resolution, refused when the file is missing, leaves the folder or does not hash."""
+    base = os.path.dirname(os.path.abspath(sidecar_path))
+    files, refused = {}, {}
+    for slug, texture in doc.get("textures", {}).items():
+        by_resolution = texture.get("files", {}).get("diff", {})
+        resolution = next((r for r in RESOLUTIONS if r in by_resolution), None)
+        if resolution is None:
+            refused[slug] = "no colour map at a known resolution"
+            continue
+        rel = by_resolution[resolution].get("path", "")
+        parts = rel.split("/")
+        if not rel or rel.startswith("/") or "\\" in rel or ":" in rel or ".." in parts:
+            refused[slug] = f"path {rel!r} leaves the sidecar's folder"
+            continue
+        absolute = os.path.join(base, *parts)
+        if not os.path.isfile(absolute):
+            refused[slug] = f"missing file {rel}"
+            continue
+        with open(absolute, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        if digest != by_resolution[resolution].get("sha256"):
+            refused[slug] = f"{rel} does not match its sha256"
+            continue
+        files[slug] = absolute
+    return files, refused
+
+
+def lay_arguments(doc: dict, mapping: Any, global_id: str, material: str) -> dict:
+    """The keyword arguments of ``mapping.uv`` for one element and material."""
+    entry = doc["materials"][material]
+    lay = doc.get("elements", {}).get(global_id, {}).get(material)
+    kw: dict = {"size_mm": tuple(entry["sizeMm"]), "grain": entry["grain"]}
+    if lay is not None and lay.get("path") is not None:
+        kw["path"] = [tuple(p) for p in lay["path"]]
+        kw["path_v"] = tuple(lay["v"])
+    elif lay is not None:
+        kw["frame"] = {"origin": tuple(lay["origin"]), "u": tuple(lay["u"]), "v": tuple(lay["v"])}
+    if entry["repeat"]["kind"] == "per_unit":
+        kw["offset"] = mapping.unit_offset(global_id, material)
+    return kw
+
+
+# ------------------------------------------------------------------ inside Blender
+
+def _surface_material(bpy: Any, name: str, entry: dict, image_path: str):
+    """One Principled BSDF per surfaced material, with its picture on the baked UV layer."""
+    material = bpy.data.materials.get(MATERIAL_PREFIX + name) or bpy.data.materials.new(MATERIAL_PREFIX + name)
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.clear()
+    output = tree.nodes.new("ShaderNodeOutputMaterial")
+    output.location = (400, 0)
+    bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (100, 0)
+    bsdf.inputs["Roughness"].default_value = float(entry["roughness"])
+    bsdf.inputs["Metallic"].default_value = float(entry["metallic"])
+    uv = tree.nodes.new("ShaderNodeUVMap")
+    uv.location = (-500, 0)
+    uv.uv_map = UV_LAYER
+    picture = tree.nodes.new("ShaderNodeTexImage")
+    picture.location = (-250, 0)
+    picture.image = bpy.data.images.load(image_path, check_existing=True)
+    picture.extension = "REPEAT"
+    tree.links.new(uv.outputs["UV"], picture.inputs["Vector"])
+    tree.links.new(picture.outputs["Color"], bsdf.inputs["Base Color"])
+    tree.links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+    return material
+
+
+def _bake(obj: Any, mapping: Any, kw: dict) -> int:
+    """Bake the UV layer on ``obj``: every face corner through the shared mapping, in world
+    millimetres (Blender's world is the IFC's frame, metres). Returns the number of corners."""
+    mesh = obj.data
+    layer = mesh.uv_layers.get(UV_LAYER) or mesh.uv_layers.new(name=UV_LAYER)
+    world = obj.matrix_world
+    turn = world.to_3x3()
+    corners = 0
+    for polygon in mesh.polygons:
+        normal = (turn @ polygon.normal).normalized()
+        n = (normal.x, normal.y, normal.z)
+        for loop_index in polygon.loop_indices:
+            point = world @ mesh.vertices[mesh.loops[loop_index].vertex_index].co
+            layer.data[loop_index].uv = mapping.uv((point.x * 1000.0, point.y * 1000.0, point.z * 1000.0), n, **kw)
+            corners += 1
+    mesh.uv_layers.active = layer
+    return corners
+
+
+def _surfaced_materials(entity: Any, doc: dict) -> list[str]:
+    import ifcopenshell.util.element as element_util
+
+    names = []
+    for material in element_util.get_materials(entity):
+        name = getattr(material, "Name", None)
+        if isinstance(name, str) and name in doc["materials"] and name not in names:
+            names.append(name)
+    for name in doc.get("elements", {}).get(entity.GlobalId, {}):
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def apply(sidecar_path: str, log: Callable[[str], None] = print) -> dict:
+    """Apply the sidecar to the IFC model Bonsai has loaded in this Blender.
+
+    Returns ``{"textured": n, "flat": [{globalId, reason}], "refused": {slug: why}, "materials": [names]}``.
+    Safe to run again: it rebuilds the UV layer and the materials it made, and nothing else.
+    """
+    import bpy
+    import bonsai.tool as tool
+
+    doc = read_sidecar(sidecar_path)
+    mapping = _mapping()
+    files, refused = texture_files(doc, sidecar_path)
+    for slug, why in refused.items():
+        log(f"Lite-STEP surfaces: texture {slug!r} refused: {why}; its materials stay flat")
+    made: dict[str, Any] = {}
+    textured, flat = 0, []
+    for obj in bpy.data.objects:
+        if obj.type != "MESH":
+            continue
+        entity = tool.Ifc.get_entity(obj)
+        if entity is None or not hasattr(entity, "GlobalId"):
+            continue
+        names = _surfaced_materials(entity, doc)
+        if not names:
+            continue
+        if len(names) > 1:
+            flat.append({"globalId": entity.GlobalId, "reason": f"several surfaced materials on one product: {names}"})
+            continue
+        name = names[0]
+        slug = doc["materials"][name]["texture"]
+        if slug in refused:
+            flat.append({"globalId": entity.GlobalId, "reason": f"texture {slug!r} refused: {refused[slug]}"})
+            continue
+        if obj.data.users > 1:
+            # UVs are baked in world coordinates, so two placements cannot share one mesh.
+            obj.data = obj.data.copy()
+        _bake(obj, mapping, lay_arguments(doc, mapping, entity.GlobalId, name))
+        if name not in made:
+            made[name] = _surface_material(bpy, name, doc["materials"][name], files[slug])
+        slots = obj.data.materials
+        if len(slots) == 0:
+            slots.append(made[name])
+        for index in range(len(slots)):
+            current = slots[index]
+            if current is None or current.diffuse_color[3] >= 1.0:     # glass keeps its own material
+                slots[index] = made[name]
+        textured += 1
+    for item in flat:
+        log(f"Lite-STEP surfaces: {item['globalId']} stays flat: {item['reason']}")
+    log(f"Lite-STEP surfaces: {textured} element(s) textured, {len(flat)} left flat, {len(made)} material(s)")
+    return {"textured": textured, "flat": flat, "refused": refused, "materials": sorted(made)}
+
+
+def loaded_ifc_path() -> Optional[str]:
+    """The IFC file Bonsai has open, or ``None``."""
+    import bpy
+
+    props = getattr(bpy.context.scene, "BIMProjectProperties", None)
+    path = getattr(props, "ifc_file", "") if props is not None else ""
+    return bpy.path.abspath(path) if path else None
