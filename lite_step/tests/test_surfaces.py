@@ -31,7 +31,7 @@ from lite_step.surfaces.bundled import BUNDLED, TEXTURES_DIR
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "surfaces"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_FILES = ("mapping_reference.py", "mapping.json", "sidecar-valid.json",
+FIXTURE_FILES = ("mapping.json", "sidecar-valid.json",
                  "sidecar-invalid.json")
 
 
