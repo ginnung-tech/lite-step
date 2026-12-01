@@ -739,7 +739,10 @@ def _head_commit(workdir: Path) -> Optional[str]:
     import subprocess
 
     try:
-        out = subprocess.run(["git", "-C", str(workdir), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=20)
+        # The folder is the process's working directory, never an argument: a path given on the
+        # command line cannot be read by git as an option.
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(Path(workdir).resolve()), capture_output=True,
+                             text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
     sha = out.stdout.strip()
