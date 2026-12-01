@@ -1,0 +1,201 @@
+{
+  "evidence": "1.0",
+  "id": "box-evidence",
+  "title": "The box's top against the scan",
+  "claim": {
+    "text": "box:top lies 12 mm below the measured surface",
+    "refs": [
+      "box:top"
+    ],
+    "valueMm": 12,
+    "toleranceMm": 10,
+    "method": "fixture: every top point carries +12 mm",
+    "from": {
+      "tool": "manual",
+      "round": null,
+      "finding": null
+    }
+  },
+  "source": {
+    "kind": "lidar",
+    "layer": "box-layer"
+  },
+  "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+  "transform": {
+    "scale": 2.0,
+    "rotation": [
+      [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "translation": [
+      10.0,
+      20.0,
+      0.0
+    ],
+    "to": "ifc",
+    "units": "m"
+  },
+  "alignment": {
+    "method": "points",
+    "gate": {
+      "passed": true,
+      "rmsMm": 0,
+      "limitMm": 100
+    },
+    "points": [
+      {
+        "recon": [
+          0,
+          0,
+          0
+        ],
+        "world": [
+          10.0,
+          20.0,
+          0.0
+        ],
+        "residualMm": 0,
+        "by": "heimdal"
+      },
+      {
+        "recon": [
+          1,
+          0,
+          0
+        ],
+        "world": [
+          10.0,
+          22.0,
+          0.0
+        ],
+        "residualMm": 0,
+        "by": "heimdal"
+      },
+      {
+        "recon": [
+          0,
+          1,
+          0
+        ],
+        "world": [
+          8.0,
+          20.0,
+          0.0
+        ],
+        "residualMm": 0,
+        "by": "heimdal"
+      },
+      {
+        "recon": [
+          0,
+          0,
+          1
+        ],
+        "world": [
+          10.0,
+          20.0,
+          2.0
+        ],
+        "residualMm": 0,
+        "by": "heimdal"
+      }
+    ]
+  },
+  "box": {
+    "min": [
+      7.5,
+      19.5,
+      -0.5
+    ],
+    "max": [
+      10.5,
+      22.5,
+      2.5
+    ]
+  },
+  "cloud": {
+    "index": "cloud/points.json"
+  },
+  "frames": "frames.json",
+  "measurements": [
+    {
+      "id": "width",
+      "from": [
+        10.0,
+        20.0,
+        2.0
+      ],
+      "to": [
+        10.0,
+        22.0,
+        2.0
+      ],
+      "evidenceMm": 2000,
+      "modelMm": 2000,
+      "differenceMm": 0,
+      "label": "scan 2,000 mm · model 2,000 mm · 0 mm"
+    },
+    {
+      "id": "height",
+      "from": [
+        9.0,
+        21.0,
+        0.0
+      ],
+      "to": [
+        9.0,
+        21.0,
+        2.0
+      ],
+      "evidenceMm": 2012,
+      "modelMm": 2000,
+      "differenceMm": 12,
+      "label": "scan 2,012 mm · model 2,000 mm · +12 mm"
+    }
+  ],
+  "section": {
+    "location": [
+      9.0,
+      21.0,
+      1.0
+    ],
+    "direction": [
+      0.0,
+      1.0,
+      0.0
+    ]
+  },
+  "view": {
+    "perspective_camera": {
+      "camera_view_point": {
+        "x": 9.0,
+        "y": 13.0,
+        "z": 1.7
+      },
+      "camera_direction": {
+        "x": 0.0,
+        "y": 1.0,
+        "z": 0.0
+      },
+      "camera_up_vector": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+      },
+      "field_of_view": 60.0
+    }
+  }
+}

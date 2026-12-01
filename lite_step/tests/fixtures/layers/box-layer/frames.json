@@ -1,0 +1,63 @@
+{
+  "frames": "1.0",
+  "items": [
+    {
+      "id": "f0001",
+      "image": "frames/f0001.png",
+      "w": 64,
+      "h": 36,
+      "sha256": "f83dda8612d61e08a79ace36ef0044c258a1106181c8ad1b8dc9bc9b4d17e716",
+      "source": "survey/sources/f0001.png",
+      "camera": {
+        "kind": "perspective",
+        "viewPoint": [
+          9.0,
+          13.0,
+          1.7
+        ],
+        "direction": [
+          0.0,
+          0.996193717496113,
+          -0.08716695028090989
+        ],
+        "upVector": [
+          0,
+          0,
+          1
+        ],
+        "fieldOfView": 60,
+        "imageW": 1280,
+        "imageH": 720
+      }
+    },
+    {
+      "id": "f0002",
+      "image": "frames/f0002.png",
+      "w": 64,
+      "h": 36,
+      "sha256": "9346483b44eddc2490741e38863c97d3526e2cfcdffacd3e7b01be66f2c96881",
+      "source": "survey/sources/f0002.png",
+      "camera": {
+        "kind": "perspective",
+        "viewPoint": [
+          17.0,
+          21.0,
+          1.7
+        ],
+        "direction": [
+          -0.996193717496113,
+          0.0,
+          -0.08716695028090989
+        ],
+        "upVector": [
+          0,
+          0,
+          1
+        ],
+        "fieldOfView": 60,
+        "imageW": 1280,
+        "imageH": 720
+      }
+    }
+  ]
+}

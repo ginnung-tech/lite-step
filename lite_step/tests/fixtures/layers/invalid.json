@@ -1,0 +1,34 @@
+{
+  "note": "Each case is a valid record with one change. `base` names the record, `set` writes a value at a dotted path ([i] indexes an array), `delete` removes one. A reader must refuse and name `path`.",
+  "cases": [
+    { "base": "box-layer/layer.json", "why": "unknown key", "set": { "extra": 1 }, "path": "extra" },
+    { "base": "box-layer/layer.json", "why": "unsupported version", "set": { "layers": "2.0" }, "path": "layers" },
+    { "base": "box-layer/layer.json", "why": "bad id", "set": { "id": "Box Layer" }, "path": "id" },
+    { "base": "box-layer/layer.json", "why": "unknown item kind", "set": { "items[0].kind": "splat" }, "path": "items[0].kind" },
+    { "base": "box-layer/layer.json", "why": "duplicate item id", "set": { "items[1].id": "cloud" }, "path": "items[1].id" },
+    { "base": "box-layer/layer.json", "why": "path escapes the folder", "set": { "items[0].index": "../other/points.json" }, "path": "items[0].index" },
+    { "base": "box-layer/layer.json", "why": "scale not positive", "set": { "transform.scale": 0 }, "path": "transform.scale" },
+    { "base": "box-layer/layer.json", "why": "rotation is a mirror", "set": { "transform.rotation": [[1, 0, 0], [0, 1, 0], [0, 0, -1]] }, "path": "transform.rotation" },
+    { "base": "box-layer/layer.json", "why": "rotation is a shear", "set": { "transform.rotation": [[1, 0.2, 0], [0, 1, 0], [0, 0, 1]] }, "path": "transform.rotation" },
+    { "base": "box-layer/layer.json", "why": "transform to another frame", "set": { "transform.to": "godot" }, "path": "transform.to" },
+    { "base": "box-layer/layer.json", "why": "method points without points", "set": { "alignment.points": [] }, "path": "alignment.points" },
+    { "base": "box-layer/layer.json", "why": "modelCommit not a commit", "set": { "modelCommit": "main" }, "path": "modelCommit" },
+    { "base": "box-layer/cloud/points.json", "why": "count does not match the levels", "set": { "count": 1 }, "path": "count" },
+    { "base": "box-layer/cloud/points.json", "why": "tile over 65,536 points", "set": { "tiles[0].points": 70000 }, "path": "tiles[0].points" },
+    { "base": "box-layer/cloud/points.json", "why": "attribute listed but a tile lacks its hash", "delete": ["tiles[0].sha256.rgb"], "path": "tiles[0].sha256.rgb" },
+    { "base": "box-layer/cloud/points.json", "why": "unknown attribute", "set": { "attributes": ["rgb", "temperature"] }, "path": "attributes[1]" },
+    { "base": "box-layer/cloud/points.json", "why": "unknown compression", "set": { "compression": "zstd" }, "path": "compression" },
+    { "base": "box-layer/cloud/points.json", "why": "level gap", "set": { "levels[1].level": 2 }, "path": "levels[1].level" },
+    { "base": "box-layer/frames.json", "why": "orthographic camera on a frame", "set": { "items[0].camera.kind": "orthographic" }, "path": "items[0].camera.kind" },
+    { "base": "box-layer/frames.json", "why": "image path escapes", "set": { "items[0].image": "../x.png" }, "path": "items[0].image" },
+    { "base": "box-evidence/scene.json", "why": "claim without refs", "set": { "claim.refs": [] }, "path": "claim.refs" },
+    { "base": "box-evidence/scene.json", "why": "difference is not evidence minus model", "set": { "measurements[1].differenceMm": 99 }, "path": "measurements[1].differenceMm" },
+    { "base": "box-evidence/scene.json", "why": "no cloud, frames or measurements", "set": { "cloud": null, "frames": null, "measurements": [] }, "path": "measurements" },
+    { "base": "box-evidence/scene.json", "why": "unknown claim tool", "set": { "claim.from.tool": "guess" }, "path": "claim.from.tool" },
+    { "base": "box-evidence/scene.json", "why": "box min above max", "set": { "box.min": [99, 99, 99] }, "path": "box" },
+    { "base": "box-evidence/scene.json", "why": "section direction not unit length", "set": { "section.direction": [0, 2, 0] }, "path": "section.direction" }
+  ],
+  "evidenceLimits": {
+    "note": "Not a one-key change: a scene whose cloud index has more than 250,000 points, more than 8 tiles, or any tile above level 0 is refused at `cloud`; more than 4 frames is refused at `frames`."
+  }
+}

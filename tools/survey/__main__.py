@@ -117,8 +117,39 @@ def main(argv: list[str] | None = None) -> int:
     pln.add_argument("--workdir", default=".")
     pln.add_argument("--request", help="begin: the request this round is on (any stable id)")
     pln.add_argument("--model", default="output.ifc", help="begin: the model this round measures")
+    lay = sub.add_parser("layer", help="a point cloud and frames, prepared for a viewer, as model/layers/<id>/")
+    lay.add_argument("--workdir", default=".")
+    lay.add_argument("--id", required=True, help="the layer's id: lower case, digits and hyphens")
+    lay.add_argument("--title")
+    lay.add_argument("--points", help="a PLY in the reconstruction's own frame (x y z, optionally red green blue, deviation_mm)")
+    lay.add_argument("--align", help="align.json for the points: points known in both frames, a transform, or identity")
+    lay.add_argument("--frames", help="'all', or source ids (comma-separated) whose passed perspective cameras become frames")
+    lay.add_argument("--source-kind", default="video", choices=["video", "lidar", "photos", "other"])
+    lay.add_argument("--tool", help="what made the cloud, in words (e.g. 'colmap 3.11 + openmvs')")
+    lay.add_argument("--by", default="heimdal")
+    lay.add_argument("--model-commit", help="the model commit this was aligned against (default: the workdir's HEAD)")
+    lay.add_argument("--out", help="default: <workdir>/model/layers/<id>")
+    scn = sub.add_parser("scene", help="an evidence scene: one claim with its small cloud, frames and measurements, "
+                                       "as model/evidence/<id>/")
+    scn.add_argument("--workdir", default=".")
+    scn.add_argument("--id", required=True)
+    scn.add_argument("--spec", required=True, help="JSON: {title, claim, box, measurements, sourceKind, view?, viewDirection?, section?, layer?}")
+    scn.add_argument("--points", help="a PLY in the reconstruction's own frame; it is cropped to the spec's box")
+    scn.add_argument("--align", help="align.json for the points")
+    scn.add_argument("--frames", help="source ids (comma-separated), at most 4")
+    scn.add_argument("--model-commit", help="the model commit the claim was measured on (default: the workdir's HEAD)")
+    scn.add_argument("--out", help="default: <workdir>/model/evidence/<id>")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.cmd in ("layer", "scene"):
+        from .layers import main_layer, main_scene
+
+        try:
+            print(json.dumps(main_layer(args, _now()) if args.cmd == "layer" else main_scene(args)))
+        except (ValueError, OSError, KeyError) as e:  # LayerError and ReconError are ValueErrors
+            print(json.dumps({"error": str(e)}))
+            return 2
+        return 0
     if args.cmd == "add":
         return _add(args)
     if args.cmd == "plan":
