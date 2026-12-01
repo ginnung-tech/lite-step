@@ -60,7 +60,7 @@ def _normalize_argv(argv: list[str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("lapin", "review"):
+    if argv and argv[0] in ("lapin", "review", "blender"):
         return _run_tool(argv[0], argv[1:])
 
     parser = argparse.ArgumentParser(

@@ -207,10 +207,14 @@ class LiteStepServer:
         filename = data.get("filename") or "import.ifc"
         content = data.get("content")
         blend_path = data.get("blendPath") or data.get("blend_path")
+        # Protocol 1.4: a local program may name the surfaces sidecar its compile
+        # wrote (an absolute path on this disk); the textures lie beside it.
+        surfaces_path = data.get("surfacesPath")
         if getattr(websocket, "litestep_role", None) == WEB:
             # A web page may not name a file on this disk for Blender to
-            # open, and may push IFC only.
+            # open or read, and may push IFC only.
             blend_path = None
+            surfaces_path = None
             if not allowed_web_file(filename):
                 await self._refuse(websocket, msg_id, "Only .ifc files are accepted")
                 return
@@ -218,7 +222,7 @@ class LiteStepServer:
         if content:
             # Protocol 1.1: Inline text content
             print(f"Lite-STEP: Received inline model '{filename}' ({len(content)} chars)")
-            await self._load(websocket, content.encode("utf-8"), filename, blend_path, msg_id)
+            await self._load(websocket, content.encode("utf-8"), filename, blend_path, msg_id, surfaces_path)
             return
 
         # Protocol 1.0: Expect binary payload frame next
@@ -226,16 +230,20 @@ class LiteStepServer:
             "id": msg_id,
             "filename": filename,
             "blend_path": blend_path,
+            "surfaces_path": surfaces_path,
             "sizeBytes": data.get("sizeBytes", 0)
         }
         print(f"Lite-STEP: Prepared to receive binary IFC '{filename}' ({data.get('sizeBytes', 0)} bytes)")
         logger.info(f"Prepared to receive IFC '{filename}' ({data.get('sizeBytes')} bytes)")
 
-    async def _load(self, websocket, payload: bytes, filename: str, blend_path, msg_id) -> None:
+    async def _load(self, websocket, payload: bytes, filename: str, blend_path, msg_id, surfaces_path=None) -> None:
         if not self.on_file_received:
             return
         try:
-            self.on_file_received(payload, filename, blend_path=blend_path)
+            if surfaces_path:
+                self.on_file_received(payload, filename, blend_path=blend_path, surfaces_path=surfaces_path)
+            else:
+                self.on_file_received(payload, filename, blend_path=blend_path)
             await websocket.send(build_status(msg_id, "loaded"))
             print(f"Lite-STEP: Sent status ack 'loaded' for {msg_id}")
         except Exception as e:
@@ -254,15 +262,17 @@ class LiteStepServer:
             filename = "output.ifc"
             msg_id = "binary-push"
             blend_path = None
+            surfaces_path = None
             print(f"Lite-STEP: Received binary frame ({len(msg)} bytes) without prior control header. Loading as {filename}...")
         else:
             filename = state["filename"]
             msg_id = state["id"]
             blend_path = state.get("blend_path")
+            surfaces_path = state.get("surfaces_path")
             print(f"Lite-STEP: Received binary frame for '{filename}', size: {len(msg)} bytes.")
             logger.info(f"Received binary frame for '{filename}', size: {len(msg)} bytes.")
 
-        await self._load(websocket, msg, filename, blend_path, msg_id)
+        await self._load(websocket, msg, filename, blend_path, msg_id, surfaces_path)
 
     def send_ifc_to_clients(self, ifc_bytes: bytes, filename: str) -> None:
         """Send an IFC file to all connected clients."""

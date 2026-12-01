@@ -552,7 +552,9 @@ async function pushFileToBlender(filePath: string): Promise<void> {
         cancellable: false,
       },
       async () => {
-        const result = await pushIfcToBlender(buffer, baseName, port, 10000, blendPath);
+        const sidecar = filePath.replace(/\.ifc$/i, ".surfaces.json");
+        const result = await pushIfcToBlender(buffer, baseName, port, 10000, blendPath,
+          sidecar !== filePath && fs.existsSync(sidecar) ? sidecar : undefined);
         if (result.success) {
           vscode.window.showInformationMessage(`Lite-STEP: ${result.message}`);
         } else {
@@ -581,7 +583,10 @@ async function pushFileToBlender(filePath: string): Promise<void> {
 
         const ifcBuffer = fs.readFileSync(compResult.ifcPath);
         const ifcName = `${path.basename(filePath, ".py")}.ifc`;
-        const result = await pushIfcToBlender(ifcBuffer, ifcName, port, 10000, blendPath);
+        // The compile writes the surfaces sidecar beside the IFC when the model has textured materials.
+        const sidecar = compResult.ifcPath.replace(/\.ifc$/i, ".surfaces.json");
+        const result = await pushIfcToBlender(ifcBuffer, ifcName, port, 10000, blendPath,
+          fs.existsSync(sidecar) ? sidecar : undefined);
         if (result.success) {
           vscode.window.showInformationMessage(`Lite-STEP: ${result.message}`);
         } else {

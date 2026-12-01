@@ -198,12 +198,16 @@ def _remap_materials_to_pbr() -> None:
         print(f"Lite-STEP: Remapped {remapped_count} material slots to master PBR materials.")
 
 
-def _apply_surfaces(target_ifc_path: str) -> None:
-    """Texture the model when the compile's surfaces file lies beside the IFC. A push from a web page
-    carries the IFC alone, so there is none then and the model keeps its flat colours."""
+def _apply_surfaces(target_ifc_path: str, surfaces_path: Optional[str] = None) -> None:
+    """Texture the model from the compile's surfaces file: the one a local push named, else the one
+    beside the IFC. A push from a web page names none and carries the IFC alone, so the model then
+    keeps its flat colours."""
     from .surfaces import SurfacesError, apply, sidecar_for
-    sidecar = sidecar_for(target_ifc_path)
+    named = isinstance(surfaces_path, str) and surfaces_path.lower().endswith(".surfaces.json")
+    sidecar = surfaces_path if named else sidecar_for(target_ifc_path)
     if not os.path.isfile(sidecar):
+        if named:
+            print(f"Lite-STEP Warning: the push named a surfaces file that is not there: {sidecar}")
         return
     try:
         apply(sidecar)
@@ -221,19 +225,20 @@ def _set_shading_material_preview() -> None:
                 space.shading.type = 'MATERIAL'
 
 
-def _run_post_load_setup(target_ifc_path: str) -> None:
+def _run_post_load_setup(target_ifc_path: str, surfaces_path: Optional[str] = None) -> None:
     try:
         _wire_scene_properties(target_ifc_path)
         _execute_embedded_sidecars(target_ifc_path)
         _remap_materials_to_pbr()
-        _apply_surfaces(target_ifc_path)
+        _apply_surfaces(target_ifc_path, surfaces_path)
         _set_shading_material_preview()
     except Exception as e:
         print(f"Lite-STEP Warning: Post-load setup error: {e}")
         logger.exception("Post-load setup error")
 
 
-def load_ifc(ifc_bytes: bytes, filename: str = DEFAULT_MODEL_IFC, blend_path: Optional[str] = None) -> None:
+def load_ifc(ifc_bytes: bytes, filename: str = DEFAULT_MODEL_IFC, blend_path: Optional[str] = None,
+             surfaces_path: Optional[str] = None) -> None:
     """
     Save the IFC bytes and load it into Blender via the presentation shell .blend file.
     
@@ -248,7 +253,7 @@ def load_ifc(ifc_bytes: bytes, filename: str = DEFAULT_MODEL_IFC, blend_path: Op
     def do_load() -> None:
         _open_presentation_shell(target_blend)
         _import_ifc_scene(target_ifc_path)
-        _run_post_load_setup(target_ifc_path)
+        _run_post_load_setup(target_ifc_path, surfaces_path)
         return None
 
     bpy.app.timers.register(do_load)
