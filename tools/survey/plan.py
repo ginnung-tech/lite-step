@@ -181,42 +181,53 @@ _FOREIGN_UNITS = ("m", "cm", "dm", "km", "in", "inch", "inches", "ft", "feet", "
 _OPEN_KIND_SPELLINGS = {k: k for k in OPEN_KINDS} | {k + "s": k for k in OPEN_KINDS if not k.endswith("s")}
 
 
+def _normalize_unit(i: dict[str, Any]) -> str | None:
+    """One item's unit: rewritten to the contract's spelling, or dropped from a text value. The note, or None."""
+    iid, unit = i.get("id"), i["unit"]
+    word = unit.strip().lower() if isinstance(unit, str) else None
+    spelled = _UNIT_SPELLINGS.get(word) if word is not None else None
+    if spelled is not None:
+        if spelled == unit:
+            return None
+        i["unit"] = spelled
+        return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} written as \"{spelled}\""
+    text_value = isinstance(i.get("value"), str)
+    if text_value and (unit is None or (word is not None and word not in _FOREIGN_UNITS)):
+        del i["unit"]
+        return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} dropped (a text value has no unit)"
+    return None
+
+
+def _normalize_kind(o: dict[str, Any]) -> str | None:
+    """One open entry's kind, lowercased and singular. The note, or None."""
+    kind = o["kind"]
+    spelled = _OPEN_KIND_SPELLINGS.get(kind.strip().lower())
+    if spelled is None or spelled == kind:
+        return None
+    o["kind"] = spelled
+    return f"open entry {o.get('id')}: kind {json.dumps(kind, ensure_ascii=False)} written as \"{spelled}\""
+
+
+def _rows_of(plan: Plan, key: str) -> list[dict[str, Any]]:
+    rows = plan.get(key)
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
 def normalize(plan: Plan) -> list[str]:
     """Rewrite what is a pure spelling of an allowed value, in place, before the checker; returns one note per
     rewrite (said, never silent). A unit is lowercased and spelled as the contract spells it; a text item's
     null, empty or non-unit `unit` ("layout") is dropped, since text has no unit; an open entry's kind is
     lowercased and singular. Nothing that changes a value or guesses a missing field is done here."""
-    notes: list[str] = []
-    items = plan.get("items") if isinstance(plan.get("items"), list) else []
-    for i in items:
-        if not isinstance(i, dict) or "unit" not in i:
-            continue
-        iid, unit = i.get("id"), i["unit"]
-        spelled = _UNIT_SPELLINGS.get(unit.strip().lower()) if isinstance(unit, str) else None
-        if spelled is not None:
-            if spelled != unit:
-                i["unit"] = spelled
-                notes.append(f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} written as \"{spelled}\"")
-        elif isinstance(i.get("value"), str) and (unit is None or (
-                isinstance(unit, str) and unit.strip().lower() not in _FOREIGN_UNITS)):
-            del i["unit"]
-            notes.append(f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} dropped (a text value has no unit)")
-    opens = plan.get("open") if isinstance(plan.get("open"), list) else []
-    for o in opens:
-        if not isinstance(o, dict) or not isinstance(o.get("kind"), str):
-            continue
-        kind = o["kind"]
-        spelled = _OPEN_KIND_SPELLINGS.get(kind.strip().lower())
-        if spelled is not None and spelled != kind:
-            o["kind"] = spelled
-            notes.append(f"open entry {o.get('id')}: kind {json.dumps(kind, ensure_ascii=False)} written as "
-                         f"\"{spelled}\"")
-    return notes
+    notes = [_normalize_unit(i) for i in _rows_of(plan, "items") if "unit" in i]
+    notes += [_normalize_kind(o) for o in _rows_of(plan, "open") if isinstance(o.get("kind"), str)]
+    return [n for n in notes if n is not None]
 
 
 def normalize_file(workdir: Path) -> list[str]:
     """``normalize`` survey/plan.json on disk, writing it back only when something was rewritten. A plan that cannot
-    be read is left for ``read_plan``'s error."""
+    be read is left for ``read_plan``'s error. The file is written only where it is: a plan.json that is a link, or
+    that resolves outside the survey folder, is never written through (the agent writes survey/, the host does not
+    follow it out)."""
     try:
         plan = read_plan(workdir)
     except PlanError:
@@ -224,9 +235,17 @@ def normalize_file(workdir: Path) -> list[str]:
     if plan is None:
         return []
     notes = normalize(plan)
-    if notes:
-        plan_path(workdir).write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        logger.warning("survey plan: normalised %d spelling(s) in plan.json: %s", len(notes), " | ".join(notes))
+    if not notes:
+        return notes
+    survey = (Path(workdir) / "survey").resolve()
+    p = plan_path(Path(workdir))
+    target = p.resolve()
+    if p.is_symlink() or target.parent != survey:
+        logger.warning("survey plan: plan.json is a link or outside survey/; %d spelling(s) not written back: %s",
+                       len(notes), " | ".join(notes))
+        return []
+    target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    logger.warning("survey plan: normalised %d spelling(s) in plan.json: %s", len(notes), " | ".join(notes))
     return notes
 
 

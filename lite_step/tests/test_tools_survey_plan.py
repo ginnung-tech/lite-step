@@ -336,7 +336,8 @@ def test_the_field_list_names_every_allowed_value():
     rules = "\n".join(sp.field_rules())
     for values in (sp.UNITS, sp.OPEN_KINDS, sp.SURE, sp.MODEL_STATES, sp.DECISIONS, sp.PREVIOUS, sp.PURPOSES):
         assert all(v in rules for v in values), values
-    assert "`kind`" in rules and "`text`" in rules and "no `unit` key at all" in rules
+    for named in ("`kind`", "`text`", "no `unit` key at all"):
+        assert named in rules
 
 
 def test_the_plan_of_2026_12_01_names_each_entry_what_it_wrote_and_what_is_allowed():
@@ -357,9 +358,10 @@ def test_spellings_are_rewritten_and_said_and_nothing_else_is():
     plan["open"][1]["kind"] = "questions"
     notes = sp.normalize(plan)
     assert [i.get("unit") for i in plan["items"]] == [None, "mm", "mm", "mm", None, None]
-    assert "unit" not in plan["items"][4] and "unit" not in plan["items"][5]
+    assert [("unit" in i) for i in plan["items"][4:]] == [False, False]
     assert (plan["open"][0]["kind"], plan["open"][1]["kind"]) == ("missing", "question")
-    assert len(notes) == 5 and any("post-grid" in n and "dropped" in n for n in notes)
+    assert len(notes) == 5
+    assert any("post-grid" in n and "dropped" in n for n in notes)
     # what is left is what no spelling can settle: the kinds and the text nobody wrote
     assert {b.split(":")[0] for b in sp.check_shape(plan)} == {"open entry overall-scale-dimensions",
                                                                "open entry camera-alignment"}
@@ -387,6 +389,36 @@ def test_plan_fields_prints_the_list_and_check_rewrites_spellings(tmp_path, caps
     (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     assert main(["plan", "check", "--workdir", str(wd)]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert len(out["normalised"]) == 2 and out["problems"] == []
+    assert (len(out["normalised"]), out["problems"]) == (2, [])
     on_disk = sp.read_plan(wd)
-    assert "unit" not in on_disk["items"][0] and on_disk["items"][1]["unit"] == "mm"
+    assert "unit" not in on_disk["items"][0]
+    assert on_disk["items"][1]["unit"] == "mm"
+
+
+def test_a_plan_that_is_a_link_is_never_written_through(tmp_path):
+    """The agent writes survey/; a plan.json linked out of it is read, never written back."""
+    import os
+
+    outside = tmp_path / "outside.json"
+    plan = _load("plan_1_5.json")
+    plan["items"][1]["unit"] = "MM"
+    outside.write_text(json.dumps(plan), encoding="utf-8")
+    (tmp_path / "survey").mkdir()
+    try:
+        os.symlink(outside, tmp_path / "survey" / "plan.json")
+    except OSError:
+        pytest.skip("this system cannot create a symlink")
+    assert sp.normalize_file(tmp_path) == []
+    assert json.loads(outside.read_text(encoding="utf-8"))["items"][1]["unit"] == "MM"
+
+
+def test_a_plan_outside_the_survey_is_never_written_through(tmp_path, monkeypatch):
+    outside = tmp_path / "elsewhere" / "plan.json"
+    outside.parent.mkdir()
+    plan = _load("plan_1_5.json")
+    plan["items"][1]["unit"] = "MM"
+    outside.write_text(json.dumps(plan), encoding="utf-8")
+    (tmp_path / "survey").mkdir()
+    monkeypatch.setattr(sp, "plan_path", lambda wd: outside)
+    assert sp.normalize_file(tmp_path) == []
+    assert json.loads(outside.read_text(encoding="utf-8"))["items"][1]["unit"] == "MM"
