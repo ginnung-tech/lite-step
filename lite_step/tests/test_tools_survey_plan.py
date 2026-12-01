@@ -688,7 +688,7 @@ def test_987_citing_the_viewer_screenshot_names_the_persons_pictures_to_cite_ins
     assert any("cite one of the person's pictures instead (site-photo)" in b for b in bad), bad
 
 
-# groa-worker#988 (arbirk, 2026-12-01): "Heimdal needs to be able to handle any context." With no picture of the
+# groa-worker#988 (2026-12-01): "Heimdal needs to be able to handle any context." With no picture of the
 # person's own, the request itself is the check's source and the check is measured on the model.
 
 def _round1_citing_the_request() -> dict:
