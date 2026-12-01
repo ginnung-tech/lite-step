@@ -323,3 +323,28 @@ def test_frames_come_from_the_surveys_passed_perspective_cameras(workdir, capsys
     assert (root / frame["image"]).is_file()
     layer = json.loads((root / "layer.json").read_text(encoding="utf-8"))
     assert [i["kind"] for i in layer["items"]] == ["frames"] and layer["transform"]["scale"] == 1.0
+
+
+def test_a_path_outside_the_working_directory_is_refused(workdir, capsys):
+    outside = workdir.parent / "elsewhere.ply"
+    outside.write_bytes((workdir / "recon" / "cloud.ply").read_bytes())
+    good = {"--points": "recon/cloud.ply", "--align": "align.json"}
+    for flag, value in (("--points", "../elsewhere.ply"), ("--align", "../align.json"), ("--out", "../out")):
+        options = dict(good, **{flag: value})
+        argv = ["layer", "--workdir", str(workdir), "--id", "site", "--model-commit", COMMIT]
+        for name, given in options.items():
+            argv += [name, given]
+        code, out = _run(argv, capsys)
+        assert code == 2 and "outside" in out["error"], (flag, out)
+    assert not (workdir.parent / "out").exists()
+
+
+def test_an_array_that_unpacks_past_the_limit_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "MAX_ARRAY_BYTES", 1000)
+    big = tmp_path / "big.npy.gz"
+    big.write_bytes(L._gz(L.npy_bytes(np.zeros(5000, dtype=np.uint8), "|u1")))
+    with pytest.raises(L.LayerError, match="more than 1000 bytes"):
+        L.read_npy(big)
+    (tmp_path / "junk.npy.gz").write_bytes(b"not gzip at all")
+    with pytest.raises(L.LayerError, match="not a gzip file"):
+        L.read_npy(tmp_path / "junk.npy.gz")

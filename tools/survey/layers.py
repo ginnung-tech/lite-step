@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import struct
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -37,6 +38,8 @@ SCENE_MAX_TILES = 8
 SCENE_MAX_FRAMES = 4
 THUMBNAIL_PX = 1024
 UNKNOWN_DEVIATION = -32768
+#: The most one array file may unpack to.
+MAX_ARRAY_BYTES = 256 * 1024 * 1024
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 CLAIM_TOOLS = ("survey depth", "survey shape", "survey inspect", "manual")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -64,7 +67,7 @@ def read_npy(path: Path) -> np.ndarray:
     """An array written by :func:`npy_bytes` (``.npy`` or ``.npy.gz``), checked as the contract says."""
     raw = Path(path).read_bytes()
     if str(path).endswith(".gz"):
-        raw = gzip.decompress(raw)
+        raw = _gunzip(raw, Path(path).name)
     if raw[:6] != b"\x93NUMPY" or raw[6:8] != b"\x01\x00":
         raise LayerError(f"{Path(path).name} is not a .npy 1.0 file")
     (hlen,) = struct.unpack("<H", raw[8:10])
@@ -82,6 +85,19 @@ def read_npy(path: Path) -> np.ndarray:
     if len(payload) != int(np.prod(dims)) * dtype.itemsize:
         raise LayerError(f"{Path(path).name}: {len(payload)} payload bytes for shape {dims} of {descr.group(1)}")
     return np.frombuffer(payload, dtype=dtype).reshape(dims)
+
+
+def _gunzip(data: bytes, name: str) -> bytes:
+    """A gzip member, unpacked up to :data:`MAX_ARRAY_BYTES`: an array file is never allowed to
+    expand without limit."""
+    unpacker = zlib.decompressobj(wbits=31)
+    try:
+        out = unpacker.decompress(data, MAX_ARRAY_BYTES + 1)
+    except zlib.error as exc:
+        raise LayerError(f"{name} is not a gzip file ({exc})") from exc
+    if len(out) > MAX_ARRAY_BYTES:
+        raise LayerError(f"{name} unpacks to more than {MAX_ARRAY_BYTES} bytes")
+    return out
 
 
 def _gz(data: bytes) -> bytes:
@@ -622,7 +638,9 @@ def frames_from_survey(workdir: Path, out_dir: Path, source_ids: Optional[Sequen
     for sid in wanted:
         if sid not in latest:
             raise LayerError(f"source {sid!r} has no passed perspective camera")
-        image = cv2.imread(str(survey / sources[sid]["file"]), cv2.IMREAD_COLOR)
+        from .intake import confined
+
+        image = cv2.imread(str(confined(survey, sources[sid]["file"])), cv2.IMREAD_COLOR)
         if image is None:
             raise LayerError(f"source {sid!r}: {sources[sid]['file']} cannot be read as a picture")
         h, w = image.shape[:2]
@@ -728,13 +746,24 @@ def _head_commit(workdir: Path) -> Optional[str]:
     return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
+def _inside(workdir: Path, rel: str) -> Path:
+    """``rel`` under the working directory; a path given on the command line never reaches outside it."""
+    from .intake import confined
+
+    return confined(workdir, rel)
+
+
+def _out_dir(workdir: Path, given: Optional[str], default: Path) -> Path:
+    return _inside(workdir, given) if given else default
+
+
 def _alignment(workdir: Path, align_path: Optional[str]) -> tuple[Any, Optional[dict]]:
     from .recon import alignment_from
 
     if not align_path:
         raise LayerError("a cloud is in its reconstruction's own frame: give --align (points known in both, "
                          "a transform, or identity with its reason)")
-    spec = json.loads((Path(workdir) / align_path).read_text(encoding="utf-8"))
+    spec = json.loads(_inside(workdir, align_path).read_text(encoding="utf-8"))
     return alignment_from(spec), spec
 
 
@@ -749,11 +778,11 @@ def main_layer(args: Any, now: str) -> dict:
     workdir = Path(args.workdir)
     if not _ID.fullmatch(args.id):
         raise LayerError("--id must match [a-z0-9][a-z0-9-]{0,62}")
-    out_dir = Path(args.out) if args.out else workdir / "model" / "layers" / args.id
+    out_dir = _out_dir(workdir, args.out, workdir / "model" / "layers" / args.id)
     want_frames, frame_ids = _frame_ids(args.frames)
     if not args.points and not want_frames:
         raise LayerError("give --points, --frames, or both")
-    cloud = read_ply(workdir / args.points) if args.points else None
+    cloud = read_ply(_inside(workdir, args.points)) if args.points else None
     if cloud is not None:
         alignment, spec = _alignment(workdir, args.align)
         transform, record = transform_of(alignment), alignment_record(alignment, spec, ALIGN_LIMIT_MM)
@@ -765,7 +794,7 @@ def main_layer(args: Any, now: str) -> dict:
         frames_from_survey(workdir, out_dir, frame_ids)
     inputs = []
     if args.points:
-        inputs.append({"name": Path(args.points).name, "sha256": _sha((workdir / args.points).read_bytes())})
+        inputs.append({"name": Path(args.points).name, "sha256": _sha(_inside(workdir, args.points).read_bytes())})
     source = {"kind": args.source_kind, "tool": args.tool or "tools.survey layer", "by": args.by, "created": now, "inputs": inputs}
     done = write_layer(out_dir, layer_id=args.id, title=args.title or args.id, source=source, transform=transform,
                        alignment=record, model_commit=args.model_commit or _head_commit(workdir), cloud=cloud, frames=want_frames)
@@ -780,15 +809,15 @@ def main_scene(args: Any) -> dict:
     workdir = Path(args.workdir)
     if not _ID.fullmatch(args.id):
         raise LayerError("--id must match [a-z0-9][a-z0-9-]{0,62}")
-    spec = json.loads((workdir / args.spec).read_text(encoding="utf-8"))
+    spec = json.loads(_inside(workdir, args.spec).read_text(encoding="utf-8"))
     bad = _keys(spec, ["title", "claim", "box", "measurements", "sourceKind"], ["view", "viewDirection", "section", "layer"], "")
     refuse(bad, Path(args.spec).name)
     refuse(_box(spec["box"], "box"), Path(args.spec).name)
-    out_dir = Path(args.out) if args.out else workdir / "model" / "evidence" / args.id
+    out_dir = _out_dir(workdir, args.out, workdir / "model" / "evidence" / args.id)
     commit = args.model_commit or _head_commit(workdir)
     if commit is None:
         raise LayerError("an evidence scene names the model commit it was measured on: give --model-commit")
-    cloud = read_ply(workdir / args.points) if args.points else None
+    cloud = read_ply(_inside(workdir, args.points)) if args.points else None
     if cloud is not None:
         alignment, align_spec = _alignment(workdir, args.align)
         transform, record = transform_of(alignment), alignment_record(alignment, align_spec, ALIGN_LIMIT_MM)
