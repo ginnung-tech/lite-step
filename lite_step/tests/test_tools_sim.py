@@ -1,0 +1,288 @@
+"""``lite-step sim``: a scenario in, a checked result out (contract ``sim-solver``).
+
+One small model serves every test: a room 6 m x 4 m with one door 0.9 m wide and one window,
+compiled once from Lite-STEP. The tests say what a person relies on: how long a room takes to
+empty, what a shut door does, that a result is the same every time, that a bad scenario or a bad
+result is refused where it is wrong, and that somebody else's solver runs without a token.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from tools.sim import cli, runner  # noqa: E402
+from tools.sim.records import SimError, check_result, check_solver, read_npy  # noqa: E402
+
+ROOM = '''
+from lite_step import compile_main
+from lite_step.models import Project, Wall, Door, Window, Slab, Space, Box, Point, Material
+
+T, H, LX, LY = 200, 2500, 6000, 4000
+
+
+def wall(name, x0, y0, x1, y1):
+    w = Wall(name=name)
+    w.add(Box(name="body", start=Point(x=x0, y=y0, z=0), end=Point(x=x1, y=y1, z=H), material=Material(key="Concrete_C25-30")))
+    return w
+
+
+def generate_project():
+    proj = Project(name="One room")
+    south = wall("south", -T, -T, LX + T, 0)
+    door = Door(name="main", width=900, height=2100)
+    door.add(Box(name="leaf", start=Point(x=0, y=80, z=0), end=Point(x=900, y=120, z=2100), material=Material(key="Timber_C24")))
+    south.opening(door, along_center=3000 + T, up=0)
+    north = wall("north", -T, LY, LX + T, LY + T)
+    win = Window(name="north", width=1200, height=1200)
+    win.add(Box(name="glass", start=Point(x=0, y=90, z=0), end=Point(x=1200, y=110, z=1200), material=Material(key="Glass_Monolithic")))
+    north.opening(win, along_center=2000 + T, up=900)
+    room = Space(name="room")
+    room.add(Box(start=Point(x=0, y=0, z=0), end=Point(x=LX, y=LY, z=H)))
+    floor = Slab(name="floor")
+    floor.add(Box(name="body", start=Point(x=-T, y=-T, z=-200), end=Point(x=LX + T, y=LY + T, z=0), material=Material(key="Concrete_C25-30")))
+    proj.add(south, north, wall("west", -T, 0, 0, LY), wall("east", LX, 0, LX + T, LY), floor, room)
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+'''
+DOOR, WINDOW, SPACE = "door:main:wall:south", "window:north:wall:north", "space:room"
+DOOR_WIDTH_M, DOOR_FLOW = 0.9, 1.3
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory) -> Path:
+    """A project folder with the compiled room at ``model/output.ifc``."""
+    root = tmp_path_factory.mktemp("sim-project")
+    (root / "model").mkdir()
+    (root / "model" / "output.py").write_text(ROOM, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(REPO)}
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO), env=env,
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0 and (root / "model" / "output.ifc").is_file(), done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
+@pytest.fixture(autouse=True)
+def runs(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("LITE_STEP_SIM_RUNS", str(tmp_path / "runs"))
+    return tmp_path / "runs"
+
+
+def scenario(folder: Path, name: str, inputs: dict, solver: str = "ginnung.egress") -> Path:
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps({"scenario": "1.0", "name": name, "title": name.replace("-", " "), "solver": solver,
+                                "inputs": inputs}), encoding="utf-8")
+    return path
+
+
+def run(project: Path, tmp_path: Path, name: str, inputs: dict, **kw) -> dict:
+    return runner.run_scenario(scenario(tmp_path, name, inputs), ifc=project / "model" / "output.ifc", project=project, **kw)
+
+
+def series(summary: dict, series_id: str) -> list:
+    doc = json.loads((Path(summary["folder"]) / "counts.json").read_text(encoding="utf-8"))
+    return next(s["v"] for s in doc["series"] if s["id"] == series_id)
+
+
+def test_a_room_empties_at_the_rate_its_door_allows(project, tmp_path):
+    people = 20
+    s = run(project, tmp_path, "twenty", {"occupants": [{"space": SPACE, "count": people}], "duration_s": 120})
+    out = series(s, "people_out")
+    assert out[-1] == people and out == sorted(out), "everyone leaves, and nobody comes back"
+    cleared = next(e["t"] for e in s["events"] if e["kind"] == "cleared")
+    by_hand = people / (DOOR_FLOW * DOOR_WIDTH_M)       # 17.1 s: the door alone
+    assert by_hand - 1.0 <= cleared <= by_hand + 5.0, f"cleared after {cleared} s; the door alone takes {by_hand:.1f} s"
+    assert max(series(s, "people_queueing")) > 0, "twenty people at one door wait their turn"
+    doors = json.loads((Path(s["folder"]) / "doors.json").read_text(encoding="utf-8"))["states"]
+    assert [d["ref"] for d in doors] == [DOOR] and doors[0]["samples"][-1][1] == 0.0, "the door opens for them and shuts after"
+    assert s["level"] == "experimental" and "1.3 persons per metre" in s["method"] and s["unresolvedRefs"] == []
+
+
+def test_fewer_people_leave_sooner_and_a_wider_flow_is_never_claimed(project, tmp_path):
+    few = run(project, tmp_path, "five", {"occupants": [{"space": SPACE, "count": 5}], "duration_s": 120})
+    many = run(project, tmp_path, "thirty", {"occupants": [{"space": SPACE, "count": 30}], "duration_s": 120})
+    t_few = next(e["t"] for e in few["events"] if e["kind"] == "cleared")
+    t_many = next(e["t"] for e in many["events"] if e["kind"] == "cleared")
+    assert t_few < t_many
+    out = series(many, "people_out")
+    per_second = max(out[i + 4] - out[i] for i in range(len(out) - 4)) / 2.0     # over any 2 s
+    assert per_second <= DOOR_FLOW * DOOR_WIDTH_M + 0.5, f"{per_second} persons per second through a 0.9 m door"
+
+
+def test_a_shut_door_traps_everyone_and_a_named_window_lets_them_out(project, tmp_path):
+    shut = run(project, tmp_path, "shut", {"occupants": [{"space": SPACE, "count": 3}], "closed": [DOOR], "duration_s": 60})
+    assert series(shut, "people_out")[-1] == 0
+    trapped = next(e for e in shut["events"] if e["kind"] == "trapped")
+    assert "3 of 3" in trapped["text"] and SPACE in trapped["text"]
+
+    climb = run(project, tmp_path, "climb", {"occupants": [{"space": SPACE, "count": 3}], "closed": [DOOR],
+                                             "windows": [WINDOW], "duration_s": 120})
+    assert series(climb, "people_out")[-1] == 3
+    record = json.loads((Path(climb["folder"]) / "result.json").read_text(encoding="utf-8"))
+    names = record["items"][0]["means"]
+    codes = read_npy(Path(climb["folder"]) / "people" / "means-00000.npy.gz")
+    assert names.index("window") + 1 in codes, "someone is shown climbing out of the window"
+    assert names.index("door") + 1 not in codes
+
+
+def test_the_same_scenario_gives_the_same_result_and_is_not_run_twice(project, tmp_path, runs):
+    inputs = {"occupants": [{"space": SPACE, "count": 8}], "duration_s": 60}
+    first = run(project, tmp_path, "same", inputs)
+    again = run(project, tmp_path, "same", inputs)
+    assert again["cached"] and again["runId"] == first["runId"]
+    kept = (Path(first["folder"]) / "people" / "pos-00000.npy.gz").read_bytes()
+    fresh = run(project, tmp_path, "same", inputs, fresh=True)
+    assert not fresh["cached"] and (Path(fresh["folder"]) / "people" / "pos-00000.npy.gz").read_bytes() == kept
+    other = run(project, tmp_path, "same", {**inputs, "walking_speed_m_s": 0.6})
+    assert other["runId"] != first["runId"], "another input is another run"
+
+
+@pytest.mark.parametrize("inputs, at, says", [
+    ({"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60, "speed": 2}, "inputs.speed", "unknown key"),
+    ({"occupants": [{"space": SPACE, "count": 2}]}, "inputs.duration_s", "missing"),
+    ({"occupants": [{"space": SPACE, "count": 0}], "duration_s": 60}, "inputs.occupants[0].count", "at least 1"),
+    ({"occupants": [{"space": SPACE, "count": 2}], "duration_s": 5000}, "inputs.duration_s", "at most 1800"),
+    ({"occupants": [{"space": SPACE, "count": 501}], "duration_s": 60}, "inputs.occupants", "budget of 500"),
+    ({"occupants": [{"space": "space:kitchen", "count": 2}], "duration_s": 60}, "inputs", "neither a space nor a storey"),
+    ({"occupants": [{"space": SPACE, "count": 2}], "closed": ["door:back"], "duration_s": 60}, "inputs.closed[0]", "not a door"),
+    ({"occupants": [{"space": SPACE, "count": 400}], "duration_s": 60}, "inputs.occupants[0].count", "people standing 0.45 m apart"),
+])
+def test_a_scenario_that_is_wrong_is_refused_where_it_is_wrong(project, tmp_path, inputs, at, says):
+    with pytest.raises(SimError) as refused:
+        run(project, tmp_path, "wrong", inputs)
+    assert refused.value.path == at and says in refused.value.reason, str(refused.value)
+
+
+def test_a_result_is_kept_in_the_project_and_a_strangers_folder_is_left_alone(project, tmp_path):
+    s = run(project, tmp_path, "kept", {"occupants": [{"space": SPACE, "count": 4}], "duration_s": 60}, keep_result=True)
+    kept = project / "model" / "simulations" / "results" / "kept"
+    assert Path(s["kept"]) == kept and check_result(kept)["people"] == 4
+    assert not (kept / "progress.jsonl").exists(), "only the result is kept"
+    run(project, tmp_path, "kept", {"occupants": [{"space": SPACE, "count": 6}], "duration_s": 60}, keep_result=True)
+    assert check_result(kept)["people"] == 6, "a newer result of the same name replaces the kept one"
+
+    stranger = project / "model" / "simulations" / "results" / "notes"
+    stranger.mkdir()
+    (stranger / "todo.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(SimError, match="not a kept result"):
+        runner.keep(Path(s["folder"]), project, "notes")
+    assert (stranger / "todo.txt").read_text(encoding="utf-8") == "mine"
+
+
+def own_solver(project: Path, mutate=None) -> Path:
+    """The example solver, installed in the project as its own."""
+    folder = project / "simulations" / "solvers" / "acme.warm-air"
+    if folder.exists():
+        shutil.rmtree(folder)
+    shutil.copytree(REPO / "tools" / "sim" / "examples" / "acme.warm-air", folder)
+    record = json.loads((folder / "solver.json").read_text(encoding="utf-8"))
+    record["run"]["argv"][0] = sys.executable        # the tests' own Python, which has NumPy
+    if mutate:
+        mutate(record, folder)
+    (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
+    return folder
+
+
+WARM = {"source": [3.0, 2.0, 1.0], "cell_m": 0.25, "frames": 4}
+
+
+def test_a_projects_own_solver_runs_without_a_token_and_its_result_is_checked(project, tmp_path, monkeypatch):
+    def tell_tales(record, folder):
+        # The solver refuses to work if it can see a token, or anything named like one.
+        source = (folder / "solve.py").read_text(encoding="utf-8")
+        (folder / "solve.py").write_text("import os, sys\nif any('TOKEN' in k or 'SECRET' in k for k in os.environ):\n    sys.exit('a token reached the solver')\n" + source, encoding="utf-8")
+
+    own_solver(project, tell_tales)
+    monkeypatch.setenv("GINNUNG_TOKEN", "not-for-solvers")
+    monkeypatch.setenv("MY_SECRET", "nor-this")
+    s = runner.run_scenario(scenario(tmp_path, "radiator", WARM, solver="acme.warm-air"),
+                            ifc=project / "model" / "output.ifc", project=project)
+    assert s["solver"] == "acme.warm-air 0.1.0" and s["frames"] == 4 and s["items"] == [{"id": "temperature", "kind": "field"}]
+    record = json.loads((Path(s["folder"]) / "result.json").read_text(encoding="utf-8"))
+    first = read_npy(Path(s["folder"]) / "temperature" / "00000.npy.gz")
+    last = read_npy(Path(s["folder"]) / "temperature" / "00003.npy.gz")
+    assert first.shape == tuple(record["grid"]["shape"])
+    warm = lambda raw: int(((raw != 65535) & (raw > 100)).sum())  # noqa: E731 - cells more than 1 degree above the start
+    assert warm(last) > warm(first) >= 1, "the warmth spreads from the spot"
+    assert (first == 65535).any(), "walls are no data, not a temperature"
+
+
+def test_a_solver_that_fails_or_writes_a_wrong_result_is_a_failed_run(project, tmp_path):
+    def crash(record, folder):
+        (folder / "solve.py").write_text("import sys\nprint('reading the model')\nsys.exit('the mesh did not converge')\n", encoding="utf-8")
+
+    own_solver(project, crash)
+    with pytest.raises(SimError) as failed:
+        runner.run_scenario(scenario(tmp_path, "crash", WARM, solver="acme.warm-air"), ifc=project / "model" / "output.ifc", project=project)
+    assert "exited with code 1" in failed.value.reason and "the mesh did not converge" in failed.value.reason
+
+    def lie(record, folder):
+        source = (folder / "solve.py").read_text(encoding="utf-8")
+        (folder / "solve.py").write_text(source.replace('"range": [min(start, warm), max(start, warm)]', '"range": [0, 1]'), encoding="utf-8")
+
+    own_solver(project, lie)
+    with pytest.raises(SimError) as wrong:
+        runner.run_scenario(scenario(tmp_path, "lie", WARM, solver="acme.warm-air"), ifc=project / "model" / "output.ifc", project=project)
+    assert wrong.value.path == "items[0].range" and "outside 0 to 1" in wrong.value.reason
+
+    def claim(record, folder):
+        record["level"] = "full"
+
+    own_solver(project, claim)
+    s = runner.run_scenario(scenario(tmp_path, "claim", WARM, solver="acme.warm-air"), ifc=project / "model" / "output.ifc", project=project)
+    assert s["level"] == "experimental", "a level is granted, never claimed"
+
+
+def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
+    folder = own_solver(project)
+    record = json.loads((folder / "solver.json").read_text(encoding="utf-8"))
+    record["method"]["validFor"] = ""
+    (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
+    found, refused = runner.solvers(project)
+    assert [s.id for s in found] == ["ginnung.egress"]
+    assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
+    shutil.rmtree(folder)
+
+
+def test_the_built_in_solver_states_its_method_and_stays_in_step_with_the_contract():
+    record = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.egress" / "solver.json").read_text(encoding="utf-8"))
+    assert check_solver(record)["budget"] == {"maxPeople": 500, "maxSimulatedS": 1800}
+    broken = {**record, "colour": "red"}
+    with pytest.raises(SimError) as refused:
+        check_solver(broken)
+    assert refused.value.path == "colour" and refused.value.reason == "unknown key"
+
+
+def test_the_command_line_runs_keeps_and_reports_refusals(project, tmp_path, capsys):
+    path = scenario(project / "model" / "simulations", "cli", {"occupants": [{"space": SPACE, "count": 3}], "duration_s": 60})
+    assert cli.main(["run", str(path), "--keep", "--json"]) == 0, "the project and its model/output.ifc are found from the scenario"
+    out = json.loads(capsys.readouterr().out)
+    assert out["people"] == 3 and Path(out["kept"]) == project / "model" / "simulations" / "results" / "cli"
+    assert cli.main(["check", out["kept"], "--ifc", str(project / "model" / "output.ifc"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["unresolvedRefs"] == []
+
+    bad = scenario(tmp_path, "bad", {"occupants": [], "duration_s": 60})
+    assert cli.main(["run", str(bad), "--ifc", str(project / "model" / "output.ifc")]) == 1
+    assert "inputs.occupants: needs at least 1 item(s)" in capsys.readouterr().err
+
+    assert cli.main(["export", "--ifc", str(project / "model" / "output.ifc"), "--out", str(tmp_path / "x"), "--needs", "openings", "walkable"]) == 0
+    capsys.readouterr()
+    doors = [o for o in json.loads((tmp_path / "x" / "openings.json").read_text(encoding="utf-8"))["items"] if o["ifcClass"] == "IfcDoor"]
+    assert len(doors) == 1 and doors[0]["ref"] == DOOR and doors[0]["widthM"] == pytest.approx(0.9, abs=0.01)
+    grid = read_npy(tmp_path / "x" / "walkable.npy")
+    assert grid.dtype == np.uint8 and 0 < grid.mean() < 1, "some of the floor is free and some is wall"

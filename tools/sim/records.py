@@ -1,0 +1,534 @@
+"""The records of the ``sim-solver`` contract, read strictly: ``solver.json``, a scenario, a result.
+
+An unknown key, a missing one or a wrong value is refused with its dotted path
+(:class:`SimError`). Nothing is repaired and nothing is guessed.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import numpy as np
+
+from tools.survey.layers import LayerError, npy_bytes as _npy_bytes, read_npy as _read_npy
+
+VERSION = "1.0"
+LEVELS = ("experimental", "preview", "full")
+EXPORTS = ("spaces", "openings", "walkable", "voxels", "materials", "terminals", "surfaces", "centerlines")
+ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
+KINDS = ("field", "vectors", "paths", "states", "series", "events")
+MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
+         "lift", "wheelchair", "assisted", "refuge", "out")
+QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
+              "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed")
+UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
+ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
+SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
+               "maximum", "default", "title", "description", "additionalProperties", "x-unit", "x-ref", "x-ui")
+SCHEMA_TYPES = ("object", "array", "number", "integer", "string", "boolean")
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+_SOLVER_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+")
+_SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+_ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
+_RUN_ID = re.compile(r"run-[0-9a-f]{12}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+
+
+class SimError(ValueError):
+    """A record that breaks the contract, or a run that cannot be made. ``path`` is where."""
+
+    def __init__(self, path: str, reason: str):
+        self.path, self.reason = path, reason
+        super().__init__(f"{path}: {reason}" if path else reason)
+
+
+def npy_bytes(array: np.ndarray, descr: str) -> bytes:
+    return _npy_bytes(array, descr)
+
+
+def read_npy(path: Path) -> np.ndarray:
+    try:
+        return _read_npy(path)
+    except (LayerError, OSError) as exc:
+        raise SimError(Path(path).name, str(exc)) from exc
+
+
+def gz(data: bytes) -> bytes:
+    return gzip.compress(data, compresslevel=6, mtime=0)
+
+
+def write_json(path: Path, doc: Any) -> None:
+    """Written beside, then renamed: a reader never sees half a record."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def canonical_sha256(doc: Any) -> str:
+    """The contract's hash of a scenario: keys sorted, no insignificant whitespace, UTF-8."""
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------------ small checks
+
+def _keys(obj: Any, required: Sequence[str], optional: Sequence[str], path: str) -> dict:
+    if not isinstance(obj, dict):
+        raise SimError(path, "must be an object")
+    for key in obj:
+        if key not in required and key not in optional:
+            raise SimError(f"{path}.{key}" if path else key, "unknown key")
+    for key in required:
+        if key not in obj:
+            raise SimError(f"{path}.{key}" if path else key, "missing")
+    return obj
+
+
+def _text(v: Any, path: str) -> str:
+    if not isinstance(v, str) or not v.strip():
+        raise SimError(path, "must be a non-empty string")
+    return v
+
+
+def _num(v: Any, path: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise SimError(path, "must be a number")
+    return float(v)
+
+
+def _whole(v: Any, path: str, least: int = 0) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v < least:
+        raise SimError(path, f"must be a whole number, at least {least}")
+    return v
+
+
+def _one_of(v: Any, allowed: Sequence[str], path: str) -> str:
+    if v not in allowed:
+        raise SimError(path, f"must be one of {', '.join(allowed)}")
+    return v
+
+
+def _match(v: Any, pattern: re.Pattern, path: str, what: str) -> str:
+    if not isinstance(v, str) or not pattern.fullmatch(v):
+        raise SimError(path, f"must be {what}")
+    return v
+
+
+# ------------------------------------------------------------------------ solver.json
+
+def check_schema(schema: Any, path: str = "inputs") -> None:
+    """The restricted JSON Schema a solver may use for its inputs."""
+    if not isinstance(schema, dict):
+        raise SimError(path, "must be an object")
+    for key in schema:
+        if key not in SCHEMA_KEYS:
+            raise SimError(f"{path}.{key}", "unknown key")
+    kind = _one_of(schema.get("type"), SCHEMA_TYPES, f"{path}.type")
+    if kind == "object":
+        if schema.get("additionalProperties") is not False:
+            raise SimError(f"{path}.additionalProperties", "must be false on every object")
+        props = schema.get("properties", {})
+        if not isinstance(props, dict):
+            raise SimError(f"{path}.properties", "must be an object")
+        for name, sub in props.items():
+            check_schema(sub, f"{path}.properties.{name}")
+        for i, name in enumerate(schema.get("required", [])):
+            if name not in props:
+                raise SimError(f"{path}.required[{i}]", f"'{name}' is not a property")
+    elif "additionalProperties" in schema or "properties" in schema or "required" in schema:
+        raise SimError(path, "properties, required and additionalProperties belong to an object")
+    if kind == "array":
+        if "items" not in schema:
+            raise SimError(f"{path}.items", "missing")
+        check_schema(schema["items"], f"{path}.items")
+    if "x-unit" in schema:
+        _one_of(schema["x-unit"], UNITS, f"{path}.x-unit")
+    if "x-ui" in schema:
+        _one_of(schema["x-ui"], ("slider", "choice", "curve"), f"{path}.x-ui")
+    if "x-ref" in schema:
+        ref = _keys(schema["x-ref"], ("ifcClass",), (), f"{path}.x-ref")
+        if not isinstance(ref["ifcClass"], list) or not ref["ifcClass"] or not all(isinstance(c, str) and c.startswith("Ifc") for c in ref["ifcClass"]):
+            raise SimError(f"{path}.x-ref.ifcClass", "must be a list of IFC class names")
+
+
+def check_solver(doc: Any) -> dict:
+    d = _keys(doc, ("simSolver", "id", "version", "title", "author", "licence", "source", "method", "level", "needs",
+                    "inputs", "outputs", "budget", "run"), (), "")
+    if d["simSolver"] != VERSION:
+        raise SimError("simSolver", f"must be \"{VERSION}\"")
+    _match(d["id"], _SOLVER_ID, "id", "<vendor>.<name>, each part of a-z, 0-9 and -")
+    _match(d["version"], _SEMVER, "version", "a semantic version (1.2.3)")
+    for key in ("title", "author", "licence"):
+        _text(d[key], key)
+    _one_of(d["source"], ("builtin", "project", "user"), "source")
+    method = _keys(d["method"], ("summary", "validFor"), ("validation",), "method")
+    _text(method["summary"], "method.summary")
+    _text(method["validFor"], "method.validFor")
+    for i, v in enumerate(method.get("validation", [])):
+        item = _keys(v, ("case", "report"), (), f"method.validation[{i}]")
+        _text(item["case"], f"method.validation[{i}].case")
+        _text(item["report"], f"method.validation[{i}].report")
+    _one_of(d["level"], LEVELS, "level")
+    if not isinstance(d["needs"], list):
+        raise SimError("needs", "must be a list")
+    for i, need in enumerate(d["needs"]):
+        if not isinstance(need, dict) or "export" not in need:
+            raise SimError(f"needs[{i}].export", "missing")
+        kind = _one_of(need["export"], EXPORTS, f"needs[{i}].export")
+        extra = {"voxels": ("cellM",), "walkable": ("cellM",), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
+        _keys(need, ("export",), extra, f"needs[{i}]")
+        if "cellM" in need and not isinstance(need["cellM"], dict):
+            if _num(need["cellM"], f"needs[{i}].cellM") <= 0:
+                raise SimError(f"needs[{i}].cellM", "must be above 0")
+        elif isinstance(need.get("cellM"), dict):
+            src = _keys(need["cellM"], ("from",), (), f"needs[{i}].cellM")
+            if not isinstance(src["from"], str) or not src["from"].startswith("inputs."):
+                raise SimError(f"needs[{i}].cellM.from", "must be \"inputs.<key>\"")
+    check_schema(d["inputs"])
+    if d["inputs"].get("type") != "object":
+        raise SimError("inputs.type", "must be \"object\"")
+    if not isinstance(d["outputs"], list) or not d["outputs"]:
+        raise SimError("outputs", "must be a non-empty list")
+    seen = set()
+    for i, out in enumerate(d["outputs"]):
+        o = _keys(out, ("id", "kind"), (), f"outputs[{i}]")
+        _match(o["id"], _ITEM_ID, f"outputs[{i}].id", "an item id")
+        _one_of(o["kind"], KINDS, f"outputs[{i}].kind")
+        if o["id"] in seen:
+            raise SimError(f"outputs[{i}].id", "used twice")
+        seen.add(o["id"])
+    run = _keys(d["run"], ("env", "gpu", "timeoutS"), ("argv",), "run")
+    _one_of(run["env"], ENVS, "run.env")
+    _one_of(run["gpu"], ("none", "optional", "required"), "run.gpu")
+    if _num(run["timeoutS"], "run.timeoutS") <= 0:
+        raise SimError("run.timeoutS", "must be above 0")
+    if run["env"] == "builtin":
+        if "argv" in run:
+            raise SimError("run.argv", "a built-in solver has no argv")
+        if d["source"] != "builtin":
+            raise SimError("run.env", "only a built-in solver runs as builtin")
+        if d["budget"] is None:
+            raise SimError("budget", "a built-in solver states its budget")
+    else:
+        argv = run.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+            raise SimError("run.argv", "must be a non-empty list of strings")
+    if d["budget"] is not None:
+        if not isinstance(d["budget"], dict) or not d["budget"]:
+            raise SimError("budget", "must be an object or null")
+        for key, v in d["budget"].items():
+            if _num(v, f"budget.{key}") <= 0:
+                raise SimError(f"budget.{key}", "must be above 0")
+    return d
+
+
+# ------------------------------------------------------------------------ scenario
+
+def check_value(schema: dict, value: Any, path: str) -> None:
+    """``value`` against a schema :func:`check_schema` accepted."""
+    kind = schema["type"]
+    if "const" in schema and value != schema["const"]:
+        raise SimError(path, f"must be {json.dumps(schema['const'])}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise SimError(path, f"must be one of {', '.join(json.dumps(e) for e in schema['enum'])}")
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise SimError(path, "must be an object")
+        props = schema.get("properties", {})
+        for key in value:
+            if key not in props:
+                raise SimError(f"{path}.{key}", "unknown key")
+        for key in schema.get("required", []):
+            if key not in value:
+                raise SimError(f"{path}.{key}", "missing")
+        for key, v in value.items():
+            check_value(props[key], v, f"{path}.{key}")
+    elif kind == "array":
+        if not isinstance(value, list):
+            raise SimError(path, "must be a list")
+        if len(value) < schema.get("minItems", 0):
+            raise SimError(path, f"needs at least {schema['minItems']} item(s)")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            raise SimError(path, f"takes at most {schema['maxItems']} item(s)")
+        for i, v in enumerate(value):
+            check_value(schema["items"], v, f"{path}[{i}]")
+    elif kind in ("number", "integer"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise SimError(path, "must be a number")
+        if kind == "integer" and not float(value).is_integer():
+            raise SimError(path, "must be a whole number")
+        if "minimum" in schema and value < schema["minimum"]:
+            raise SimError(path, f"must be at least {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise SimError(path, f"must be at most {schema['maximum']}")
+    elif kind == "string":
+        if not isinstance(value, str):
+            raise SimError(path, "must be a string")
+    elif not isinstance(value, bool):
+        raise SimError(path, "must be true or false")
+
+
+def with_defaults(schema: dict, value: Any) -> Any:
+    """``value`` with the schema's defaults filled in for absent keys (objects only, recursively)."""
+    if schema.get("type") == "object" and isinstance(value, dict):
+        out = {k: with_defaults(schema["properties"][k], v) for k, v in value.items()}
+        for key, sub in schema.get("properties", {}).items():
+            if key not in out and "default" in sub:
+                out[key] = sub["default"]
+        return out
+    if schema.get("type") == "array" and isinstance(value, list):
+        return [with_defaults(schema["items"], v) for v in value]
+    return value
+
+
+def check_scenario(doc: Any, solver: Optional[dict] = None) -> dict:
+    d = _keys(doc, ("scenario", "name", "title", "solver", "inputs"), (), "")
+    if d["scenario"] != VERSION:
+        raise SimError("scenario", f"must be \"{VERSION}\"")
+    _match(d["name"], _NAME, "name", "a name of a-z, 0-9 and -, at most 63 long")
+    _text(d["title"], "title")
+    _match(d["solver"], _SOLVER_ID, "solver", "a solver id")
+    if not isinstance(d["inputs"], dict):
+        raise SimError("inputs", "must be an object")
+    if solver is not None:
+        if solver["id"] != d["solver"]:
+            raise SimError("solver", f"the scenario is for {d['solver']}, not {solver['id']}")
+        check_value(solver["inputs"], d["inputs"], "inputs")
+    return d
+
+
+# ------------------------------------------------------------------------ result
+
+def _file(root: Path, rel: Any, path: str) -> Path:
+    if not isinstance(rel, str) or not rel or rel.startswith(("/", "\\")) or ".." in Path(rel).parts or ":" in rel:
+        raise SimError(path, "must be a relative path inside the result")
+    target = root / rel
+    if not target.is_file():
+        raise SimError(path, f"no such file: {rel}")
+    return target
+
+
+def _json_file(target: Path, path: str) -> Any:
+    try:
+        return json.loads(target.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise SimError(path, f"{target.name} is not JSON ({exc})") from exc
+
+
+def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Optional[str] = None,
+                 level: Optional[str] = None, known_refs: Optional[set[str]] = None) -> dict:
+    """Checks the result in ``root`` (the folder holding ``result.json``) as the contract says.
+
+    Returns ``{record, people, unresolvedRefs}``. Raises :class:`SimError` at the first offence.
+    """
+    root = Path(root)
+    if not (root / "result.json").is_file():
+        raise SimError("result.json", "missing")
+    d = _keys(_json_file(root / "result.json", "result.json"),
+              ("result", "runId", "title", "sim", "frame", "units", "time", "compression", "grid", "items"), (), "")
+    if d["result"] != VERSION:
+        raise SimError("result", f"must be \"{VERSION}\"")
+    _match(d["runId"], _RUN_ID, "runId", "run- and 12 lower-case hex characters")
+    _text(d["title"], "title")
+    sim = _keys(d["sim"], ("solver", "version", "solverSha256", "level", "method", "scenario", "scenarioSha256",
+                           "modelCommit", "inputsSha256", "device", "wallS"), (), "sim")
+    _match(sim["solver"], _SOLVER_ID, "sim.solver", "a solver id")
+    _match(sim["version"], _SEMVER, "sim.version", "a semantic version")
+    for key in ("solverSha256", "scenarioSha256", "inputsSha256"):
+        _match(sim[key], _HEX64, f"sim.{key}", "64 lower-case hex characters")
+    _match(sim["modelCommit"], _HEX40, "sim.modelCommit", "40 lower-case hex characters")
+    _one_of(sim["level"], LEVELS, "sim.level")
+    _text(sim["method"], "sim.method")
+    _match(sim["scenario"], _NAME, "sim.scenario", "a scenario name")
+    _one_of(sim["device"], ("cpu", "gpu"), "sim.device")
+    if _num(sim["wallS"], "sim.wallS") < 0:
+        raise SimError("sim.wallS", "must not be negative")
+    if solver is not None and (sim["solver"], sim["version"]) != (solver["id"], solver["version"]):
+        raise SimError("sim.solver", f"the result says {sim['solver']} {sim['version']}; {solver['id']} {solver['version']} ran")
+    if solver_sha256 is not None and sim["solverSha256"] != solver_sha256:
+        raise SimError("sim.solverSha256", "is not the hash of the solver that ran")
+    if level is not None and sim["level"] != level:
+        raise SimError("sim.level", f"the run was granted '{level}', the result claims '{sim['level']}'")
+    if d["frame"] != "z-up":
+        raise SimError("frame", "must be \"z-up\"")
+    if d["units"] != "m":
+        raise SimError("units", "must be \"m\"")
+    time = _keys(d["time"], ("t0", "dt", "frames", "complete"), (), "time")
+    _num(time["t0"], "time.t0")
+    if _num(time["dt"], "time.dt") <= 0:
+        raise SimError("time.dt", "must be above 0")
+    frames = _whole(time["frames"], "time.frames", 1)
+    if not isinstance(time["complete"], bool):
+        raise SimError("time.complete", "must be true or false")
+    suffix = {"gzip": ".npy.gz", "none": ".npy"}[_one_of(d["compression"], ("gzip", "none"), "compression")]
+    grid_shape: Optional[tuple[int, ...]] = None
+    if d["grid"] is not None:
+        grid = _keys(d["grid"], ("origin", "cellM", "shape"), (), "grid")
+        if not isinstance(grid["origin"], list) or len(grid["origin"]) != 3:
+            raise SimError("grid.origin", "must be [x, y, z]")
+        for i, v in enumerate(grid["origin"]):
+            _num(v, f"grid.origin[{i}]")
+        if _num(grid["cellM"], "grid.cellM") <= 0:
+            raise SimError("grid.cellM", "must be above 0")
+        if not isinstance(grid["shape"], list) or len(grid["shape"]) != 3:
+            raise SimError("grid.shape", "must be [nx, ny, nz]")
+        grid_shape = tuple(_whole(v, f"grid.shape[{i}]", 1) for i, v in enumerate(grid["shape"]))
+    if not isinstance(d["items"], list) or not d["items"]:
+        raise SimError("items", "must be a non-empty list")
+
+    refs: list[str] = []
+    people = 0
+    seen: dict[str, str] = {}
+    for i, item in enumerate(d["items"]):
+        p = f"items[{i}]"
+        if not isinstance(item, dict):
+            raise SimError(p, "must be an object")
+        kind = _one_of(item.get("kind"), KINDS, f"{p}.kind")
+        item_id = _match(item.get("id"), _ITEM_ID, f"{p}.id", "an item id")
+        if item_id in seen:
+            raise SimError(f"{p}.id", "used twice")
+        seen[item_id] = kind
+        if kind in ("field", "vectors"):
+            on_element = kind == "field" and item.get("on") == "element"
+            required = ["id", "kind", "on", "quantity", "unit", "dtype", "range"] + (["scale", "offset"] if kind == "field" else [])
+            _keys(item, required + (["elements"] if on_element else []), () if on_element else ("tiers",), p)
+            _one_of(item["on"], ("grid", "element") if kind == "field" else ("grid",), f"{p}.on")
+            _one_of(item["quantity"], QUANTITIES, f"{p}.quantity")
+            _text(item["unit"], f"{p}.unit")
+            dtype = _one_of(item["dtype"], ELEMENT_TYPES if kind == "field" else ("<f2", "<f4"), f"{p}.dtype")
+            if not isinstance(item["range"], list) or len(item["range"]) != 2:
+                raise SimError(f"{p}.range", "must be [min, max]")
+            lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+            scale = _num(item["scale"], f"{p}.scale") if kind == "field" else 1.0
+            offset = _num(item["offset"], f"{p}.offset") if kind == "field" else 0.0
+            if on_element:
+                names = _json_file(_file(root, item["elements"], f"{p}.elements"), f"{p}.elements")
+                if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+                    raise SimError(f"{p}.elements", "must list GlobalIds")
+                refs += names
+                shape: tuple[int, ...] = (len(names),)
+            else:
+                if grid_shape is None:
+                    raise SimError("grid", "is required by an item on the grid")
+                shape = grid_shape + ((3,) if kind == "vectors" else ())
+            for frame in range(frames):
+                rel = f"{item_id}/{frame:05d}{suffix}"
+                data = read_npy(_file(root, rel, f"{p} frame {frame}"))
+                if data.shape != shape or data.dtype != np.dtype(dtype):
+                    raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says {dtype} {shape}")
+                values = data.astype(np.float64)
+                if data.dtype.kind == "u":
+                    values = values[data != np.iinfo(data.dtype).max]
+                values = values[np.isfinite(values)]
+                if kind == "vectors":
+                    mags = np.linalg.norm(data.astype(np.float64), axis=-1)
+                    values = mags[np.isfinite(mags)]
+                else:
+                    values = values * scale + offset
+                tol = 1e-6 * max(1.0, abs(lo), abs(hi)) + (1e-3 if dtype == "<f2" else 0.0)
+                if len(values) and (values.min() < lo - tol or values.max() > hi + tol):
+                    raise SimError(f"{p}.range", f"frame {frame} holds {values.min():g} to {values.max():g}, outside {lo:g} to {hi:g}")
+        elif kind == "paths":
+            _keys(item, ("id", "kind", "agents", "means", "chunkFrames"), (), p)
+            agents = _json_file(_file(root, item["agents"], f"{p}.agents"), f"{p}.agents")
+            if not isinstance(agents, list) or not agents:
+                raise SimError(f"{p}.agents", "must be a non-empty list")
+            ids = set()
+            for a, agent in enumerate(agents):
+                ag = _keys(agent, ("id",), ("group", "widthM", "heightM"), f"{p}.agents[{a}]")
+                _text(ag["id"], f"{p}.agents[{a}].id")
+                if ag["id"] in ids:
+                    raise SimError(f"{p}.agents[{a}].id", "used twice")
+                ids.add(ag["id"])
+            if not isinstance(item["means"], list) or not item["means"]:
+                raise SimError(f"{p}.means", "must be a non-empty list")
+            for m, name in enumerate(item["means"]):
+                _one_of(name, MEANS, f"{p}.means[{m}]")
+            chunk = _whole(item["chunkFrames"], f"{p}.chunkFrames", 1)
+            total = 0
+            for c in range(math.ceil(frames / chunk)):
+                want = min(chunk, frames - c * chunk)
+                pos = read_npy(_file(root, f"{item_id}/pos-{c:05d}{suffix}", f"{p} chunk {c}"))
+                means = read_npy(_file(root, f"{item_id}/means-{c:05d}{suffix}", f"{p} chunk {c}"))
+                if pos.dtype != np.dtype("<f4") or pos.shape != (want, len(agents), 3):
+                    raise SimError(f"{item_id}/pos-{c:05d}{suffix}", f"is {pos.dtype.str} {pos.shape}; expected <f4 {(want, len(agents), 3)}")
+                if means.dtype != np.dtype("|u1") or means.shape != (want, len(agents)):
+                    raise SimError(f"{item_id}/means-{c:05d}{suffix}", f"is {means.dtype.str} {means.shape}; expected |u1 {(want, len(agents))}")
+                if means.max(initial=0) > len(item["means"]):
+                    raise SimError(f"{item_id}/means-{c:05d}{suffix}", f"holds the code {int(means.max())}; the list has {len(item['means'])} name(s)")
+                absent = np.isnan(pos).any(axis=2)
+                if np.isinf(pos).any() or (absent != (means == 0)).any():
+                    raise SimError(f"{item_id}/pos-{c:05d}{suffix}", "a person is absent (NaN) exactly when its means code is 0")
+                total += want
+            if total != frames:
+                raise SimError(f"{p}.chunkFrames", f"the chunks hold {total} frame(s), the record says {frames}")
+            people = max(people, len(agents))
+        elif kind == "states":
+            _keys(item, ("id", "kind", "file"), (), p)
+            doc = _keys(_json_file(_file(root, item["file"], f"{p}.file"), f"{p}.file"), ("states",), (), item["file"])
+            if not isinstance(doc["states"], list):
+                raise SimError(f"{item['file']}.states", "must be a list")
+            for s, state in enumerate(doc["states"]):
+                sp = f"{item['file']}.states[{s}]"
+                st = _keys(state, ("ref", "samples"), (), sp)
+                refs.append(_text(st["ref"], f"{sp}.ref"))
+                if not isinstance(st["samples"], list) or not st["samples"]:
+                    raise SimError(f"{sp}.samples", "must be a non-empty list")
+                last = -math.inf
+                for k, sample in enumerate(st["samples"]):
+                    if not isinstance(sample, list) or len(sample) != 2:
+                        raise SimError(f"{sp}.samples[{k}]", "must be [t, open]")
+                    t, value = _num(sample[0], f"{sp}.samples[{k}][0]"), _num(sample[1], f"{sp}.samples[{k}][1]")
+                    if t <= last or not 0 <= value <= 1:
+                        raise SimError(f"{sp}.samples[{k}]", "times increase and open is 0 to 1")
+                    last = t
+        elif kind == "series":
+            _keys(item, ("id", "kind", "file"), (), p)
+            doc = _keys(_json_file(_file(root, item["file"], f"{p}.file"), f"{p}.file"), ("series",), (), item["file"])
+            if not isinstance(doc["series"], list) or not doc["series"]:
+                raise SimError(f"{item['file']}.series", "must be a non-empty list")
+            for s, series in enumerate(doc["series"]):
+                sp = f"{item['file']}.series[{s}]"
+                se = _keys(series, ("id", "quantity", "unit", "v"), ("at", "t"), sp)
+                _match(se["id"], _ITEM_ID, f"{sp}.id", "a series id")
+                _one_of(se["quantity"], QUANTITIES, f"{sp}.quantity")
+                _text(se["unit"], f"{sp}.unit")
+                if not isinstance(se["v"], list) or len(se["v"]) != (len(se["t"]) if isinstance(se.get("t"), list) else frames):
+                    raise SimError(f"{sp}.v", "needs one value per frame, or per time in t")
+                for k, v in enumerate(se["v"]):
+                    if v is not None:
+                        _num(v, f"{sp}.v[{k}]")
+        else:
+            _keys(item, ("id", "kind", "file"), (), p)
+            target = _file(root, item["file"], f"{p}.file")
+            for n, line in enumerate(target.read_text(encoding="utf-8").splitlines()):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError as exc:
+                    raise SimError(f"{item['file']} line {n + 1}", f"is not JSON ({exc})") from exc
+                ev = _keys(event, ("t", "kind", "text"), ("ref",), f"{item['file']} line {n + 1}")
+                _num(ev["t"], f"{item['file']} line {n + 1}.t")
+                _text(ev["kind"], f"{item['file']} line {n + 1}.kind")
+                if not isinstance(ev["text"], str):
+                    raise SimError(f"{item['file']} line {n + 1}.text", "must be a string")
+                if "ref" in ev:
+                    refs.append(_text(ev["ref"], f"{item['file']} line {n + 1}.ref"))
+    if solver is not None:
+        declared = {o["id"]: o["kind"] for o in solver["outputs"]}
+        for item_id, kind in declared.items():
+            if seen.get(item_id) != kind:
+                raise SimError("items", f"the solver declares '{item_id}' ({kind}); the result does not hold it")
+        for item_id in seen:
+            if item_id not in declared:
+                raise SimError("items", f"'{item_id}' is not an output the solver declares")
+    unresolved = sorted({r for r in refs if known_refs is not None and r not in known_refs})
+    return {"record": d, "people": people, "unresolvedRefs": unresolved}

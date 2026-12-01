@@ -1,0 +1,30 @@
+{
+  "simSolver": "1.0",
+  "id": "acme.warm-air",
+  "version": "0.1.0",
+  "title": "Warm air (example)",
+  "author": "An example to copy",
+  "licence": "MIT",
+  "source": "project",
+  "method": {
+    "summary": "Heat spreading by diffusion alone from one warm spot, on a coarse grid. An example of the file format, not of physics",
+    "validFor": "Nothing: it shows how a solver reads its inputs and writes a result"
+  },
+  "level": "experimental",
+  "needs": [ { "export": "voxels", "cellM": { "from": "inputs.cell_m" } } ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["source", "cell_m"],
+    "properties": {
+      "source": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "x-unit": "m" }, "title": "Where the warm spot is (x, y, z)" },
+      "source_temp_c": { "type": "number", "minimum": 0, "maximum": 80, "default": 40, "x-unit": "degC" },
+      "start_temp_c": { "type": "number", "minimum": -20, "maximum": 40, "default": 18, "x-unit": "degC" },
+      "cell_m": { "type": "number", "minimum": 0.1, "maximum": 1.0, "default": 0.25, "x-unit": "m" },
+      "frames": { "type": "integer", "minimum": 2, "maximum": 200, "default": 20 }
+    }
+  },
+  "outputs": [ { "id": "temperature", "kind": "field" } ],
+  "budget": null,
+  "run": { "env": "none", "argv": ["python", "{solver}/solve.py", "{run}"], "gpu": "none", "timeoutS": 300 }
+}
