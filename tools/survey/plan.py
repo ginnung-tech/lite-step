@@ -170,6 +170,10 @@ def field_rules() -> list[str]:
         "file that does), and a `measured` item, need each such picture lined up (its latest camera passed); the "
         "checker marks any other `met` item `unverified`. An instruction that calls a value measured names where "
         "it was measured: lined-up pictures, or the survey/ file of the run that gave it.",
+        "- A check's `sources` (`checkSpec`, `checkResult`) are ids of the person's own pictures in sources.json, "
+        "never a `viewer_screenshot` (the model as the person saw it), a `text` source or a picture you made. "
+        "`instruct` always carries `checkSpec`: with no picture of the person's own to measure on, decide `ask` "
+        "instead.",
     ]
 
 
@@ -449,6 +453,40 @@ def _rows(workdir: Path, name: str, key: str) -> list[dict[str, Any]]:
     return [r for r in rows if isinstance(r, dict)]
 
 
+def _not_a_picture(source: dict[str, Any]) -> str:
+    if source.get("illustrative"):
+        return "a picture you made to ask something"
+    if source.get("kind") == "viewer_screenshot":
+        return "a viewer screenshot (the model as the person saw it, so it cannot check the model)"
+    return "text"
+
+
+def persons_pictures(workdir: Path) -> list[str]:
+    """The source ids a check may cite: the person's own pictures in ``sources.json`` (not text, not a viewer
+    screenshot, not illustrative), lined up or not."""
+    return sorted(picture_fits(workdir))
+
+
+def check_sources_rule(pictures: list[str]) -> str:
+    """What a check may cite on this survey, in the words a host gives Heimdal (``pictures``: ``persons_pictures``)."""
+    if pictures:
+        return (f"A check's sources are the person's own pictures: {', '.join(pictures[:20])}"
+                f"{' and more' if len(pictures) > 20 else ''}, and any picture of theirs you take in this round. "
+                "A viewer screenshot is the model as the person saw it, so it never checks the model.")
+    return ("survey/sources.json holds no picture of the person's own. A viewer screenshot is the model as the person "
+            "saw it, so it never checks the model: unless you take in a picture of theirs this round, no instruction "
+            "can carry its checkSpec, so decide ask, for a picture that would check it.")
+
+
+def _cite_instead(workdir: Path) -> str:
+    pics = persons_pictures(workdir)
+    if pics:
+        return (f"cite one of the person's pictures instead ({', '.join(pics[:12])}{' ...' if len(pics) > 12 else ''})"
+                "; never remove the check")
+    return ("survey/sources.json holds no picture of the person's own, so no check can be measured: decide ask, for "
+            "a picture that would check it, instead of removing the check from an instruction")
+
+
 def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) -> list[str]:
     """The files behind a check (survey 1.5): the sources are the person's pictures, a reported result's pictures
     have a passed camera, and its output file was written this round. ``written_before`` is every survey file's
@@ -467,9 +505,11 @@ def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) ->
             s = srcs.get(sid)
             if s is None:
                 bad.append(f"decision.{name}: source {sid} is not in survey/sources.json")
-            elif s.get("illustrative") or s.get("kind") in ("viewer_screenshot", "text"):
-                bad.append(f"decision.{name}: source {sid} is not the person's picture; a check is measured on what "
-                           "the person gave")
+            elif s.get("illustrative") or s.get("kind") in _NOT_PICTURES:
+                # groa-worker#987 (staging 2026-12-01): the person's only picture was the viewer screenshot; the
+                # message said only "not the person's picture", and the repair dropped checkSpec altogether
+                bad.append(f"decision.{name}: source {sid} is {_not_a_picture(s)}, not the person's picture; "
+                           f"{_cite_instead(workdir)}")
             elif name == "checkResult" and sid not in passed:
                 bad.append(f"decision.checkResult: {sid} has no lined-up camera, so nothing was measured on it; line it "
                            "up or ask the person to, and do not report or converge on it")
@@ -826,7 +866,7 @@ def survey_shas(workdir: Path) -> dict[str, str]:
 
 
 def round_rules(round_n: int, *, request: str, has_plan: bool, model_unchanged: bool,
-                max_rounds: int = MAX_ROUNDS) -> list[str]:
+                max_rounds: int = MAX_ROUNDS, pictures: list[str] | None = None) -> list[str]:
     """The round's facts, in the words a host gives Heimdal in its prompt."""
     last = round_n >= max_rounds
     return [
@@ -845,6 +885,7 @@ def round_rules(round_n: int, *, request: str, has_plan: bool, model_unchanged: 
         "A check is a number measured on the person's own pictures, with checkSpec on an instruction and checkResult "
         "(the number, its lined-up sources, its file under survey/measure/ written this round) on a reported check "
         "and on converged.",
+        check_sources_rule(pictures or []),
     ]
 
 
@@ -864,7 +905,8 @@ def begin_round(workdir: Path, request: str, model: str = "output.ifc") -> dict[
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     return {"request": request, "round": round_n, "maxRounds": MAX_ROUNDS, "modelUnchanged": unchanged,
-            "rules": round_rules(round_n, request=request, has_plan=prev is not None, model_unchanged=unchanged)}
+            "rules": round_rules(round_n, request=request, has_plan=prev is not None, model_unchanged=unchanged,
+                                pictures=persons_pictures(workdir))}
 
 
 def _round_state(workdir: Path) -> dict[str, Any]:
