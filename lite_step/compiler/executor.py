@@ -1281,6 +1281,8 @@ def compile_main(
             f"IFC generation failed: {ifc_result.error}",
             reasons=[str(ifc_result.error)],
         )
+    for w in (ifc_result.surfaces.warnings if ifc_result.surfaces is not None else ()):
+        print(f"warning: {w}", file=sys.stderr)
 
     cold_imported = False
     if base_path is not None:
@@ -1337,6 +1339,20 @@ def compile_main(
     except Exception as exc:  # pragma: no cover - defensive
         print(f"warning: drawing stylesheet not written ({exc}) — 2D drawings "
               "fall back to the viewer's default styles", file=sys.stderr)
+
+    # Surfaces sidecar `<stem>.surfaces.json` and the texture files it names,
+    # beside the IFC; only when an emitted element has a material with a
+    # surface. Loud and non-fatal: without it every consumer shows the flat
+    # colours the IFC carries.
+    try:
+        from lite_step.surfaces.resolve import write_surfaces
+        surfaces_path = write_surfaces(out, ifc_result.surfaces)
+        if surfaces_path is not None:
+            print(f"wrote {surfaces_path} ({len(ifc_result.surfaces.materials)} materials, "
+                  f"{len(ifc_result.surfaces.elements)} elements)")
+    except Exception as exc:
+        print(f"warning: surfaces sidecar not written ({exc}) — textured "
+              "consumers fall back to flat colours", file=sys.stderr)
 
     suffix = f" [patch base={base_path.name}]" if base_path else ""
     print(f"wrote {out} ({len(ifc_result.ifc_content)} bytes){suffix}")

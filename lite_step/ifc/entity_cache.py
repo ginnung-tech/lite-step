@@ -148,6 +148,14 @@ class EntityCache:
         """
         self.model = model
 
+        # (product, DSL element or None, Material selection) for every material
+        # association, in emission order. Read once at the end of generation
+        # by lite_step.surfaces.resolve; it never reaches the IFC.
+        self.surface_uses: list = []
+        # id(Window/Door element) -> (origin_x, origin_y, origin_z, cos_a, sin_a):
+        # the opening-local -> world frame its children were emitted through.
+        self.opening_child_frames: Dict[int, tuple] = {}
+
         # Entity caches keyed by frozen dataclass
         self._directions: Dict[DirectionKey, Any] = {}
         self._points: Dict[PointKey, Any] = {}
@@ -677,6 +685,9 @@ class EntityCache:
         across all of them.
         """
         import ifcopenshell
+
+        for layer_material in layer_set.layers:
+            self.surface_uses.append((product, None, layer_material))
 
         ifc_set = self.get_or_create_layer_set(layer_set, thickness_scale)
         offset = snap_to_precision(offset_from_reference_line)
