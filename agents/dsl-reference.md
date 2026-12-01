@@ -131,7 +131,7 @@ mesh.simplify(strength=50, *, height_map_only=False) -> mesh  # decimation, stre
 
 # --- materials ---
 Material(key: str, thickness_mm: int = None, profile_mm: (w, h) = None, lay: Lay | str = None)
-Lay(turn_cdeg: int = 0, shift_mm: (u, v) = (0, 0))    # for Material(lay=…) only
+Lay(turn_cdeg: int = 0, shift_mm: (u, v) = (0, 0), path_mm: [(x, y, z), …] = None)    # for Material(lay=…) only
 LayerSet(layers: list[Material], outward: (dx, dy, dz), name=None)
 
 # --- elements ---
@@ -488,7 +488,7 @@ A registry key attaches material Psets itself — `props=` is for element-level 
 
 **A textured material lays itself; `lay=` is for the one element where the default is wrong.**
 The compiler resolves the direction per element (a member along its path, brick along the wall's run, tiles up the roof's fall, a floor along its longest edge) and writes it to `output.surfaces.json` beside the IFC, never into the IFC.
-`Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))` turns that lay 45° about the face normal and shifts the pattern 120 mm along its v: integer centidegrees, integer mm.
+`Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))` turns that lay 45° about the face normal and shifts the pattern 120 mm along its v: integer centidegrees, integer mm. A freeform `Mesh` has no axis the compiler can read, so a log or a carved beam states it: `Material(key="Timber_C24", lay=Lay(path_mm=[(0, 0, 300), (0, 4000, 300)]))`, two or more points in the element's own coordinates; the grain then follows that path. Without it a member material on a `Mesh` warns and lies in the world frame.
 `lay="run"` (or `"axis"`, `"fall"`, `"span"`, `"world"`) replaces the lay word outright.
 A lay the compiler cannot resolve on an element is a `warning:` naming it, and that element uses the world frame.
 `lay=` on a material with no surface is a construction error.

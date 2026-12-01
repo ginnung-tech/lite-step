@@ -578,3 +578,41 @@ def test_a_failed_write_leaves_no_stale_sidecar(build, monkeypatch):
     second = build(_wall())
     assert "surfaces sidecar not written" in second.err
     assert not second.sidecar_path.exists()
+
+
+# ------------------------------------------------- an element that states its own axis
+
+def _log_mesh(length=4000, half=120, lay=None):
+    """A square 'log' as a Mesh along +Y at x = 1000, z = 300: freeform, so it has no sweep path."""
+    x0, x1, z0, z1 = 1000 - half, 1000 + half, 300 - half, 300 + half
+    vertices = [(x0, 0, z0), (x1, 0, z0), (x1, 0, z1), (x0, 0, z1),
+                (x0, length, z0), (x1, length, z0), (x1, length, z1), (x0, length, z1)]
+    faces = [(0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6), (0, 4, 5), (0, 5, 1),
+             (1, 5, 6), (1, 6, 2), (2, 6, 7), (2, 7, 3), (3, 7, 4), (3, 4, 0)]
+    material = Material(key="Timber_C24", lay=lay) if lay is not None else "Timber_C24"
+    return Mesh(name="log", vertices=[Point(x=x, y=y, z=z) for x, y, z in vertices], faces=faces,
+                is_watertight=True, material=material)
+
+
+def test_a_mesh_that_states_its_axis_lies_along_it(build):
+    out = build(_log_mesh(lay=Lay(path_mm=((1000, 0, 300), (1000, 4000, 300)))))
+    lay = out.lay("mesh:log:storey:ground", "Timber_C24")
+    assert lay.lay == "axis"
+    assert lay.path == [(1000, 0, 300), (1000, 4000, 300)]
+    assert abs(sum(a * b for a, b in zip(lay.v, (0.0, 1.0, 0.0)))) < 1e-9      # across the log
+    assert "cannot be resolved" not in out.err
+
+
+def test_a_mesh_without_a_stated_axis_still_warns(build):
+    out = build(_log_mesh())
+    assert out.lay("mesh:log:storey:ground", "Timber_C24") is None
+    assert "mesh:log:storey:ground" in out.err and "cannot be resolved" in out.err
+
+
+def test_a_stated_path_is_checked_where_it_is_written():
+    with pytest.raises(ValueError, match="two or more points"):
+        Lay(path_mm=((0, 0, 0),))
+    with pytest.raises(ValueError, match="the same"):
+        Lay(path_mm=((0, 0, 0), (0, 0, 0)))
+    with pytest.raises(ValueError, match="no turn_cdeg or shift_mm"):
+        Lay(path_mm=((0, 0, 0), (0, 1000, 0)), turn_cdeg=4500)
