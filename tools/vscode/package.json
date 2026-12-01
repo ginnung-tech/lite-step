@@ -57,6 +57,24 @@
         "category": "Lite-STEP"
       },
       {
+        "command": "litestep.openInNative",
+        "title": "Ginnung Native: Open Project",
+        "icon": "$(device-desktop)",
+        "category": "Lite-STEP"
+      },
+      {
+        "command": "litestep.nativeShowEvidence",
+        "title": "Ginnung Native: Show Evidence Scene",
+        "icon": "$(telescope)",
+        "category": "Lite-STEP"
+      },
+      {
+        "command": "litestep.nativePlaySimulation",
+        "title": "Ginnung Native: Play Simulation Result",
+        "icon": "$(play)",
+        "category": "Lite-STEP"
+      },
+      {
         "command": "litestep.refresh",
         "title": "Refresh Detection",
         "icon": "$(refresh)",
@@ -211,6 +229,23 @@
           "type": "number",
           "default": 9876,
           "description": "WebSocket port of the Blender Lite-STEP server"
+        },
+        "litestep.nativePort": {
+          "type": "number",
+          "default": 8765,
+          "description": "Control port of the Ginnung native app (native-control)"
+        },
+        "litestep.nativePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Optional path to a `ginnung-native` checkout. When the app is not running, the Ginnung Native commands start it from here (`python -m ginnung_native run`, with `litestep.pythonPath`, which then needs ifcopenshell)."
+        },
+        "litestep.godotPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Optional path to the Godot 4 executable used to start the Ginnung native app. Empty: the `GODOT_BIN` environment variable."
         },
         "litestep.liteStepPath": {
           "type": "string",

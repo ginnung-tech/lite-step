@@ -18,6 +18,18 @@ import { compileLiteStep, readIfcFile, findLiteStepRepo } from "./compiler";
 import { isLiteStepFile, clearCache } from "./detection";
 import { PreviewPanel } from "./preview-panel";
 import { pushIfcToBlender } from "./blender-client";
+import { execFile } from "node:child_process";
+import {
+  DEFAULT_NATIVE_PORT,
+  type EvidenceScene,
+  NativeCommandError,
+  NativeSession,
+  type ProjectOpened,
+  type RefusedRecord,
+  type SimResult,
+  describeOpened,
+  nativeStartCommand,
+} from "./native-client";
 import { GitCredentialBroker, getGinnungConfigDir } from "./git-credential-broker";
 import {
   DEFAULT_API_BASE_URL,
@@ -268,6 +280,15 @@ export function activate(context: vscode.ExtensionContext) {
         await pushFileToBlender(filePath);
       }
     ),
+    vscode.commands.registerCommand("litestep.openInNative", async (uri?: vscode.Uri) => {
+      await openProjectInNative(uri);
+    }),
+    vscode.commands.registerCommand("litestep.nativeShowEvidence", async () => {
+      await showEvidenceInNative();
+    }),
+    vscode.commands.registerCommand("litestep.nativePlaySimulation", async () => {
+      await playSimulationInNative();
+    }),
     vscode.commands.registerCommand("litestep.refresh", () => {
       clearCache();
       codeLensProvider.refresh();
@@ -594,6 +615,191 @@ async function pushFileToBlender(filePath: string): Promise<void> {
         }
       }
     );
+  }
+}
+
+// ── Ginnung native app ─────────────────────────────────────
+
+const nativeLog = vscode.window.createOutputChannel("Lite-STEP: Ginnung Native");
+
+function nativeSettings(): { port: number; nativePath: string; godotPath: string; python: string } {
+  const cfg = vscode.workspace.getConfiguration("litestep");
+  return {
+    port: cfg.get<number>("nativePort", DEFAULT_NATIVE_PORT),
+    nativePath: cfg.get<string>("nativePath", "").trim(),
+    godotPath: cfg.get<string>("godotPath", "").trim(),
+    python: cfg.get<string>("pythonPath", "python").trim() || "python",
+  };
+}
+
+/** Starts the app from the configured checkout and resolves once it listens. */
+function startNativeApp(s: ReturnType<typeof nativeSettings>): Promise<void> {
+  let liteStepPath: string | undefined;
+  try {
+    liteStepPath = findLiteStepRepo();
+  } catch (e: any) {
+    nativeLog.appendLine(`warning: no lite-step checkout found (${e?.message ?? e}); the app's builder will look for its own`);
+  }
+  const start = nativeStartCommand({ nativePath: s.nativePath, python: s.python, port: s.port, liteStepPath, godotPath: s.godotPath || undefined });
+  nativeLog.appendLine(`starting: ${start.command} ${start.args.join(" ")} (in ${s.nativePath}; ${Object.entries(start.env).map(([k, v]) => `${k}=${v}`).join(" ")})`);
+  return new Promise((resolve, reject) => {
+    execFile(start.command, start.args, { cwd: s.nativePath, env: { ...process.env, ...start.env }, timeout: 180000, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (stdout.trim()) nativeLog.appendLine(stdout.trim());
+        if (stderr.trim()) nativeLog.appendLine(stderr.trim());
+        if (err) {
+          return reject(new Error(`could not start the Ginnung native app: ${stderr.trim().split(/\r?\n/).pop() || err.message}`));
+        }
+        resolve();
+      });
+  });
+}
+
+/** A session with the app, starting it first when it is not running and a checkout is configured. */
+async function nativeSession(): Promise<NativeSession | undefined> {
+  const s = nativeSettings();
+  try {
+    return await NativeSession.connect(s.port, 2500);
+  } catch (first: any) {
+    nativeLog.appendLine(`not reachable on port ${s.port}: ${first.message}`);
+    if (!s.nativePath) {
+      vscode.window.showErrorMessage(
+        `Lite-STEP: ${first.message} Start the Ginnung native app with its control port ${s.port} ` +
+        "(`ginnung-native run --port " + s.port + "`), or set `litestep.nativePath` to a ginnung-native checkout so it can be started from here.");
+      return undefined;
+    }
+    if (!fs.existsSync(path.join(s.nativePath, "tools", "ginnung_native"))) {
+      vscode.window.showErrorMessage(`Lite-STEP: \`litestep.nativePath\` (${s.nativePath}) is not a ginnung-native checkout: it has no tools/ginnung_native.`);
+      return undefined;
+    }
+    try {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "Starting the Ginnung native app…", cancellable: false },
+        () => startNativeApp(s));
+      return await NativeSession.connect(s.port, 10000);
+    } catch (e: any) {
+      nativeLog.appendLine(`start failed: ${e.message}`);
+      vscode.window.showErrorMessage(`Lite-STEP: ${e.message} (details in the "Lite-STEP: Ginnung Native" output)`);
+      return undefined;
+    }
+  }
+}
+
+function showNativeError(e: unknown): void {
+  const message = e instanceof Error ? e.message : String(e);
+  nativeLog.appendLine(`refused or failed: ${message}`);
+  if (e instanceof NativeCommandError && e.code === "user_active") {
+    vscode.window.showWarningMessage("Lite-STEP: someone is using the view in the native app right now. Try again when it is still.");
+  } else if (e instanceof NativeCommandError && e.code === "build_failed") {
+    const tail = typeof e.detail.tail === "string" ? e.detail.tail : "";
+    if (tail) nativeLog.appendLine(tail);
+    nativeLog.show(true);
+    vscode.window.showErrorMessage(`Lite-STEP: the project did not build (${String(e.detail.stage ?? "?")}): ${e.message}`);
+  } else {
+    vscode.window.showErrorMessage(`Lite-STEP: ${message}`);
+  }
+}
+
+function warnRefused(refused: RefusedRecord[]): void {
+  if (!refused.length) return;
+  for (const r of refused) nativeLog.appendLine(`warning: ${r.file} refused at '${r.at}': ${r.reason}`);
+  vscode.window.showWarningMessage(
+    `Lite-STEP: ${refused.length} file${refused.length === 1 ? "" : "s"} beside the model broke ${refused.length === 1 ? "its" : "their"} contract and ` +
+    `${refused.length === 1 ? "is" : "are"} not shown: ${refused.map((r) => `${path.basename(path.dirname(r.file))}/${path.basename(r.file)} (${r.at}: ${r.reason})`).join("; ")}`);
+}
+
+/** The project the command is about: the given file's, the active editor's, else the first workspace folder's. */
+function projectForNative(uri?: vscode.Uri): GinnungProject | null {
+  const starts = [uri?.fsPath, vscode.window.activeTextEditor?.document.uri.fsPath,
+    ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)];
+  for (const start of starts) {
+    if (!start) continue;
+    const dir = fs.existsSync(start) && fs.statSync(start).isDirectory() ? start : path.dirname(start);
+    const project = findGinnungProject(dir);
+    if (project) return project;
+  }
+  return null;
+}
+
+async function openProjectInNative(uri?: vscode.Uri): Promise<void> {
+  let project: GinnungProject | null;
+  try {
+    project = projectForNative(uri);
+  } catch (e: any) {
+    vscode.window.showErrorMessage(`Lite-STEP: ${e.message}`);
+    return;
+  }
+  if (!project) {
+    vscode.window.showWarningMessage("Lite-STEP: no Ginnung project here: no `ginnung.json` in this folder or above it.");
+    return;
+  }
+  const session = await nativeSession();
+  if (!session) return;
+  try {
+    const opened = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Opening ${project.name ?? project.projectId} in the Ginnung native app…`, cancellable: false },
+      // A first open compiles the model; the app allows 30 minutes for that.
+      () => session.call<ProjectOpened>("project.open", { repo: project.dir }, 31 * 60 * 1000));
+    nativeLog.appendLine(`project.open ${project.dir}: ${JSON.stringify(opened)}`);
+    for (const ref of opened.unresolvedRefs ?? []) nativeLog.appendLine(`warning: large file not fetched (no GINNUNG_TOKEN): ${ref}`);
+    if (opened.unresolvedRefs?.length) {
+      vscode.window.showWarningMessage(`Lite-STEP: ${opened.unresolvedRefs.length} large file(s) were not fetched (the app has no GINNUNG_TOKEN): ${opened.unresolvedRefs.join(", ")}`);
+    }
+    warnRefused(opened.discovered.refused);
+    vscode.window.showInformationMessage(`Lite-STEP: opened ${describeOpened(opened)}`);
+  } catch (e) {
+    showNativeError(e);
+  } finally {
+    session.close();
+  }
+}
+
+async function showEvidenceInNative(): Promise<void> {
+  const session = await nativeSession();
+  if (!session) return;
+  try {
+    const listed = await session.call<{ scenes: EvidenceScene[]; refused?: RefusedRecord[] }>("evidence.list");
+    warnRefused(listed.refused ?? []);
+    if (!listed.scenes.length) {
+      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no evidence scenes (model/evidence/). Open the project there first.");
+      return;
+    }
+    const pick = await vscode.window.showQuickPick(
+      listed.scenes.map((s) => ({ label: s.id, description: s.claim.text, detail: s.stale ? "Measured on an earlier model" : undefined })),
+      { placeHolder: "Evidence scene to show in the native app" });
+    if (!pick) return;
+    const r = await session.call<{ points: number; measurements: number; frames: number; unresolvedRefs: string[] }>("evidence.open", { id: pick.label });
+    nativeLog.appendLine(`evidence.open ${pick.label}: ${JSON.stringify(r)}`);
+    const missing = r.unresolvedRefs?.length ? `; not in this model: ${r.unresolvedRefs.join(", ")}` : "";
+    vscode.window.showInformationMessage(`Lite-STEP: showing ${pick.label}: ${r.points} points, ${r.measurements} measurement(s), ${r.frames} frame(s)${missing}`);
+  } catch (e) {
+    showNativeError(e);
+  } finally {
+    session.close();
+  }
+}
+
+async function playSimulationInNative(): Promise<void> {
+  const session = await nativeSession();
+  if (!session) return;
+  try {
+    const listed = await session.call<{ results: SimResult[]; refused?: RefusedRecord[] }>("sim.results");
+    warnRefused(listed.refused ?? []);
+    if (!listed.results.length) {
+      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no simulation results (model/simulations/results/). Open the project there first.");
+      return;
+    }
+    const pick = await vscode.window.showQuickPick(
+      listed.results.map((r) => ({ label: r.title, description: `${r.level} · ${r.solver}`, detail: `${r.runId}, 0 to ${r.playableTo} s`, runId: r.runId })),
+      { placeHolder: "Simulation result to play in the native app" });
+    if (!pick) return;
+    await session.call("sim.play", { runId: pick.runId, t: 0, speed: 1 });
+    nativeLog.appendLine(`sim.play ${pick.runId}`);
+    vscode.window.showInformationMessage(`Lite-STEP: playing ${pick.label} (${pick.description})`);
+  } catch (e) {
+    showNativeError(e);
+  } finally {
+    session.close();
   }
 }
 

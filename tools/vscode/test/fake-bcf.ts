@@ -107,7 +107,7 @@ function seedAuthored(state: FakeBcf): void {
 }
 
 function seedCaptured(state: FakeBcf): void {
-  // The list, with the single-topic captures over it (the list omits archive-only fields such as modified_author).
+  // The list, with the single-topic captures over it.
   const singles = [fixture("topic-open.json"), fixture("topic-resolved.json")];
   const list = fixture<Json[]>("topics-list.json");
   state.topics = new Map(list.map((t) => [t.guid as string, t]));
@@ -118,8 +118,8 @@ function seedCaptured(state: FakeBcf): void {
   state.selections = new Map([[CAPTURED.viewpoint, fixture("selection.json")]]);
 }
 
-/** Fields the list omits (bcf-api: archive-only). */
-const LIST_OMITS = ["modified_author"];
+/** Fields the list omits. None today: since bcf-api gained `modified_author` in the list, a listed topic has every field of a single one. */
+const LIST_OMITS: string[] = [];
 
 const TOPIC_WRITE = writeFields("topicWrite");
 const COMMENT_WRITE = writeFields("commentWrite");
