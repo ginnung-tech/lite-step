@@ -476,7 +476,7 @@ def test_the_command_line_push_compiles_a_script_as_its_author_runs_it(running, 
                       "pathlib.Path('output.ifc').write_bytes(b'ISO-10303-21; ran as ' + sys.argv[0].encode())\n", encoding="utf-8")
     assert cli["main"](["push", str(script), "--port", str(port)]) == 0
     assert seen == [("output.ifc", None)]
-    assert (tmp_path / "output.ifc").read_bytes() == b"ISO-10303-21; ran as model.py"
+    assert (tmp_path / "output.ifc").read_bytes() == b"ISO-10303-21; ran as " + str(script.resolve()).encode()
     script.write_text("raise SystemExit(3)\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="did not compile"):
         cli["main"](["push", str(script), "--port", str(port)])
