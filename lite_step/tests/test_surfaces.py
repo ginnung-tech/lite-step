@@ -23,7 +23,8 @@ from lite_step.materials.dk import (
     MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface,
 )
 from lite_step.models import (
-    Box, Extrude, Material, Mesh, Point, Project, Roof, Slab, Storey, Sweep, Wall, Window,
+    Box, Extrude, LayerSet, Material, Mesh, Point, Project, Roof, Slab, Storey, Sweep, Wall,
+    Window,
 )
 from lite_step.surfaces import mapping, sidecar
 from lite_step.surfaces.bundled import BUNDLED, TEXTURES_DIR
@@ -325,6 +326,20 @@ def test_wall_running_north_lies_along_its_own_run(build):
     assert lay.lay == "run"
     assert lay.u == pytest.approx((0.0, 1.0, 0.0))
     assert lay.v == pytest.approx((0.0, 0.0, 1.0))
+
+
+def test_layered_wall_lays_its_brick_leaf_along_the_run(build):
+    wall = Wall(name="south", layers=LayerSet(outward=(0, -1, 0), layers=[
+        Material(key="Brick_Red_DK", thickness_mm=108),
+        Material(key="Cavity_Ventilated", thickness_mm=42),
+        Material(key="MineralWool_Facade34", thickness_mm=150)]))
+    wall.add(Box(start=Point(x=0, y=0, z=0), end=Point(x=4000, y=300, z=2400)))
+    out = build(wall)
+    assert set(out.doc.materials) == {"Brick_Red_DK"}   # the only layer with a surface
+    lay = out.lay("wall:south:storey:ground", "Brick_Red_DK")
+    assert lay.lay == "run"
+    assert lay.origin == (0, 0, 0)
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))
 
 
 def test_rafter_lies_along_its_sweep_path(build):
