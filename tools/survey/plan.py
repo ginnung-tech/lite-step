@@ -243,10 +243,11 @@ def normalize_file(workdir: Path) -> list[str]:
     target = p.resolve()
     if p.is_symlink() or target.parent != survey:
         logger.warning("survey plan: plan.json is a link or outside survey/; %d spelling(s) not written back: %s",
-                       len(notes), " | ".join(notes))
+                       len(notes), json.dumps(notes, ensure_ascii=True))  # escaped: the notes quote the agent's text
         return []
     target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    logger.warning("survey plan: normalised %d spelling(s) in plan.json: %s", len(notes), " | ".join(notes))
+    logger.warning("survey plan: normalised %d spelling(s) in plan.json: %s", len(notes),
+                   json.dumps(notes, ensure_ascii=True))  # escaped: the notes quote the agent's text
     return notes
 
 
