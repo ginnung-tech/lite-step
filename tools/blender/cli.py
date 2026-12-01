@@ -23,7 +23,8 @@ def _compile(script: Path) -> Path:
     reported as not compiled."""
     out = script.with_name("output.ifc")
     before = out.stat().st_mtime_ns if out.is_file() else None
-    ran = subprocess.run([sys.executable, script.name], cwd=script.parent)
+    # The script's absolute path, never its bare name: a file name is not read as an option.
+    ran = subprocess.run([sys.executable, str(script.resolve())], cwd=script.parent)
     if ran.returncode != 0 or not out.is_file() or out.stat().st_mtime_ns == before:
         raise SystemExit(f"error: {script.name} did not compile to {out.name}")
     return out
