@@ -22,7 +22,8 @@ export async function pushIfcToBlender(
   filename: string,
   port: number = 9876,
   timeoutMs: number = 10000,
-  blendPath?: string
+  blendPath?: string,
+  surfacesPath?: string
 ): Promise<BlenderPushResult> {
   return new Promise((resolve) => {
     let resolved = false;
@@ -62,6 +63,8 @@ export async function pushIfcToBlender(
         direction: "to-blender",
         filename,
         blendPath,
+        // The compile's surfaces sidecar on this disk; Blender textures the model from it.
+        surfacesPath,
         sizeBytes: ifcBytes.length,
       });
 

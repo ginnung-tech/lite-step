@@ -402,3 +402,63 @@ def test_the_tools_name_no_private_environment():
         if private_zone in text:
             hits.append(str(path.relative_to(tools)))
     assert hits == []
+
+
+# ---------------------------------------------------------------- surfaces (protocol 1.4)
+
+SIDECAR = "C:/work/house/output.surfaces.json"
+
+
+def _record_surfaces(server):
+    """Replace the receiver with one that records the surfaces file a push named."""
+    seen = []
+    server.on_file_received = lambda data, filename, blend_path=None, surfaces_path=None: seen.append((filename, surfaces_path))
+    return seen
+
+
+def test_a_local_program_may_name_the_surfaces_file_its_compile_wrote(running):
+    server, port, _ = running
+    seen = _record_surfaces(server)
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:      # no Origin: a program on this computer
+            assert "surfaces" in json.loads(await ws.recv())["capabilities"]
+            await ws.send(json.dumps({"type": "ifc.push", "id": "p1", "filename": "output.ifc", "sizeBytes": 13,
+                                      "surfacesPath": SIDECAR}))
+            await ws.send(b"ISO-10303-21;")
+            assert json.loads(await ws.recv())["status"] == "loaded"
+            await ws.send(json.dumps({**PUSH, "id": "p2"}))                    # a push that names none
+            assert json.loads(await ws.recv())["status"] == "loaded"
+
+    _run(go())
+    assert seen == [("output.ifc", SIDECAR), ("model.ifc", None)]
+
+
+def test_a_web_page_never_names_a_surfaces_file_on_this_disk(running):
+    server, port, _ = running
+    seen = _record_surfaces(server)
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
+            await ws.recv()
+            await ws.send(json.dumps(CONNECTED))
+            await ws.send(json.dumps({**PUSH, "surfacesPath": SIDECAR}))
+            assert json.loads(await ws.recv())["status"] == "loaded"
+
+    _run(go())
+    assert seen == [("model.ifc", None)]
+
+
+def test_the_command_line_push_names_the_sidecar_beside_the_ifc(running, tmp_path):
+    server, port, _ = running
+    seen = _record_surfaces(server)
+    import runpy
+
+    cli = runpy.run_path(str(BLENDER_DIR / "cli.py"), run_name="__lite_step_tool__")
+    ifc = tmp_path / "house.ifc"
+    ifc.write_bytes(b"ISO-10303-21;")
+    assert cli["main"](["push", str(ifc), "--port", str(port)]) == 0
+    (tmp_path / "house.surfaces.json").write_text("{}", encoding="utf-8")
+    assert cli["main"](["push", str(ifc), "--port", str(port)]) == 0
+    assert seen == [("house.ifc", None), ("house.ifc", str((tmp_path / "house.surfaces.json").resolve()))]
+    assert cli["main"](["push", str(tmp_path / "nope.ifc"), "--port", str(port)]) == 2

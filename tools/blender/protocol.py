@@ -16,7 +16,7 @@ def build_hello(version: str) -> str:
     return json.dumps({
         "type": "hello",
         "version": version,
-        "capabilities": ["ifc.push"],
+        "capabilities": ["ifc.push", "surfaces"],
         "source": "blender"
     })
 
