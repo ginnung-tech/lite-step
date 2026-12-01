@@ -219,8 +219,10 @@ def test_a_fit_failed_on_its_mean_alone_names_the_gate_it_missed(tmp_path):
     pts = [{"px": p.tolist(), "world": w} for p, w in zip(px, world)]
     r = fit_points(tmp_path, src["id"], pts, now=NOW)
     cam = table(tmp_path, "cameras.json")["cameras"][-1]
-    assert r["fit"] == "failed" and cam["gate"] == "failed"
-    assert "over the 4 px gate" in cam["reason"] and "disagrees" not in cam["reason"], cam["reason"]
+    assert r["fit"] == "failed"
+    assert cam["gate"] == "failed"
+    assert "over the 4 px gate" in cam["reason"], cam["reason"]
+    assert "disagrees" not in cam["reason"]
 
 
 def test_a_viewer_screenshot_that_misses_says_by_how_much(tmp_path):
@@ -228,4 +230,5 @@ def test_a_viewer_screenshot_that_misses_says_by_how_much(tmp_path):
     src = add_source(tmp_path, pic, kind="viewer_screenshot", title="Grab", now=NOW, viewer_camera=CAM.to_contract())
     fit_viewer(tmp_path, src["id"], scene(), now=NOW)
     cam = table(tmp_path, "cameras.json")["cameras"][-1]
-    assert cam["gate"] == "failed" and "under the 80% gate" in cam["reason"], cam["reason"]
+    assert cam["gate"] == "failed"
+    assert "under the 80% gate" in cam["reason"], cam["reason"]

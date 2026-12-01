@@ -516,11 +516,14 @@ def fit_viewer(workdir: str | Path, source_id: str, scene, *, now: str, gate: fl
     cams = _read(survey_dir(wd) / CAMERAS, "cameras")
     version = _next_version(cams, source_id)
     passed = bool(hit.any()) and a.model_within_px >= gate
+    if not hit.any():
+        reason = "the viewer's own camera sees none of the model"
+    else:
+        reason = f"the viewer's own camera; {a.model_within_px:.0%} of model pixels within {TOL_PX:g} px"
+        if not passed:
+            reason += f", under the {gate:.0%} gate"  # a failure names the gate it missed
     entry = {"source": source_id, "version": version, "camera": camd, "method": "viewer", "residualMm": 0.0,
-             "gate": "passed" if passed else "failed", "frozenAt": now,
-             "reason": (f"the viewer's own camera; {a.model_within_px:.0%} of model pixels within {TOL_PX:g} px"
-                        + ("" if passed else f", under the {gate:.0%} gate")
-                        if hit.any() else "the viewer's own camera sees none of the model"),
+             "gate": "passed" if passed else "failed", "frozenAt": now, "reason": reason,
              "overlay": _save_overlay(wd, source_id, version, img, hit),
              "agreement": {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4),
                            "sourceWithinPx": round(a.source_within_px, 4),

@@ -191,4 +191,5 @@ def test_a_drawing_fit_that_misses_on_its_mean_names_the_gate(tmp_path):
         p["px"] = [p["px"][0] + dx, p["px"][1] + dy]
     r = fit_points_ortho(tmp_path, src["id"], pts, view="south", now=NOW)
     entry = json.loads((tmp_path / "survey" / "cameras.json").read_text())["cameras"][-1]
-    assert r["fit"] == "failed" and "over the 4 px gate" in entry["reason"], entry["reason"]
+    assert r["fit"] == "failed"
+    assert "over the 4 px gate" in entry["reason"], entry["reason"]

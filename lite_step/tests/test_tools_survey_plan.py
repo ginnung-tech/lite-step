@@ -457,7 +457,8 @@ def test_run5_round3_counts_no_part_met_that_rests_on_a_photo_whose_fit_failed(t
     assert sp.read_plan(wd)["items"][2]["model"] == "unverified"  # written back, so the next round starts from it
     assert sp.check_shape(sp.read_plan(wd)) == []
     bay = next(u for u in found if u["id"] == "bay-along")  # through the measure file it names: all three photos
-    assert bay["pictures"] == ["carport-a-outside", "carport-b-inside", "carport-c-corner"] and bay["named"]
+    assert bay["pictures"] == ["carport-a-outside", "carport-b-inside", "carport-c-corner"]
+    assert bay["named"]
     texts = [o["text"] for o in out["open"]]
     assert "carport-a-outside did not line up with the model (camera v1): 8 control points, PnP; mean 7.4 px" in texts
     assert any(t.startswith("Post spacing along each beam row: unverified on this model.") for t in texts)
@@ -470,7 +471,8 @@ def test_a_part_resting_on_lined_up_photos_stays_met(tmp_path):
         c.update(gate="passed", reason="8 control points, PnP; mean 2.1 px")
     (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
     plan, found = sp.mark_unverified_file(wd)
-    assert found == [] and sp.round_summary(None, plan)["met"] == 15
+    assert found == []
+    assert sp.round_summary(None, plan)["met"] == 15
     assert sp.evidence_open(wd, found, has_model=True) == []
 
 
@@ -482,7 +484,8 @@ def test_the_latest_camera_decides_and_only_the_pictures_an_item_names_count(tmp
          "reason": "a refit on this model that failed"}]
     (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
     found = {u["id"]: u for u in sp.mark_unverified(wd, sp.read_plan(wd))}
-    assert "slab" not in found and "rafter-count" not in found  # carport-a / carport-b only: both lined up
+    assert "slab" not in found  # carport-a only: lined up
+    assert "rafter-count" not in found  # carport-b only: lined up
     assert found["shed"]["pictures"] == ["carport-c-corner"]  # its v1 passed, its latest (v2) failed
     assert found["bay-along"]["pictures"] == ["carport-c-corner"]
 
@@ -492,7 +495,8 @@ def test_a_measured_part_that_names_no_picture_rests_on_all_of_them(tmp_path):
     plan = sp.read_plan(wd)
     plan["items"][4]["source"] = "joint measurement over the round-1 estimate"  # post height: names nothing
     found = {u["id"]: u for u in sp.mark_unverified(wd, plan)}
-    assert found["post-height"]["named"] is False and len(found["post-height"]["pictures"]) == 3
+    assert found["post-height"]["named"] is False
+    assert len(found["post-height"]["pictures"]) == 3
     assert "its source names no picture" in sp.evidence_open(wd, [found["post-height"]], has_model=True)[-1]["text"]
 
 
@@ -543,5 +547,6 @@ def test_recording_a_round_by_hand_marks_unverified_and_counts_it(tmp_path, caps
     (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     assert main(["plan", "record", "--workdir", str(wd)]) == 0, capsys.readouterr().out
     out = json.loads(capsys.readouterr().out)
-    assert out["iteration"]["met"] == 1 and out["round"]["met"] == 1
+    assert out["iteration"]["met"] == 1
+    assert out["round"]["met"] == 1
     assert any("did not line up" in o["text"] for o in out["round"]["open"])

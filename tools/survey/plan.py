@@ -594,11 +594,16 @@ def mark_unverified_file(workdir: Path) -> tuple[Plan | None, list[dict[str, Any
     found = mark_unverified(Path(workdir), plan)
     for u in found:
         logger.warning("survey plan: item %s is met in plan.json but rests on %s with no lined-up camera; marked "
-                       "unverified", u["id"], ", ".join(u["pictures"]))
+                       "unverified", _log_id(u["id"]), ", ".join(_log_id(x) for x in u["pictures"]))
     if found and not _write_plan(Path(workdir), plan):
         logger.warning("survey plan: plan.json is a link or outside survey/; %d unverified item(s) not written back "
                        "(the round still reports them)", len(found))
     return plan, found
+
+
+def _log_id(v: Any) -> str:
+    """An id from the agent's files, as a log may carry it: the id characters only (no line breaks, no markup)."""
+    return re.sub(r"[^a-z0-9_-]", "?", str(v))[:64]
 
 
 def _clip(text: str, n: int) -> str:
