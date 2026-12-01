@@ -62,6 +62,7 @@ if __name__ == "__main__":
 '''
 DOOR, WINDOW, SPACE = "door:main:wall:south", "window:north:wall:north", "space:room"
 DOOR_WIDTH_M, DOOR_FLOW = 0.9, 1.3
+SHUFFLE_8_SEED_1 = [4, 3, 2, 7, 5, 6, 0, 1]
 
 
 @pytest.fixture(scope="module")
@@ -386,3 +387,12 @@ def test_the_vendored_fixtures_are_the_contracts():
     drift = [str(p.relative_to(CONTRACT)) for p in sorted(CONTRACT.rglob("*")) if p.is_file()
              and (not (live / p.relative_to(CONTRACT)).is_file() or (live / p.relative_to(CONTRACT)).read_bytes().replace(b"\r\n", b"\n") != p.read_bytes().replace(b"\r\n", b"\n"))]
     assert drift == [], "copy these again from infrastructure/contracts/sim-solver/fixtures"
+
+
+def test_placement_uses_a_shuffle_any_implementation_can_repeat():
+    from tools.sim.egress import shuffled
+    assert shuffled(10, 1) == shuffled(10, 1) and sorted(shuffled(10, 1)) == list(range(10))
+    assert shuffled(10, 1) != shuffled(10, 2)
+    # Pinned: the C++ engine of this solver must give these exact orders.
+    assert shuffled(8, 1) == SHUFFLE_8_SEED_1
+    assert shuffled(1, 5) == [0] and shuffled(0, 5) == []

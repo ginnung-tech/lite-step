@@ -15,7 +15,8 @@ The method, as ``solver.json`` states it:
   for a level doorway), counted where people enter it.
 - Everyone starts at once and knows the way. No stairs, no smoke, no behaviour.
 
-Deterministic: the same ``in/`` gives the same ``out/``, byte for byte.
+Deterministic: the same ``in/`` gives the same ``out/``, byte for byte, in every implementation
+(placement uses a spelled-out shuffle; distances are plain square roots, never ``hypot``).
 """
 from __future__ import annotations
 
@@ -203,6 +204,26 @@ class Floor:
         return (float(self.origin[0] + (i + 0.5) * self.cell), float(self.origin[1] + (j + 0.5) * self.cell))
 
 
+_MASK64 = (1 << 64) - 1
+
+
+def shuffled(count: int, seed: int) -> list[int]:
+    """``0 .. count-1`` in a fixed order that depends on ``seed`` alone: a Fisher-Yates shuffle driven
+    by SplitMix64. Spelled out, not taken from a library, so every implementation of this solver
+    places the same people in the same spots."""
+    state = seed & _MASK64
+    order = list(range(count))
+    for i in range(count - 1, 0, -1):
+        state = (state + 0x9E3779B97F4A7C15) & _MASK64
+        z = state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+        z ^= z >> 31
+        j = z % (i + 1)
+        order[i], order[j] = order[j], order[i]
+    return order
+
+
 def _place(floor: Floor, spaces: dict, occupants: list[dict]) -> tuple[list[tuple[float, float]], list[str]]:
     """Where everyone stands at the start: spread over the room, 0.45 m apart at least, the same every run."""
     by_ref = {k: s for s in spaces["items"] for k in (s["ref"], s["globalId"])}
@@ -228,7 +249,7 @@ def _place(floor: Floor, spaces: dict, occupants: list[dict]) -> tuple[list[tupl
             raise SimError(f"inputs.occupants[{n}].space",
                            f"'{ref}' has nowhere to stand that is inside: it is open to the outside, or not on this floor")
         # A fixed shuffle: the same scenario places the same people in the same spots.
-        order = np.random.default_rng(1 + n).permutation(len(cells))
+        order = shuffled(len(cells), 1 + n)
         placed = 0
         for k in order:
             x, y = floor.centre(int(cells[k][0]), int(cells[k][1]))
@@ -399,7 +420,7 @@ class Crowd:
         from_way = int(floor.way[i, j])
         rate = WINDOW_SPEED if from_way and not floor.ways[from_way - 1]["door"] else self.speed
         for gx, gy in self._goals(i, j):
-            length = math.hypot(gx - x, gy - y)
+            length = math.sqrt((gx - x) * (gx - x) + (gy - y) * (gy - y))
             if length < 1e-9:
                 continue
             f = min(1.0, rate * STEP_S / length)
@@ -415,7 +436,7 @@ class Crowd:
             if entering:
                 self.in_way[a] = entering
             buckets[self._bucket(x, y)].remove(a)
-            self.moved[a] += math.hypot(nx - x, ny - y)
+            self.moved[a] += math.sqrt((nx - x) * (nx - x) + (ny - y) * (ny - y))
             self.pos[a] = (nx, ny)
             buckets.setdefault(self._bucket(nx, ny), []).append(a)
             return True
