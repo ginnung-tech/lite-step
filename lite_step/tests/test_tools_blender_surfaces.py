@@ -182,7 +182,7 @@ def test_in_a_real_blender_the_wall_and_the_rafter_are_textured_along_their_lay(
     # --background, and no --factory-startup: Bonsai is the person's own install, and nothing is reset.
     ran = subprocess.run([os.environ["BLENDER_BIN"], "--background", "--python", str(script), "--",
                           str(tmp_path / "output.ifc"), str(MODULE)], capture_output=True, text=True, timeout=900)
-    line = next((l for l in ran.stdout.splitlines() if l.startswith("RESULT ")), None)
+    line = next((row for row in ran.stdout.splitlines() if row.startswith("RESULT ")), None)
     assert line is not None, ran.stdout[-1500:] + ran.stderr[-1500:]
     out = json.loads(line[len("RESULT "):])
     assert out["report"]["textured"] == 2 and out["report"]["flat"] == [] and out["again"] == 2
