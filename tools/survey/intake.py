@@ -32,6 +32,7 @@ import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera
 from .fit import fit_perspective
+from .plan import REQUEST_SOURCE
 
 VERSION = "1.2"
 TOL_PX = 2.0
@@ -196,7 +197,14 @@ def add_source(workdir: str | Path, picture: str | Path, *, kind: str, title: st
     for e in table["sources"]:
         if e.get("sha256") == digest:
             return e
-    sid = _unique_id({e["id"] for e in table["sources"]}, _check_id(source_id or _slug(pic.name)))
+    if source_id == REQUEST_SOURCE:
+        # survey 1.6 (lite-step#83): a plan's check cites `request` for the request itself, so no source may hold that
+        # id; a source named so would turn a words-only survey's check into a refusal citing it
+        raise IntakeError(f"source id {REQUEST_SOURCE!r} is reserved: a plan's check cites it for the request "
+                          "itself; give the source another id")
+    # the reserved id is taken from the start, so a file named request.txt becomes `request-2`
+    taken = {e["id"] for e in table["sources"]} | {REQUEST_SOURCE}
+    sid = _unique_id(taken, _check_id(source_id or _slug(pic.name)))
     dest = confined(s, f"sources/{sid}{pic.suffix.lower() or '.bin'}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(pic, dest)

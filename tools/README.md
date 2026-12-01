@@ -284,7 +284,9 @@ to them:
 - a request's first round, and a round on the same model as the last, report `previousCheck: not_checked`;
 - an instruction carries `checkSpec`, and a reported check or `converged` carries `checkResult`: a number
   measured on the person's own pictures (never a viewer screenshot, text or an illustration), each with a
-  passed camera, its `output` a file under `survey/` written this round;
+  passed camera, its `output` a file under `survey/` written this round. While `sources.json` holds no picture
+  of the person's own (a request made from the viewer, or in words), the source is `request`, the request itself,
+  and the number is measured on the model: what must differ between the version the person saw and the next;
 - an instruction that calls a value measured names what it was measured on: pictures with a lined-up camera,
   or the survey/ file of the run that gave it (`survey measure` solves its own cameras, so its `ok` is not one).
 
