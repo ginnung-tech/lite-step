@@ -118,9 +118,6 @@ function seedCaptured(state: FakeBcf): void {
   state.selections = new Map([[CAPTURED.viewpoint, fixture("selection.json")]]);
 }
 
-/** Fields the list omits. None today: since bcf-api gained `modified_author` in the list, a listed topic has every field of a single one. */
-const LIST_OMITS: string[] = [];
-
 const TOPIC_WRITE = writeFields("topicWrite");
 const COMMENT_WRITE = writeFields("commentWrite");
 
@@ -215,7 +212,7 @@ export async function startFakeBcf(opts: { project?: string; captured?: boolean 
       if (m?.[1] !== project) return json(404, { message: fixture<{ message: string }>("error-project-not-found.json").message.replace("P0999", m?.[1] ?? "") });
       const [, , guid, rest] = m;
       if (!guid) {
-        const all = [...state.topics.values()].filter((t) => !state.listed || state.listed.has(t.guid as string)).map((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !LIST_OMITS.includes(k))));
+        const all = [...state.topics.values()].filter((t) => !state.listed || state.listed.has(t.guid as string));
         const top = Number(url.searchParams.get("$top") ?? 100);
         const skip = state.ignoreSkip ? 0 : Number(url.searchParams.get("$skip") ?? 0);
         return json(200, all.slice(skip, skip + top));

@@ -21,12 +21,14 @@ import { pushIfcToBlender } from "./blender-client";
 import { execFile } from "node:child_process";
 import {
   DEFAULT_NATIVE_PORT,
-  type EvidenceScene,
   NativeCommandError,
   NativeSession,
   type ProjectOpened,
   type RefusedRecord,
-  type SimResult,
+  asEvidenceList,
+  asEvidenceOpened,
+  asProjectOpened,
+  asSimResults,
   describeOpened,
   nativeStartCommand,
 } from "./native-client";
@@ -641,7 +643,8 @@ function startNativeApp(s: ReturnType<typeof nativeSettings>): Promise<void> {
     nativeLog.appendLine(`warning: no lite-step checkout found (${e?.message ?? e}); the app's builder will look for its own`);
   }
   const start = nativeStartCommand({ nativePath: s.nativePath, python: s.python, port: s.port, liteStepPath, godotPath: s.godotPath || undefined });
-  nativeLog.appendLine(`starting: ${start.command} ${start.args.join(" ")} (in ${s.nativePath}; ${Object.entries(start.env).map(([k, v]) => `${k}=${v}`).join(" ")})`);
+  const envText = Object.entries(start.env).map(([k, v]) => k + "=" + v).join(" ");
+  nativeLog.appendLine(`starting: ${start.command} ${start.args.join(" ")} (in ${s.nativePath}; ${envText})`);
   return new Promise((resolve, reject) => {
     execFile(start.command, start.args, { cwd: s.nativePath, env: { ...process.env, ...start.env }, timeout: 180000, windowsHide: true },
       (err, stdout, stderr) => {
@@ -660,7 +663,8 @@ async function nativeSession(): Promise<NativeSession | undefined> {
   const s = nativeSettings();
   try {
     return await NativeSession.connect(s.port, 2500);
-  } catch (first: any) {
+  } catch (error_: any) {
+    const first = error_ as Error;
     nativeLog.appendLine(`not reachable on port ${s.port}: ${first.message}`);
     if (!s.nativePath) {
       vscode.window.showErrorMessage(
@@ -694,7 +698,8 @@ function showNativeError(e: unknown): void {
     const tail = typeof e.detail.tail === "string" ? e.detail.tail : "";
     if (tail) nativeLog.appendLine(tail);
     nativeLog.show(true);
-    vscode.window.showErrorMessage(`Lite-STEP: the project did not build (${String(e.detail.stage ?? "?")}): ${e.message}`);
+    const stage = typeof e.detail.stage === "string" ? e.detail.stage : "?";
+    vscode.window.showErrorMessage(`Lite-STEP: the project did not build (${stage}): ${e.message}`);
   } else {
     vscode.window.showErrorMessage(`Lite-STEP: ${message}`);
   }
@@ -703,9 +708,11 @@ function showNativeError(e: unknown): void {
 function warnRefused(refused: RefusedRecord[]): void {
   if (!refused.length) return;
   for (const r of refused) nativeLog.appendLine(`warning: ${r.file} refused at '${r.at}': ${r.reason}`);
-  vscode.window.showWarningMessage(
-    `Lite-STEP: ${refused.length} file${refused.length === 1 ? "" : "s"} beside the model broke ${refused.length === 1 ? "its" : "their"} contract and ` +
-    `${refused.length === 1 ? "is" : "are"} not shown: ${refused.map((r) => `${path.basename(path.dirname(r.file))}/${path.basename(r.file)} (${r.at}: ${r.reason})`).join("; ")}`);
+  const list = refused.map((r) => path.basename(path.dirname(r.file)) + "/" + path.basename(r.file) + " (" + r.at + ": " + r.reason + ")").join("; ");
+  const head = refused.length === 1
+    ? "1 file beside the model broke its contract and is not shown"
+    : `${refused.length} files beside the model broke their contract and are not shown`;
+  vscode.window.showWarningMessage(`Lite-STEP: ${head}: ${list}`);
 }
 
 /** The project the command is about: the given file's, the active editor's, else the first workspace folder's. */
@@ -739,10 +746,10 @@ async function openProjectInNative(uri?: vscode.Uri): Promise<void> {
     const opened = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Opening ${project.name ?? project.projectId} in the Ginnung native app…`, cancellable: false },
       // A first open compiles the model; the app allows 30 minutes for that.
-      () => session.call<ProjectOpened>("project.open", { repo: project.dir }, 31 * 60 * 1000));
+      async (): Promise<ProjectOpened> => asProjectOpened(await session.call("project.open", { repo: project.dir }, 31 * 60 * 1000)));
     nativeLog.appendLine(`project.open ${project.dir}: ${JSON.stringify(opened)}`);
-    for (const ref of opened.unresolvedRefs ?? []) nativeLog.appendLine(`warning: large file not fetched (no GINNUNG_TOKEN): ${ref}`);
-    if (opened.unresolvedRefs?.length) {
+    for (const ref of opened.unresolvedRefs) nativeLog.appendLine(`warning: large file not fetched (no GINNUNG_TOKEN): ${ref}`);
+    if (opened.unresolvedRefs.length) {
       vscode.window.showWarningMessage(`Lite-STEP: ${opened.unresolvedRefs.length} large file(s) were not fetched (the app has no GINNUNG_TOKEN): ${opened.unresolvedRefs.join(", ")}`);
     }
     warnRefused(opened.discovered.refused);
@@ -758,8 +765,8 @@ async function showEvidenceInNative(): Promise<void> {
   const session = await nativeSession();
   if (!session) return;
   try {
-    const listed = await session.call<{ scenes: EvidenceScene[]; refused?: RefusedRecord[] }>("evidence.list");
-    warnRefused(listed.refused ?? []);
+    const listed = asEvidenceList(await session.call("evidence.list"));
+    warnRefused(listed.refused);
     if (!listed.scenes.length) {
       vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no evidence scenes (model/evidence/). Open the project there first.");
       return;
@@ -768,9 +775,9 @@ async function showEvidenceInNative(): Promise<void> {
       listed.scenes.map((s) => ({ label: s.id, description: s.claim.text, detail: s.stale ? "Measured on an earlier model" : undefined })),
       { placeHolder: "Evidence scene to show in the native app" });
     if (!pick) return;
-    const r = await session.call<{ points: number; measurements: number; frames: number; unresolvedRefs: string[] }>("evidence.open", { id: pick.label });
+    const r = asEvidenceOpened(await session.call("evidence.open", { id: pick.label }));
     nativeLog.appendLine(`evidence.open ${pick.label}: ${JSON.stringify(r)}`);
-    const missing = r.unresolvedRefs?.length ? `; not in this model: ${r.unresolvedRefs.join(", ")}` : "";
+    const missing = r.unresolvedRefs.length ? "; not in this model: " + r.unresolvedRefs.join(", ") : "";
     vscode.window.showInformationMessage(`Lite-STEP: showing ${pick.label}: ${r.points} points, ${r.measurements} measurement(s), ${r.frames} frame(s)${missing}`);
   } catch (e) {
     showNativeError(e);
@@ -783,8 +790,8 @@ async function playSimulationInNative(): Promise<void> {
   const session = await nativeSession();
   if (!session) return;
   try {
-    const listed = await session.call<{ results: SimResult[]; refused?: RefusedRecord[] }>("sim.results");
-    warnRefused(listed.refused ?? []);
+    const listed = asSimResults(await session.call("sim.results"));
+    warnRefused(listed.refused);
     if (!listed.results.length) {
       vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no simulation results (model/simulations/results/). Open the project there first.");
       return;

@@ -74,7 +74,7 @@ export interface SimResult {
 /** True when an app speaking `version` ("MAJOR.MINOR") has what this client uses. A malformed version is refused. */
 export function nativeProtocolOk(version: unknown): boolean {
   if (typeof version !== "string") return false;
-  const m = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(version);
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
   if (!m) return false;
   return Number(m[1]) === NATIVE_PROTOCOL_MIN[0] && Number(m[2]) >= NATIVE_PROTOCOL_MIN[1];
 }
@@ -111,11 +111,9 @@ export class NativeSession {
       const timer = setTimeout(() => fail(new NativeConnectionError(`no hello from the native app on ${url} within ${timeoutMs} ms`)), timeoutMs);
       ws.once("error", (e) => fail(new NativeConnectionError(`could not reach the native app on ${url}: ${e.message}`)));
       ws.once("message", (data) => {
-        let first: Record<string, unknown>;
-        try {
-          first = JSON.parse(data.toString());
-        } catch {
-          return fail(new NativeConnectionError(`${url} did not answer as the native app (not JSON)`));
+        const first = parseObject(data.toString());
+        if (!first) {
+          return fail(new NativeConnectionError(`${url} did not answer as the native app (not a JSON object)`));
         }
         if (first.event !== "hello") {
           return fail(new NativeConnectionError(`${url} did not answer as the native app (no hello)`));
@@ -165,23 +163,19 @@ export class NativeSession {
   }
 
   private onMessage(text: string): void {
-    let msg: Reply;
-    try {
-      msg = JSON.parse(text);
-    } catch {
-      return; // not ours to interpret; a reply that never comes times out by name
-    }
+    const msg = parseObject(text) as Reply | null;
+    if (!msg) return; // not ours to interpret; a reply that never comes times out by name
     if (typeof msg.id !== "string") return; // an event
     const w = this.waiting.get(msg.id);
     if (!w) return;
     this.waiting.delete(msg.id);
     clearTimeout(w.timer);
-    if (msg.ok === true && msg.result !== null && typeof msg.result === "object") {
+    if (msg.ok === true && isObject(msg.result)) {
       return w.resolve(msg.result);
     }
     const e = msg.error;
     if (msg.ok === false && e && typeof e.code === "string" && typeof e.message === "string") {
-      const detail = e.detail !== null && typeof e.detail === "object" ? (e.detail as Record<string, unknown>) : {};
+      const detail = isObject(e.detail) ? e.detail : {};
       return w.reject(new NativeCommandError(w.cmd, e.code, e.message, detail));
     }
     w.reject(new NativeConnectionError(`${w.cmd}: the native app's reply breaks the contract: ${text.slice(0, 300)}`));
@@ -194,6 +188,81 @@ export class NativeSession {
       this.waiting.delete(id);
     }
   }
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/** The JSON object in `text`, or null when it is not one (`null`, a list and a number are not). */
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(text);
+    return isObject(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function broken(cmd: string, what: string): NativeConnectionError {
+  return new NativeConnectionError(`${cmd}: the native app's reply breaks the contract: ${what}`);
+}
+
+function isRefused(v: unknown): v is RefusedRecord[] {
+  return Array.isArray(v) && v.every((r) => isObject(r) && typeof r.file === "string" && typeof r.at === "string" && typeof r.reason === "string");
+}
+
+function isCount(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0;
+}
+
+function isStrings(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((s) => typeof s === "string");
+}
+
+/** `project.open`'s result, checked: a reply that lacks a field is an error, never a half-filled message. */
+export function asProjectOpened(r: Record<string, unknown>): ProjectOpened {
+  const d = r.discovered;
+  if (typeof r.commit !== "string" || typeof r.projectId !== "string" || !(r.name === null || typeof r.name === "string")
+    || typeof r.modelVersion !== "string" || !isCount(r.elements) || !isStrings(r.unresolvedRefs) || typeof r.cached !== "boolean") {
+    throw broken("project.open", "commit, projectId, name, modelVersion, elements, unresolvedRefs or cached is missing or mistyped");
+  }
+  if (!isObject(d) || !isCount(d.layers) || !isCount(d.evidence) || !isCount(d.results) || !isRefused(d.refused)
+    || !(d.note === undefined || typeof d.note === "string")) {
+    throw broken("project.open", "discovered must be {layers, evidence, results, refused}");
+  }
+  return r as unknown as ProjectOpened;
+}
+
+/** `evidence.list`'s result, checked. */
+export function asEvidenceList(r: Record<string, unknown>): { scenes: EvidenceScene[]; refused: RefusedRecord[] } {
+  const ok = Array.isArray(r.scenes) && r.scenes.every((s) => isObject(s) && typeof s.id === "string"
+    && isObject(s.claim) && typeof s.claim.text === "string" && typeof s.stale === "boolean");
+  if (!ok || !isRefused(r.refused)) throw broken("evidence.list", "scenes must be [{id, claim: {text}, stale}] with refused");
+  return r as unknown as { scenes: EvidenceScene[]; refused: RefusedRecord[] };
+}
+
+export interface EvidenceOpened {
+  points: number;
+  measurements: number;
+  frames: number;
+  unresolvedRefs: string[];
+}
+
+/** `evidence.open`'s result, checked. */
+export function asEvidenceOpened(r: Record<string, unknown>): EvidenceOpened {
+  if (!isCount(r.points) || !isCount(r.measurements) || !isCount(r.frames) || !isStrings(r.unresolvedRefs)) {
+    throw broken("evidence.open", "points, measurements, frames or unresolvedRefs is missing or mistyped");
+  }
+  return r as unknown as EvidenceOpened;
+}
+
+/** `sim.results`' result, checked. */
+export function asSimResults(r: Record<string, unknown>): { results: SimResult[]; refused: RefusedRecord[] } {
+  const ok = Array.isArray(r.results) && r.results.every((s) => isObject(s) && typeof s.runId === "string"
+    && typeof s.title === "string" && typeof s.level === "string" && typeof s.solver === "string" && typeof s.playableTo === "number");
+  if (!ok || !isRefused(r.refused)) throw broken("sim.results", "results must be [{runId, title, level, solver, playableTo}] with refused");
+  return r as unknown as { results: SimResult[]; refused: RefusedRecord[] };
 }
 
 /** True when something that greets as the native app listens on `port`. */
@@ -226,8 +295,10 @@ export function nativeStartCommand(o: {
   godotPath?: string;
 }): NativeStart {
   const sep = o.nativePath.includes("\\") ? "\\" : "/";
+  let root = o.nativePath;
+  while (root.endsWith("/") || root.endsWith("\\")) root = root.slice(0, -1);
   const env: Record<string, string> = {
-    PYTHONPATH: `${o.nativePath.replace(/[\\/]+$/, "")}${sep}tools`,
+    PYTHONPATH: `${root}${sep}tools`,
     GINNUNG_BUILDER_PYTHON: o.python,
   };
   if (o.liteStepPath) env.LITE_STEP_PATH = o.liteStepPath;
@@ -242,11 +313,13 @@ export function nativeStartCommand(o: {
 /** One line a person can read for what `project.open` returned. */
 export function describeOpened(r: ProjectOpened): string {
   const d = r.discovered;
-  const beside = [
-    d.layers ? `${d.layers} layer${d.layers === 1 ? "" : "s"}` : "",
-    d.evidence ? `${d.evidence} evidence scene${d.evidence === 1 ? "" : "s"}` : "",
-    d.results ? `${d.results} simulation result${d.results === 1 ? "" : "s"}` : "",
-  ].filter(Boolean);
-  return `${r.name ?? r.projectId}: ${r.elements} elements${beside.length ? `, ${beside.join(", ")}` : ""}` +
-    ` (${r.cached ? "cached" : "built"}, commit ${r.commit.slice(0, 12)})`;
+  const parts = [`${r.elements} elements`];
+  const count = (n: number, one: string) => {
+    if (n > 0) parts.push(n === 1 ? `1 ${one}` : `${n} ${one}s`);
+  };
+  count(d.layers, "layer");
+  count(d.evidence, "evidence scene");
+  count(d.results, "simulation result");
+  const how = r.cached ? "cached" : "built";
+  return `${r.name ?? r.projectId}: ${parts.join(", ")} (${how}, commit ${r.commit.slice(0, 12)})`;
 }

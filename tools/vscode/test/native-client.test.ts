@@ -6,6 +6,10 @@ import {
   NativeConnectionError,
   NativeSession,
   type ProjectOpened,
+  asEvidenceList,
+  asEvidenceOpened,
+  asProjectOpened,
+  asSimResults,
   describeOpened,
   nativeProtocolOk,
   nativeStartCommand,
@@ -51,7 +55,7 @@ describe("native app client", () => {
     const app = await fakeApp("0.13", (m) => (m.cmd === "project.open" ? { ok: true, result: OPENED } : null));
     try {
       const s = await NativeSession.connect(app.port);
-      const r = await s.call<ProjectOpened>("project.open", { repo: "C:\\work\\carport" });
+      const r = asProjectOpened(await s.call("project.open", { repo: "C:\\work\\carport" }));
       s.close();
       assert.deepEqual(r.discovered, OPENED.discovered);
       assert.equal(app.seen[0].cmd, "hello");
@@ -120,6 +124,30 @@ describe("native app client", () => {
       await app.close();
     }
     assert.equal(await probeNative(port, 500), false);
+  });
+
+  test("a result that lacks what the command promises is refused, not shown half-filled", () => {
+    assert.throws(() => asProjectOpened({}), /project\.open: the native app's reply breaks the contract/);
+    assert.throws(() => asProjectOpened({ ...OPENED, discovered: { layers: 1 } }), /discovered must be/);
+    assert.throws(() => asProjectOpened({ ...OPENED, elements: "42" }), /missing or mistyped/);
+    assert.equal(asProjectOpened({ ...OPENED }).elements, 42);
+    assert.throws(() => asEvidenceOpened({ points: 1 }), /evidence\.open/);
+    assert.throws(() => asEvidenceList({ scenes: [{ id: "a" }], refused: [] }), /evidence\.list/);
+    assert.throws(() => asSimResults({ results: [] }), /sim\.results/);
+    assert.deepEqual(asSimResults({ results: [], refused: [] }).results, []);
+  });
+
+  test("a peer that sends JSON null is not the app, and a null reply is ignored", async () => {
+    const { WebSocketServer } = await import("ws");
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => wss.once("listening", () => r()));
+    wss.on("connection", (ws) => ws.send("null"));
+    try {
+      await assert.rejects(NativeSession.connect((wss.address() as { port: number }).port), /not a JSON object/);
+    } finally {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+    }
   });
 
   test("protocol versions: same major, minor at least 13, nothing malformed", () => {
