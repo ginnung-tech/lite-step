@@ -239,4 +239,19 @@ renders six views with [`tools/render`](tools/render/) and looks at them. Each w
 [`AGENTS.md`](AGENTS.md) is the working guide for coding agents — where the
 skills are, the rules that bite, the edit loop, and the debug tooling.
 
+## Contributing: the leak guard
+
+Every pull request and every push to `main` runs a leak guard
+(`.github/workflows/leak-guard.yml`). It refuses private host names,
+personal names and handles, and secrets (API keys, tokens, JWTs, private
+keys, connection strings with a password), in the whole tree and in what a
+pull request adds, commit messages included. Product and agent names
+(Ginnung, Freja, Heimdal, Gróa, the minions) are fine. Run it before you push:
+
+```bash
+python3 .github/leak_guard/leak_guard.py tree
+git fetch origin main
+python3 .github/leak_guard/leak_guard.py diff origin/main
+```
+
 MIT licensed.

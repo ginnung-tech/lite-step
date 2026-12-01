@@ -1,0 +1,53 @@
+name: leak-guard
+
+# This repository is public. The leak guard refuses the staging domain,
+# personal names and handles, and secrets (API keys, tokens, JWTs, private
+# keys, connection strings with a password). Product and agent names are
+# fine. The rules, and the one allow-list entry (the copyright line in the
+# licence files), live in .github/leak_guard/leak_guard.py.
+#
+# Two scans:
+#   * the whole tree at HEAD, so a leak already on main fails every run
+#     until it is removed (an old leak cannot ride along with new PRs);
+#   * on a pull request, what it adds: lines, file paths and commit
+#     messages (a commit message is history; once merged it is public).
+#
+# Stdlib Python only (the runner's python3); no install step. The one
+# action is pinned to a commit SHA.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: leak-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  leak-guard:
+    name: leak guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff scan needs the base commit and the PR's commits.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the guard's own matching
+        run: python3 -m unittest discover -s .github/leak_guard -v
+
+      - name: Scan the whole tree at HEAD
+        run: python3 .github/leak_guard/leak_guard.py tree
+
+      - name: Scan what the pull request adds
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/leak_guard/leak_guard.py diff "$BASE_SHA"
