@@ -550,3 +550,35 @@ def test_recording_a_round_by_hand_marks_unverified_and_counts_it(tmp_path, caps
     assert out["iteration"]["met"] == 1
     assert out["round"]["met"] == 1
     assert any("did not line up" in o["text"] for o in out["round"]["open"])
+
+
+def test_a_longer_id_is_not_also_the_shorter_one_it_starts_with():
+    # CodeRabbit on lite-step#81: naming carport-a-outside must not name a picture called carport-a
+    ids = ["carport-a", "carport-a-outside"]
+    assert sp._named("measured on carport-a-outside", ids) == ["carport-a-outside"]
+    assert sp._named("survey/scripts/carport-a-points.json", ids) == ["carport-a"]
+    assert sp._named("survey/scripts/carport-a-outside-points.json", ids) == ["carport-a-outside"]
+    assert sp._named("carport-a and carport-a-outside", ids) == ids
+
+
+def test_an_item_kept_unverified_from_an_earlier_round_is_still_reported(tmp_path):
+    # CodeRabbit on lite-step#81: the second round finds nothing new to mark, and still says what is unverified
+    wd = _e6(tmp_path, "run5-round3")
+    _, first = sp.mark_unverified_file(wd)
+    plan, again = sp.mark_unverified_file(wd)
+    assert len(first) == 14
+    assert again == []
+    report = sp.unverified_report(wd, plan)
+    assert [u["id"] for u in report] == [u["id"] for u in first]
+    texts = [o["text"] for o in sp.evidence_open(wd, report, has_model=True)]
+    assert sum("unverified on this model" in t for t in texts) == 14
+
+
+def test_an_item_heimdal_wrote_unverified_is_reported_without_inventing_pictures(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    plan = sp.read_plan(wd)
+    plan["items"][11]["model"] = "unverified"  # rafter width: rests on no picture
+    report = sp.unverified_report(wd, plan)
+    assert report == [{"id": "rafter-width", "name": "Rafter width", "pictures": [], "named": True}]
+    assert sp.evidence_open(wd, report, has_model=False) == [
+        {"kind": "missing", "text": "Rafter width: unverified on this model (so marked in the plan)."}]

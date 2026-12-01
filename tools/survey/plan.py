@@ -525,8 +525,17 @@ def picture_fits(workdir: Path) -> dict[str, dict[str, Any]]:
 
 
 def _named(text: str, ids: Iterable[str]) -> list[str]:
-    """The ids `text` names, each as a whole id; one inside a file name counts (``carport-a-points.json``)."""
-    return sorted(i for i in ids if re.search(rf"(?<![a-z0-9_]){re.escape(i)}(?![a-z0-9_])", text))
+    """The ids `text` names, each as a whole id; one inside a file name counts (``carport-a-points.json``). A match
+    inside a longer id's match is that id, not the shorter one: ``carport-a-outside`` does not name ``carport-a``."""
+    claimed: list[tuple[int, int]] = []
+    out = []
+    for i in sorted(set(ids), key=lambda x: (-len(x), x)):
+        spans = [m.span() for m in re.finditer(rf"(?<![a-z0-9_]){re.escape(i)}(?![a-z0-9_])", text)]
+        free = [sp for sp in spans if not any(a <= sp[0] and sp[1] <= b for a, b in claimed)]
+        claimed += spans
+        if free:
+            out.append(i)
+    return sorted(out)
 
 
 def _survey_files(workdir: Path, text: str) -> list[Path]:
@@ -575,6 +584,20 @@ def unverified_items(workdir: Path, plan: Plan) -> list[dict[str, Any]]:
     return out
 
 
+def unverified_report(workdir: Path, plan: Plan) -> list[dict[str, Any]]:
+    """Every item whose ``model`` is ``unverified`` now (marked this round, kept from an earlier one, or written so
+    by Heimdal), with the pictures it rests on that have no lined-up camera: what the request shows."""
+    fits = picture_fits(Path(workdir))
+    out = []
+    for i in _rows_of(plan, "items"):
+        if i.get("model") != "unverified":
+            continue
+        pics, named = rests_on(Path(workdir), i, fits) if fits else ([], True)
+        out.append({"id": i.get("id"), "name": str(i.get("name") or i.get("id")),
+                    "pictures": [x for x in pics if fits[x]["gate"] != "passed"], "named": named})
+    return out
+
+
 def mark_unverified(workdir: Path, plan: Plan) -> list[dict[str, Any]]:
     """``unverified_items``, each one's ``model`` set to ``unverified`` in `plan` (in place). Returns them."""
     found = unverified_items(workdir, plan)
@@ -612,7 +635,8 @@ def _clip(text: str, n: int) -> str:
 
 def evidence_open(workdir: Path, unverified: list[dict[str, Any]], *, has_model: bool) -> list[dict[str, str]]:
     """What the request shows as open besides the plan's own entries (kind ``missing``): each of the person's
-    pictures not lined up with the model, with the reason its fit failed, and each item marked ``unverified``."""
+    pictures not lined up with the model, with the reason its fit failed, and each ``unverified`` item
+    (``unverified_report``: all of them, not only this round's new ones)."""
     out: list[dict[str, str]] = []
     if has_model:
         for sid, f in sorted(picture_fits(Path(workdir)).items()):
@@ -623,6 +647,10 @@ def evidence_open(workdir: Path, unverified: list[dict[str, Any]], *, has_model:
                 out.append({"kind": "missing",
                             "text": f"{sid} is not lined up with the model: no camera was fitted to it."})
     for u in unverified:
+        if not u["pictures"]:
+            out.append({"kind": "missing", "text": _clip(f"{u['name']}: unverified on this model (so marked in the "
+                                                         "plan).", 600)})
+            continue
         verb = "has" if len(u["pictures"]) == 1 else "have"
         how = "" if u["named"] else " (its source names no picture, so a measured value rests on all of them)"
         out.append({"kind": "missing", "text": _clip(
@@ -863,9 +891,9 @@ def record_round(workdir: Path, at: str) -> dict[str, Any]:
         raise PlanError(problems)
     st = _round_state(workdir)
     # a met item whose pictures are not lined up is unverified, written back before the round is counted
-    plan, unverified = mark_unverified_file(workdir)
+    plan, _ = mark_unverified_file(workdir)
     assert plan is not None
     row = append_iteration(workdir, plan, at, st.get("modelSha256"))
     (workdir / "survey" / ROUND_FILE).unlink()
-    evidence = evidence_open(workdir, unverified, has_model=st.get("modelSha256") is not None)
+    evidence = evidence_open(workdir, unverified_report(workdir, plan), has_model=st.get("modelSha256") is not None)
     return {"iteration": row, "round": round_summary(st["plan"], plan, evidence)}
