@@ -155,7 +155,7 @@ def test_a_unit_outside_the_contract_is_refused_on_text_items_too():
     # 2026-11-27: Heimdal wrote "unit": "layout" on text items; the schema refuses it, so must the checker
     plan = _load("plan_1_5.json")
     plan["items"][0]["unit"] = "layout"
-    assert any("unit is one of" in b for b in sp.check_shape(plan))
+    assert any("item layout: `unit` is \"layout\"; it is one of mm, deg, count, ratio" in b for b in sp.check_shape(plan))
 
 
 def test_a_requests_first_round_reports_no_check():
@@ -296,3 +296,97 @@ def test_check_without_begin_says_how_to_start(tmp_path, capsys):
     wd = _survey(tmp_path, _first_round(REQ))
     assert main(["plan", "check", "--workdir", str(wd)]) == 1
     assert "plan begin" in json.loads(capsys.readouterr().out)["problems"][0]
+
+
+# -- the fields Heimdal is told are the fields the checker refuses on (2026-12-01) --------------------------
+#
+# 2026-12-01 (and 2026-11-27): Heimdal's plan carried a `unit` on text items and open entries without a `kind`; the
+# repair run was told "unit is one of mm, deg, count, ratio, or no unit for text" and "needs kind (...) and text",
+# never what it had written, and fixed none of them. The skill never named an open entry's `kind` and `text`.
+# The plan itself was not kept; this is its shape rebuilt from the four problems the round failed with.
+
+SKILL = Path(__file__).resolve().parents[2] / "agents" / "heimdal" / "SKILL.md"
+
+
+def _plan_2026_12_01() -> dict:
+    plan = _load("plan_1_5.json")
+    plan["items"] += [
+        {"id": "post-grid", "name": "Post grid", "value": "3 rows of 3 posts", "unit": None,
+         "source": "photos a and c", "sure": "sure", "model": "unknown"},
+        {"id": "context-slab-and-garage", "name": "Slab and garage behind", "value": "slab under the posts, garage "
+         "door behind row 3", "unit": "layout", "source": "photo a", "sure": "guess", "model": "unknown"},
+    ]
+    plan["open"] += [
+        {"id": "overall-scale-dimensions", "type": "missing", "text": "No size on hand gives the scale twice.",
+         "since": 1},
+        {"id": "camera-alignment", "status": "open", "description": "There is no model, so no camera is fitted.",
+         "since": 1},
+    ]
+    return plan
+
+
+def test_the_skill_carries_the_checkers_field_list_verbatim():
+    text = SKILL.read_text(encoding="utf-8")
+    begin = text.index("<!-- plan-fields:begin")
+    body = text[text.index("\n", begin) + 1:text.index("<!-- plan-fields:end -->")].rstrip("\n").split("\n")
+    assert body == sp.field_rules(), "regenerate the block in agents/heimdal/SKILL.md: python -m tools.survey plan fields"
+
+
+def test_the_field_list_names_every_allowed_value():
+    rules = "\n".join(sp.field_rules())
+    for values in (sp.UNITS, sp.OPEN_KINDS, sp.SURE, sp.MODEL_STATES, sp.DECISIONS, sp.PREVIOUS, sp.PURPOSES):
+        assert all(v in rules for v in values), values
+    assert "`kind`" in rules and "`text`" in rules and "no `unit` key at all" in rules
+
+
+def test_the_plan_of_2026_12_01_names_each_entry_what_it_wrote_and_what_is_allowed():
+    bad = sp.check_shape(_plan_2026_12_01())
+    assert 'item post-grid: `unit` is null; it is one of mm, deg, count, ratio, and this value is text, so leave the ' \
+           '`unit` key out (not null, not "")' in bad
+    assert any(b.startswith('item context-slab-and-garage: `unit` is "layout"') for b in bad)
+    assert "open entry overall-scale-dimensions: `kind` is missing; it is one of contradiction, question, missing; " \
+           "the entry has id, type, text, since" in bad
+    assert any(b.startswith("open entry camera-alignment: `text` is missing") and "description" in b for b in bad)
+    assert len(bad) == 5, bad
+
+
+def test_spellings_are_rewritten_and_said_and_nothing_else_is():
+    plan = _plan_2026_12_01()
+    plan["items"][1]["unit"] = " Millimetres "
+    plan["open"][0]["kind"] = "Missing"
+    plan["open"][1]["kind"] = "questions"
+    notes = sp.normalize(plan)
+    assert [i.get("unit") for i in plan["items"]] == [None, "mm", "mm", "mm", None, None]
+    assert "unit" not in plan["items"][4] and "unit" not in plan["items"][5]
+    assert (plan["open"][0]["kind"], plan["open"][1]["kind"]) == ("missing", "question")
+    assert len(notes) == 5 and any("post-grid" in n and "dropped" in n for n in notes)
+    # what is left is what no spelling can settle: the kinds and the text nobody wrote
+    assert {b.split(":")[0] for b in sp.check_shape(plan)} == {"open entry overall-scale-dimensions",
+                                                               "open entry camera-alignment"}
+    assert sp.normalize(plan) == [], "a normalised plan stays as it is"
+
+
+def test_a_unit_that_carries_a_measurement_is_never_dropped():
+    plan = _load("plan_1_5.json")
+    plan["items"][0].update(value="about 3", unit="m")
+    plan["items"][1]["unit"] = None  # a number without a unit: nothing to rewrite it to
+    assert sp.normalize(plan) == []
+    bad = sp.check_shape(plan)
+    assert any(b.startswith('item layout: `unit` is "m"') for b in bad)
+    assert any(b.startswith("item bay: `unit` is null; a number's unit is one of mm, deg, count, ratio") for b in bad)
+
+
+def test_plan_fields_prints_the_list_and_check_rewrites_spellings(tmp_path, capsys):
+    assert main(["plan", "fields"]) == 0
+    assert capsys.readouterr().out.rstrip("\n").split("\n") == sp.field_rules()
+    wd = _survey(tmp_path)
+    sp.begin_round(wd, REQ)
+    plan = _first_round(REQ)
+    plan["items"][0]["unit"] = "layout"
+    plan["items"][1]["unit"] = "MM"
+    (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    assert main(["plan", "check", "--workdir", str(wd)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["normalised"]) == 2 and out["problems"] == []
+    on_disk = sp.read_plan(wd)
+    assert "unit" not in on_disk["items"][0] and on_disk["items"][1]["unit"] == "mm"

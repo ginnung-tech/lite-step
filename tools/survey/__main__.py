@@ -8,7 +8,8 @@ python -m tools.survey measure --workdir DIR --script output.py --picture PTS.js
 python -m tools.survey cameras --workdir DIR (--colmap DIR | --transforms FILE) --images DIR --align ALIGN.json [--n 12]
 python -m tools.survey depth --workdir DIR --source ID --depth-map FILE [--scale S] [--ray]
 python -m tools.survey shape --workdir DIR --source ID [--elements A,B] [--window u0,u1,v0,v1]
-python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)"""
+python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)
+python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
 
 from __future__ import annotations
 
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     mea.add_argument("--keys", help="only these dimensions (comma-separated); default all")
     mea.add_argument("--write", help="write the script with the measured dimensions here")
     pln = sub.add_parser("plan", help="Heimdal's plan by hand: begin a round, check plan.json, record the round")
-    pln.add_argument("action", choices=["begin", "check", "record"])
+    pln.add_argument("action", choices=["begin", "check", "record", "fields"])
     pln.add_argument("--workdir", default=".")
     pln.add_argument("--request", help="begin: the request this round is on (any stable id)")
     pln.add_argument("--model", default="output.ifc", help="begin: the model this round measures")
@@ -183,9 +184,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _plan(args) -> int:
-    """begin / check / record. Prints JSON; exit 0 clean, 1 the plan breaks a rule, 2 the command could not run."""
-    from .plan import PlanError, begin_round, check_round, record_round
+    """begin / check / record (and fields: the field list as text). Prints JSON; exit 0 clean, 1 the plan breaks a rule, 2 the command could not run."""
+    from .plan import PlanError, begin_round, check_round, field_rules, normalize_file, record_round
 
+    if args.action == "fields":
+        print("\n".join(field_rules()))
+        return 0
     wd = Path(args.workdir)
     try:
         if args.action == "begin":
@@ -195,8 +199,10 @@ def _plan(args) -> int:
             print(json.dumps(begin_round(wd, args.request, args.model), ensure_ascii=False, indent=1))
             return 0
         if args.action == "check":
+            normalised = normalize_file(wd)  # said in the output: what was rewritten, so nothing changes silently
             problems = check_round(wd)
-            print(json.dumps({"ok": not problems, "problems": problems}, ensure_ascii=False, indent=1))
+            print(json.dumps({"ok": not problems, "problems": problems, "normalised": normalised}, ensure_ascii=False,
+                             indent=1))
             return 0 if not problems else 1
         print(json.dumps(record_round(wd, _now()), ensure_ascii=False, indent=1))
         return 0
