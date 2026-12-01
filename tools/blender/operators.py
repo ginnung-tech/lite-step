@@ -44,9 +44,35 @@ class LiteStepStopServerOperator(bpy.types.Operator):
         self.report({'INFO'}, "Lite-STEP Server stopped")
         return {'FINISHED'}
 
+class LiteStepApplySurfacesOperator(bpy.types.Operator):
+    """Texture the loaded model from the surfaces file the Lite-STEP compile wrote beside its IFC"""
+    bl_idname = "litestep.apply_surfaces"
+    bl_label = "Apply Lite-STEP Surfaces"
+
+    @classmethod
+    def poll(cls, context):
+        import os
+        from .surfaces import loaded_ifc_path, sidecar_for
+        ifc = loaded_ifc_path()
+        return bool(ifc) and os.path.isfile(sidecar_for(ifc))
+
+    def execute(self, context):
+        from .surfaces import SurfacesError, apply, loaded_ifc_path, sidecar_for
+        try:
+            report = apply(sidecar_for(loaded_ifc_path()))
+        except SurfacesError as e:
+            self.report({'ERROR'}, f"Lite-STEP surfaces: {e}")
+            return {'CANCELLED'}
+        for slug, why in report["refused"].items():
+            self.report({'WARNING'}, f"Lite-STEP surfaces: texture {slug} refused: {why}")
+        self.report({'INFO'}, f"Lite-STEP surfaces: {report['textured']} textured, {len(report['flat'])} left flat")
+        return {'FINISHED'}
+
+
 classes = (
     LiteStepStartServerOperator,
     LiteStepStopServerOperator,
+    LiteStepApplySurfacesOperator,
 )
 
 def register():

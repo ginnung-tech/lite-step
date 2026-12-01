@@ -35,6 +35,16 @@ class View3dLiteStepPanel(bpy.types.Panel):
         else:
             box.label(text="Start server to receive models", icon='INFO')
 
+        # Surfaces: textures from the compile's sidecar, beside the loaded IFC
+        layout.separator()
+        box_surfaces = layout.box()
+        box_surfaces.label(text="Surfaces:", icon='TEXTURE')
+        if bpy.ops.litestep.apply_surfaces.poll():
+            box_surfaces.operator("litestep.apply_surfaces", icon='MATERIAL')
+            box_surfaces.label(text="Run again after editing an element")
+        else:
+            box_surfaces.label(text="No .surfaces.json beside the loaded IFC", icon='INFO')
+
         # Presentation Shell (.blend) Status
         layout.separator()
         box_shell = layout.box()
