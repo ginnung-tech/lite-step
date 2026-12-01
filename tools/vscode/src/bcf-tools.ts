@@ -124,7 +124,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "resolve",
     description:
-      "Mark an issue Resolved once the change is committed and pushed. An optional comment (what was done) is posted first; if it fails, the issue is not resolved.",
+      "Mark an issue Resolved once the change is committed and pushed. An optional comment (what was done) is posted first; if it fails, the issue is not resolved. If someone else resolved or closed it meanwhile, its status is not changed (alreadyDone; a comment you gave is still posted). If it was edited meanwhile, the status write is retried once from the current topic; a second edit in that window is reported as a conflict: call resolve again without the comment.",
     inputSchema: {
       type: "object",
       properties: { project: PROJECT, topic: TOPIC, comment: { type: "string", minLength: 1, maxLength: COMMENT_MAX_CHARS } },

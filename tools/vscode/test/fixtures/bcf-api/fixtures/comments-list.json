@@ -1,0 +1,11 @@
+[
+  {
+    "guid": "cccccccc-0000-4000-8000-000000000001",
+    "date": "2026-01-15T09:07:00Z",
+    "author": "anne@example.com",
+    "comment": "Verify comment over BCF: please keep the handrail 900 mm high. ✓ ÆØÅ",
+    "topic_guid": "aaaaaaaa-0000-4000-8000-000000000001",
+    "viewpoint_guid": null,
+    "reply_to_comment_guid": null
+  }
+]

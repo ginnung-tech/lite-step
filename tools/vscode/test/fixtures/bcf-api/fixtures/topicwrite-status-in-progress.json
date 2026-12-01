@@ -1,0 +1,9 @@
+{
+  "title": "BCF write verify 2026-11-30: handrail along the front step «ÆØÅ» ✓",
+  "description": "Created over BCF-API 2.1 by the staging verify run (orchestrator#710). Add a steel handrail on the left side of the front step. Verify only; do not build.",
+  "topic_type": "Request",
+  "labels": [
+    "Model change"
+  ],
+  "topic_status": "In Progress"
+}

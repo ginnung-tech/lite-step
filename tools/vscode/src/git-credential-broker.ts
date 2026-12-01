@@ -24,7 +24,7 @@ import {
   validateApiBaseUrl,
   validateProjectId,
 } from "./git-remote";
-import { BcfError, type BcfMethod, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "./bcf-client";
+import { BcfError, type BcfMethod, checkIfMatch, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "./bcf-client";
 
 /** Largest body `/bcf` accepts: a comment (10 000 chars) or a whole topic, with room to spare. */
 const BCF_RELAY_MAX_BODY = 256 * 1024;
@@ -322,17 +322,18 @@ export class GitCredentialBroker {
   }
 
   /**
-   * `POST /bcf {method, path, body?, baseUrl?}`: one BCF-API request on the user's
+   * `POST /bcf {method, path, body?, baseUrl?, ifMatch?}`: one BCF-API request on the user's
    * behalf, for the local agent's MCP server. The client token stays here;
    * only the routes in `isAllowedBcfRoute` are relayed (the agent's reads, a
    * comment, and the topic PUT that resolves it). The answer is the server's
-   * status and bytes, base64, in a 200; a non-200 is the broker's own refusal.
+   * status, bytes (base64) and `etag`, in a 200; a non-200 is the broker's own refusal.
+   * `ifMatch` (a topic PUT only) is sent as `If-Match` (bcf-api "Preconditions").
    */
   /** The relay request, or the refusal to send. The base URL is the one set in VS Code. */
   private _checkBcfRelay(
     body: Record<string, unknown>
-  ): { ok: true; method: BcfMethod; path: string; base: string } | { ok: false; status: number; code: string; message: string } {
-    const unknown = Object.keys(body).find((k) => !["method", "path", "body", "baseUrl"].includes(k));
+  ): { ok: true; method: BcfMethod; path: string; base: string; ifMatch: string | null } | { ok: false; status: number; code: string; message: string } {
+    const unknown = Object.keys(body).find((k) => !["method", "path", "body", "baseUrl", "ifMatch"].includes(k));
     if (unknown !== undefined) {
       return { ok: false, status: 400, code: "bad_request", message: `Unknown field ${JSON.stringify(unknown)}` };
     }
@@ -341,6 +342,12 @@ export class GitCredentialBroker {
       const shown = typeof bcfPath === "string" ? bcfPath.slice(0, 200) : typeof bcfPath;
       console.warn(`[Lite-STEP] BCF relay refused ${JSON.stringify(method)} ${JSON.stringify(shown)}: not an agent route`);
       return { ok: false, status: 403, code: "route_not_allowed", message: "Only the local agent's BCF routes are relayed" };
+    }
+    let ifMatch: string | null;
+    try {
+      ifMatch = body.ifMatch === undefined ? null : checkIfMatch(method, { ifMatch: body.ifMatch as string });
+    } catch (err) {
+      return { ok: false, status: 400, code: "bad_request", message: err instanceof Error ? err.message : String(err) };
     }
     if ((method === "GET") !== (body.body === undefined)) {
       return { ok: false, status: 400, code: "bad_request", message: method === "GET" ? "A GET has no body" : `A ${method} needs a body` };
@@ -367,7 +374,7 @@ export class GitCredentialBroker {
         };
       }
     }
-    return { ok: true, method, path: bcfPath, base };
+    return { ok: true, method, path: bcfPath, base, ifMatch };
   }
 
   private async _relayBcf(body: Record<string, unknown>, send: (status: number, body: Record<string, unknown>) => void): Promise<void> {
@@ -376,7 +383,7 @@ export class GitCredentialBroker {
       send(check.status, { code: check.code, message: check.message });
       return;
     }
-    const { method, path: bcfPath, base } = check;
+    const { method, path: bcfPath, base, ifMatch } = check;
     let clientToken: string | undefined;
     try {
       clientToken = (await this._getClientToken())?.trim();
@@ -390,9 +397,12 @@ export class GitCredentialBroker {
       return;
     }
     try {
-      const res = await new DirectTransport(base, clientToken, this._fetchImpl).request(method, bcfPath, body.body);
-      console.log(`[Lite-STEP] BCF relay ${method} ${bcfPath} -> ${res.status} (${res.body.length} bytes)`);
-      send(200, { status: res.status, contentType: res.contentType, bodyBase64: res.body.toString("base64") });
+      const res = await new DirectTransport(base, clientToken, this._fetchImpl).request(method, bcfPath, body.body, ifMatch === null ? undefined : { ifMatch });
+      const pre = ifMatch === null ? "" : ` If-Match ${ifMatch}`;
+      console.log(`[Lite-STEP] BCF relay ${method} ${bcfPath}${pre} -> ${res.status} (${res.body.length} bytes, ETag ${res.etag ?? "none"})`);
+      const answer: Record<string, unknown> = { status: res.status, contentType: res.contentType, bodyBase64: res.body.toString("base64") };
+      if (res.etag !== null) answer.etag = res.etag;
+      send(200, answer);
     } catch (err) {
       const kind = err instanceof BcfError ? err.kind : "transport";
       const message = err instanceof Error ? err.message : String(err);
