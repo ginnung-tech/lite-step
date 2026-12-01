@@ -462,3 +462,42 @@ def test_the_command_line_push_names_the_sidecar_beside_the_ifc(running, tmp_pat
     assert cli["main"](["push", str(ifc), "--port", str(port)]) == 0
     assert seen == [("house.ifc", None), ("house.ifc", str((tmp_path / "house.surfaces.json").resolve()))]
     assert cli["main"](["push", str(tmp_path / "nope.ifc"), "--port", str(port)]) == 2
+
+
+def test_the_command_line_push_compiles_a_script_as_its_author_runs_it(running, tmp_path):
+    """`python model.py`, so what the script declares (a base to patch, its output) holds."""
+    server, port, _ = running
+    seen = _record_surfaces(server)
+    import runpy
+
+    cli = runpy.run_path(str(BLENDER_DIR / "cli.py"), run_name="__lite_step_tool__")
+    script = tmp_path / "model.py"
+    script.write_text("import pathlib, sys\n"
+                      "pathlib.Path('output.ifc').write_bytes(b'ISO-10303-21; ran as ' + sys.argv[0].encode())\n", encoding="utf-8")
+    assert cli["main"](["push", str(script), "--port", str(port)]) == 0
+    assert seen == [("output.ifc", None)]
+    assert (tmp_path / "output.ifc").read_bytes() == b"ISO-10303-21; ran as model.py"
+    script.write_text("raise SystemExit(3)\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="did not compile"):
+        cli["main"](["push", str(script), "--port", str(port)])
+
+
+def test_a_relative_blend_path_is_made_absolute_before_it_is_sent(tmp_path, monkeypatch):
+    import runpy
+
+    sent = []
+
+    class _Socket:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def send(self, message): sent.append(message)
+        def recv(self, timeout=None): return json.dumps({"type": "status", "id": "cli-house", "status": "loaded"})
+
+    import websockets.sync.client as sync_client
+    monkeypatch.setattr(sync_client, "connect", lambda *a, **k: _Socket())
+    cli = runpy.run_path(str(BLENDER_DIR / "cli.py"), run_name="__lite_step_tool__")
+    ifc = tmp_path / "house.ifc"
+    ifc.write_bytes(b"ISO-10303-21;")
+    monkeypatch.chdir(tmp_path)
+    cli["push"](ifc, blend="shells/model.blend")
+    assert json.loads(sent[0])["blendPath"] == str((tmp_path / "shells" / "model.blend").resolve())

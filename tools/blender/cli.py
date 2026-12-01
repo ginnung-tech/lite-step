@@ -18,10 +18,14 @@ DEFAULT_PORT = 9876
 
 
 def _compile(script: Path) -> Path:
-    out = script.with_suffix(".ifc")
-    ran = subprocess.run([sys.executable, "-m", "lite_step", script.name, "-o", out.name], cwd=script.parent)
-    if ran.returncode != 0 or not out.is_file():
-        raise SystemExit(f"error: {script.name} did not compile")
+    """Run the script as its author does (`python model.py`), so what it declares holds (a `base_ifc`
+    to patch, for one). A Lite-STEP script writes `output.ifc` beside itself; one that does not is
+    reported as not compiled."""
+    out = script.with_name("output.ifc")
+    before = out.stat().st_mtime_ns if out.is_file() else None
+    ran = subprocess.run([sys.executable, script.name], cwd=script.parent)
+    if ran.returncode != 0 or not out.is_file() or out.stat().st_mtime_ns == before:
+        raise SystemExit(f"error: {script.name} did not compile to {out.name}")
     return out
 
 
@@ -39,7 +43,8 @@ def push(ifc: Path, port: int = DEFAULT_PORT, blend: Optional[str] = None, timeo
     if sidecar.is_file():
         header["surfacesPath"] = str(sidecar.resolve())
     if blend:
-        header["blendPath"] = blend
+        # Blender has its own working directory: the path is made absolute here.
+        header["blendPath"] = str(Path(blend).expanduser().resolve())
     try:
         # No Origin header: a program on this computer, which the server accepts as such.
         with connect(f"ws://127.0.0.1:{port}", open_timeout=5, max_size=None) as ws:
@@ -76,5 +81,7 @@ def main(argv: list[str]) -> int:
     if reply.get("type") == "error":
         print(f"error: Blender refused the model: {reply.get('error')}", file=sys.stderr)
         return 1
-    print(f"loaded {ifc.name} into Blender" + (" with its surfaces" if reply["surfaces"] else " (no surfaces file beside it: flat colours)"))
+    # Blender acknowledges the model before it applies anything, so this says what was sent.
+    print(f"sent {ifc.name} to Blender" + (", naming its surfaces file (Blender's console says what it applied)" if reply["surfaces"]
+                                            else " (no surfaces file beside it: flat colours)"))
     return 0
