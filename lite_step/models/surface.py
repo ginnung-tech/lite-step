@@ -56,9 +56,28 @@ class Lay(_Strict):
 
     ``turn_cdeg`` turns the frame about the face normal (centidegrees);
     ``shift_mm`` moves the pattern's origin along the turned (u, v).
+
+    ``path_mm`` is for an element whose geometry does not say where its axis is: a
+    freeform ``Mesh`` such as a log. The element states the axis itself, as two or
+    more points in its own coordinates (integer mm), and the material lies along
+    it (``axis``). It cannot be combined with a turn or a shift: a path has no
+    face normal to turn about.
     """
     turn_cdeg: int = 0
     shift_mm: tuple[int, int] = (0, 0)
+    path_mm: Optional[tuple[tuple[int, int, int], ...]] = None
+
+    @model_validator(mode="after")
+    def _a_path_stands_alone(self) -> "Lay":
+        if self.path_mm is None:
+            return self
+        if len(self.path_mm) < 2:
+            raise ValueError("Lay(path_mm=) needs two or more points")
+        if any(a == b for a, b in zip(self.path_mm, self.path_mm[1:])):
+            raise ValueError("Lay(path_mm=): two neighbouring points are the same")
+        if self.turn_cdeg or any(self.shift_mm):
+            raise ValueError("Lay(path_mm=) takes no turn_cdeg or shift_mm")
+        return self
 
 
 class Surface(_Strict):

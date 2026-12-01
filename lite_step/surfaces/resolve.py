@@ -543,6 +543,7 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
         override = selection.lay
         word = override if isinstance(override, str) else mdef.surface.lay
         lay_override = None if isinstance(override, str) else override
+        stated = getattr(lay_override, "path_mm", None)
         try:
             if elem is None:
                 raise _Unresolved("no model element carries its name")
@@ -550,7 +551,13 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
             if word == "auto":
                 word = auto_lay(mdef, context)
             lay = None
-            if word != "world":
+            if stated is not None:
+                # The element states its own axis (a freeform Mesh has none to read):
+                # points in its own coordinates, millimetres on the selection.
+                word = "axis"
+                lay = _path_lay([tuple(c / _TO_MM for c in p) for p in stated])
+                lay_override = None
+            elif word != "world":
                 geo = _geometry_of(elem)
                 if geo is None:
                     raise _Unresolved("it has no geometry of its own")
