@@ -29,13 +29,15 @@ PLAN_VERSION = "1.5"
 MAX_PLAN_BYTES = 512 * 1024
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_DECISIONS = ("converged", "instruct", "ask")
-_PREVIOUS = ("passed", "failed", "not_checked")
-_PURPOSES = ("capture", "design", "mix")
-_SURE = ("sure", "measured", "guess", "unreliable")
-_MODEL = ("met", "not_met", "unknown")
-_UNITS = ("mm", "deg", "count", "ratio")
-_OPEN_KINDS = ("contradiction", "question", "missing")
+# The allowed values (contract survey 1.4/1.5). The one place they are written: the checker, the field list Heimdal
+# is given (field_rules) and the normalisation read these.
+DECISIONS = ("converged", "instruct", "ask")
+PREVIOUS = ("passed", "failed", "not_checked")
+PURPOSES = ("capture", "design", "mix")
+SURE = ("sure", "measured", "guess", "unreliable")
+MODEL_STATES = ("met", "not_met", "unknown")
+UNITS = ("mm", "deg", "count", "ratio")
+OPEN_KINDS = ("contradiction", "question", "missing")
 
 Plan = dict[str, Any]
 
@@ -125,6 +127,11 @@ def append_iteration(workdir: Path, plan: Plan, at: str, model_sha256: str | Non
 
 
 # -- one plan on its own (the schema's rules) ---------------------------------------------------------------
+#
+# The allowed values live in the tuples at the top of this file and nowhere else: the checker's messages, the
+# field list Heimdal is given (``field_rules``, embedded verbatim in agents/heimdal/SKILL.md) and the
+# normalisation below all read them. 2026-11-27 and 2026-12-01: a plan carried units outside the set and open
+# entries without a kind, the repair run was told only "needs kind and text", and fixed none of them.
 
 
 def _text(v: Any, lo: int, hi: int) -> bool:
@@ -139,13 +146,156 @@ def _is_number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _one_of(values: tuple[str, ...]) -> str:
+    return ", ".join(values)
+
+
+def field_rules() -> list[str]:
+    """The fields of plan.json and their allowed values, as Heimdal is told them. Generated from the same tuples the
+    checker refuses on; agents/heimdal/SKILL.md carries this text verbatim (a test holds them equal)."""
+    return [
+        f'- `version` is "{PLAN_VERSION}"; `purpose` is one of {_one_of(PURPOSES)}.',
+        "- `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` "
+        f"(3 to 300 characters), `sure` (one of {_one_of(SURE)}), `model` (one of {_one_of(MODEL_STATES)}).",
+        f"- An item's `value` is a number with `unit` one of {_one_of(UNITS)} (mm in whole numbers), or short text "
+        "(1 to 200 characters) for a layout or a direction, which needs no unit: leave the `unit` key out (null and "
+        "\"\" are not units). "
+        "`uncertainty`, when given, is a number of at least 0 in the item's unit.",
+        f"- `open[]`: `id`, `kind` (one of {_one_of(OPEN_KINDS)}), `text` (3 to 600 characters), `since` (the round "
+        "it was opened). A `contradiction` also has `readings`: at least two, each with `value` and `source`.",
+        "- `closed[]`: `id`, `reason` (3 to 600 characters), `round`. `changes[]`: `item`, `from`, `to`, `reason`, "
+        "`round`.",
+        f"- `decision.kind` is one of {_one_of(DECISIONS)}; `decision.previousCheck` is one of {_one_of(PREVIOUS)}.",
+    ]
+
+
+# Spellings of an allowed unit that say exactly the same thing (lowercased, trimmed): rewritten, never refused.
+_UNIT_SPELLINGS = {
+    "mm": "mm", "millimetre": "mm", "millimetres": "mm", "millimeter": "mm", "millimeters": "mm",
+    "deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg",
+    "count": "count", "counts": "count",
+    "ratio": "ratio",
+}
+# What is written where a unit goes but names none: dropped from a text item (text needs no unit). Any other word
+# is kept, since it may carry a measurement the text leans on ("about 3" in metres); the checker refuses it.
+_NOT_A_UNIT = ("", "none", "null", "n/a", "na", "-", "text", "layout", "string", "label", "description", "direction")
+_OPEN_KIND_SPELLINGS = {k: k for k in OPEN_KINDS} | {k + "s": k for k in OPEN_KINDS if not k.endswith("s")}
+
+
+def _normalize_unit(i: dict[str, Any]) -> str | None:
+    """One item's unit: rewritten to the contract's spelling, or dropped from a text value. The note, or None."""
+    iid, unit = i.get("id"), i["unit"]
+    word = unit.strip().lower() if isinstance(unit, str) else None
+    spelled = _UNIT_SPELLINGS.get(word) if word is not None else None
+    if spelled is not None:
+        if spelled == unit:
+            return None
+        i["unit"] = spelled
+        return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} written as \"{spelled}\""
+    text_value = isinstance(i.get("value"), str)
+    if text_value and (unit is None or word in _NOT_A_UNIT):
+        del i["unit"]
+        return f"item {iid}: unit {json.dumps(unit, ensure_ascii=False)} dropped (a text value has no unit)"
+    return None
+
+
+def _normalize_kind(o: dict[str, Any]) -> str | None:
+    """One open entry's kind, lowercased and singular. The note, or None."""
+    kind = o["kind"]
+    spelled = _OPEN_KIND_SPELLINGS.get(kind.strip().lower())
+    if spelled is None or spelled == kind:
+        return None
+    o["kind"] = spelled
+    return f"open entry {o.get('id')}: kind {json.dumps(kind, ensure_ascii=False)} written as \"{spelled}\""
+
+
+def _rows_of(plan: Plan, key: str) -> list[dict[str, Any]]:
+    rows = plan.get(key)
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def normalize(plan: Plan) -> list[str]:
+    """Rewrite what is a pure spelling of an allowed value, in place, before the checker; returns one note per
+    rewrite (said, never silent). A unit is lowercased and spelled as the contract spells it; a text item's
+    null, empty or placeholder `unit` ("layout", ``_NOT_A_UNIT``) is dropped, since text needs none; an open entry's kind is
+    lowercased and singular. Nothing that changes a value or guesses a missing field is done here."""
+    notes = [_normalize_unit(i) for i in _rows_of(plan, "items") if "unit" in i]
+    notes += [_normalize_kind(o) for o in _rows_of(plan, "open") if isinstance(o.get("kind"), str)]
+    return [n for n in notes if n is not None]
+
+
+def normalize_file(workdir: Path) -> list[str]:
+    """``normalize`` survey/plan.json on disk, writing it back only when something was rewritten. A plan that cannot
+    be read is left for ``read_plan``'s error. The file is written only where it is: a plan.json that is a link, or
+    that resolves outside the survey folder, is never written through (the agent writes survey/, the host does not
+    follow it out)."""
+    try:
+        plan = read_plan(workdir)
+    except PlanError:
+        return []
+    if plan is None:
+        return []
+    notes = normalize(plan)
+    if not notes:
+        return notes
+    survey = (Path(workdir) / "survey").resolve()
+    p = plan_path(Path(workdir))
+    target = p.resolve()
+    if p.is_symlink() or target.parent != survey:
+        # the notes quote the agent's text, so the log says how many; the caller has them
+        logger.warning("survey plan: plan.json is a link or outside survey/; %d spelling(s) not written back",
+                       len(notes))
+        return []
+    target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    logger.warning("survey plan: normalised %d spelling(s) in plan.json", len(notes))  # the caller has the notes
+    return notes
+
+
+def _got(v: Any) -> str:
+    s = json.dumps(v, ensure_ascii=False)
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def _has(e: dict[str, Any]) -> str:
+    return f"the entry has {', '.join(map(str, e)) or 'no fields'}"
+
+
+def _field(where: str, e: dict[str, Any], key: str, lo: int, hi: int) -> list[str]:
+    """One text field's problem, naming what is there: missing, not text, or its length out of range."""
+    v = e.get(key)
+    if key not in e:
+        return [f"{where}: `{key}` is missing ({lo} to {hi} characters); {_has(e)}"]
+    if not isinstance(v, str):
+        return [f"{where}: `{key}` is {_got(v)}, not text ({lo} to {hi} characters)"]
+    if not _text(v, lo, hi):
+        n = len(v) if len(v) > hi else len(v.strip())  # the length that broke the bound
+        return [f"{where}: `{key}` is {n} characters; it is {lo} to {hi}"]
+    return []
+
+
+def _enum(where: str, e: dict[str, Any], key: str, allowed: tuple[str, ...]) -> list[str]:
+    if key not in e:
+        return [f"{where}: `{key}` is missing; it is one of {_one_of(allowed)}; {_has(e)}"]
+    if e[key] not in allowed:
+        return [f"{where}: `{key}` is {_got(e[key])}; it is one of {_one_of(allowed)}"]
+    return []
+
+
+def _round(where: str, e: dict[str, Any], key: str) -> list[str]:
+    v = e.get(key)
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 1:
+        return []
+    return [f"{where}: `{key}` is {'missing' if key not in e else _got(v)}; it is a round number (1 or more)"]
+
+
 def check_shape(plan: Plan) -> list[str]:
-    """The rules one plan.json must keep on its own (contract survey 1.4, definition ``plan``)."""
+    """The rules one plan.json must keep on its own (contract survey 1.4, definition ``plan``). Each problem names
+    the entry, the field, what is there and what is allowed: it is all the repair run is shown."""
     bad: list[str] = []
     if plan.get("version") != PLAN_VERSION:
-        bad.append(f'version must be "{PLAN_VERSION}"')
-    if plan.get("purpose") not in _PURPOSES:
-        bad.append(f"purpose must be one of {', '.join(_PURPOSES)}")
+        bad.append(f'version is {_got(plan.get("version"))}; it must be "{PLAN_VERSION}"')
+    if plan.get("purpose") not in PURPOSES:
+        bad.append(f"purpose is {_got(plan.get('purpose'))}; it is one of {_one_of(PURPOSES)}")
     for key in ("items", "open", "closed", "changes"):
         if not isinstance(plan.get(key), list):
             bad.append(f"{key} must be a list")
@@ -160,21 +310,29 @@ def check_shape(plan: Plan) -> list[str]:
         if iid in seen:
             bad.append(f"item {iid}: the id is used twice")
         seen.add(iid)
-        if not _text(i.get("name"), 3, 120) or not _value_ok(i.get("value")) or not _text(i.get("source"), 3, 300):
-            bad.append(f"item {iid}: needs name, value (a number or short text) and source")
-        if i.get("sure") not in _SURE or i.get("model") not in _MODEL:
-            bad.append(f"item {iid}: sure is one of {', '.join(_SURE)}; model is one of {', '.join(_MODEL)}")
-        if "unit" in i and i["unit"] not in _UNITS:
+        w = f"item {iid}"
+        bad += _field(w, i, "name", 3, 120)
+        if not _value_ok(i.get("value")):
+            bad.append(f"{w}: `value` is {'missing' if 'value' not in i else _got(i['value'])}; it is a number or "
+                       "text of 1 to 200 characters")
+        bad += _field(w, i, "source", 3, 300)
+        bad += _enum(w, i, "sure", SURE)
+        bad += _enum(w, i, "model", MODEL_STATES)
+        if "unit" in i and i["unit"] not in UNITS:
             # 2026-11-27: Heimdal wrote "unit": "layout" on text items; the contract refuses it
-            bad.append(f"item {iid}: unit is one of {', '.join(_UNITS)}, or no unit for text")
+            if _is_number(i.get("value")):
+                bad.append(f"{w}: `unit` is {_got(i['unit'])}; a number's unit is one of {_one_of(UNITS)}")
+            else:
+                bad.append(f"{w}: `unit` is {_got(i['unit'])}; it is one of {_one_of(UNITS)}, and this value is "
+                           "text, so leave the `unit` key out (not null, not \"\")")
         elif _is_number(i.get("value")):
-            if i.get("unit") not in _UNITS:
-                bad.append(f"item {iid}: a number needs a unit ({', '.join(_UNITS)})")
+            if i.get("unit") not in UNITS:
+                bad.append(f"{w}: `value` is a number, so `unit` is one of {_one_of(UNITS)}; it is missing")
             elif i["unit"] == "mm" and not float(i["value"]).is_integer():
-                bad.append(f"item {iid}: millimetres are whole numbers")
+                bad.append(f"{w}: millimetres are whole numbers; `value` is {_got(i['value'])}")
         u = i.get("uncertainty")
         if u is not None and (not _is_number(u) or u < 0):
-            bad.append(f"item {iid}: uncertainty is a number of at least 0")
+            bad.append(f"{w}: `uncertainty` is {_got(u)}; it is a number of at least 0")
     for o in plan["open"]:
         oid = o.get("id") if isinstance(o, dict) else None
         if not isinstance(oid, str) or not _ID.match(oid):
@@ -183,30 +341,40 @@ def check_shape(plan: Plan) -> list[str]:
         if oid in seen:
             bad.append(f"open entry {oid}: the id is used twice")
         seen.add(oid)
-        if o.get("kind") not in _OPEN_KINDS or not _text(o.get("text"), 3, 600):
-            bad.append(f"open entry {oid}: needs kind ({', '.join(_OPEN_KINDS)}) and text")
-        if not isinstance(o.get("since"), int) or o["since"] < 1:
-            bad.append(f"open entry {oid}: since is the round it was opened")
+        w = f"open entry {oid}"
+        bad += _enum(w, o, "kind", OPEN_KINDS)
+        bad += _field(w, o, "text", 3, 600)
+        bad += _round(w, o, "since")
         if o.get("kind") == "contradiction":
             r = o.get("readings")
             if not isinstance(r, list) or len(r) < 2 or not all(
                     isinstance(x, dict) and _value_ok(x.get("value")) and _text(x.get("source"), 3, 300) for x in r):
-                bad.append(f"open entry {oid}: a contradiction names at least two readings, each with value and source")
+                bad.append(f"{w}: a contradiction names at least two `readings`, each with `value` and `source`")
     for c in plan["closed"]:
-        if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not _text(c.get("reason"), 3, 600) \
-                or not isinstance(c.get("round"), int):
-            bad.append(f"closed entry {c.get('id') if isinstance(c, dict) else c!r}: needs id, reason and round")
+        if not isinstance(c, dict) or not isinstance(c.get("id"), str):
+            bad.append(f"closed entry {_got(c)}: needs `id`, `reason` and `round`")
+            continue
+        w = f"closed entry {c['id']}"
+        bad += _field(w, c, "reason", 3, 600)
+        bad += _round(w, c, "round")
     for c in plan["changes"]:
-        if not isinstance(c, dict) or not isinstance(c.get("item"), str) or not _value_ok(c.get("from")) \
-                or not _value_ok(c.get("to")) or not _text(c.get("reason"), 3, 600) or not isinstance(c.get("round"), int):
-            bad.append(f"change {c.get('item') if isinstance(c, dict) else c!r}: needs item, from, to, reason and round")
+        if not isinstance(c, dict) or not isinstance(c.get("item"), str):
+            bad.append(f"change {_got(c)}: needs `item`, `from`, `to`, `reason` and `round`")
+            continue
+        w = f"change {c['item']}"
+        for k in ("from", "to"):
+            if not _value_ok(c.get(k)):
+                bad.append(f"{w}: `{k}` is {'missing' if k not in c else _got(c[k])}; it is a number or text of 1 to "
+                           "200 characters")
+        bad += _field(w, c, "reason", 3, 600)
+        bad += _round(w, c, "round")
     d = plan.get("decision")
     if not isinstance(d, dict):
         return bad + ["decision is missing"]
-    if d.get("kind") not in _DECISIONS:
-        bad.append(f"decision.kind must be one of {', '.join(_DECISIONS)}")
-    if d.get("previousCheck") not in _PREVIOUS:
-        bad.append(f"decision.previousCheck must be one of {', '.join(_PREVIOUS)}")
+    if d.get("kind") not in DECISIONS:
+        bad.append(f"decision.kind is {_got(d.get('kind'))}; it is one of {_one_of(DECISIONS)}")
+    if d.get("previousCheck") not in PREVIOUS:
+        bad.append(f"decision.previousCheck is {_got(d.get('previousCheck'))}; it is one of {_one_of(PREVIOUS)}")
     if d.get("kind") == "instruct" and not (_text(d.get("instruction"), 3, 2000) and _text(d.get("check"), 3, 600)):
         bad.append("decision instruct needs instruction and check")
     if d.get("kind") == "ask" and not _text(d.get("question"), 3, 600):
@@ -215,7 +383,7 @@ def check_shape(plan: Plan) -> list[str]:
     return bad
 
 
-_CHECK_UNITS = ("mm", "deg", "count", "ratio", "px")
+_CHECK_UNITS = UNITS + ("px",)
 
 
 def _num(v: Any) -> bool:
@@ -497,6 +665,7 @@ def check_round(workdir: Path) -> list[str]:
     """Every rule a host checks after Heimdal's run, against what ``begin_round`` kept. Empty is clean."""
     workdir = Path(workdir)
     st = _round_state(workdir)
+    normalize_file(workdir)  # a pure spelling of an allowed value is rewritten, not refused
     plan = read_plan(workdir)
     if plan is None:
         return ["survey/plan.json is missing: write the plan"]
