@@ -91,10 +91,18 @@ class Refused(unittest.TestCase):
 
     def test_every_rule_has_a_sample(self) -> None:
         """A rule added without a refused sample is a rule nobody saw fire."""
-        self.assertEqual({k for k, _ in g.RULES}, {k for k, _ in REFUSED})
+        for i, (kind, pattern) in enumerate(g.RULES):
+            with self.subTest(rule_index=i, kind=kind):
+                self.assertTrue(any(k == kind and pattern.search(s) for k, s in REFUSED))
 
-    def test_a_refused_name_in_a_file_path_is_caught(self) -> None:
-        self.assertTrue(g.scan_path_name(f"notes/{OWNER}-todo.md"))
+    def test_a_refused_name_in_a_file_path_is_caught_and_redacted(self) -> None:
+        (hit,) = g.scan_path_name(f"notes/{OWNER}-todo.md")
+        self.assertEqual((hit.where, hit.line), ("notes/***-todo.md", 0))
+
+    def test_two_shapes_of_one_kind_on_one_line_are_one_hit(self) -> None:
+        line = ("gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 "
+                + "github" + "_pat_" + "11ABCDEFG0123456789_abcdefghijk")
+        self.assertEqual(kinds("x.env", line), ["GitHub token"])
 
 
 class Allowed(unittest.TestCase):
@@ -135,8 +143,17 @@ class Diff(unittest.TestCase):
         )
         self.assertEqual(g.parse_added_lines(diff), {"a.py": [(4, "four"), (5, "five")]})
 
+    def test_an_added_line_starting_with_plus_plus_is_not_a_header(self) -> None:
+        """``-U0`` renders an added "++ x" as "+++ x"; it must stay a line of
+        the same file, and the lines after it must still be read."""
+        diff = (
+            "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n"
+            "@@ -0,0 +1,2 @@\n+++ heading\n+after\n"
+        )
+        self.assertEqual(g.parse_added_lines(diff), {"a.md": [(1, "++ heading"), (2, "after")]})
+
     def test_a_pull_request_is_scanned_lines_and_messages(self) -> None:
-        """End to end through git: an added line and a commit message."""
+        """End to end through git: an added line, a pure rename, a commit message."""
         with tempfile.TemporaryDirectory() as tmp:
             def git(*args: str) -> str:
                 env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -147,11 +164,14 @@ class Diff(unittest.TestCase):
             git("init", "-q")
             Path(tmp, "LICENSE").write_text(f"{COPYRIGHT}\n", encoding="utf-8")
             Path(tmp, "a.py").write_text("x = 1\n", encoding="utf-8")
+            Path(tmp, "notes.md").write_text("notes\n", encoding="utf-8")
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD").strip()
             Path(tmp, "a.py").write_text(f"x = 1\nhost = '{DOMAIN}'\n", encoding="utf-8")
             git("commit", "-qam", f"feat: thanks {OWNER}")
+            git("mv", "notes.md", f"notes-{OWNER}.md")  # a rename adds no lines
+            git("commit", "-qm", "docs: rename")
 
             cwd = os.getcwd()
             os.chdir(tmp)
@@ -161,12 +181,17 @@ class Diff(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
-        self.assertEqual(scanned, 2)  # one file, one commit
-        self.assertEqual([(h.where, h.line, h.kind) for h in hits][0], ("a.py", 2, "staging domain"))
-        self.assertTrue(hits[1].where.startswith("commit "))
-        self.assertEqual(hits[1].kind, "personal name or handle")
-        self.assertEqual(tree_scanned, 2)
-        self.assertEqual([(h.where, h.kind) for h in tree_hits], [("a.py", "staging domain")],
+        # a.py's added lines, the two changed paths, the two commits
+        self.assertEqual(scanned, 5)
+        files = [(h.where, h.line, h.kind) for h in hits if not h.where.startswith("commit ")]
+        self.assertEqual(files, [("a.py", 2, "staging domain"),
+                                 ("notes-***.md", 0, "personal name or handle")],
+                         "the added line, and the name a pure rename introduced (redacted)")
+        commits = [(h.line, h.kind) for h in hits if h.where.startswith("commit ")]
+        self.assertEqual(commits, [(1, "personal name or handle")])
+        self.assertEqual(tree_scanned, 3)
+        self.assertEqual(sorted((h.where, h.kind) for h in tree_hits),
+                         [("a.py", "staging domain"), ("notes-***.md", "personal name or handle")],
                          "the LICENSE line is allowed in the tree scan too")
 
 

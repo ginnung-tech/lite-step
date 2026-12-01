@@ -249,8 +249,9 @@ pull request adds, commit messages included. Product and agent names
 (Ginnung, Freja, Heimdal, Gróa, the minions) are fine. Run it before you push:
 
 ```bash
-python .github/leak_guard/leak_guard.py tree
-python .github/leak_guard/leak_guard.py diff origin/main
+python3 .github/leak_guard/leak_guard.py tree
+git fetch origin main
+python3 .github/leak_guard/leak_guard.py diff origin/main
 ```
 
 MIT licensed.

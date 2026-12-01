@@ -30,7 +30,8 @@ Two scans, both run in CI:
         public for good).
 
 A hit prints file, line and the KIND of leak, never the matched text, so a
-real secret is not copied into a public CI log. Exit 1 on any hit, 2 when
+real secret is not copied into a public CI log (a hit in a file path prints
+the path with the refused span replaced by ``***``). Exit 1 on any hit, 2 when
 nothing was scanned (that is not a pass), 0 when clean.
 
 Every pattern below is assembled from split strings so this file never
@@ -42,6 +43,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,14 +54,16 @@ from pathlib import Path
 _I = re.IGNORECASE
 
 #: (kind, pattern). The kind is what gets printed; the match never is.
+_PERSONAL = "personal name or handle"
+
 RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # The staging domain and every subdomain of it.
     ("staging domain", re.compile(r"gr" + r"ab\.techno" + r"logy", _I)),
     # Personal handles. The owner's handle is also the surname in the
     # owner's real name, so this one rule refuses both.
-    ("personal name or handle", re.compile(r"ar" + r"birk", _I)),
-    ("personal name or handle", re.compile(r"mr" + r"claude" + r"anderson", _I)),
-    ("personal name or handle", re.compile(r"bif" + r"rost", _I)),
+    (_PERSONAL, re.compile(r"ar" + r"birk", _I)),
+    (_PERSONAL, re.compile(r"mr" + r"claude" + r"anderson", _I)),
+    (_PERSONAL, re.compile(r"bif" + r"rost", _I)),
     # Secrets. Shapes from the providers' published token formats.
     ("private key", re.compile(r"-----BEGIN ([A-Z0-9]+ )*PRIVATE" + r" KEY-----")),
     ("AWS access key", re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b")),
@@ -115,23 +119,39 @@ class Hit:
     kind: str
 
 
-def scan_text(where: str, text: str) -> list[Hit]:
-    """Scan one file's (or message's) text. ``where`` decides the allow-list."""
+def scan_lines(where: str, lines: Iterable[tuple[int, str]]) -> list[Hit]:
+    """Scan numbered lines of one file (or message). ``where`` decides the
+    allow-list and whether IFC GlobalIds are blanked."""
     hits: list[Hit] = []
     strip_guids = where.endswith(".ifc")
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in lines:
         if is_allowed_line(where, line):
             continue
         if strip_guids:
             line = _IFC_GUID.sub("''", line)
-        for kind, pattern in RULES:
-            if pattern.search(line):
-                hits.append(Hit(where, lineno, kind))
+        # One hit per kind per line: two shapes of the same kind on one
+        # line are one leak.
+        kinds = dict.fromkeys(kind for kind, p in RULES if p.search(line))
+        hits += [Hit(where, lineno, kind) for kind in kinds]
     return hits
 
 
+def scan_text(where: str, text: str) -> list[Hit]:
+    return scan_lines(where, enumerate(text.splitlines(), start=1))
+
+
+def redact(text: str) -> str:
+    """``text`` with every refused span replaced by ``***``."""
+    for _, pattern in RULES:
+        text = pattern.sub("***", text)
+    return text
+
+
 def scan_path_name(path: str) -> list[Hit]:
-    return [Hit(path, 0, kind) for kind, p in RULES if p.search(path)]
+    """A refused name in a file path. The hit carries the path REDACTED,
+    because the report prints it and must not print the matched text."""
+    kinds = dict.fromkeys(kind for kind, p in RULES if p.search(path))
+    return [Hit(redact(path), 0, kind) for kind in kinds]
 
 
 # --------------------------------------------------------------------------
@@ -167,21 +187,37 @@ def scan_tree() -> tuple[int, list[Hit]]:
     return scanned, hits
 
 
+def _target_path(header: str) -> str | None:
+    """The new path from a ``+++ `` header; None for a deleted file."""
+    target = header[4:]
+    if target == "/dev/null":
+        return None
+    return target[2:] if target.startswith("b/") else target
+
+
 def parse_added_lines(diff: str) -> dict[str, list[tuple[int, str]]]:
-    """``git diff -U0`` output -> {path: [(new line number, text), ...]}."""
+    """``git diff -U0`` output -> {path: [(new line number, text), ...]}.
+
+    A ``+++ `` line is a file header only between ``diff --git`` and the
+    first ``@@``. Inside a hunk it is an ADDED line that starts with ``++``,
+    and reading it as a header would skip the lines after it.
+    """
     added: dict[str, list[tuple[int, str]]] = {}
     path: str | None = None
+    in_header = False
     lineno = 0
     for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            target = raw[4:]
-            path = None if target == "/dev/null" else target[2:] if target.startswith("b/") else target
+        if raw.startswith("diff --git "):
+            in_header, path = True, None
+        elif in_header and raw.startswith("+++ "):
+            path = _target_path(raw)
             if path is not None:
                 added.setdefault(path, [])
         elif raw.startswith("@@"):
+            in_header = False
             m = re.search(r"\+(\d+)", raw)
             lineno = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and path is not None:
+        elif not in_header and raw.startswith("+") and path is not None:
             added[path].append((lineno, raw[1:]))
             lineno += 1
     return added
@@ -194,14 +230,14 @@ def scan_diff(base: str) -> tuple[int, list[Hit]]:
     scanned = 0
     for path, lines in parse_added_lines(diff).items():
         scanned += 1
+        hits += scan_lines(path, lines)
+    # Every path the PR adds or renames to, read on its own: a pure rename
+    # (or a mode change, or an empty file) adds no lines, so the parse above
+    # never sees its name.
+    names = _git("diff", "--name-only", "-z", "--diff-filter=d", f"{base}...HEAD")
+    for path in filter(None, names.split("\0")):
+        scanned += 1
         hits += scan_path_name(path)
-        strip_guids = path.endswith(".ifc")
-        for lineno, line in lines:
-            if is_allowed_line(path, line):
-                continue
-            if strip_guids:
-                line = _IFC_GUID.sub("''", line)
-            hits += [Hit(path, lineno, kind) for kind, p in RULES if p.search(line)]
     log = _git("log", "--no-merges", "--format=%H%x00%B%x01", f"{base}..HEAD")
     for entry in log.split("\x01"):
         sha, _, message = entry.strip().partition("\x00")
@@ -233,9 +269,10 @@ def report(mode: str, scanned: int, hits: list[Hit]) -> int:
         "Matched text is not printed, so a real secret is not copied into this log.\n\n"
     )
     for h in hits[:100]:
-        where = h.where if h.line == 0 and not h.where.startswith("commit ") else f"{h.where}:{h.line}"
-        suffix = " (in the file path)" if h.line == 0 else ""
-        sys.stderr.write(f"  {where}: {h.kind}{suffix}\n")
+        if h.line == 0:  # a path hit; the path is already redacted
+            sys.stderr.write(f"  {h.where}: {h.kind} (in the file path)\n")
+        else:
+            sys.stderr.write(f"  {h.where}:{h.line}: {h.kind}\n")
     if len(hits) > 100:
         sys.stderr.write(f"  ... and {len(hits) - 100} more\n")
     sys.stderr.write(
