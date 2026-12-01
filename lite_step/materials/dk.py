@@ -54,6 +54,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from lite_step.materials.treatments import (  # noqa: F401  (re-exported)
     MassTreatment, SectionTreatment, Treatment, UnitTreatment, resolve_module_mm,
 )
+from lite_step.models.surface import (  # noqa: F401  (re-exported)
+    Lay, Repeat, Surface, slug_of_texture,
+)
 
 PsetValue = Union[bool, int, float, str]
 
@@ -240,7 +243,41 @@ class MaterialDef(_Strict):
     #: Empty = implicitly ``mass``, i.e. exactly today's behaviour. Selection
     #: between them lives in the skill tree, never in the compiler.
     treatments: dict[str, Treatment] = Field(default_factory=dict)
+    #: The picture this material shows, its real size, its repetition and its
+    #: default lay. Written to ``<ifc stem>.surfaces.json`` beside the IFC, never
+    #: into the IFC. ``None`` = flat colour (``render``).
+    surface: Optional[Surface] = None
+    #: File name of the 1k colour map, ``<asset>_diff_1k.jpg``. The older spelling
+    #: of ``surface``: given alone it becomes ``Surface(asset=<name before _diff_>)``,
+    #: which has no size and so compiles flat with a warning; given a ``surface``
+    #: it is derived and need not be written.
     texture: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _texture_and_surface_agree(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        texture, surface = data.get("texture"), data.get("surface")
+        if texture is not None and surface is None and isinstance(texture, str):
+            return {**data, "surface": Surface(asset=slug_of_texture(texture))}
+        if surface is not None and texture is None:
+            asset = surface.asset if isinstance(surface, Surface) else (
+                surface.get("asset") if isinstance(surface, dict) else None)
+            if isinstance(asset, str):
+                return {**data, "texture": f"{asset}_diff_1k.jpg"}
+        return data
+
+    @model_validator(mode="after")
+    def _surface_size_resolves(self) -> "MaterialDef":
+        if self.surface is not None:
+            self.surface.size_from(self.geometry)   # raises, naming the missing facts
+        return self
+
+    @property
+    def surface_size_mm(self) -> Optional[tuple[int, int]]:
+        """Real size of one image repeat ``(u, v)``; ``None`` without a surface or a size."""
+        return None if self.surface is None else self.surface.size_from(self.geometry)
 
 
 # ------------------------------------------------------------------ selection
@@ -271,7 +308,8 @@ MATERIALS: dict[str, MaterialDef] = {
         geometry=MassGeometry(form="mass", cast_in_place=True,
                               default_thickness_mm={"foundation_slab": 300,
                                                     "strip_footing": 400, "wall": 150}),
-        texture="gravel_concrete_diff_1k.jpg",
+        surface=Surface(asset="gravel_concrete", size_mm=(2000, 2000),
+                        repeat=Repeat(kind="stochastic")),
     ),
     "Concrete_C25-30": MaterialDef(
         category="concrete",
@@ -285,7 +323,8 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#BBBBB6", alpha=1.0, finish="matt"),
         geometry=MassGeometry(form="mass", cast_in_place=True,
                               default_thickness_mm={"inner_wall": 150, "deck": 180}),
-        texture="gravel_concrete_diff_1k.jpg",
+        surface=Surface(asset="gravel_concrete", size_mm=(2000, 2000),
+                        repeat=Repeat(kind="stochastic")),
     ),
 
     # Rebar — DS/EN 10080 B500B. Bar(grade="B500B") resolves here.
@@ -301,7 +340,7 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#55585E", alpha=1.0, finish="matt"),
         geometry=BarGeometry(form="bar", stock_diameters_mm=[6, 8, 10, 12, 16, 20, 25, 32],
                              stock_length_mm=12000, bend_rule="EC2_8.1N"),
-        texture="rusty_metal_04_diff_1k.jpg",
+        surface=Surface(asset="rusty_metal_04", size_mm=(1000, 1000)),
     ),
 
     # Red clay brick — DS/EN 771-1 / EC6, bloedstroegen
@@ -320,7 +359,8 @@ MATERIALS: dict[str, MaterialDef] = {
                               masonry_module=MasonryModule(courses_per_module=3,
                                                            module_height_mm=200),
                               module_length_mm=240, leaf_thickness_mm=108),
-        texture="red_brick_diff_1k.jpg",
+        # The image holds its own bond; its courses run along the image's U.
+        surface=Surface(asset="red_brick", size_mm=(1200, 600), grain="u"),
     ),
 
     # Mortar — KC 50/50/700, receptmoertel M5
@@ -352,7 +392,9 @@ MATERIALS: dict[str, MaterialDef] = {
                                 stock_profiles_mm=[(45, 45), (45, 70), (45, 95), (45, 120),
                                                    (45, 145), (45, 170), (45, 195), (45, 220)],
                                 stock_lengths_mm=list(range(2400, 5401, 300))),
-        texture="wooden_floor_02_diff_1k.jpg",
+        # The planks, and so the grain, run along the image's U: the long
+        # real dimension is u.
+        surface=Surface(asset="wooden_floor_02", size_mm=(2000, 300), grain="u"),
     ),
 
     # Glulam — DS/EN 14080 GL24h (long spans, ridge beams)
@@ -371,7 +413,9 @@ MATERIALS: dict[str, MaterialDef] = {
                                 stock_widths_mm=[90, 115, 140, 160],
                                 stock_depths_mm=list(range(180, 631, 45)),   # 45 mm lamella
                                 max_length_mm=12000),
-        texture="coated_pine_02_diff_1k.jpg",
+        # The boards, and so the grain, run along the image's U: the long
+        # real dimension is u.
+        surface=Surface(asset="coated_pine_02", size_mm=(2000, 300), grain="u"),
     ),
 
     # Glulam — DS/EN 14080 GL28h. The HEAVY long-span grade: homogeneous
@@ -407,7 +451,9 @@ MATERIALS: dict[str, MaterialDef] = {
                                 stock_widths_mm=[115, 140, 165, 190, 215],
                                 stock_depths_mm=list(range(360, 1081, 45)),  # 45 mm lamella
                                 max_length_mm=18000),
-        texture="coated_pine_02_diff_1k.jpg",
+        # The boards, and so the grain, run along the image's U: the long
+        # real dimension is u.
+        surface=Surface(asset="coated_pine_02", size_mm=(2000, 300), grain="u"),
     ),
 
     # Floor panels — DS/EN 312 P6 gulvspaanplade, tongue & groove
@@ -490,7 +536,7 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#A8ADB5", alpha=1.0, finish="metallic"),
         geometry=SheetGeometry(form="sheet", thicknesses_mm=[2, 3],
                                min_bend_radius_factor_t=1.0),
-        texture="blue_metal_plate_diff_1k.jpg",
+        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
     ),
 
     # Sålbænk / inddækning — titanium zinc to EN 988, the classic DK flashing
@@ -516,7 +562,7 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#7D8A90", alpha=1.0, finish="satin"),
         geometry=SheetGeometry(form="sheet", thicknesses_mm=[1],
                                min_bend_radius_factor_t=1.75),
-        texture="blue_metal_plate_diff_1k.jpg",
+        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
     ),
 
     # Ironmongery — stainless steel EN 1.4301 / AISI 304. Door and window
@@ -539,7 +585,7 @@ MATERIALS: dict[str, MaterialDef] = {
         # product. The empty stock list is the made-to-order declaration, so
         # `Material(profile_mm=)` is unconstrained here.
         geometry=MemberGeometry(form="member", stock_profiles_mm=[]),
-        texture="blue_metal_plate_diff_1k.jpg",
+        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
     ),
 
     # Gypsum boards — loft/sloped-wall cladding
@@ -644,7 +690,8 @@ MATERIALS: dict[str, MaterialDef] = {
         },
         render=Render(rgb="#9B9284", alpha=1.0, finish="matt"),
         geometry=FillGeometry(form="fill", layer_thickness_min_mm=150),
-        texture="clean_pebbles_diff_1k.jpg",
+        surface=Surface(asset="clean_pebbles", size_mm=(1000, 1000),
+                        repeat=Repeat(kind="stochastic")),
     ),
 
     # Roof tiles — engobed black clay (tegltag), DS/EN 1304
@@ -663,7 +710,8 @@ MATERIALS: dict[str, MaterialDef] = {
         geometry=SheetGeometry(form="sheet",
                                batten_spacing_mm=(320, 345), cover_width_mm=300,
                                tiles_per_m2=10, min_roof_pitch_centideg=2500),
-        texture="worn_tile_floor_diff_1k.jpg",
+        # A grid of tiles: its rows run along the image's U.
+        surface=Surface(asset="worn_tile_floor", size_mm=(1000, 1000), grain="u"),
     ),
 
     # --- Gaps vs. source list — needed for a complete typical DK house ---

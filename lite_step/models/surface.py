@@ -1,0 +1,130 @@
+"""Surface models: the picture a material shows and how it lies (contract ``surfaces`` 1.0).
+
+``Surface`` and ``Repeat`` are registry facts (``MaterialDef.surface``); ``Lay`` is the
+per-element override on a ``Material`` selection. They live here, below both the
+registries and ``lite_step.models.material``, so each can import them without a cycle;
+``lite_step.materials.dk`` re-exports them.
+
+Strict and frozen like the rest of the registry: integer millimetres, integer
+centidegrees, unknown keys refused.
+"""
+from __future__ import annotations
+
+import re
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, model_validator
+
+MapKind = Literal["diff", "nor_gl", "arm", "disp"]
+Grain = Literal["u", "v", "none"]
+LayWord = Literal["auto", "axis", "run", "fall", "span", "world"]
+RepeatKind = Literal["plain", "row_offset", "random_offset", "stochastic", "per_unit"]
+
+#: A texture slug: the folder and file-name stem of an asset, and the key of the
+#: sidecar's ``textures`` map.
+SLUG = re.compile(r"^[a-z0-9_]+$")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class Repeat(_Strict):
+    """How the image repeats. A closed list, told apart by ``kind``.
+
+    ``fraction`` belongs to ``row_offset`` alone: ``(1, 2)`` is a half bond.
+    """
+    kind: RepeatKind
+    fraction: Optional[tuple[int, int]] = None
+
+    @model_validator(mode="after")
+    def _fraction_for_row_offset(self) -> "Repeat":
+        if self.kind == "row_offset":
+            if self.fraction is None:
+                raise ValueError("repeat kind 'row_offset' needs fraction=(num, den)")
+            num, den = self.fraction
+            if not 0 < num < den:
+                raise ValueError(f"repeat fraction {self.fraction} must be two positive "
+                                 f"integers with num < den")
+        elif self.fraction is not None:
+            raise ValueError(f"repeat kind {self.kind!r} takes no fraction")
+        return self
+
+
+class Lay(_Strict):
+    """A turn and a shift of the lay on ONE element, for when the default is wrong.
+
+    ``turn_cdeg`` turns the frame about the face normal (centidegrees);
+    ``shift_mm`` moves the pattern's origin along the turned (u, v).
+    """
+    turn_cdeg: int = 0
+    shift_mm: tuple[int, int] = (0, 0)
+
+
+class Surface(_Strict):
+    """Facts about the picture of a material.
+
+    One source of scale: ``size_mm`` (the real size of ONE image repeat, ``(u, v)``)
+    or ``units_in_image`` (``(columns, rows)`` of the product's module the image
+    shows; the size then follows the material's own geometry facts). Both together
+    is a construction error. With neither, the material has no real size and
+    compiles flat, with a warning.
+    """
+    asset: str
+    source: Literal["polyhaven", "file"] = "polyhaven"
+    size_mm: Optional[tuple[int, int]] = None
+    units_in_image: Optional[tuple[int, int]] = None
+    grain: Grain = "none"
+    repeat: Repeat = Repeat(kind="plain")
+    lay: LayWord = "auto"
+    maps: tuple[MapKind, ...] = ("diff",)
+
+    @model_validator(mode="after")
+    def _one_source_of_scale(self) -> "Surface":
+        if not SLUG.match(self.asset):
+            raise ValueError(f"surface asset {self.asset!r} is not a slug ([a-z0-9_]+)")
+        if self.size_mm is not None and self.units_in_image is not None:
+            raise ValueError(
+                f"surface {self.asset!r}: size_mm and units_in_image are two sources "
+                f"of one size; give one")
+        for name in ("size_mm", "units_in_image"):
+            value = getattr(self, name)
+            if value is not None and not (value[0] > 0 and value[1] > 0):
+                raise ValueError(f"surface {self.asset!r}: {name} {value} must be positive")
+        if "diff" not in self.maps:
+            raise ValueError(f"surface {self.asset!r}: maps must include 'diff'")
+        if len(set(self.maps)) != len(self.maps):
+            raise ValueError(f"surface {self.asset!r}: maps repeats a kind")
+        return self
+
+    def size_from(self, geometry: object) -> Optional[tuple[int, int]]:
+        """The real size of one repeat for a material with this ``geometry``.
+
+        ``None`` when the surface states no size. Raises ``ValueError`` naming the
+        missing geometry facts when ``units_in_image`` cannot be derived.
+        """
+        if self.units_in_image is None:
+            return self.size_mm
+        columns, rows = self.units_in_image
+        module_length = getattr(geometry, "module_length_mm", None)
+        module = getattr(geometry, "masonry_module", None)
+        missing = [name for name, value in (("geometry.module_length_mm", module_length),
+                                            ("geometry.masonry_module", module))
+                   if value is None]
+        if missing:
+            raise ValueError(
+                f"surface {self.asset!r}: units_in_image needs {' and '.join(missing)} "
+                f"on the material")
+        height = rows * module.module_height_mm
+        if height % module.courses_per_module:
+            raise ValueError(
+                f"surface {self.asset!r}: units_in_image rows={rows} gives "
+                f"{height}/{module.courses_per_module} mm, not a whole millimetre; "
+                f"use a multiple of courses_per_module")
+        return (columns * module_length, height // module.courses_per_module)
+
+
+def slug_of_texture(file_name: str) -> str:
+    """``red_brick_diff_1k.jpg`` -> ``red_brick``: the name before ``_diff_``."""
+    stem = file_name.rsplit(".", 1)[0]
+    return stem.split("_diff_", 1)[0]
