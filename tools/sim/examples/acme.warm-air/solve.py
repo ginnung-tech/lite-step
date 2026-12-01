@@ -1,6 +1,6 @@
 """An example solver: warm air spreading from one spot. Copy it to start your own.
 
-It is started as ``python solve.py <run folder>`` with the run folder as its working directory.
+It is started with the run folder as its working directory, and that is all it is given.
 Everything it may read is in ``in/``; everything it writes goes to ``out/``. It needs only NumPy.
 A solver in Rust or C# does the same with the same files.
 """
@@ -12,13 +12,14 @@ from pathlib import Path
 
 import numpy as np
 
-run = Path(sys.argv[1])
+run = Path.cwd()
 scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
 info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
 grid = json.loads((run / "in" / "model" / "voxels.json").read_text(encoding="utf-8"))
 solid = np.load(run / "in" / "model" / grid["file"]) == 1
 inputs = scenario["inputs"]          # the runner filled in the defaults of solver.json
-warm, start, frames = inputs["source_temp_c"], inputs["start_temp_c"], inputs["frames"]
+warm, start = float(inputs["source_temp_c"]), float(inputs["start_temp_c"])
+frames = max(2, min(200, int(inputs["frames"])))     # the schema says 2 to 200; a solver still bounds its own loops
 
 origin, cell = np.array(grid["origin"]), grid["cellM"]
 spot = tuple(int(v) for v in np.floor((np.array(inputs["source"]) - origin) / cell))

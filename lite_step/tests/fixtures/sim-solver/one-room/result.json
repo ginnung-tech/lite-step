@@ -1,0 +1,56 @@
+{
+  "result": "1.0",
+  "runId": "run-0123456789ab",
+  "title": "One room, one door",
+  "sim": {
+    "solver": "ginnung.egress",
+    "version": "0.1.0",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000a",
+    "level": "experimental",
+    "method": "Agents on a walkable mesh, door flow 1.3 persons per metre per second",
+    "scenario": "one-room",
+    "scenarioSha256": "23ca4d77e2ae3072954b097647bfec229d269a51c520c7fb3a6c673d8825a4c2",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000b",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 0.5,
+    "frames": 21,
+    "complete": true
+  },
+  "compression": "gzip",
+  "grid": null,
+  "items": [
+    {
+      "id": "people",
+      "kind": "paths",
+      "agents": "people/agents.json",
+      "means": [
+        "walk",
+        "door",
+        "out"
+      ],
+      "chunkFrames": 10
+    },
+    {
+      "id": "doors",
+      "kind": "states",
+      "file": "doors.json"
+    },
+    {
+      "id": "counts",
+      "kind": "series",
+      "file": "counts.json"
+    },
+    {
+      "id": "events",
+      "kind": "events",
+      "file": "events.jsonl"
+    }
+  ]
+}

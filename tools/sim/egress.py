@@ -243,6 +243,185 @@ def _place(floor: Floor, spaces: dict, occupants: list[dict]) -> tuple[list[tupl
     return taken, groups
 
 
+class Crowd:
+    """Everyone in a run: where they are, and what the run records about them frame by frame."""
+
+    def __init__(self, floor: Floor, start: list[tuple[float, float]], groups: list[str], speed: float):
+        self.floor, self.groups, self.speed = floor, groups, speed
+        self.n = n = len(start)
+        self.pos = np.array(start, dtype=np.float64)
+        self.present = np.ones(n, dtype=bool)
+        #: left since the last frame: shown once more, as out, where they left
+        self.leaving = np.zeros(n, dtype=bool)
+        self.trapped = np.array([not floor.inside[floor.cell_of(x, y)] for x, y in start])
+        self.means = np.full(n, _CODE["walk"], dtype=np.uint8)
+        self.means[self.trapped] = _CODE["wait"]
+        self.moved = np.zeros(n)
+        self.in_way = np.zeros(n, dtype=np.int32)
+        self.out_at = [math.nan] * n
+        self.tokens = [1.0] * len(floor.ways)
+        self.passed = [0] * len(floor.ways)
+        self.first_pass = [math.nan] * len(floor.ways)
+        self.frames_pos: list[np.ndarray] = []
+        self.frames_means: list[np.ndarray] = []
+        self.out_count: list[int] = []
+        self.queue_count: list[int] = []
+        self.door_open: list[list[float]] = [[] for _ in floor.ways]
+        self.cleared_at = math.nan
+        self.events: list[dict] = []
+        if self.trapped.any():
+            where = sorted({groups[a] for a in range(n) if self.trapped[a]})
+            self.events.append({"t": 0.0, "kind": "trapped",
+                                "text": f"{int(self.trapped.sum())} of {n} people cannot reach a way out (in {', '.join(where)}): "
+                                        "no passage wide enough for a person leads outside"})
+
+    # --- recording
+
+    def record(self, t: float) -> None:
+        """Writes down the frame at ``t``: where everyone is, by what means, and which doors stand open."""
+        row = np.full((self.n, 3), np.nan, dtype=np.float32)
+        shown = self.present | self.leaving
+        row[shown, 0], row[shown, 1], row[shown, 2] = self.pos[shown, 0], self.pos[shown, 1], self.floor.floor_z
+        code = np.where(self.leaving, _CODE["out"], np.where(self.present, self.means, 0)).astype(np.uint8)
+        self.leaving[:] = False
+        self.frames_pos.append(row)
+        self.frames_means.append(code)
+        self.out_count.append(int(self.n - self.present.sum()))
+        self.queue_count.append(int((code == _CODE["queue"]).sum()))
+        for k in range(len(self.floor.ways)):
+            self.door_open[k].append(1.0 if self._someone_near(k) else 0.0)
+        if self.all_done() and math.isnan(self.cleared_at) and not self.trapped.all():
+            self.cleared_at = t
+
+    def _someone_near(self, k: int) -> bool:
+        floor, way = self.floor, self.floor.ways[k]
+        reach = int(round(NEAR_DOOR_M / floor.cell))
+        for a in np.nonzero(self.present)[0]:
+            x, y = self.pos[a]
+            if (x - way["centre"][0]) ** 2 + (y - way["centre"][1]) ** 2 > (NEAR_DOOR_M + way["width"] / 2) ** 2:
+                continue
+            i, j = floor.cell_of(x, y)
+            if (floor.way[max(0, i - reach):i + reach + 1, max(0, j - reach):j + reach + 1] == k + 1).any():
+                return True
+        return False
+
+    def all_done(self) -> bool:
+        """Nobody who can leave is still inside."""
+        return not (self.present & ~self.trapped).any()
+
+    def finished(self, t: float) -> bool:
+        """The run may stop: all are out (and two more seconds were shown), or nobody can move at all."""
+        if self.trapped.all():
+            return len(self.frames_pos) > 4
+        return self.all_done() and (math.isnan(self.cleared_at) or t >= self.cleared_at + 2.0)
+
+    # --- walking
+
+    def walk(self, t_next: float) -> None:
+        """Everyone walks for one frame's time; ``t_next`` is the time of the frame this leads to."""
+        floor = self.floor
+        self.moved[:] = 0.0
+        self.in_way[:] = 0
+        for _ in range(int(round(FRAME_S / STEP_S))):
+            for k, way in enumerate(floor.ways):
+                if way["door"]:
+                    flow = DOOR_FLOW * way["width"]
+                    self.tokens[k] = min(max(1.0, flow * FRAME_S), self.tokens[k] + flow * STEP_S)
+            active = [a for a in range(self.n) if self.present[a] and not self.trapped[a]]
+            active.sort(key=lambda a: (floor.dist[floor.cell_of(self.pos[a, 0], self.pos[a, 1])], a))
+            buckets: dict[tuple[int, int], list[int]] = {}
+            for a in np.nonzero(self.present)[0]:
+                buckets.setdefault(self._bucket(self.pos[a, 0], self.pos[a, 1]), []).append(int(a))
+            for a in active:
+                if self._step(a, buckets, t_next) and floor.outside[floor.cell_of(self.pos[a, 0], self.pos[a, 1])]:
+                    self.present[a] = False
+                    self.leaving[a] = True
+                    buckets[self._bucket(self.pos[a, 0], self.pos[a, 1])].remove(a)
+                    self.out_at[a] = t_next
+        for a in range(self.n):
+            if self.trapped[a] or not self.present[a]:
+                continue
+            w = int(floor.way[floor.cell_of(self.pos[a, 0], self.pos[a, 1])])
+            if w:
+                self.means[a] = _CODE["door" if floor.ways[w - 1]["door"] else "window"]
+            else:
+                self.means[a] = _CODE["walk"] if self.moved[a] > 0.25 * self.speed * FRAME_S else _CODE["queue"]
+
+    @staticmethod
+    def _bucket(x: float, y: float) -> tuple[int, int]:
+        return (int(x // SPACING_M), int(y // SPACING_M))
+
+    def _goals(self, i: int, j: int) -> list[tuple[float, float]]:
+        """Where a person in cell (i, j) aims: a few cells down the way out, else the very next cell."""
+        floor = self.floor
+        ti, tj = i, j
+        for _ in range(LOOKAHEAD):
+            ni, nj = floor.next[ti, tj]
+            if ni < 0:
+                break
+            ti, tj = int(ni), int(nj)
+        goals = [floor.centre(ti, tj)]
+        if floor.next[i, j][0] >= 0:
+            goals.append(floor.centre(int(floor.next[i, j][0]), int(floor.next[i, j][1])))
+        return goals
+
+    def _crowded(self, a: int, x: float, y: float, here: float, buckets: dict) -> bool:
+        """Someone ahead (nearer the way out) stands within arm's length of (x, y)."""
+        bx, by = self._bucket(x, y)
+        for ox in (-1, 0, 1):
+            for oy in (-1, 0, 1):
+                for b in buckets.get((bx + ox, by + oy), ()):
+                    if b == a or (x - self.pos[b, 0]) ** 2 + (y - self.pos[b, 1]) ** 2 >= SPACING_M ** 2:
+                        continue
+                    ahead = self.floor.dist[self.floor.cell_of(self.pos[b, 0], self.pos[b, 1])]
+                    if ahead < here or (ahead == here and b < a):
+                        return True
+        return False
+
+    def _admit(self, a: int, from_way: int, entering: int, t_next: float) -> bool:
+        """Lets person ``a`` into way ``entering`` (1-based; 0 is none) if its flow allows. A window has no limit."""
+        if not entering or entering == self.in_way[a] or from_way == entering or not self.floor.ways[entering - 1]["door"]:
+            return True
+        if self.tokens[entering - 1] < 1.0:
+            return False  # the doorway is full for now
+        self.tokens[entering - 1] -= 1.0
+        self.passed[entering - 1] += 1
+        if math.isnan(self.first_pass[entering - 1]):
+            self.first_pass[entering - 1] = t_next
+        return True
+
+    def _step(self, a: int, buckets: dict, t_next: float) -> bool:
+        """One time step for person ``a``. True when they moved."""
+        floor = self.floor
+        x, y = self.pos[a]
+        i, j = floor.cell_of(x, y)
+        here = floor.dist[i, j]
+        from_way = int(floor.way[i, j])
+        rate = WINDOW_SPEED if from_way and not floor.ways[from_way - 1]["door"] else self.speed
+        for gx, gy in self._goals(i, j):
+            length = math.hypot(gx - x, gy - y)
+            if length < 1e-9:
+                continue
+            f = min(1.0, rate * STEP_S / length)
+            nx, ny = x + (gx - x) * f, y + (gy - y) * f
+            ci, cj = floor.cell_of(nx, ny)
+            if not (floor.free[ci, cj] or floor.outside[ci, cj]) or floor.dist[ci, cj] > here + 1e-9:
+                continue
+            if self._crowded(a, nx, ny, here, buckets):
+                continue
+            entering = int(floor.way[ci, cj])
+            if not self._admit(a, from_way, entering, t_next):
+                continue
+            if entering:
+                self.in_way[a] = entering
+            buckets[self._bucket(x, y)].remove(a)
+            self.moved[a] += math.hypot(nx - x, ny - y)
+            self.pos[a] = (nx, ny)
+            buckets.setdefault(self._bucket(nx, ny), []).append(a)
+            return True
+        return False
+
+
 def solve(run: Path) -> dict:
     """Runs the scenario in ``run/in`` and writes ``run/out``. Returns the result record."""
     started = time.perf_counter()
@@ -250,213 +429,87 @@ def solve(run: Path) -> dict:
     scenario = _read(run / "in" / "scenario.json")
     info = _read(run / "in" / "run.json")
     inputs = scenario["inputs"]
-    speed = float(inputs.get("walking_speed_m_s", 1.2))
     duration = float(inputs["duration_s"])
     out = run / "out"
     (out / "people").mkdir(parents=True, exist_ok=True)
-    progress = (out / "progress.jsonl").open("w", encoding="utf-8")
 
     floor = Floor(run, list(inputs.get("closed", [])), list(inputs.get("windows", [])))
     start, groups = _place(floor, _read(run / "in" / "model" / "spaces.json"), inputs["occupants"])
-    n = len(start)
-    pos = np.array(start, dtype=np.float64)
-    present = np.ones(n, dtype=bool)
-    #: left since the last frame: shown once more, as out, where they left
-    leaving = np.zeros(n, dtype=bool)
-    trapped = np.array([not floor.inside[floor.cell_of(x, y)] for x, y in start])
-    tokens = [1.0] * len(floor.ways)
-    passed = [0] * len(floor.ways)
-    first_pass = [math.nan] * len(floor.ways)
-    near_cells = int(round(NEAR_DOOR_M / floor.cell))
-
-    frames_pos: list[np.ndarray] = []
-    frames_means: list[np.ndarray] = []
-    out_count: list[int] = []
-    queue_count: list[int] = []
-    door_open: list[list[float]] = [[] for _ in floor.ways]
-    events: list[dict] = []
-    out_at = [math.nan] * n
-    if trapped.any():
-        where = sorted({groups[a] for a in range(n) if trapped[a]})
-        events.append({"t": 0.0, "kind": "trapped",
-                       "text": f"{int(trapped.sum())} of {n} people cannot reach a way out (in {', '.join(where)}): "
-                               "no passage wide enough for a person leads outside"})
-
-    steps_per_frame = int(round(FRAME_S / STEP_S))
+    crowd = Crowd(floor, start, groups, float(inputs.get("walking_speed_m_s", 1.2)))
     max_frames = int(math.floor(duration / FRAME_S)) + 1
-    means = np.full(n, _CODE["walk"], dtype=np.uint8)
-    means[trapped] = _CODE["wait"]
-    moved = np.zeros(n)
-    cleared_at = math.nan
-    frame = 0
-    while True:
-        # --- write the frame
-        t = frame * FRAME_S
-        row = np.full((n, 3), np.nan, dtype=np.float32)
-        shown = present | leaving
-        row[shown, 0], row[shown, 1], row[shown, 2] = pos[shown, 0], pos[shown, 1], floor.floor_z
-        code = np.where(leaving, _CODE["out"], np.where(present, means, 0)).astype(np.uint8)
-        leaving[:] = False
-        frames_pos.append(row)
-        frames_means.append(code)
-        out_count.append(int(n - present.sum()))
-        queue_count.append(int((code == _CODE["queue"]).sum()))
-        for k, way in enumerate(floor.ways):
-            near = False
-            for a in np.nonzero(present)[0]:
-                if (pos[a, 0] - way["centre"][0]) ** 2 + (pos[a, 1] - way["centre"][1]) ** 2 <= (NEAR_DOOR_M + way["width"] / 2) ** 2:
-                    i, j = floor.cell_of(pos[a, 0], pos[a, 1])
-                    lo_i, lo_j = max(0, i - near_cells), max(0, j - near_cells)
-                    if floor.way[i, j] == k + 1 or (floor.way[lo_i:i + near_cells + 1, lo_j:j + near_cells + 1] == k + 1).any():
-                        near = True
-                        break
-            door_open[k].append(1.0 if near else 0.0)
-        if frame % 20 == 0:
-            progress.write(json.dumps({"t": t, "of": duration, "note": f"{out_count[-1]} of {n} out"}) + "\n")
-            progress.flush()
-        everyone_done = not (present & ~trapped).any()
-        if everyone_done and math.isnan(cleared_at) and not trapped.all():
-            cleared_at = t
-        if frame + 1 >= max_frames or (everyone_done and (math.isnan(cleared_at) or t >= cleared_at + 2.0)) or (trapped.all() and frame >= 4):
-            break
-        frame += 1
-
-        # --- walk to the next frame
-        moved[:] = 0.0
-        in_way = np.zeros(n, dtype=np.int32)
-        for _ in range(steps_per_frame):
-            for k, way in enumerate(floor.ways):
-                if way["door"]:
-                    tokens[k] = min(max(1.0, DOOR_FLOW * way["width"] * FRAME_S), tokens[k] + DOOR_FLOW * way["width"] * STEP_S)
-            active = [a for a in range(n) if present[a] and not trapped[a]]
-            active.sort(key=lambda a: (floor.dist[floor.cell_of(pos[a, 0], pos[a, 1])], a))
-            buckets: dict[tuple[int, int], list[int]] = {}
-            for a in np.nonzero(present)[0]:
-                buckets.setdefault((int(pos[a, 0] // SPACING_M), int(pos[a, 1] // SPACING_M)), []).append(int(a))
-            for a in active:
-                i, j = floor.cell_of(pos[a, 0], pos[a, 1])
-                here = floor.dist[i, j]
-                # Aim a few cells down the way out; fall back to the very next cell.
-                ti, tj = i, j
-                for _k in range(LOOKAHEAD):
-                    ni, nj = floor.next[ti, tj]
-                    if ni < 0:
-                        break
-                    ti, tj = int(ni), int(nj)
-                target = floor.centre(ti, tj)
-                rate = WINDOW_SPEED if floor.way[i, j] and not floor.ways[floor.way[i, j] - 1]["door"] else speed
-                reach = rate * STEP_S
-                done = False
-                for goal in (target, floor.centre(*[int(v) for v in floor.next[i, j]]) if floor.next[i, j][0] >= 0 else target):
-                    dx, dy = goal[0] - pos[a, 0], goal[1] - pos[a, 1]
-                    length = math.hypot(dx, dy)
-                    if length < 1e-9:
-                        continue
-                    f = min(1.0, reach / length)
-                    nx_, ny_ = pos[a, 0] + dx * f, pos[a, 1] + dy * f
-                    ci, cj = floor.cell_of(nx_, ny_)
-                    if not (floor.free[ci, cj] or floor.outside[ci, cj]) or floor.dist[ci, cj] > here + 1e-9:
-                        continue
-                    # Someone ahead within arm's length: wait behind them.
-                    bx, by = int(nx_ // SPACING_M), int(ny_ // SPACING_M)
-                    crowded = False
-                    for ox in (-1, 0, 1):
-                        for oy in (-1, 0, 1):
-                            for b in buckets.get((bx + ox, by + oy), ()):
-                                if b != a and (nx_ - pos[b, 0]) ** 2 + (ny_ - pos[b, 1]) ** 2 < SPACING_M ** 2:
-                                    db = floor.dist[floor.cell_of(pos[b, 0], pos[b, 1])]
-                                    if db < here or (db == here and b < a):
-                                        crowded = True
-                    if crowded:
-                        continue
-                    entering = int(floor.way[ci, cj])
-                    if entering and entering != in_way[a] and floor.way[i, j] != entering and floor.ways[entering - 1]["door"]:
-                        if tokens[entering - 1] < 1.0:
-                            continue  # the doorway is full for now
-                        tokens[entering - 1] -= 1.0
-                        passed[entering - 1] += 1
-                        if math.isnan(first_pass[entering - 1]):
-                            first_pass[entering - 1] = frame * FRAME_S
-                    if entering:
-                        in_way[a] = entering
-                    old = (int(pos[a, 0] // SPACING_M), int(pos[a, 1] // SPACING_M))
-                    buckets[old].remove(a)
-                    moved[a] += math.hypot(nx_ - pos[a, 0], ny_ - pos[a, 1])
-                    pos[a] = (nx_, ny_)
-                    buckets.setdefault((bx, by), []).append(a)
-                    done = True
-                    break
-                if done and floor.outside[floor.cell_of(pos[a, 0], pos[a, 1])]:
-                    present[a] = False
-                    leaving[a] = True
-                    buckets[(int(pos[a, 0] // SPACING_M), int(pos[a, 1] // SPACING_M))].remove(a)
-                    out_at[a] = frame * FRAME_S
-        for a in range(n):
-            if trapped[a] or not present[a]:
-                continue
-            w = int(floor.way[floor.cell_of(pos[a, 0], pos[a, 1])])
-            if w:
-                means[a] = _CODE["door" if floor.ways[w - 1]["door"] else "window"]
-            else:
-                means[a] = _CODE["walk"] if moved[a] > 0.25 * speed * FRAME_S else _CODE["queue"]
-    progress.close()
-    return _write(run, scenario, info, floor, groups, frames_pos, frames_means, out_count, queue_count, door_open,
-                  events, out_at, cleared_at, trapped, passed, first_pass, time.perf_counter() - started)
+    with (out / "progress.jsonl").open("w", encoding="utf-8") as progress:
+        for frame in range(max_frames):
+            t = frame * FRAME_S
+            crowd.record(t)
+            if frame % 20 == 0:
+                progress.write(json.dumps({"t": t, "of": duration, "note": f"{crowd.out_count[-1]} of {crowd.n} out"}) + "\n")
+                progress.flush()
+            if crowd.finished(t):
+                break
+            if frame + 1 < max_frames:
+                crowd.walk(t + FRAME_S)
+    return _write(run, scenario, info, crowd, time.perf_counter() - started)
 
 
-def _write(run: Path, scenario: dict, info: dict, floor: Floor, groups: list[str], frames_pos: list, frames_means: list,
-           out_count: list[int], queue_count: list[int], door_open: list[list[float]], events: list[dict],
-           out_at: list[float], cleared_at: float, trapped: np.ndarray, passed: list[int], first_pass: list[float],
-           wall_s: float) -> dict:
-    out = run / "out"
-    n, frames = len(groups), len(frames_pos)
-    agents = [{"id": f"p-{a + 1:03d}", "group": groups[a]} for a in range(n)]
-    write_json(out / "people" / "agents.json", agents)
-    for c in range(math.ceil(frames / CHUNK_FRAMES)):
-        part = slice(c * CHUNK_FRAMES, min(frames, (c + 1) * CHUNK_FRAMES))
-        (out / "people" / f"pos-{c:05d}.npy.gz").write_bytes(gz(npy_bytes(np.stack(frames_pos[part]), "<f4")))
-        (out / "people" / f"means-{c:05d}.npy.gz").write_bytes(gz(npy_bytes(np.stack(frames_means[part]), "|u1")))
-
-    states = []
-    for k, way in enumerate(floor.ways):
-        samples = [[0.0, door_open[k][0]]]
-        for f in range(1, frames):
-            if door_open[k][f] != door_open[k][f - 1]:
-                samples.append([f * FRAME_S, door_open[k][f]])
-        if len(samples) > 1 or samples[0][1]:
-            states.append({"ref": way["ref"], "samples": samples})
-    write_json(out / "doors.json", {"states": states})
-
-    write_json(out / "counts.json", {"series": [
-        {"id": "people_out", "quantity": "count", "unit": "persons", "v": out_count},
-        {"id": "people_inside", "quantity": "count", "unit": "persons", "v": [n - v for v in out_count]},
-        {"id": "people_queueing", "quantity": "count", "unit": "persons", "v": queue_count}]})
-
-    left = sorted((t, a) for a, t in enumerate(out_at) if not math.isnan(t))
-    if left:
-        marks = {0: "the first person is out", len(left) // 2: "half are out", len(left) - 1: "the last person is out"}
-        for rank, (t, a) in enumerate(left):
-            if n <= 20:
-                events.append({"t": t, "kind": "out", "text": f"{agents[a]['id']} is out"})
-            elif rank in marks:
-                events.append({"t": t, "kind": "out", "text": marks[rank]})
-    for k, way in enumerate(floor.ways):
-        if passed[k]:
-            events.append({"t": first_pass[k], "kind": "used", "ref": way["ref"],
-                           "text": f"{way['ref']} is used, by {passed[k]} {'person' if passed[k] == 1 else 'people'} in all"})
-    last_t = (frames - 1) * FRAME_S
-    still = n - len(left) - int(trapped.sum())
-    if not math.isnan(cleared_at):
-        events.append({"t": cleared_at, "kind": "cleared", "text": f"everyone who could leave is out after {cleared_at:g} s"})
+def _events(crowd: Crowd, agents: list[dict], last_t: float) -> list[dict]:
+    """What happened, in order of time: who is trapped, each way's first use, who got out, how it ended."""
+    events = list(crowd.events)
+    n = crowd.n
+    left = sorted((t, a) for a, t in enumerate(crowd.out_at) if not math.isnan(t))
+    marks = {0: "the first person is out", len(left) // 2: "half are out", len(left) - 1: "the last person is out"}
+    for rank, (t, a) in enumerate(left):
+        if n <= 20:
+            events.append({"t": t, "kind": "out", "text": f"{agents[a]['id']} is out"})
+        elif rank in marks:
+            events.append({"t": t, "kind": "out", "text": marks[rank]})
+    for k, way in enumerate(crowd.floor.ways):
+        if crowd.passed[k]:
+            who = "1 person" if crowd.passed[k] == 1 else f"{crowd.passed[k]} people"
+            events.append({"t": crowd.first_pass[k], "kind": "used", "ref": way["ref"],
+                           "text": f"{way['ref']} is used, by {who} in all"})
+    still = n - len(left) - int(crowd.trapped.sum())
+    if not math.isnan(crowd.cleared_at):
+        events.append({"t": crowd.cleared_at, "kind": "cleared",
+                       "text": f"everyone who could leave is out after {crowd.cleared_at:g} s"})
     elif still:
         events.append({"t": last_t, "kind": "not_cleared", "text": f"{still} of {n} people are still inside after {last_t:g} s"})
     events.sort(key=lambda e: e["t"])
+    return events
+
+
+def _door_states(crowd: Crowd) -> list[dict]:
+    """Each way's open value over time, as samples at its changes. A way nobody came near is left out."""
+    states = []
+    for k, way in enumerate(crowd.floor.ways):
+        values = crowd.door_open[k]
+        samples = [[0.0, values[0]]] + [[f * FRAME_S, values[f]] for f in range(1, len(values)) if values[f] != values[f - 1]]
+        if len(samples) > 1 or samples[0][1]:
+            states.append({"ref": way["ref"], "samples": samples})
+    return states
+
+
+def _write(run: Path, scenario: dict, info: dict, crowd: Crowd, wall_s: float) -> dict:
+    out = run / "out"
+    n, frames = crowd.n, len(crowd.frames_pos)
+    agents = [{"id": f"p-{a + 1:03d}", "group": crowd.groups[a]} for a in range(n)]
+    write_json(out / "people" / "agents.json", agents)
+    for c in range(math.ceil(frames / CHUNK_FRAMES)):
+        part = slice(c * CHUNK_FRAMES, min(frames, (c + 1) * CHUNK_FRAMES))
+        (out / "people" / f"pos-{c:05d}.npy.gz").write_bytes(gz(npy_bytes(np.stack(crowd.frames_pos[part]), "<f4")))
+        (out / "people" / f"means-{c:05d}.npy.gz").write_bytes(gz(npy_bytes(np.stack(crowd.frames_means[part]), "|u1")))
+    write_json(out / "doors.json", {"states": _door_states(crowd)})
+    write_json(out / "counts.json", {"series": [
+        {"id": "people_out", "quantity": "count", "unit": "persons", "v": crowd.out_count},
+        {"id": "people_inside", "quantity": "count", "unit": "persons", "v": [n - v for v in crowd.out_count]},
+        {"id": "people_queueing", "quantity": "count", "unit": "persons", "v": crowd.queue_count}]})
+    events = _events(crowd, agents, (frames - 1) * FRAME_S)
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
 
+    solver = info["solver"]
     record = {
         "result": "1.0", "runId": info["runId"], "title": scenario["title"],
-        "sim": {"solver": info["solver"]["id"], "version": info["solver"]["version"], "solverSha256": info["solver"]["sha256"],
-                "level": info["level"], "method": info["solver"]["method"], "scenario": scenario["name"],
+        "sim": {"solver": solver["id"], "version": solver["version"], "solverSha256": solver["sha256"],
+                "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(wall_s, 2)},
         "frame": "z-up", "units": "m",

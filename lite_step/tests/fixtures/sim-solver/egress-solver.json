@@ -1,0 +1,138 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.egress",
+  "version": "0.1.0",
+  "title": "Egress",
+  "author": "Ginnung",
+  "licence": "Apache-2.0",
+  "source": "builtin",
+  "method": {
+    "summary": "Agents on a walkable mesh, door flow 1.3 persons per metre per second",
+    "validFor": "Buildings up to 2,000 occupants on level floors and stairs",
+    "validation": [
+      {
+        "case": "one-room-one-door",
+        "report": "docs/one-room.md"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "spaces"
+    },
+    {
+      "export": "openings"
+    },
+    {
+      "export": "walkable"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "occupants",
+      "duration_s"
+    ],
+    "properties": {
+      "occupants": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "space",
+            "count"
+          ],
+          "properties": {
+            "space": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcSpace",
+                  "IfcBuildingStorey"
+                ]
+              },
+              "title": "Room, or a whole floor"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000,
+              "x-unit": "persons"
+            }
+          }
+        }
+      },
+      "closed": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcDoor",
+              "IfcStair"
+            ]
+          }
+        },
+        "title": "Doors and stairs out of use"
+      },
+      "windows": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcWindow"
+            ]
+          }
+        },
+        "title": "Windows people may climb out of"
+      },
+      "walking_speed_m_s": {
+        "type": "number",
+        "minimum": 0.3,
+        "maximum": 2.0,
+        "default": 1.2,
+        "x-unit": "m/s",
+        "x-ui": "slider"
+      },
+      "duration_s": {
+        "type": "number",
+        "minimum": 10,
+        "maximum": 1800,
+        "default": 600,
+        "x-unit": "s"
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "people",
+      "kind": "paths"
+    },
+    {
+      "id": "doors",
+      "kind": "states"
+    },
+    {
+      "id": "counts",
+      "kind": "series"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "budget": {
+    "maxPeople": 500,
+    "maxSimulatedS": 1800
+  },
+  "run": {
+    "env": "builtin",
+    "gpu": "none",
+    "timeoutS": 600
+  }
+}

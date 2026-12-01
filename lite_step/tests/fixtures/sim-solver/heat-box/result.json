@@ -1,0 +1,68 @@
+{
+  "result": "1.0",
+  "runId": "run-ba9876543210",
+  "title": "A box of warm air",
+  "sim": {
+    "solver": "acme.airflow-thermal",
+    "version": "0.3.1",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000c",
+    "level": "experimental",
+    "method": "Lattice Boltzmann D3Q19 with a Boussinesq buoyancy term, LES Smagorinsky",
+    "scenario": "heat-box",
+    "scenarioSha256": "000000000000000000000000000000000000000000000000000000000000000d",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000e",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 5.0,
+    "frames": 2,
+    "complete": true
+  },
+  "compression": "gzip",
+  "grid": {
+    "origin": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "cellM": 0.5,
+    "shape": [
+      4,
+      3,
+      2
+    ]
+  },
+  "items": [
+    {
+      "id": "temperature",
+      "kind": "field",
+      "on": "grid",
+      "quantity": "air_temperature",
+      "unit": "degC",
+      "dtype": "<u2",
+      "scale": 0.01,
+      "offset": -50.0,
+      "range": [
+        18.25,
+        23.25
+      ]
+    },
+    {
+      "id": "velocity",
+      "kind": "vectors",
+      "on": "grid",
+      "quantity": "air_velocity",
+      "unit": "m/s",
+      "dtype": "<f4",
+      "range": [
+        0.0,
+        0.304138126514911
+      ]
+    }
+  ]
+}

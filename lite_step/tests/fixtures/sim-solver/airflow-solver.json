@@ -1,0 +1,108 @@
+{
+  "simSolver": "1.0",
+  "id": "acme.airflow-thermal",
+  "version": "0.3.1",
+  "title": "Indoor air flow and heating",
+  "author": "Acme Engineering",
+  "licence": "MIT",
+  "source": "project",
+  "method": {
+    "summary": "Lattice Boltzmann D3Q19 with a Boussinesq buoyancy term, LES Smagorinsky",
+    "validFor": "Rooms up to 500 m3, inlet speeds below 5 m/s, steady boundary conditions",
+    "validation": []
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "voxels",
+      "cellM": {
+        "from": "inputs.cell_m"
+      }
+    },
+    {
+      "export": "spaces"
+    },
+    {
+      "export": "openings"
+    },
+    {
+      "export": "materials",
+      "psets": [
+        "Pset_MaterialThermal"
+      ]
+    },
+    {
+      "export": "terminals",
+      "ifcClass": [
+        "IfcAirTerminal",
+        "IfcSpaceHeater"
+      ]
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "space",
+      "outdoor_temp_c",
+      "duration_s"
+    ],
+    "properties": {
+      "space": {
+        "type": "string",
+        "x-ref": {
+          "ifcClass": [
+            "IfcSpace"
+          ]
+        },
+        "title": "Room"
+      },
+      "outdoor_temp_c": {
+        "type": "number",
+        "default": -12,
+        "x-unit": "degC"
+      },
+      "cell_m": {
+        "type": "number",
+        "enum": [
+          0.2,
+          0.1,
+          0.05
+        ],
+        "default": 0.1,
+        "x-unit": "m",
+        "x-ui": "choice"
+      },
+      "duration_s": {
+        "type": "number",
+        "minimum": 60,
+        "maximum": 7200,
+        "default": 900,
+        "x-unit": "s"
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "temperature",
+      "kind": "field"
+    },
+    {
+      "id": "velocity",
+      "kind": "vectors"
+    }
+  ],
+  "budget": null,
+  "run": {
+    "env": "uv",
+    "argv": [
+      "uv",
+      "run",
+      "{solver}/solve.py",
+      "--run",
+      "{run}"
+    ],
+    "gpu": "optional",
+    "timeoutS": 14400
+  }
+}

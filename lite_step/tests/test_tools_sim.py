@@ -286,3 +286,76 @@ def test_the_command_line_runs_keeps_and_reports_refusals(project, tmp_path, cap
     assert len(doors) == 1 and doors[0]["ref"] == DOOR and doors[0]["widthM"] == pytest.approx(0.9, abs=0.01)
     grid = read_npy(tmp_path / "x" / "walkable.npy")
     assert grid.dtype == np.uint8 and 0 < grid.mean() < 1, "some of the floor is free and some is wall"
+
+
+# ------------------------------------------------------------------------ the contract's own fixtures
+
+CONTRACT = Path(__file__).resolve().parent / "fixtures" / "sim-solver"
+
+
+def _contracts_checkout() -> Path | None:
+    """The contract's fixtures in an ``infrastructure`` checkout beside this repository, when there is one."""
+    given = os.environ.get("GINNUNG_CONTRACTS_DIR")
+    for base in ([Path(given)] if given else [REPO.parent / "infrastructure" / "contracts", REPO.parent.parent / "infrastructure" / "contracts"]):
+        if (base / "sim-solver" / "fixtures" / "invalid.json").is_file():
+            return base / "sim-solver" / "fixtures"
+    return None
+
+
+def _at(doc, dotted: str):
+    import re
+    parts = re.findall(r"[^.\[\]]+|\[\d+\]", dotted)
+    for part in parts[:-1]:
+        doc = doc[int(part[1:-1])] if part.startswith("[") else doc[part]
+    last = parts[-1]
+    return doc, (int(last[1:-1]) if last.startswith("[") else last)
+
+
+def test_the_contracts_valid_fixtures_are_read():
+    egress = check_solver(json.loads((CONTRACT / "egress-solver.json").read_text(encoding="utf-8")))
+    check_solver(json.loads((CONTRACT / "airflow-solver.json").read_text(encoding="utf-8")))
+    from tools.sim.records import check_scenario
+    check_scenario(json.loads((CONTRACT / "scenario.json").read_text(encoding="utf-8")), egress)
+    assert check_result(CONTRACT / "one-room")["people"] == 3
+    assert check_result(CONTRACT / "heat-box")["record"]["grid"]["shape"] == [4, 3, 2]
+    ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.egress" / "solver.json").read_text(encoding="utf-8"))
+    assert ours["inputs"]["properties"].keys() == egress["inputs"]["properties"].keys(), "the built-in solver takes what the contract's fixture says"
+
+
+def _refusals():
+    cases = json.loads((CONTRACT / "invalid.json").read_text(encoding="utf-8"))["cases"]
+    return [pytest.param(c, id=f"{c['base']}: {c['why']}") for c in cases if c["base"] != "replay.json"]
+
+
+@pytest.mark.parametrize("case", _refusals())
+def test_every_refusal_of_the_contract_is_refused_at_its_path(case, tmp_path):
+    from tools.sim.records import check_scenario
+    folder = case["base"].split("/")[0] if case["base"].endswith("/result.json") else None
+    source = CONTRACT / folder / "result.json" if folder else CONTRACT / case["base"]
+    doc = json.loads(source.read_text(encoding="utf-8"))
+    for dotted, value in case.get("set", {}).items():
+        holder, key = _at(doc, dotted)
+        holder[key] = value
+    for dotted in case.get("delete", []):
+        holder, key = _at(doc, dotted)
+        del holder[key]
+    with pytest.raises(SimError) as refused:
+        if folder:
+            shutil.copytree(CONTRACT / folder, tmp_path / "r")
+            (tmp_path / "r" / "result.json").write_text(json.dumps(doc), encoding="utf-8")
+            check_result(tmp_path / "r")
+        elif "solver" in case["base"]:
+            check_solver(doc)
+        else:
+            check_scenario(doc, json.loads((CONTRACT / "egress-solver.json").read_text(encoding="utf-8")))
+    assert refused.value.path == case["path"], f"{case['why']}: refused at {refused.value.path} ({refused.value.reason})"
+
+
+def test_the_vendored_fixtures_are_the_contracts():
+    """With an ``infrastructure`` checkout beside this repository, the copy here must equal it."""
+    live = _contracts_checkout()
+    if live is None:
+        pytest.skip("no infrastructure checkout here: the vendored copy is what is tested")
+    drift = [str(p.relative_to(CONTRACT)) for p in sorted(CONTRACT.rglob("*")) if p.is_file()
+             and (not (live / p.relative_to(CONTRACT)).is_file() or (live / p.relative_to(CONTRACT)).read_bytes().replace(b"\r\n", b"\n") != p.read_bytes().replace(b"\r\n", b"\n"))]
+    assert drift == [], "copy these again from infrastructure/contracts/sim-solver/fixtures"

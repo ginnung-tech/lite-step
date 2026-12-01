@@ -1,0 +1,16 @@
+{
+  "scenario": "1.0",
+  "name": "one-room",
+  "title": "One room, one door",
+  "solver": "ginnung.egress",
+  "inputs": {
+    "occupants": [
+      {
+        "space": "space:room",
+        "count": 3
+      }
+    ],
+    "walking_speed_m_s": 1.2,
+    "duration_s": 10
+  }
+}

@@ -823,7 +823,11 @@ function runSimProcess(scenario: string): Promise<ReturnType<typeof parseSimOutp
     execFile(python, simRunArgs(scenario), { cwd: repo, env, timeout: 6 * 60 * 60 * 1000, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         if (stderr.trim()) nativeLog.appendLine(stderr.trim());
-        const code = err ? (typeof (err as NodeJS.ErrnoException).code === "number" ? ((err as unknown) as { code: number }).code : 1) : 0;
+        let code = 0;
+        if (err) {
+          const given: unknown = (err as { code?: unknown }).code;
+          code = typeof given === "number" ? given : 1;
+        }
         resolve(parseSimOutput(stdout, err && !stderr.trim() ? err.message : stderr, code));
       });
   });

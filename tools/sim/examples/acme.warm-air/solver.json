@@ -26,5 +26,5 @@
   },
   "outputs": [ { "id": "temperature", "kind": "field" } ],
   "budget": null,
-  "run": { "env": "none", "argv": ["python", "{solver}/solve.py", "{run}"], "gpu": "none", "timeoutS": 300 }
+  "run": { "env": "none", "argv": ["python", "{solver}/solve.py"], "gpu": "none", "timeoutS": 300 }
 }
