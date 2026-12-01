@@ -107,7 +107,7 @@ function seedAuthored(state: FakeBcf): void {
 }
 
 function seedCaptured(state: FakeBcf): void {
-  // The list, with the single-topic captures over it (the list omits archive-only fields such as modified_author).
+  // The list, with the single-topic captures over it.
   const singles = [fixture("topic-open.json"), fixture("topic-resolved.json")];
   const list = fixture<Json[]>("topics-list.json");
   state.topics = new Map(list.map((t) => [t.guid as string, t]));
@@ -117,9 +117,6 @@ function seedCaptured(state: FakeBcf): void {
   state.viewpoints = new Map([[CAPTURED.open, fixture<Json[]>("viewpoints-list.json")]]);
   state.selections = new Map([[CAPTURED.viewpoint, fixture("selection.json")]]);
 }
-
-/** Fields the list omits (bcf-api: archive-only). */
-const LIST_OMITS = ["modified_author"];
 
 const TOPIC_WRITE = writeFields("topicWrite");
 const COMMENT_WRITE = writeFields("commentWrite");
@@ -215,7 +212,7 @@ export async function startFakeBcf(opts: { project?: string; captured?: boolean 
       if (m?.[1] !== project) return json(404, { message: fixture<{ message: string }>("error-project-not-found.json").message.replace("P0999", m?.[1] ?? "") });
       const [, , guid, rest] = m;
       if (!guid) {
-        const all = [...state.topics.values()].filter((t) => !state.listed || state.listed.has(t.guid as string)).map((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !LIST_OMITS.includes(k))));
+        const all = [...state.topics.values()].filter((t) => !state.listed || state.listed.has(t.guid as string));
         const top = Number(url.searchParams.get("$top") ?? 100);
         const skip = state.ignoreSkip ? 0 : Number(url.searchParams.get("$skip") ?? 0);
         return json(200, all.slice(skip, skip + top));

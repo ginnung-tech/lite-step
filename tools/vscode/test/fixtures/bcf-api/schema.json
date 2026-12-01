@@ -457,9 +457,9 @@
             "null"
           ],
           "uniqueItems": true,
-          "maxItems": 3,
+          "maxItems": 4,
           "items": {
-            "$ref": "#/definitions/topicLabelWritable"
+            "$ref": "#/definitions/topicLabel"
           }
         },
         "priority": {
@@ -1107,7 +1107,11 @@
         "Model change",
         "Local agent"
       ],
-      "description": "Labels a client may write (topicWrite)."
+      "description": "Labels a client may ADD (`Model change`, `Local agent`). Reserved labels may only be echoed on PUT when the topic already holds them; the server enforces that (it depends on state), so topicWrite accepts any topicLabel."
+    },
+    "preconditionFailed": {
+      "$ref": "#/definitions/topic",
+      "description": "Body of a 412 Precondition Failed answer to PUT /topics/{guid} with a stale If-Match: the current topic (not an error message). The response's ETag header is the topic's current tag (README Preconditions)."
     }
   }
 }
