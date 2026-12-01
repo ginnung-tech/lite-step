@@ -1,0 +1,35 @@
+{
+  "version": "1.2",
+  "cameras": [
+    {
+      "source": "carport-a-outside",
+      "version": 1,
+      "method": "control_points",
+      "gate": "failed",
+      "residualMm": 38.7,
+      "frozenAt": "2026-12-01T09:08:40Z",
+      "reason": "8 control points, PnP; mean 7.4 px",
+      "overlay": "sources/carport-a-outside.fit-v1.png"
+    },
+    {
+      "source": "carport-b-inside",
+      "version": 1,
+      "method": "control_points",
+      "gate": "failed",
+      "residualMm": 41.6,
+      "frozenAt": "2026-12-01T09:08:40Z",
+      "reason": "8 control points, PnP; mean 9.8 px",
+      "overlay": "sources/carport-b-inside.fit-v1.png"
+    },
+    {
+      "source": "carport-c-corner",
+      "version": 1,
+      "method": "control_points",
+      "gate": "failed",
+      "residualMm": 44.5,
+      "frozenAt": "2026-12-01T09:08:40Z",
+      "reason": "8 control points, PnP; mean 8.1 px",
+      "overlay": "sources/carport-c-corner.fit-v1.png"
+    }
+  ]
+}

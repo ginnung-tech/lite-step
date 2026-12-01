@@ -428,3 +428,225 @@ def test_a_length_over_the_bound_is_reported_as_written():
     plan = _load("plan_1_5.json")
     plan["items"][0]["name"] = "abc" + " " * 118
     assert "item layout: `name` is 121 characters; it is 3 to 120" in sp.check_shape(plan)
+
+
+# -- what `met` and "measured" rest on (E6 runs 5 and 6, 2026-12-01; groa-worker#983) ----------------------
+#
+# Run 5: round 3 wrote "the model meets 15 of the plan's 15 parts" while every photo's camera fit had failed that
+# round. Run 6: the round-2 instruction called a post height of 2683 and a 3839 x 4103 grid "measured" while no
+# photo had a camera at all; the sizes came from `survey measure`'s own joint fit. fixtures/survey_plan/
+# e6_2026_12_01/ is the survey as those rounds left it (its README says what was rebuilt and from what).
+
+E6 = FIX / "e6_2026_12_01"
+
+
+def _e6(tmp_path: Path, run: str) -> Path:
+    import shutil
+
+    shutil.copytree(E6 / run, tmp_path, dirs_exist_ok=True)
+    return tmp_path
+
+
+def test_run5_round3_counts_no_part_met_that_rests_on_a_photo_whose_fit_failed(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    plan, found = sp.mark_unverified_file(wd)
+    out = sp.round_summary(None, plan, sp.evidence_open(wd, found, has_model=True))
+    # the rafter width is a guess no photo shows: it is the one part that does not rest on a failed fit
+    assert (out["met"], out["total"]) == (1, 15)
+    assert {u["id"] for u in found} == {i["id"] for i in plan["items"]} - {"rafter-width"}
+    assert sp.read_plan(wd)["items"][2]["model"] == "unverified"  # written back, so the next round starts from it
+    assert sp.check_shape(sp.read_plan(wd)) == []
+    bay = next(u for u in found if u["id"] == "bay-along")  # through the measure file it names: all three photos
+    assert bay["pictures"] == ["carport-a-outside", "carport-b-inside", "carport-c-corner"]
+    assert bay["named"]
+    texts = [o["text"] for o in out["open"]]
+    assert "carport-a-outside did not line up with the model (camera v1): 8 control points, PnP; mean 7.4 px" in texts
+    assert any(t.startswith("Post spacing along each beam row: unverified on this model.") for t in texts)
+
+
+def test_a_part_resting_on_lined_up_photos_stays_met(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    cams = json.loads((wd / "survey" / "cameras.json").read_text(encoding="utf-8"))
+    for c in cams["cameras"]:
+        c.update(gate="passed", reason="8 control points, PnP; mean 2.1 px")
+    (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
+    plan, found = sp.mark_unverified_file(wd)
+    assert found == []
+    assert sp.round_summary(None, plan)["met"] == 15
+    assert sp.evidence_open(wd, found, has_model=True) == []
+
+
+def test_the_latest_camera_decides_and_only_the_pictures_an_item_names_count(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    cams = json.loads((wd / "survey" / "cameras.json").read_text(encoding="utf-8"))
+    cams["cameras"] = [dict(c, gate="passed") for c in cams["cameras"]] + [
+        {"source": "carport-c-corner", "version": 2, "method": "control_points", "gate": "failed", "residualMm": 50.0,
+         "reason": "a refit on this model that failed"}]
+    (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
+    found = {u["id"]: u for u in sp.mark_unverified(wd, sp.read_plan(wd))}
+    assert "slab" not in found  # carport-a only: lined up
+    assert "rafter-count" not in found  # carport-b only: lined up
+    assert found["shed"]["pictures"] == ["carport-c-corner"]  # its v1 passed, its latest (v2) failed
+    assert found["bay-along"]["pictures"] == ["carport-c-corner"]
+
+
+def test_a_measured_part_that_names_no_picture_rests_on_all_of_them(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    plan = sp.read_plan(wd)
+    plan["items"][4]["source"] = "joint measurement over the round-1 estimate"  # post height: names nothing
+    found = {u["id"]: u for u in sp.mark_unverified(wd, plan)}
+    assert found["post-height"]["named"] is False
+    assert len(found["post-height"]["pictures"]) == 3
+    assert "its source names no picture" in sp.evidence_open(wd, [found["post-height"]], has_model=True)[-1]["text"]
+
+
+def test_run6_a_photo_never_fitted_is_said_and_no_model_says_nothing_about_fits(tmp_path):
+    wd = _e6(tmp_path, "run6-round3")
+    texts = [o["text"] for o in sp.evidence_open(wd, [], has_model=True)]
+    assert "carport-c-corner is not lined up with the model: no camera was fitted to it." in texts
+    assert sum("did not line up" in t for t in texts) == 2
+    assert sp.evidence_open(wd, [], has_model=False) == []  # round 1: nothing to line up with yet
+
+
+def test_run6_round2_instruction_may_not_call_sizes_measured_without_saying_on_what(tmp_path):
+    wd = _e6(tmp_path, "run6-round2")
+    plan = sp.read_plan(wd)
+    bad = sp.check_evidence(wd, plan, {})
+    assert any("calls values measured but does not say what they were measured on" in b for b in bad), bad
+    # naming the run's file states the source
+    plan["decision"]["instruction"] = plan["decision"]["instruction"].replace(
+        "from round 2", "from round 2 (survey/measure/round2-measure.json)")
+    assert sp.check_evidence(wd, plan, {}) == []
+    # naming photos that have no camera does not
+    plan["decision"]["instruction"] = "Apply the sizes measured on carport-a-outside and carport-b-inside."
+    bad = sp.check_evidence(wd, plan, {})
+    assert any("measured on carport-a-outside, carport-b-inside, which have no lined-up camera" in b for b in bad), bad
+    # a file that is not there is no source
+    plan["decision"]["instruction"] = "Apply the sizes measured in survey/measure/round9.json."
+    assert sp.check_evidence(wd, plan, {})
+
+
+def test_run5_round2_instruction_is_refused_and_one_without_the_word_is_not(tmp_path):
+    wd = _e6(tmp_path, "run6-round2")
+    plan = sp.read_plan(wd)
+    plan["decision"]["instruction"] = (
+        "Update the carport structural param() constants in output.py to the dimensions measured jointly across all "
+        "three photos (with POST_SIZE=190 mm held fixed): set POST_HEIGHT=2554, BAY_ALONG=3519, BAY_ACROSS=3855.")
+    assert any("does not say what they were measured on" in b for b in sp.check_evidence(wd, plan, {}))
+    plan["decision"]["instruction"] = "Set POST_HEIGHT=2554 as the person stated it."
+    assert sp.check_evidence(wd, plan, {}) == []
+
+
+def test_recording_a_round_by_hand_marks_unverified_and_counts_it(tmp_path, capsys):
+    wd = _e6(tmp_path, "run5-round3")
+    (wd / "output.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    plan = sp.read_plan(wd)
+    (wd / "survey" / "plan.json").unlink()
+    sp.begin_round(wd, plan["decision"]["request"])
+    plan["decision"]["round"] = 1
+    (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    assert main(["plan", "record", "--workdir", str(wd)]) == 0, capsys.readouterr().out
+    out = json.loads(capsys.readouterr().out)
+    assert out["iteration"]["met"] == 1
+    assert out["round"]["met"] == 1
+    assert any("did not line up" in o["text"] for o in out["round"]["open"])
+
+
+def test_a_longer_id_is_not_also_the_shorter_one_it_starts_with():
+    # CodeRabbit on lite-step#81: naming carport-a-outside must not name a picture called carport-a
+    ids = ["carport-a", "carport-a-outside"]
+    assert sp._named("measured on carport-a-outside", ids) == ["carport-a-outside"]
+    assert sp._named("survey/scripts/carport-a-points.json", ids) == ["carport-a"]
+    assert sp._named("survey/scripts/carport-a-outside-points.json", ids) == ["carport-a-outside"]
+    assert sp._named("carport-a and carport-a-outside", ids) == ids
+
+
+def test_an_item_kept_unverified_from_an_earlier_round_is_still_reported(tmp_path):
+    # CodeRabbit on lite-step#81: the second round finds nothing new to mark, and still says what is unverified
+    wd = _e6(tmp_path, "run5-round3")
+    _, first = sp.mark_unverified_file(wd)
+    plan, again = sp.mark_unverified_file(wd)
+    assert len(first) == 14
+    assert again == []
+    report = sp.unverified_report(wd, plan)
+    assert [u["id"] for u in report] == [u["id"] for u in first]
+    texts = [o["text"] for o in sp.evidence_open(wd, report, has_model=True)]
+    assert sum("unverified on this model" in t for t in texts) == 14
+
+
+def test_an_item_heimdal_wrote_unverified_is_reported_without_inventing_pictures(tmp_path):
+    wd = _e6(tmp_path, "run5-round3")
+    plan = sp.read_plan(wd)
+    plan["items"][11]["model"] = "unverified"  # rafter width: rests on no picture
+    report = sp.unverified_report(wd, plan)
+    assert report == [{"id": "rafter-width", "name": "Rafter width", "pictures": [], "named": True}]
+    assert sp.evidence_open(wd, report, has_model=False) == [
+        {"kind": "missing", "text": "Rafter width: unverified on this model (so marked in the plan)."}]
+
+
+def test_matching_ids_is_one_pass_over_a_large_evidence_file():
+    # CodeRabbit on lite-step#81: 10,000 references to each of two ids, one inside the other, stay cheap
+    import time
+
+    ids = ["carport-a", "carport-a-outside"]
+    text = "carport-a-outside carport-a " * 10_000
+    t0 = time.perf_counter()
+    assert sp._named(text, ids) == ids
+    assert time.perf_counter() - t0 < 1.0
+
+
+def test_an_unreadable_evidence_file_is_said_and_not_fatal(tmp_path, monkeypatch, caplog):
+    wd = _e6(tmp_path, "run5-round3")
+    real_open = Path.open
+
+    def refuse(self, *a, **kw):
+        if self.name == "round2-measure.json":
+            raise PermissionError("denied")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with caplog.at_level("WARNING"):
+        found = {u["id"]: u for u in sp.mark_unverified(wd, sp.read_plan(wd))}
+    assert "could not be read" in caplog.text
+    # bay-along names only the file, so it may name any picture: it rests on all three
+    assert found["bay-along"]["pictures"] == ["carport-a-outside", "carport-b-inside", "carport-c-corner"]
+
+
+def test_an_unreadable_file_never_narrows_what_an_item_rests_on(tmp_path, monkeypatch):
+    # CodeRabbit on lite-step#81: an item naming a lined-up photo and an unreadable file stays unverified
+    wd = _e6(tmp_path, "run5-round3")
+    cams = json.loads((wd / "survey" / "cameras.json").read_text(encoding="utf-8"))
+    cams["cameras"][0]["gate"] = "passed"  # carport-a-outside lined up; the file names b and c, which did not
+    (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
+    plan = sp.read_plan(wd)
+    plan["items"][2]["source"] = "carport-a-outside and survey/measure/round2-measure.json"
+    real_open = Path.open
+
+    def refuse(self, *a, **kw):
+        if self.name == "round2-measure.json":
+            raise PermissionError("denied")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    found = {u["id"]: u for u in sp.mark_unverified(wd, plan)}
+    assert found["bay-along"]["pictures"] == ["carport-b-inside", "carport-c-corner"]
+
+
+def test_a_report_that_fails_leaves_the_round_open(tmp_path, monkeypatch):
+    # CodeRabbit on lite-step#81: the round is counted only once its report is built
+    wd = _e6(tmp_path, "run5-round3")
+    (wd / "output.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    plan = sp.read_plan(wd)
+    (wd / "survey" / "plan.json").unlink()
+    sp.begin_round(wd, plan["decision"]["request"])
+    plan["decision"]["round"] = 1
+    (wd / "survey" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    def broken(*a, **kw):
+        raise RuntimeError("report failed")
+
+    monkeypatch.setattr(sp, "evidence_open", broken)
+    with pytest.raises(RuntimeError):
+        sp.record_round(wd, "2026-12-01T11:00:00Z")
+    assert (wd / "survey" / sp.ROUND_FILE).exists()
+    assert sp.iterations(wd) == []

@@ -343,6 +343,8 @@ def fit_points_ortho(workdir: str | Path, source_id: str, points: list[dict], *,
     else:
         reason = (f"{len(points)} control points, orthographic ({view}); mean {f.residual_px:.1f} px, "
                   f"{cam.px_per_m:.2f} px/m" + (f", stretch k={cam.k:.3f}" if not px_per_m else ", scale pinned"))
+        if not passed:
+            reason += f"; over the {gate_px:g} px gate"  # a failure names the gate it missed
     entry: dict[str, Any] = {
         "source": source_id, "version": version, "camera": cam.to_contract(), "method": "control_points",
         "controlPoints": [{"px": [float(v) for v in p["px"]], "world": [float(v) for v in p["world"]],
@@ -514,10 +516,14 @@ def fit_viewer(workdir: str | Path, source_id: str, scene, *, now: str, gate: fl
     cams = _read(survey_dir(wd) / CAMERAS, "cameras")
     version = _next_version(cams, source_id)
     passed = bool(hit.any()) and a.model_within_px >= gate
+    if not hit.any():
+        reason = "the viewer's own camera sees none of the model"
+    else:
+        reason = f"the viewer's own camera; {a.model_within_px:.0%} of model pixels within {TOL_PX:g} px"
+        if not passed:
+            reason += f", under the {gate:.0%} gate"  # a failure names the gate it missed
     entry = {"source": source_id, "version": version, "camera": camd, "method": "viewer", "residualMm": 0.0,
-             "gate": "passed" if passed else "failed", "frozenAt": now,
-             "reason": (f"the viewer's own camera; {a.model_within_px:.0%} of model pixels within {TOL_PX:g} px"
-                        if hit.any() else "the viewer's own camera sees none of the model"),
+             "gate": "passed" if passed else "failed", "frozenAt": now, "reason": reason,
              "overlay": _save_overlay(wd, source_id, version, img, hit),
              "agreement": {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4),
                            "sourceWithinPx": round(a.source_within_px, 4),
@@ -593,6 +599,12 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
         reason = (f"{len(points)} control points, PnP {f.residual_px:.1f} px, but "
                   f"{sky_info['modelInSky']:.0%} of the model lands in clear sky "
                   f"(apex gap {sky_info['apexGapPx']:.0f} px): check point heights or face labels")
+    if not passed and f.residual_px > gate_px and doubt is None:
+        # E6 runs 5 and 6 (2026-12-01): every photo's fit failed, and a fit failed on its mean alone was recorded
+        # as "N control points, PnP; mean X px", which reads like a pass. A failure names the gate it missed.
+        reason = (f"{len(points)} control points, PnP: the points miss the model by {f.residual_px:.1f} px on "
+                  f"average, over the {gate_px:g} px gate; the model's sizes or the points' labels disagree with "
+                  "the picture" + (f". Also: {reason}" if reason else ""))
     entry: dict[str, Any] = {
         "source": source_id, "version": version, "camera": cam.to_contract(), "method": "control_points",
         "controlPoints": [{"px": [float(v) for v in p["px"]], "world": [float(v) for v in p["world"]],

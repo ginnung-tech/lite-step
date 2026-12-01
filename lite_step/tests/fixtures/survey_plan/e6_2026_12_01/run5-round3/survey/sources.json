@@ -1,0 +1,26 @@
+{
+  "version": "1.2",
+  "sources": [
+    {
+      "id": "carport-a-outside",
+      "kind": "photo",
+      "file": "sources/carport-a-outside.png",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "title": "Carport from the driveway"
+    },
+    {
+      "id": "carport-b-inside",
+      "kind": "photo",
+      "file": "sources/carport-b-inside.png",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "title": "Carport from inside"
+    },
+    {
+      "id": "carport-c-corner",
+      "kind": "photo",
+      "file": "sources/carport-c-corner.png",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "title": "Carport from the corner"
+    }
+  ]
+}

@@ -284,7 +284,15 @@ to them:
 - a request's first round, and a round on the same model as the last, report `previousCheck: not_checked`;
 - an instruction carries `checkSpec`, and a reported check or `converged` carries `checkResult`: a number
   measured on the person's own pictures (never a viewer screenshot, text or an illustration), each with a
-  passed camera, its `output` a file under `survey/` written this round.
+  passed camera, its `output` a file under `survey/` written this round;
+- an instruction that calls a value measured names what it was measured on: pictures with a lined-up camera,
+  or the survey/ file of the run that gave it (`survey measure` solves its own cameras, so its `ok` is not one).
+
+`record` then marks `unverified` every `met` item that rests on a picture with no lined-up camera (its latest
+camera failed, or it has none): the pictures its `source` names, directly or through a survey/ file it names,
+or every picture for a `measured` item that names none. It writes that back, counts the round with it, and the
+round it prints lists each picture that is not lined up (with its fit's reason) and each unverified item
+(E6 staging runs, 2026-12-01: "meets 15 of 15" while every photo's fit had failed).
 
 Tests: `test_tools_survey_plan.py` (the fixtures are a real carport plan whose round 3 broke the rules).
 

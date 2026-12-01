@@ -1,0 +1,97 @@
+{
+  "verdict": "ok",
+  "pictures": [
+    {
+      "name": "survey/scripts/carport-a-outside-points.json",
+      "verdict": "ok",
+      "rmsPx": 6.7,
+      "poorFitPx": 15.0
+    },
+    {
+      "name": "survey/scripts/carport-b-inside-points.json",
+      "verdict": "ok",
+      "rmsPx": 11.3,
+      "poorFitPx": 15.0
+    },
+    {
+      "name": "survey/scripts/carport-c-corner-points.json",
+      "verdict": "ok",
+      "rmsPx": 8.9,
+      "poorFitPx": 15.0
+    }
+  ],
+  "dimensions": [
+    {
+      "key": "POST_SIZE",
+      "was": 190,
+      "now": 190,
+      "sigma": 0,
+      "seen": true,
+      "fixed": true,
+      "uncertain": false
+    },
+    {
+      "key": "POST_HEIGHT",
+      "was": 2400,
+      "now": 2554,
+      "sigma": 61,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "BAY_ALONG",
+      "was": 3000,
+      "now": 3519,
+      "sigma": 88,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "BAY_ACROSS",
+      "was": 3000,
+      "now": 3855,
+      "sigma": 97,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "BEAM_HEIGHT",
+      "was": 200,
+      "now": 195,
+      "sigma": 14,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "BEAM_OVERHANG",
+      "was": 300,
+      "now": 463,
+      "sigma": 70,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "RAFTER_HEIGHT",
+      "was": 150,
+      "now": 144,
+      "sigma": 12,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    },
+    {
+      "key": "RAFTER_OVERHANG",
+      "was": 300,
+      "now": 494,
+      "sigma": 81,
+      "seen": true,
+      "fixed": false,
+      "uncertain": false
+    }
+  ]
+}
