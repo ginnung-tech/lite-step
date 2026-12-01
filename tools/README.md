@@ -6,6 +6,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[VS Code Extension](vscode/)**: Authoring, compilation, 3D preview, and multi-target push synchronization for Lite-STEP DSL files (`.py`).
 - **[Lapin](lapin/)**: Lite-STEP models in [Lapin](https://github.com/Ciuntuc-BIM-Studio/lapin), an open-source desktop BIM modeller: push a model in, and keep it up to date as the script changes.
 - **[Survey](survey/)**: snap drawings, screenshots and photos to cameras and measure them against a model (a library for Heimdal's own scripts).
+- **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[6-Axis Renderer](render/)**: Headless ThatOpen (`IfcImporter` + `FragmentsManager` with `LodMode.ALL_VISIBLE`) renderer outputting 6 cardinal/aerial PNG views of any compiled `.ifc`.
 
 ---
@@ -47,6 +48,7 @@ A rich language and tooling extension for authoring buildings in Python with Lit
   - **Ginnung Native: Open Project** opens the folder's project (the one whose `ginnung.json` is in this folder or above it) as it is on disk, uncommitted edits included. The app compiles the model, and loads what the project keeps beside it: layers (`model/layers/`), evidence scenes (`model/evidence/`) and simulation results (`model/simulations/results/`). A file that breaks its contract is named in a warning and left out; the rest still open.
   - **Ginnung Native: Show Evidence Scene** lists the open project's evidence scenes with their claims and opens the one you pick: its small point cloud, the measurements and the camera frames.
   - **Ginnung Native: Play Simulation Result** lists the kept results (title, level, solver) and plays the one you pick.
+  - **Simulation: Run Scenario** runs a scenario (`model/simulations/<name>.json`, from the file's menu or picked from a list) with `lite-step sim run --keep`, says how it ended with its level and method, and offers to play the kept result in the app. A refusal names where the scenario is wrong. See [3c. Simulations](#3c-simulations-toolssim).
   - If the app is not running and `litestep.nativePath` names a `ginnung-native` checkout, the commands start it (`python -m ginnung_native run`, with `litestep.pythonPath`, which then needs ifcopenshell; Godot from `litestep.godotPath` or `GODOT_BIN`). Both path settings are machine settings: a workspace cannot set them. The output channel *Lite-STEP: Ginnung Native* has the details of every start, open and refusal.
 - **Modelling issues for your own agent**: BCF issues as MCP tools (`list_issues`, `get_issue`, `comment`, `resolve`) and a nudge when the native app submits one. See [4b. Resolve issues with your own agent](#4b-resolve-issues-with-your-own-agent-vs-code).
 - **Editor Ergonomics**: CodeLens compile triggers, file decorations, hover docs, and a dedicated status sidebar.
@@ -338,6 +340,60 @@ round it prints lists each picture that is not lined up (with its fit's reason) 
 Tests: `test_tools_survey_plan.py` (the fixtures are a real carport plan whose round 3 broke the rules).
 
 ---
+
+## 3c. Simulations (`tools/sim`)
+
+`lite-step sim` runs a simulation on a compiled model, checks what came out, and keeps it in the project, where the Ginnung native app lists and plays it. The files are the contract `sim-solver`: a **scenario** (JSON) goes into a **solver**, which writes a **result** (a record and arrays). The runner and the app never trust a result they have not checked.
+
+```bash
+lite-step sim solvers                                   # what can run here, with each solver's method and what it is valid for
+lite-step sim run model/simulations/evacuation.json --keep    # run, check, keep in model/simulations/results/evacuation/
+lite-step sim check model/simulations/results/evacuation      # check a result somebody else made
+lite-step sim export --ifc model/output.ifc --out inputs/ --needs spaces openings walkable voxels --cell 0.25
+```
+
+- **The model** is `model/output.ifc` of the project the scenario is in, or `--ifc`. Compile first (`lite-step model/output.py`). Any IFC serves, not only Lite-STEP's.
+- **The first run on a model reads its geometry** (about 40 s for a detailed house); what was read is kept per file content, so later runs start in seconds. The same scenario on the same model with the same solver is not run twice: the earlier result is given back (`--fresh` runs it again).
+- **`--json`** prints one JSON object. Exit code 1 means refused or failed, and stderr says where and why (`inputs.occupants[0].count: must be at least 1`).
+- **Kept results** hold `result.json` and its arrays, nothing else. A folder of that name that is not a kept result is left alone.
+
+### A scenario
+
+```json
+{ "scenario": "1.0", "name": "evacuation", "title": "Twenty people, one door", "solver": "ginnung.egress",
+  "inputs": { "occupants": [ { "space": "space:room", "count": 20 } ], "duration_s": 120 } }
+```
+
+`inputs` is checked against the solver's own schema (`solver.json`): an unknown key, a missing one, a number out of range or over the solver's budget is refused with its path. Defaults are filled in before the solver sees it.
+
+### The built-in solver: `ginnung.egress`
+
+People leaving one floor. Its method, as every result and every picture of it says:
+
+- The floor is a 0.1 m grid. A cell is blocked where anything solid stands between 0.3 m and 1.8 m above the floor, widened by 0.2 m for a body. Doors stand open; a door named in `closed` is shut.
+- *Outside* is what the edge of the grid reaches without passing a door. Everyone walks the shortest way there and keeps 0.4 m from the person ahead.
+- A door lets through at most **1.3 persons per metre of width per second**.
+- A window is a way out only when the scenario names it in `windows`; it is climbed at 0.3 m/s.
+- Everyone starts at once and knows the way. One floor per run. No stairs, no smoke, no behaviour. Level `experimental`.
+
+Inputs: `occupants` (`[{space, count}]`, where `space` is a room or a whole storey, by name or GlobalId), `duration_s`, and optionally `closed`, `windows`, `walking_speed_m_s` (1.2).
+
+It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events. **People who cannot reach a way out are reported, by room**, and stay where they are: a stair with too little headroom or a gap narrower than a person shows up here.
+
+#### Checked by hand
+
+Twenty people in a 6 m × 4 m room with one 0.9 m door: the door alone takes 20 / (1.3 × 0.9) = 17.1 s; the run clears in 18.0 s, the rest being the walk to the door. `lite_step/tests/test_tools_sim.py` holds this, and that no door ever passes more than its width allows.
+
+### Your own solver
+
+A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, with a `solver.json` and a program in any language. `tools/sim/examples/acme.warm-air/` is one to copy (Python, 70 lines): it reads a voxel grid and writes a temperature field.
+
+- **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
+- **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`). `materials`, `terminals`, `surfaces` and `centerlines` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
+- **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
+- A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
 
 ## 4. Who may connect (Blender and VS Code)
 

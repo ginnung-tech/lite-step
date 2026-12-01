@@ -1,0 +1,430 @@
+"""What a solver reads of a model: the exports a ``solver.json`` names in ``needs``.
+
+Read from the IFC alone, so any IFC serves, not only Lite-STEP's. Everything is in the model's
+frame: metres, Z up, the IFC's coordinates.
+
+- ``spaces``: every ``IfcSpace`` with its outline, floor level and height, and the storeys.
+- ``openings``: every ``IfcDoor`` and ``IfcWindow`` with where it is, its size and its footprint.
+- ``walkable``: one floor as a grid, a cell blocked where anything solid stands between ankle and
+  head height. Doors stand open and are not obstacles; windows are.
+- ``voxels``: the surfaces of everything solid as a 3D grid.
+
+The other exports of the contract (``materials``, ``terminals``, ``surfaces``, ``centerlines``) are
+not built yet and are refused by name.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+import numpy as np
+
+from tools.sim.records import SimError, npy_bytes, write_json
+
+#: Never an obstacle, never a voxel: drawing aids and the ground itself.
+NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElement", "IfcSite",
+             "IfcGeographicElement", "IfcEarthworksElement", "IfcGrid")
+#: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
+NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
+#: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
+CACHE_VERSION = "1"
+#: A cell is blocked by anything solid between these heights above the floor (metres): a step of
+#: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
+BAND_M = (0.3, 1.8)
+#: A door's or a window's footprint reaches this far either side of its plane, to pass the wall.
+THROUGH_M = 0.35
+MAX_CELLS = 16_000_000
+BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels")
+_CHUNK_POINTS = 2_000_000
+
+
+@dataclass
+class Opening:
+    ref: str
+    global_id: str
+    ifc_class: str
+    origin: np.ndarray          # the middle of the bottom edge, in its plane
+    along: np.ndarray           # unit vector along the width
+    through: np.ndarray         # unit vector through the wall (IFC's local +Y)
+    width: float
+    height: float
+    sill: float                 # world z of its bottom
+    size_from: str              # "stated" (OverallWidth/Height), "opening" (the hole it fills) or "parts"
+    half_depth: float = THROUGH_M   # half the wall it passes, plus a little
+
+    def footprint(self, extra_depth: float = 0.0, inset: float = 0.0) -> np.ndarray:
+        """The four corners in plan, counter-clockwise or clockwise as the axes give."""
+        a = self.along[:2] * (self.width / 2 - inset)
+        t = self.through[:2] * (self.half_depth + extra_depth)
+        c = self.origin[:2]
+        return np.array([c - a - t, c + a - t, c + a + t, c - a + t])
+
+    def record(self) -> dict:
+        return {"ref": self.ref, "globalId": self.global_id, "ifcClass": self.ifc_class,
+                "origin": _r(self.origin), "along": _r(self.along), "through": _r(self.through),
+                "widthM": round(self.width, 4), "heightM": round(self.height, 4), "sillM": round(self.sill, 4),
+                "sizeFrom": self.size_from, "halfDepthM": round(self.half_depth, 4),
+                "footprint": [[round(float(x), 4), round(float(y), 4)] for x, y in self.footprint()]}
+
+
+@dataclass
+class Model:
+    path: Path
+    #: product id -> (ifc class, vertices (n, 3), triangles (m, 3))
+    meshes: dict[int, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
+    not_solid: set[int] = field(default_factory=set)
+    #: doors and their parts: they stand open
+    door_parts: set[int] = field(default_factory=set)
+    openings: list[Opening] = field(default_factory=list)
+    spaces: list[dict] = field(default_factory=list)
+    storeys: list[dict] = field(default_factory=list)
+    #: every product's name and GlobalId: what a result may refer to
+    refs: set[str] = field(default_factory=set)
+
+    def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
+        """Every solid triangle as (n, 3, 3)."""
+        out = [v[t] for pid, (_cls, v, t) in self.meshes.items()
+               if pid not in self.not_solid and not (doors_open and pid in self.door_parts) and len(t)]
+        return np.concatenate(out) if out else np.zeros((0, 3, 3))
+
+
+def _r(v: Iterable[float]) -> list[float]:
+    return [round(float(x), 5) for x in v]
+
+
+def _ref(product: Any, taken: dict[str, int]) -> str:
+    """The canonical name when the model has exactly one element of that name, else the GlobalId."""
+    name = (product.Name or "").strip()
+    return name if name and taken.get(name) == 1 else product.GlobalId
+
+
+def load(ifc_path: Path, cache_dir: Optional[Path] = None) -> Model:
+    """Reads the model. With ``cache_dir``, what was read is kept there per file content, so a second
+    scenario on the same model does not wait for the geometry again."""
+    path = Path(ifc_path)
+    if not path.is_file():
+        raise SimError(str(path), "no such IFC file")
+    if cache_dir is None:
+        return _load(path)
+    key = hashlib.sha256(path.read_bytes()).hexdigest()[:32]
+    kept = Path(cache_dir) / f"model-{CACHE_VERSION}-{key}.npz"
+    if kept.is_file():
+        try:
+            model = _unpack(kept)
+            model.path = path
+            return model
+        except Exception as exc:  # a damaged cache file is read again from the IFC, and said
+            print(f"warning: {kept.name} could not be read ({exc}); reading the IFC again", file=sys.stderr)
+    model = _load(path)
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    tmp = kept.with_name(f"{kept.stem}.{os.getpid()}.tmp.npz")
+    _pack(model, tmp)
+    tmp.replace(kept)
+    return model
+
+
+def _pack(model: Model, target: Path) -> None:
+    """The read model as arrays and one JSON text: nothing that runs code when it is read back."""
+    ids = sorted(model.meshes)
+    verts = [model.meshes[i][1] for i in ids]
+    tris = [model.meshes[i][2] for i in ids]
+    facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
+             "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
+             "refs": sorted(model.refs),
+             "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
+                           "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
+                           "sill": o.sill, "sizeFrom": o.size_from, "halfDepth": o.half_depth} for o in model.openings]}
+    with target.open("wb") as fh:
+        np.savez_compressed(
+            fh, ids=np.array(ids, dtype=np.int64),
+            verts=np.concatenate(verts) if verts else np.zeros((0, 3)),
+            tris=np.concatenate(tris) if tris else np.zeros((0, 3), dtype=np.int64),
+            vert_counts=np.array([len(v) for v in verts], dtype=np.int64),
+            tri_counts=np.array([len(t) for t in tris], dtype=np.int64),
+            facts=np.frombuffer(json.dumps(facts).encode("utf-8"), dtype=np.uint8))
+
+
+def _unpack(source: Path) -> Model:
+    with np.load(source, allow_pickle=False) as data:
+        facts = json.loads(bytes(data["facts"]).decode("utf-8"))
+        ids = data["ids"].tolist()
+        v_ends, t_ends = np.cumsum(data["vert_counts"]), np.cumsum(data["tri_counts"])
+        verts, tris = data["verts"], data["tris"]
+        model = Model(path=source)
+        for n, pid in enumerate(ids):
+            model.meshes[pid] = (facts["classes"][n], verts[v_ends[n] - data["vert_counts"][n]:v_ends[n]],
+                                 tris[t_ends[n] - data["tri_counts"][n]:t_ends[n]])
+    model.not_solid, model.door_parts = set(facts["notSolid"]), set(facts["doorParts"])
+    model.spaces, model.storeys, model.refs = facts["spaces"], facts["storeys"], set(facts["refs"])
+    model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
+                              along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
+                              height=o["height"], sill=o["sill"], size_from=o["sizeFrom"], half_depth=o["halfDepth"])
+                      for o in facts["openings"]]
+    return model
+
+
+def _load(path: Path) -> Model:
+    try:
+        import ifcopenshell
+        import ifcopenshell.geom
+        import ifcopenshell.util.element as element
+        import ifcopenshell.util.placement as placement
+        import ifcopenshell.util.unit as unit
+    except ImportError as exc:  # pragma: no cover - a broken install
+        raise SimError("ifc", "ifcopenshell is needed to read the model") from exc
+    ifc = ifcopenshell.open(str(path))
+    scale = float(unit.calculate_unit_scale(ifc))
+    model = Model(path=path)
+
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    skip = [p for cls in NOT_READ for p in ifc.by_type(cls)]
+    it = ifcopenshell.geom.iterator(settings, ifc, max(1, min(8, (os.cpu_count() or 4) - 2)), exclude=skip or None)
+    if it.initialize():
+        while True:
+            shape = it.get()
+            product = ifc.by_id(shape.id)
+            verts = np.asarray(shape.geometry.verts, dtype=np.float64).reshape(-1, 3)
+            tris = np.asarray(shape.geometry.faces, dtype=np.int64).reshape(-1, 3)
+            model.meshes[shape.id] = (product.is_a(), verts, tris)
+            if any(product.is_a(c) for c in NOT_SOLID):
+                model.not_solid.add(shape.id)
+            if not it.next():
+                break
+
+    names: dict[str, int] = {}
+    for p in ifc.by_type("IfcProduct"):
+        if p.Name:
+            names[p.Name.strip()] = names.get(p.Name.strip(), 0) + 1
+            model.refs.add(p.Name.strip())
+        model.refs.add(p.GlobalId)
+
+    for cls in ("IfcDoor", "IfcWindow"):
+        for product in ifc.by_type(cls):
+            family = [product, *element.get_decomposition(product)]
+            ids = [p.id() for p in family]
+            if cls == "IfcDoor":
+                model.door_parts.update(ids)
+            pts = [model.meshes[i][1] for i in ids if i in model.meshes and len(model.meshes[i][1])]
+            if product.ObjectPlacement is None:
+                continue
+            m = np.asarray(placement.get_local_placement(product.ObjectPlacement), dtype=np.float64)
+            origin, x, y, z = m[:3, 3] * scale, m[:3, 0], m[:3, 1], m[:3, 2]
+            if abs(z[2]) < 0.9:
+                continue  # lying or leaning (a roof window, a hatch): not a way out on foot
+            width = (product.OverallWidth or 0.0) * scale
+            height = (product.OverallHeight or 0.0) * scale
+            frame = np.column_stack([x, y, z])
+            # The hole it fills says most: its width and height, and how thick the wall is there.
+            hole = [model.meshes[r.RelatingOpeningElement.id()][1] for r in (product.FillsVoids or [])
+                    if r.RelatingOpeningElement.id() in model.meshes and len(model.meshes[r.RelatingOpeningElement.id()][1])]
+            half_depth = THROUGH_M
+            if hole:
+                local = (np.concatenate(hole) - origin) @ frame
+                lo, hi = local.min(axis=0), local.max(axis=0)
+                half_depth = float(hi[1] - lo[1]) / 2 + 0.05
+            elif pts:
+                local = (np.concatenate(pts) - origin) @ frame
+                lo, hi = local.min(axis=0), local.max(axis=0)
+            if width > 0 and height > 0:
+                size_from = "stated"
+                mid_y = (lo[1] + hi[1]) / 2 if (hole or pts) else 0.0
+                centre = origin + x * width / 2 + y * mid_y
+            elif hole or pts:
+                size_from = "opening" if hole else "parts"
+                width, height = float(hi[0] - lo[0]), float(hi[2] - lo[2])
+                centre = origin + x * (lo[0] + hi[0]) / 2 + y * (lo[1] + hi[1]) / 2 + z * lo[2]
+            else:
+                continue  # no size stated and nothing to measure: it cannot be placed
+            if width <= 0.3 or height <= 0.3:
+                continue  # too small to pass (only a handle has a shape, say): it is not a way
+            flat = np.array([x[0], x[1], 0.0])
+            through = np.array([y[0], y[1], 0.0])
+            if np.linalg.norm(flat) < 1e-9 or np.linalg.norm(through) < 1e-9:
+                continue
+            model.openings.append(Opening(
+                ref=_ref(product, names), global_id=product.GlobalId, ifc_class=cls, origin=centre,
+                along=flat / np.linalg.norm(flat), through=through / np.linalg.norm(through),
+                width=float(width), height=float(height), sill=float(centre[2]), size_from=size_from,
+                half_depth=half_depth))
+
+    for storey in ifc.by_type("IfcBuildingStorey"):
+        model.storeys.append({"ref": _ref(storey, names), "globalId": storey.GlobalId,
+                              "elevationM": round(float(storey.Elevation or 0.0) * scale, 4)})
+    model.storeys.sort(key=lambda s: s["elevationM"])
+
+    for space in ifc.by_type("IfcSpace"):
+        mesh = model.meshes.get(space.id())
+        if mesh is None or not len(mesh[2]):
+            continue
+        outline, holes, area = _outline(mesh[1], mesh[2])
+        if outline is None:
+            continue
+        container = element.get_container(space) or element.get_aggregate(space)
+        model.spaces.append({
+            "ref": _ref(space, names), "globalId": space.GlobalId, "longName": space.LongName,
+            "storey": _ref(container, names) if container is not None and container.is_a("IfcBuildingStorey") else None,
+            "floorM": round(float(mesh[1][:, 2].min()), 4), "heightM": round(float(np.ptp(mesh[1][:, 2])), 4),
+            "areaM2": round(area, 3), "outline": outline, "holes": holes})
+    return model
+
+
+def _outline(verts: np.ndarray, tris: np.ndarray) -> tuple[Optional[list], list, float]:
+    """A mesh's shadow on the floor: its largest outline, the holes in it, and its area."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    flat = []
+    for a, b, c in verts[tris][:, :, :2]:
+        if abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > 1e-9:
+            flat.append(Polygon([a, b, c]))
+    if not flat:
+        return None, [], 0.0
+    shadow = unary_union(flat).buffer(0)
+    if shadow.geom_type == "MultiPolygon":
+        shadow = max(shadow.geoms, key=lambda g: g.area)
+    if shadow.is_empty or shadow.geom_type != "Polygon":
+        return None, [], 0.0
+    ring = lambda r: [[round(float(x), 4), round(float(y), 4)] for x, y in list(r.coords)[:-1]]  # noqa: E731
+    return ring(shadow.exterior), [ring(h) for h in shadow.interiors], float(shadow.area)
+
+
+# ------------------------------------------------------------------------ grids
+
+def _surface_points(tris: np.ndarray, spacing: float) -> Iterable[np.ndarray]:
+    """Points on the triangles no further apart than ``spacing``, in chunks of bounded size."""
+    if not len(tris):
+        return
+    edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
+    steps = np.maximum(1, np.ceil(edges / spacing)).astype(np.int64)
+    levels = np.maximum(0, np.ceil(np.log2(steps))).astype(np.int64)
+    for level in np.unique(levels):
+        k = int(2 ** level)
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing="ij")
+        keep = i + j <= k
+        u, v = i[keep] / k, j[keep] / k
+        weights = np.stack([1 - u - v, u, v], axis=1)            # (p, 3)
+        group = tris[levels == level]
+        per = max(1, _CHUNK_POINTS // len(weights))
+        for start in range(0, len(group), per):
+            yield np.einsum("pk,nkd->npd", weights, group[start:start + per]).reshape(-1, 3)
+
+
+def walkable(model: Model, floor_m: float, *, cell_m: float = 0.1, margin_m: float = 2.0) -> tuple[dict, np.ndarray]:
+    """One floor as a grid: 1 where a person can stand, 0 where something solid is in the way.
+
+    Doors stand open (they and their parts are left out); windows are obstacles. Nothing is
+    widened for a person's body: a solver does that as its method says.
+    """
+    lo, hi = floor_m + BAND_M[0], floor_m + BAND_M[1]
+    tris = model.solid_triangles()
+    if len(tris):
+        z = tris[:, :, 2]
+        tris = tris[(z.min(axis=1) < hi) & (z.max(axis=1) > lo)]
+    hits = []
+    for pts in _surface_points(tris, cell_m / 2):
+        pts = pts[(pts[:, 2] > lo) & (pts[:, 2] < hi)]
+        if len(pts):
+            hits.append(pts[:, :2])
+    if not hits:
+        raise SimError("walkable", f"nothing solid stands between {lo:.2f} m and {hi:.2f} m: no floor at {floor_m:.2f} m?")
+    xy = np.concatenate(hits)
+    origin = np.floor((xy.min(axis=0) - margin_m) / cell_m) * cell_m
+    shape = np.ceil((xy.max(axis=0) + margin_m - origin) / cell_m).astype(np.int64) + 1
+    if int(shape[0]) * int(shape[1]) > MAX_CELLS:
+        raise SimError("walkable", f"the floor needs {int(shape[0])} x {int(shape[1])} cells of {cell_m} m: more than {MAX_CELLS}; use a larger cell")
+    grid = np.ones(tuple(int(s) for s in shape), dtype=np.uint8)
+    idx = np.floor((xy - origin) / cell_m).astype(np.int64)
+    grid[idx[:, 0], idx[:, 1]] = 0
+    record = {"walkable": "1.0", "origin": _r(origin), "cellM": cell_m, "shape": [int(shape[0]), int(shape[1])],
+              "floorM": round(floor_m, 4), "bandM": list(BAND_M), "file": "walkable.npy",
+              "codes": {"0": "blocked", "1": "free"}}
+    return record, grid
+
+
+def voxels(model: Model, cell_m: float) -> tuple[dict, np.ndarray]:
+    """The surfaces of everything solid as a grid: 1 where a surface passes through the cell.
+    Doors are shut here (their parts are solid). The inside of a solid is not filled."""
+    tris = model.solid_triangles(doors_open=False)
+    if not len(tris):
+        raise SimError("voxels", "the model has nothing solid")
+    flat = tris.reshape(-1, 3)
+    origin = np.floor(flat.min(axis=0) / cell_m - 1) * cell_m
+    shape = np.ceil((flat.max(axis=0) - origin) / cell_m).astype(np.int64) + 2
+    if int(np.prod(shape)) > MAX_CELLS * 8:
+        raise SimError("voxels", f"{'x'.join(str(int(s)) for s in shape)} cells of {cell_m} m is more than {MAX_CELLS * 8}; use a larger cell")
+    grid = np.zeros(tuple(int(s) for s in shape), dtype=np.uint8)
+    for pts in _surface_points(tris, cell_m / 2):
+        idx = np.floor((pts - origin) / cell_m).astype(np.int64)
+        grid[idx[:, 0], idx[:, 1], idx[:, 2]] = 1
+    record = {"voxels": "1.0", "origin": _r(origin), "cellM": cell_m, "shape": [int(s) for s in shape],
+              "file": "voxels.npy", "codes": {"0": "air or the inside of a solid", "1": "a surface"}}
+    return record, grid
+
+
+def floor_of(model: Model, refs: Iterable[str]) -> float:
+    """The one floor level the named spaces and storeys share. More than one is refused."""
+    levels: dict[float, str] = {}
+    spaces = {k: s for s in model.spaces for k in (s["ref"], s["globalId"])}
+    storeys = {k: s for s in model.storeys for k in (s["ref"], s["globalId"])}
+    for ref in refs:
+        if ref in spaces:
+            levels[spaces[ref]["floorM"]] = ref
+        elif ref in storeys:
+            levels[storeys[ref]["elevationM"]] = ref
+        else:
+            raise SimError("inputs", f"'{ref}' is neither a space nor a storey of this model")
+    if not levels:
+        if not model.storeys:
+            raise SimError("model", "the model has no storey to stand on")
+        return float(model.storeys[0]["elevationM"])
+    if max(levels) - min(levels) > 0.5:
+        raise SimError("inputs", "the scenario names rooms on more than one floor ("
+                       + ", ".join(f"{r} at {z:.2f} m" for z, r in sorted(levels.items())) + "): one floor per run")
+    return float(min(levels))
+
+
+def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Optional[float] = None,
+                  inputs: Optional[dict] = None) -> list[str]:
+    """Writes the exports ``needs`` names into ``out_dir``. Returns the files written."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for i, need in enumerate(needs):
+        kind = need.get("export")
+        if kind not in BUILT_EXPORTS:
+            raise SimError(f"needs[{i}].export", f"the export '{kind}' is not built yet (built: {', '.join(BUILT_EXPORTS)})")
+        if kind == "spaces":
+            write_json(out_dir / "spaces.json", {"spaces": "1.0", "units": "m", "frame": "z-up",
+                                                 "storeys": model.storeys, "items": model.spaces})
+            written.append("spaces.json")
+        elif kind == "openings":
+            write_json(out_dir / "openings.json", {"openings": "1.0", "units": "m", "frame": "z-up",
+                                                   "items": [o.record() for o in model.openings]})
+            written.append("openings.json")
+        elif kind == "walkable":
+            level = floor_m if floor_m is not None else floor_of(model, [])
+            record, grid = walkable(model, level, cell_m=float(need.get("cellM", 0.1)))
+            write_json(out_dir / "walkable.json", record)
+            (out_dir / "walkable.npy").write_bytes(npy_bytes(grid, "|u1"))
+            written += ["walkable.json", "walkable.npy"]
+        else:
+            cell = need.get("cellM", 0.25)
+            if isinstance(cell, dict):
+                key = str(cell.get("from", "")).removeprefix("inputs.")
+                if not inputs or not isinstance(inputs.get(key), (int, float)):
+                    raise SimError(f"needs[{i}].cellM", f"the scenario has no number at inputs.{key}")
+                cell = inputs[key]
+            record, grid = voxels(model, float(cell))
+            write_json(out_dir / "voxels.json", record)
+            (out_dir / "voxels.npy").write_bytes(npy_bytes(grid, "|u1"))
+            written += ["voxels.json", "voxels.npy"]
+    return written
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))

@@ -32,6 +32,7 @@ import {
   describeOpened,
   nativeStartCommand,
 } from "./native-client";
+import { type SimSummary, describeSim, isScenarioPath, parseSimOutput, simRunArgs } from "./sim-runner";
 import { GitCredentialBroker, getGinnungConfigDir } from "./git-credential-broker";
 import {
   DEFAULT_API_BASE_URL,
@@ -287,6 +288,9 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand("litestep.nativeShowEvidence", async () => {
       await showEvidenceInNative();
+    }),
+    vscode.commands.registerCommand("litestep.runSimulation", async (uri?: vscode.Uri) => {
+      await runSimulation(uri);
     }),
     vscode.commands.registerCommand("litestep.nativePlaySimulation", async () => {
       await playSimulationInNative();
@@ -784,6 +788,86 @@ async function showEvidenceInNative(): Promise<void> {
   } finally {
     session.close();
   }
+}
+
+/** The scenario the command is about: the given or the open file, else one picked from the project's. */
+async function pickScenario(uri?: vscode.Uri): Promise<string | undefined> {
+  for (const file of [uri?.fsPath, vscode.window.activeTextEditor?.document.uri.fsPath]) {
+    if (file && isScenarioPath(file)) return file;
+  }
+  const found = await vscode.workspace.findFiles("**/model/simulations/*.json", "**/node_modules/**", 200);
+  if (!found.length) {
+    vscode.window.showWarningMessage("Lite-STEP: no scenario here. A scenario is a JSON file in model/simulations/ (see `lite-step sim solvers` for what it may ask).");
+    return undefined;
+  }
+  if (found.length === 1) return found[0].fsPath;
+  const pick = await vscode.window.showQuickPick(
+    found.map((f) => ({ label: path.basename(f.fsPath, ".json"), description: vscode.workspace.asRelativePath(f), file: f.fsPath })),
+    { placeHolder: "Scenario to run" });
+  return pick?.file;
+}
+
+/** Runs `lite-step sim run <scenario> --keep --json` and reads what it printed. */
+function runSimProcess(scenario: string): Promise<ReturnType<typeof parseSimOutput>> {
+  const python = vscode.workspace.getConfiguration("litestep").get<string>("pythonPath", "python").trim() || "python";
+  let repo: string;
+  try {
+    repo = findLiteStepRepo(scenario);
+  } catch (e: any) {
+    return Promise.resolve({ ok: false, at: "", reason: `no lite-step checkout found (${e?.message ?? e}); set litestep.liteStepPath` });
+  }
+  const env = { ...process.env, PYTHONPATH: [repo, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
+  nativeLog.appendLine(`running: ${python} ${simRunArgs(scenario).join(" ")} (in ${repo})`);
+  return new Promise((resolve) => {
+    // A first run on a model reads its geometry (about a minute for a house); solvers state their own time limit.
+    execFile(python, simRunArgs(scenario), { cwd: repo, env, timeout: 6 * 60 * 60 * 1000, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (stderr.trim()) nativeLog.appendLine(stderr.trim());
+        let code = 0;
+        if (err) {
+          const given: unknown = (err as { code?: unknown }).code;
+          code = typeof given === "number" ? given : 1;
+        }
+        resolve(parseSimOutput(stdout, err && !stderr.trim() ? err.message : stderr, code));
+      });
+  });
+}
+
+async function playKeptResult(summary: SimSummary): Promise<void> {
+  const session = await nativeSession();
+  if (!session) return;
+  try {
+    const opened = await session.call("sim.open", { path: summary.kept ?? summary.folder });
+    const runId = typeof opened.runId === "string" ? opened.runId : summary.runId;
+    await session.call("sim.play", { runId, t: 0, speed: 1 });
+    nativeLog.appendLine(`sim.play ${runId}`);
+  } catch (e) {
+    showNativeError(e);
+  } finally {
+    session.close();
+  }
+}
+
+async function runSimulation(uri?: vscode.Uri): Promise<void> {
+  const scenario = await pickScenario(uri);
+  if (!scenario) return;
+  const outcome = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `Running ${path.basename(scenario, ".json")}…`, cancellable: false },
+    () => runSimProcess(scenario));
+  if (!outcome.ok) {
+    const where = outcome.at ? `${outcome.at}: ` : "";
+    nativeLog.appendLine(`simulation refused or failed: ${where}${outcome.reason}`);
+    vscode.window.showErrorMessage(`Lite-STEP: the simulation did not run. ${where}${outcome.reason}`);
+    return;
+  }
+  const s = outcome.summary;
+  nativeLog.appendLine(`simulation ${s.runId}: ${JSON.stringify(s.events)}`);
+  if (s.unresolvedRefs.length) {
+    vscode.window.showWarningMessage(`Lite-STEP: the result names elements this model lacks: ${s.unresolvedRefs.join(", ")}`);
+  }
+  const play = "Play in Ginnung Native";
+  const choice = await vscode.window.showInformationMessage(`Lite-STEP: ${describeSim(s)} Method: ${s.method}.`, play);
+  if (choice === play) await playKeptResult(s);
 }
 
 async function playSimulationInNative(): Promise<void> {

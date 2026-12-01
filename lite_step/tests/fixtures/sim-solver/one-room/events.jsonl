@@ -1,0 +1,4 @@
+{"t": 3.5, "kind": "out", "ref": "door:main", "text": "p-002 is out"}
+{"t": 4.5, "kind": "out", "ref": "door:main", "text": "p-001 is out"}
+{"t": 5.0, "kind": "out", "ref": "door:main", "text": "p-003 is out"}
+{"t": 5.0, "kind": "cleared", "text": "the room is clear"}

@@ -1,0 +1,347 @@
+"""The runner of the ``sim-solver`` contract: scenario in, checked result out.
+
+    solver.json + scenario  ->  <run>/in/  ->  the solver  ->  <run>/out/  ->  checked  ->  kept in the project
+
+A built-in solver runs in this process; a project's or a user's solver is a program started in the
+run folder, which is all it is given: no token, no path to the project. Either way the solver only
+reads ``in/`` and writes ``out/``, and its result is checked before it is offered or kept.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from tools.sim import model as sim_model
+from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result, check_scenario, check_solver,
+                               with_defaults, write_json)
+
+BUILTIN_DIR = Path(__file__).resolve().parent / "solvers"
+#: Built-in solvers: the module whose ``solve(run_dir)`` is the solver, and the sources its hash covers.
+BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",))}
+#: Levels above ``experimental`` are granted per solver hash, here. None yet.
+GRANTED: dict[str, str] = {}
+#: What a started solver inherits from this process's environment. Nothing else: no token reaches it.
+ENV_PASSED = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
+              "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "NUMBER_OF_PROCESSORS",
+              "PROCESSOR_ARCHITECTURE", "CUDA_VISIBLE_DEVICES")
+ZERO_COMMIT = "0" * 40
+KEEP_WARN_BYTES = 50 * 1024 * 1024
+
+
+@dataclass
+class Solver:
+    record: dict
+    folder: Path
+    sha256: str
+
+    @property
+    def id(self) -> str:
+        return self.record["id"]
+
+    @property
+    def level(self) -> str:
+        """The level this solver runs at: what it claims, lowered to what its hash was granted."""
+        granted = GRANTED.get(self.sha256, "experimental")
+        return min(self.record["level"], granted, key=LEVELS.index)
+
+
+def _hash_files(files: list[tuple[str, Path]]) -> str:
+    h = hashlib.sha256()
+    for name, path in sorted(files):
+        h.update(name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def _load_solver(folder: Path) -> Solver:
+    path = folder / "solver.json"
+    try:
+        record = check_solver(json.loads(path.read_text(encoding="utf-8")))
+    except ValueError as exc:
+        if isinstance(exc, SimError):
+            raise SimError(f"{path}: {exc.path}", exc.reason) from exc
+        raise SimError(str(path), f"is not JSON ({exc})") from exc
+    files = [(p.relative_to(folder).as_posix(), p) for p in folder.rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")]
+    if record["id"] in BUILTINS and folder.parent == BUILTIN_DIR:
+        files += [(f"module/{name}", Path(__file__).resolve().parent / name) for name in BUILTINS[record["id"]][1]]
+    return Solver(record=record, folder=folder, sha256=_hash_files(files))
+
+
+def solvers(project: Optional[Path] = None) -> tuple[list[Solver], list[dict]]:
+    """The built-in solvers and the project's own. Returns ``(solvers, refused)``; a solver whose
+    ``solver.json`` breaks the contract is in ``refused`` with its path and reason, never hidden."""
+    found: list[Solver] = []
+    refused: list[dict] = []
+    roots = [(BUILTIN_DIR, "builtin")] + ([(Path(project) / "simulations" / "solvers", "project")] if project else [])
+    for root, source in roots:
+        if not root.is_dir():
+            continue
+        for folder in sorted(p for p in root.iterdir() if (p / "solver.json").is_file()):
+            try:
+                solver = _load_solver(folder)
+                if (solver.record["source"] == "builtin") != (source == "builtin"):
+                    raise SimError(f"{folder / 'solver.json'}: source", f"a solver in {root.name}/ of the {source} kind cannot say \"{solver.record['source']}\"")
+                if any(s.id == solver.id for s in found):
+                    raise SimError(f"{folder / 'solver.json'}: id", f"'{solver.id}' is already taken by another solver")
+                found.append(solver)
+            except SimError as exc:
+                refused.append({"file": str(folder / "solver.json"), "at": exc.path, "reason": exc.reason})
+    return found, refused
+
+
+def find_project(start: Path) -> Optional[Path]:
+    """The project ``start`` is in: the folder above ``model/simulations`` when ``start`` is in there,
+    else the folder holding ``ginnung.json`` (or ``.git``) at or above it."""
+    here = Path(start).resolve()
+    for folder in [here, *here.parents]:
+        if folder.name == "simulations" and folder.parent.name == "model":
+            return folder.parent.parent
+    for folder in [here, *here.parents]:
+        if (folder / "ginnung.json").is_file() or (folder / ".git").exists():
+            return folder
+    return None
+
+
+def _model_commit(project: Optional[Path]) -> str:
+    if project is None:
+        return ZERO_COMMIT
+    try:
+        done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(project), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ZERO_COMMIT
+    sha = done.stdout.strip()
+    return sha if done.returncode == 0 and len(sha) == 40 else ZERO_COMMIT
+
+
+def runs_dir() -> Path:
+    base = os.environ.get("LITE_STEP_SIM_RUNS")
+    if base:
+        return Path(base)
+    local = os.environ.get("LOCALAPPDATA")
+    return (Path(local) if local else Path.home() / ".cache") / "lite-step" / "sim-runs"
+
+
+@dataclass
+class Run:
+    folder: Path
+    solver: Solver
+    scenario: dict
+    level: str
+    refs: set[str]
+    cached: bool = False
+    wall_s: float = 0.0
+
+
+def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, run_dir: Optional[Path] = None,
+            fresh: bool = False) -> Run:
+    """Validates the scenario, picks its solver and fills ``<run>/in``."""
+    scenario_path = Path(scenario_path)
+    try:
+        doc = json.loads(scenario_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SimError(str(scenario_path), f"cannot be read ({exc})") from exc
+    except ValueError as exc:
+        raise SimError(str(scenario_path), f"is not JSON ({exc})") from exc
+    check_scenario(doc)
+    found, refused = solvers(project)
+    solver = next((s for s in found if s.id == doc["solver"]), None)
+    if solver is None:
+        why = next((f"; {r['file']} was refused at {r['at']}: {r['reason']}" for r in refused), "")
+        raise SimError("solver", f"no solver '{doc['solver']}' (known: {', '.join(s.id for s in found) or 'none'}){why}")
+    check_scenario(doc, solver.record)
+    inputs = with_defaults(solver.record["inputs"], doc["inputs"])
+    budget = solver.record["budget"] or {}
+    if "maxPeople" in budget and isinstance(inputs.get("occupants"), list):
+        people = sum(int(o.get("count", 0)) for o in inputs["occupants"] if isinstance(o, dict))
+        if people > budget["maxPeople"]:
+            raise SimError("inputs.occupants", f"{people} people is over this solver's budget of {int(budget['maxPeople'])}")
+    if "maxSimulatedS" in budget and isinstance(inputs.get("duration_s"), (int, float)) and inputs["duration_s"] > budget["maxSimulatedS"]:
+        raise SimError("inputs.duration_s", f"{inputs['duration_s']} s is over this solver's budget of {budget['maxSimulatedS']} s")
+    if solver.record["level"] != solver.level:
+        print(f"warning: {solver.id} claims level '{solver.record['level']}'; it is not granted for this build, so it runs as '{solver.level}'",
+              file=sys.stderr)
+
+    model = sim_model.load(Path(ifc), cache_dir=runs_dir() / "models")
+    floor = None
+    if any(n["export"] == "walkable" for n in solver.record["needs"]):
+        named = [o["space"] for o in inputs.get("occupants", []) if isinstance(o, dict) and isinstance(o.get("space"), str)] \
+            if isinstance(inputs.get("occupants"), list) else []
+        floor = sim_model.floor_of(model, named)
+
+    scenario = {**doc, "inputs": inputs}
+    scenario_sha = canonical_sha256(doc)
+    staging = (run_dir or runs_dir()) / f".staging-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    try:
+        written = sim_model.write_exports(model, solver.record["needs"], staging / "in" / "model", floor_m=floor, inputs=inputs)
+        inputs_sha = _hash_files([(name, staging / "in" / "model" / name) for name in written])
+        run_id = "run-" + hashlib.sha256(f"{scenario_sha}{inputs_sha}{solver.sha256}".encode("ascii")).hexdigest()[:12]
+        folder = Path(run_dir) if run_dir else runs_dir() / run_id
+        if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():
+            try:
+                if json.loads((folder / "in" / "run.json").read_text(encoding="utf-8")).get("runId") == run_id:
+                    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True)
+            except ValueError:
+                pass
+        if folder.exists():
+            _clear_run(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(staging / "in"), str(folder / "in"))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    write_json(folder / "in" / "scenario.json", scenario)
+    write_json(folder / "in" / "run.json", {
+        "runId": run_id, "level": solver.level, "modelCommit": _model_commit(project), "device": "cpu",
+        "timeoutS": solver.record["run"]["timeoutS"],
+        "solver": {"id": solver.id, "version": solver.record["version"], "sha256": solver.sha256,
+                   "method": solver.record["method"]["summary"]},
+        "scenarioSha256": scenario_sha, "inputsSha256": inputs_sha})
+    (folder / "out").mkdir()
+    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs)
+
+
+def _clear_run(folder: Path) -> None:
+    """Empties a run folder this runner made. Anything else is left alone, and refused."""
+    entries = {p.name for p in folder.iterdir()}
+    if entries - {"in", "out", "log.txt"}:
+        raise SimError(str(folder), "is not an empty folder or a run folder (it holds " + ", ".join(sorted(entries - {'in', 'out', 'log.txt'})) + ")")
+    for name in entries:
+        target = folder / name
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Stops the process this runner started, and what it started, by its process id."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+        subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait(timeout=20)
+
+
+def execute(run: Run) -> None:
+    """Runs the solver in the run folder. Raises :class:`SimError` with the log's tail when it fails."""
+    if run.cached:
+        return
+    started = time.perf_counter()
+    log = run.folder / "log.txt"
+    spec = run.solver.record["run"]
+    if spec["env"] == "builtin":
+        if run.solver.id not in BUILTINS:
+            raise SimError("run.env", f"this build has no built-in solver '{run.solver.id}'")
+        try:
+            importlib.import_module(BUILTINS[run.solver.id][0]).solve(run.folder)
+        except SimError:
+            raise
+        except Exception as exc:  # the solver's own failure, reported as a failed run
+            log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+            raise SimError("run", f"{run.solver.id} failed: {type(exc).__name__}: {exc}") from exc
+    else:
+        argv = []
+        for arg in spec["argv"]:
+            if "{bin}" in arg or "{dll}" in arg:
+                raise SimError("run.argv", "building a solver ({bin}, {dll}) is not built yet: name the program to start")
+            argv.append(arg.replace("{run}", str(run.folder)).replace("{solver}", str(run.solver.folder)))
+        env = {k: v for k, v in os.environ.items() if k.upper() in ENV_PASSED}
+        flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        with log.open("wb") as sink:
+            try:
+                proc = subprocess.Popen(argv, cwd=str(run.folder), env=env, stdout=sink, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, **flags)
+            except OSError as exc:
+                raise SimError("run.argv", f"could not start {argv[0]} ({exc})") from exc
+            try:
+                code = proc.wait(timeout=float(spec["timeoutS"]))
+            except subprocess.TimeoutExpired:
+                _stop(proc)
+                raise SimError("run", f"{run.solver.id} was stopped after {spec['timeoutS']} s (run.timeoutS)\n{_tail(log)}") from None
+            except KeyboardInterrupt:
+                _stop(proc)
+                raise
+        if code != 0:
+            raise SimError("run", f"{run.solver.id} exited with code {code}\n{_tail(log)}")
+    run.wall_s = time.perf_counter() - started
+
+
+def _tail(log: Path, lines: int = 40) -> str:
+    try:
+        return "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def check(run: Run) -> dict:
+    """Checks ``<run>/out`` as the contract says. Returns the summary a person is shown."""
+    checked = check_result(run.folder / "out", solver=run.solver.record, solver_sha256=run.solver.sha256,
+                           level=run.level, known_refs=run.refs)
+    return summary(checked, run.folder / "out", cached=run.cached)
+
+
+def summary(checked: dict, folder: Path, *, cached: bool = False) -> dict:
+    record = checked["record"]
+    events = []
+    for item in record["items"]:
+        if item["kind"] == "events":
+            events = [json.loads(line) for line in (folder / item["file"]).read_text(encoding="utf-8").splitlines() if line.strip()]
+    return {"runId": record["runId"], "title": record["title"], "solver": f"{record['sim']['solver']} {record['sim']['version']}",
+            "level": record["sim"]["level"], "method": record["sim"]["method"],
+            "simulatedS": round(record["time"]["t0"] + (record["time"]["frames"] - 1) * record["time"]["dt"], 3),
+            "frames": record["time"]["frames"], "people": checked["people"], "wallS": record["sim"]["wallS"],
+            "items": [{"id": i["id"], "kind": i["kind"]} for i in record["items"]], "events": events,
+            "unresolvedRefs": checked["unresolvedRefs"], "cached": cached, "folder": str(folder)}
+
+
+def keep(result_dir: Path, project: Path, name: Optional[str] = None) -> Path:
+    """Copies a checked result into the project: ``model/simulations/results/<name>/``."""
+    result_dir = Path(result_dir)
+    if (result_dir / "out" / "result.json").is_file():
+        result_dir = result_dir / "out"
+    checked = check_result(result_dir)
+    name = name or checked["record"]["sim"]["scenario"]
+    check_scenario({"scenario": "1.0", "name": name, "title": "-", "solver": "a.b", "inputs": {}})
+    target = Path(project) / "model" / "simulations" / "results" / name
+    if target.exists():
+        if not (target / "result.json").is_file():
+            raise SimError(str(target), "exists and is not a kept result: it is left alone")
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    for path in sorted(result_dir.rglob("*")):
+        rel = path.relative_to(result_dir)
+        if path.is_dir() or rel.as_posix() == "progress.jsonl":
+            continue
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target / rel)
+        if path.stat().st_size > KEEP_WARN_BYTES:
+            print(f"warning: {rel.as_posix()} is {path.stat().st_size // (1024 * 1024)} MB: too large for Git as it is "
+                  "(large-file references for results are not built yet)", file=sys.stderr)
+    return target
+
+
+def run_scenario(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, run_dir: Optional[Path] = None,
+                 fresh: bool = False, keep_as: Optional[str] = None, keep_result: bool = False) -> dict:
+    """Scenario to checked result in one call. Returns :func:`summary`, with ``kept`` when kept."""
+    run = prepare(scenario_path, ifc=ifc, project=project, run_dir=run_dir, fresh=fresh)
+    execute(run)
+    out: dict[str, Any] = check(run)
+    if keep_result:
+        if project is None:
+            raise SimError("project", "a result is kept in a project: name it")
+        out["kept"] = str(keep(run.folder, project, keep_as))
+    return out

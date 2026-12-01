@@ -1,0 +1,162 @@
+"""``lite-step sim``: run a simulation on a model, check the result, keep it in the project.
+
+    lite-step sim solvers [--project DIR]
+    lite-step sim run SCENARIO.json [--ifc output.ifc] [--project DIR] [--keep [--name NAME]] [--fresh] [--out RUN_DIR]
+    lite-step sim check RESULT_DIR
+    lite-step sim keep RUN_DIR --project DIR [--name NAME]
+    lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels] [--cell 0.25] [--floor Z]
+
+A scenario is ``model/simulations/<name>.json``; a kept result is ``model/simulations/results/<name>/``,
+which the Ginnung native app lists and plays when the project is opened. Contract: ``sim-solver``.
+Every command takes ``--json`` for one JSON object on stdout. Exit codes: 0 done, 1 refused or
+failed (stderr says where and why), 2 usage.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+_REPO = str(Path(__file__).resolve().parents[2])
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+
+from tools.sim import model as sim_model  # noqa: E402
+from tools.sim import runner  # noqa: E402
+from tools.sim.records import SimError, check_result  # noqa: E402
+
+
+def _project(given: str | None, near: Path) -> Path | None:
+    return Path(given).resolve() if given else runner.find_project(near)
+
+
+def _ifc(given: str | None, project: Path | None) -> Path:
+    if given:
+        return Path(given).resolve()
+    if project is not None and (project / "model" / "output.ifc").is_file():
+        return project / "model" / "output.ifc"
+    raise SimError("--ifc", "name the compiled model (--ifc output.ifc): no model/output.ifc in the project. "
+                   "Compile first: lite-step model/output.py")
+
+
+def _print_summary(s: dict) -> None:
+    print(f"{s['title']}: {s['solver']} [{s['level']}]{' (cached)' if s['cached'] else ''}")
+    print(f"  method: {s['method']}")
+    print(f"  {s['people']} people, {s['simulatedS']:g} s simulated in {s['frames']} frames, {s['wallS']:g} s to compute")
+    for event in s["events"]:
+        print(f"  {event['t']:7.1f} s  {event['text']}")
+    if s["unresolvedRefs"]:
+        print(f"  not in this model: {', '.join(s['unresolvedRefs'])}")
+    print(f"  result: {s['folder']}")
+    if "kept" in s:
+        print(f"  kept:   {s['kept']}")
+
+
+def _cmd_solvers(a: argparse.Namespace) -> int:
+    project = _project(a.project, Path.cwd())
+    found, refused = runner.solvers(project)
+    if a.json:
+        print(json.dumps({"solvers": [{"id": s.id, "version": s.record["version"], "title": s.record["title"],
+                                       "source": s.record["source"], "level": s.level, "sha256": s.sha256,
+                                       "method": s.record["method"], "folder": str(s.folder)} for s in found],
+                          "refused": refused}, indent=2))
+    else:
+        for s in found:
+            print(f"{s.id} {s.record['version']} [{s.level}] ({s.record['source']}): {s.record['method']['summary']}")
+            print(f"  valid for: {s.record['method']['validFor']}")
+        for r in refused:
+            print(f"refused {r['file']} at {r['at']}: {r['reason']}", file=sys.stderr)
+    return 0
+
+
+def _cmd_run(a: argparse.Namespace) -> int:
+    scenario = Path(a.scenario).resolve()
+    project = _project(a.project, scenario.parent)
+    s = runner.run_scenario(scenario, ifc=_ifc(a.ifc, project), project=project,
+                            run_dir=Path(a.out).resolve() if a.out else None, fresh=a.fresh,
+                            keep_result=a.keep, keep_as=a.name)
+    print(json.dumps(s, indent=2)) if a.json else _print_summary(s)
+    return 0
+
+
+def _cmd_check(a: argparse.Namespace) -> int:
+    folder = Path(a.result).resolve()
+    if (folder / "out" / "result.json").is_file():
+        folder = folder / "out"
+    refs = sim_model.load(Path(a.ifc).resolve()).refs if a.ifc else None
+    s = runner.summary(check_result(folder, known_refs=refs), folder)
+    print(json.dumps(s, indent=2)) if a.json else _print_summary(s)
+    return 0
+
+
+def _cmd_keep(a: argparse.Namespace) -> int:
+    project = _project(a.project, Path(a.run).resolve())
+    if project is None:
+        raise SimError("--project", "name the project to keep the result in")
+    target = runner.keep(Path(a.run).resolve(), project, a.name)
+    print(json.dumps({"kept": str(target)}) if a.json else f"kept: {target}")
+    return 0
+
+
+def _cmd_export(a: argparse.Namespace) -> int:
+    model = sim_model.load(Path(a.ifc).resolve())
+    needs = [{"export": n, **({"cellM": a.cell} if n in ("walkable", "voxels") and a.cell else {})} for n in a.needs]
+    floor = a.floor if a.floor is not None else None
+    written = sim_model.write_exports(model, needs, Path(a.out).resolve(), floor_m=floor)
+    print(json.dumps({"written": written, "folder": str(Path(a.out).resolve())}) if a.json
+          else f"wrote {', '.join(written)} to {Path(a.out).resolve()}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="lite-step sim", description="Run, check and keep simulations (contract sim-solver).")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="one JSON object on stdout")
+
+    p = sub.add_parser("solvers", parents=[common], help="the solvers this project can run")
+    p.add_argument("--project")
+    p.set_defaults(fn=_cmd_solvers)
+
+    p = sub.add_parser("run", parents=[common], help="run a scenario and check the result")
+    p.add_argument("scenario", help="a scenario file (model/simulations/<name>.json)")
+    p.add_argument("--ifc", help="the compiled model (default: <project>/model/output.ifc)")
+    p.add_argument("--project", help="the project folder (default: found from the scenario's folder)")
+    p.add_argument("--out", help="the run folder (default: one per run under the user's cache)")
+    p.add_argument("--fresh", action="store_true", help="run again even when this exact run was made before")
+    p.add_argument("--keep", action="store_true", help="copy the result into model/simulations/results/<name>/")
+    p.add_argument("--name", help="the kept result's name (default: the scenario's)")
+    p.set_defaults(fn=_cmd_run)
+
+    p = sub.add_parser("check", parents=[common], help="check a result folder against the contract")
+    p.add_argument("result")
+    p.add_argument("--ifc", help="also list the result's refs this model lacks")
+    p.set_defaults(fn=_cmd_check)
+
+    p = sub.add_parser("keep", parents=[common], help="copy a run's result into the project")
+    p.add_argument("run")
+    p.add_argument("--project")
+    p.add_argument("--name")
+    p.set_defaults(fn=_cmd_keep)
+
+    p = sub.add_parser("export", parents=[common], help="write the model inputs a solver reads (for solver authors)")
+    p.add_argument("--ifc", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--needs", nargs="+", default=["spaces", "openings", "walkable"], choices=list(sim_model.BUILT_EXPORTS))
+    p.add_argument("--cell", type=float, help="cell size in metres for walkable and voxels")
+    p.add_argument("--floor", type=float, help="floor level in metres for walkable (default: the lowest storey)")
+    p.set_defaults(fn=_cmd_export)
+
+    a = ap.parse_args(argv)
+    try:
+        return int(a.fn(a))
+    except SimError as exc:
+        if a.json:
+            print(json.dumps({"error": {"at": exc.path, "reason": exc.reason}}))
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

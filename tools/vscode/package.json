@@ -75,6 +75,12 @@
         "category": "Lite-STEP"
       },
       {
+        "command": "litestep.runSimulation",
+        "title": "Simulation: Run Scenario",
+        "icon": "$(beaker)",
+        "category": "Lite-STEP"
+      },
+      {
         "command": "litestep.refresh",
         "title": "Refresh Detection",
         "icon": "$(refresh)",
@@ -197,6 +203,11 @@
           "command": "litestep.pushToBlender",
           "when": "resourceExtname == .py || resourceExtname == .ifc",
           "group": "navigation@3"
+        },
+        {
+          "command": "litestep.runSimulation",
+          "when": "resourceExtname == .json && resourcePath =~ /model[\\\\/]simulations[\\\\/][^\\\\/]+\\.json$/",
+          "group": "navigation@4"
         }
       ],
       "editor/title": [
@@ -214,6 +225,11 @@
           "command": "litestep.pushToBlender",
           "when": "resourceExtname == .py || resourceExtname == .ifc",
           "group": "navigation@3"
+        },
+        {
+          "command": "litestep.runSimulation",
+          "when": "resourceExtname == .json && resourcePath =~ /model[\\\\/]simulations[\\\\/][^\\\\/]+\\.json$/",
+          "group": "navigation@4"
         }
       ]
     },
