@@ -1,0 +1,466 @@
+"""Surfaces (contract ``surfaces`` 1.0): the mapping, the sidecar, the registry
+facts, and what a compile writes beside the IFC.
+
+The four files in ``fixtures/surfaces/`` are copies of the contract's fixtures;
+``test_vendored_fixtures_match_the_contract`` holds them to the originals
+wherever the contract folder is reachable.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from lite_step.materials.dk import (
+    MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface,
+)
+from lite_step.models import (
+    Box, Extrude, Material, Mesh, Point, Project, Roof, Slab, Storey, Sweep, Wall, Window,
+)
+from lite_step.surfaces import mapping, sidecar
+from lite_step.surfaces.bundled import BUNDLED, TEXTURES_DIR
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "surfaces"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_FILES = ("mapping_reference.py", "mapping.json", "sidecar-valid.json",
+                 "sidecar-invalid.json")
+
+
+def _json(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------------------------ the mapping
+
+_MAPPING = _json("mapping.json")
+_UV_ARGS = ("point", "normal", "size_mm", "grain", "frame", "path", "path_v", "offset")
+
+
+@pytest.mark.parametrize("case", _MAPPING["cases"], ids=lambda c: c["name"])
+def test_mapping_reproduces_the_golden_case(case):
+    got = mapping.uv(**{k: case[k] for k in _UV_ARGS if k in case})
+    assert got == pytest.approx(case["uv"], abs=1e-6)
+    assert (got[0], 1.0 - got[1]) == pytest.approx(case["gltf_texcoord"], abs=1e-6)
+
+
+def test_unit_offset_reproduces_the_golden_offset():
+    golden = _MAPPING["unit_offset"]
+    got = mapping.unit_offset(golden["globalId"], golden["material"])
+    assert got == pytest.approx(golden["offset"], abs=1e-6)
+    assert 0.0 <= got[0] < 1.0 and 0.0 <= got[1] < 1.0
+
+
+def test_mesh_uvs_gives_one_uv_per_triangle_corner_and_splits_nothing():
+    """A 2400 x 1200 wall face and its top edge strip share two vertices; each
+    face maps them its own way, so the shared vertices come back with two UVs."""
+    frame = {"origin": (0.0, 0.0, 0.0), "u": (1.0, 0.0, 0.0), "v": (0.0, 0.0, 1.0)}
+    vertices = [(0, 0, 0), (2400, 0, 0), (2400, 0, 1200), (0, 0, 1200),     # face, y = 0
+                (2400, 100, 1200), (0, 100, 1200)]                          # top, z = 1200
+    triangles = [(0, 1, 2), (0, 2, 3), (3, 2, 4), (3, 4, 5)]
+    uvs = mapping.mesh_uvs(vertices, triangles, size_mm=(1200, 600), grain="u", frame=frame)
+
+    assert len(uvs) == len(triangles) and all(len(corners) == 3 for corners in uvs)
+    face = [uv for corners in uvs[:2] for uv in corners]
+    assert max(u for u, _ in face) - min(u for u, _ in face) == pytest.approx(2400 / 1200)
+    assert max(v for _, v in face) - min(v for _, v in face) == pytest.approx(1200 / 600)
+    # vertex 2 on the face, and the same vertex on the top
+    assert uvs[0][2] == pytest.approx((2.0, 2.0))
+    assert uvs[2][1] == pytest.approx((2.0, 0.0))
+    for corners, (i0, i1, i2) in zip(uvs, triangles):
+        normal = mapping.face_normal(vertices[i0], vertices[i1], vertices[i2])
+        for uv, index in zip(corners, (i0, i1, i2)):
+            assert uv == pytest.approx(mapping.uv(vertices[index], normal, size_mm=(1200, 600),
+                                                  grain="u", frame=frame))
+
+
+def test_mapping_module_stands_alone():
+    """Consumers ship ``mapping.py`` by itself: it loads with nothing but the
+    standard library."""
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('m', r'{Path(mapping.__file__)}')\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "assert mod.uv((1200.0, 0.0, 600.0), (0.0, -1.0, 0.0), size_mm=(1200, 600)) == (1.0, 1.0)\n"
+        "banned = {'pydantic', 'ifcopenshell', 'numpy', 'lite_step'} & set(sys.modules)\n"
+        "assert not banned, banned\n"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+# ------------------------------------------------------------------ the sidecar
+
+def _set(doc: dict, dotted: str, value) -> None:
+    *parents, last = dotted.split(".")
+    for key in parents:
+        doc = doc[key]
+    doc[last] = value
+
+
+def _delete(doc: dict, dotted: str) -> None:
+    *parents, last = dotted.split(".")
+    for key in parents:
+        doc = doc[key]
+    del doc[last]
+
+
+def test_sidecar_reader_accepts_the_valid_fixture_and_writes_it_back(tmp_path):
+    doc = sidecar.load(FIXTURES / "sidecar-valid.json")
+    assert doc.materials["Brick_Red_DK"].size_mm == (1200, 600)
+    assert doc.elements["0jf0rYHfX3RAB3bSIRjmoa"]["Glulam_GL28h"].path == [
+        (0, 0, 2400), (4200, 0, 3100)]
+
+    written = sidecar.dump(doc, tmp_path / "again.surfaces.json")
+    assert b"\r" not in written.read_bytes()
+    assert json.loads(written.read_text(encoding="utf-8")) == _json("sidecar-valid.json")
+
+
+@pytest.mark.parametrize("case", _json("sidecar-invalid.json")["cases"], ids=lambda c: c["why"])
+def test_sidecar_reader_refuses_and_names_the_field(case, tmp_path):
+    doc = copy.deepcopy(_json("sidecar-valid.json"))
+    for dotted, value in case.get("set", {}).items():
+        _set(doc, dotted, value)
+    for dotted in case.get("delete", []):
+        _delete(doc, dotted)
+    target = tmp_path / "broken.surfaces.json"
+    target.write_text(json.dumps(doc), encoding="utf-8")
+
+    with pytest.raises(sidecar.SidecarError) as refused:
+        sidecar.load(target)
+    assert refused.value.path == case["path"]
+    assert case["path"] in str(refused.value)
+
+    with pytest.raises(sidecar.SidecarError):          # and it is never written either
+        sidecar.dumps(doc)
+
+
+def test_vendored_fixtures_match_the_contract():
+    candidates = []
+    if os.environ.get("GINNUNG_CONTRACTS_DIR"):
+        candidates.append(Path(os.environ["GINNUNG_CONTRACTS_DIR"]) / "surfaces" / "fixtures")
+    candidates.append(REPO_ROOT.parent / "infrastructure" / "contracts" / "surfaces" / "fixtures")
+    source = next((c for c in candidates if c.is_dir()), None)
+    if source is None:
+        pytest.skip("the surfaces contract fixtures are not on this machine "
+                    "(set GINNUNG_CONTRACTS_DIR, or check the contracts out beside this repo)")
+    for name in FIXTURE_FILES:
+        ours = (FIXTURES / name).read_bytes().replace(b"\r\n", b"\n")
+        theirs = (source / name).read_bytes().replace(b"\r\n", b"\n")
+        assert ours == theirs, f"{name} differs from {source / name}"
+
+
+# ----------------------------------------------------------------- the registry
+
+def _brick(surface: Surface, **geometry) -> MaterialDef:
+    return MaterialDef(psets={}, render=Render(rgb="#9E3B2B", alpha=1.0, finish="matt"),
+                       geometry=MassGeometry(form="mass", **geometry), surface=surface)
+
+
+def test_units_in_image_together_with_size_mm_is_refused():
+    with pytest.raises(ValueError, match="size_mm and units_in_image"):
+        Surface(asset="red_brick", size_mm=(1200, 600), units_in_image=(5, 9))
+
+
+def test_units_in_image_takes_the_size_from_the_materials_module():
+    brick = _brick(Surface(asset="red_brick", units_in_image=(5, 9), grain="u"),
+                   module_length_mm=240,
+                   masonry_module=MasonryModule(courses_per_module=3, module_height_mm=200))
+    assert brick.surface_size_mm == (5 * 240, 9 * 200 // 3)
+
+
+def test_units_in_image_without_the_module_facts_names_them():
+    with pytest.raises(ValueError) as refused:
+        _brick(Surface(asset="red_brick", units_in_image=(5, 9)))
+    assert "module_length_mm" in str(refused.value)
+    assert "masonry_module" in str(refused.value)
+
+
+def test_a_bare_texture_still_gives_a_surface():
+    old = MaterialDef(psets={}, render=Render(rgb="#9E3B2B", alpha=1.0, finish="matt"),
+                      geometry=MassGeometry(form="mass"), texture="red_brick_diff_1k.jpg")
+    assert old.surface == Surface(asset="red_brick")
+    assert old.surface_size_mm is None
+    assert MATERIALS["Brick_Red_DK"].texture == "red_brick_diff_1k.jpg"
+
+
+def test_every_textured_registry_entry_has_a_size_and_a_bundled_file():
+    textured = {key: m for key, m in MATERIALS.items() if m.surface is not None}
+    assert len(textured) == 12
+    for key, mdef in textured.items():
+        assert mdef.surface_size_mm is not None, key
+        assert mdef.surface.asset in BUNDLED, key
+        assert (TEXTURES_DIR / mdef.texture).is_file(), key
+
+
+def test_repeat_is_a_closed_list_and_only_row_offset_takes_a_fraction():
+    assert Repeat(kind="row_offset", fraction=(1, 2)).fraction == (1, 2)
+    for bad in (dict(kind="row_offset"), dict(kind="row_offset", fraction=(2, 2)),
+                dict(kind="plain", fraction=(1, 2)), dict(kind="herringbone")):
+        with pytest.raises(ValueError):
+            Repeat(**bad)
+
+
+def test_lay_override_is_integer_and_needs_a_surface():
+    turned = Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))
+    assert turned.lay.turn_cdeg == 4500
+    assert Material(key="Brick_Red_DK", lay="run").lay == "run"
+    with pytest.raises(ValueError):
+        Lay(turn_cdeg=45.0)
+    with pytest.raises(ValueError):
+        Lay(shift_mm=(0.5, 0))
+    with pytest.raises(ValueError):
+        Material(key="Brick_Red_DK", lay="diagonal")
+    with pytest.raises(ValueError, match="no surface"):
+        Material(key="Chipboard_P6", lay="run")
+
+
+def test_bundled_provenance_matches_the_notice():
+    notice = (TEXTURES_DIR / "NOTICE.md").read_text(encoding="utf-8")
+    rows = {}
+    for line in notice.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 4 and re.fullmatch(r"`[a-z0-9_]+_diff_1k\.jpg`", cells[0]):
+            file_name, slug = cells[0].strip("`"), cells[1].strip("`")
+            assert file_name.split("_diff_")[0] == slug
+            assert (TEXTURES_DIR / file_name).is_file()
+            rows[slug] = (tuple(a.strip() for a in cells[3].split("&")), cells[2])
+    assert rows == {slug: (p.authors, p.url) for slug, p in BUNDLED.items()}
+    assert "CC0 1.0" in notice
+
+
+# ------------------------------------------------------------------ the compile
+
+ifcopenshell = pytest.importorskip("ifcopenshell")
+
+from lite_step.compiler.executor import compile_main  # noqa: E402
+
+
+class _Compiled:
+    def __init__(self, folder: Path, err: str):
+        self.folder = folder
+        self.err = err
+        self.ifc = folder / "output.ifc"
+        self.sidecar_path = folder / "output.surfaces.json"
+        self.doc = sidecar.load(self.sidecar_path) if self.sidecar_path.is_file() else None
+        self.model = ifcopenshell.open(str(self.ifc))
+
+    def lay(self, name: str, material: str):
+        """The ``elements`` entry of the product called ``name``, or ``None``."""
+        product = next(p for p in self.model.by_type("IfcProduct") if p.Name == name)
+        return self.doc.elements.get(product.GlobalId, {}).get(material)
+
+    def bounds_mm(self, name: str):
+        import ifcopenshell.geom
+        import numpy as np
+
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        product = next(p for p in self.model.by_type("IfcProduct") if p.Name == name)
+        verts = np.array(ifcopenshell.geom.create_shape(settings, product).geometry.verts)
+        verts = verts.reshape(-1, 3) * 1000.0
+        return verts.min(axis=0), verts.max(axis=0)
+
+
+@pytest.fixture
+def build(tmp_path, capsys):
+    def _build(*elements) -> _Compiled:
+        proj = Project(name="surfaces")
+        storey = Storey(name="ground", elevation=0)
+        proj.add_storey(storey)
+        for element in elements:
+            storey.add(element)
+        source = tmp_path / "output.py"
+        source.write_text("# compiled by test_surfaces\n", encoding="utf-8")
+        capsys.readouterr()
+        compile_main(result=proj, source_path=str(source))
+        return _Compiled(tmp_path, capsys.readouterr().err)
+    return _build
+
+
+def _wall(name="south", material="Brick_Red_DK", start=(1000, 2000, 0), end=(5800, 2108, 2400)):
+    wall = Wall(name=name)
+    wall.add(Box(start=Point(x=start[0], y=start[1], z=start[2]),
+                 end=Point(x=end[0], y=end[1], z=end[2]), material=material))
+    return wall
+
+
+def _floor(name, material, y0=0):
+    slab = Slab(name=name)
+    slab.add(Extrude(name="finish", thickness=20, material=material,
+                     contour=[Point(x=0, y=y0, z=0), Point(x=6000, y=y0, z=0),
+                              Point(x=6000, y=y0 + 4000, z=0), Point(x=0, y=y0 + 4000, z=0)]))
+    return slab
+
+
+def test_straight_wall_lies_along_its_run(build):
+    out = build(_wall())
+    lay = out.lay("wall:south:storey:ground", "Brick_Red_DK")
+    assert lay.lay == "run"
+    assert lay.origin == (1000, 2000, 0)                # its start corner, at its base
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))      # along the run
+    assert lay.v == pytest.approx((0.0, 0.0, 1.0))      # up
+
+    # the outer face through the shared mapping: 4800 x 2400 of a 1200 x 600 brick image
+    material = out.doc.materials["Brick_Red_DK"]
+    frame = {"origin": lay.origin, "u": lay.u, "v": lay.v}
+    face = [(1000, 2000, 0), (5800, 2000, 0), (5800, 2000, 2400), (1000, 2000, 2400)]
+    uvs = mapping.mesh_uvs(face, [(0, 1, 2), (0, 2, 3)], size_mm=material.size_mm,
+                           grain=material.grain, frame=frame)
+    flat = [uv for corners in uvs for uv in corners]
+    assert min(flat) == pytest.approx((0.0, 0.0))
+    assert max(flat) == pytest.approx((4.0, 4.0))
+
+
+def test_wall_running_north_lies_along_its_own_run(build):
+    out = build(_wall(name="east", start=(5000, 0, 0), end=(5108, 4000, 2400)))
+    lay = out.lay("wall:east:storey:ground", "Brick_Red_DK")
+    assert lay.lay == "run"
+    assert lay.u == pytest.approx((0.0, 1.0, 0.0))
+    assert lay.v == pytest.approx((0.0, 0.0, 1.0))
+
+
+def test_rafter_lies_along_its_sweep_path(build):
+    roof = Roof(name="roof")
+    roof.add(Sweep(name="rafter", material=Material(key="Timber_C24", profile_mm=(45, 195)),
+                   path=[Point(x=0, y=0, z=2400), Point(x=4200, y=0, z=3100)]))
+    out = build(roof)
+    lay = out.lay("sweep:rafter:roof:roof:storey:ground", "Timber_C24")
+    assert lay.lay == "axis"
+    assert lay.path == [(0, 0, 2400), (4200, 0, 3100)]
+    assert lay.origin is None and lay.u is None
+    assert lay.v == pytest.approx((0.0, 1.0, 0.0))      # level, across the rafter
+
+
+def test_sloped_roof_plane_lies_along_the_eaves_and_up_the_slope(build):
+    roof = Roof(name="roof")
+    roof.add(Extrude(name="south_slope", thickness=50, material="ClayTile_Black_Engobed",
+                     contour=[Point(x=0, y=0, z=2400), Point(x=6000, y=0, z=2400),
+                              Point(x=6000, y=3000, z=4000), Point(x=0, y=3000, z=4000)]))
+    out = build(roof)
+    lay = out.lay("extrude:south_slope:roof:roof:storey:ground", "ClayTile_Black_Engobed")
+    assert lay.lay == "fall"
+    assert lay.origin == (0, 0, 2400)                   # the eaves corner
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))      # level, along the eaves
+    slope = math.hypot(3000, 1600)
+    assert lay.v == pytest.approx((0.0, 3000 / slope, 1600 / slope), abs=1e-6)
+
+
+def test_floor_lies_along_its_longest_edge(build):
+    out = build(_floor("floor", "ClayTile_Black_Engobed"))
+    lay = out.lay("extrude:finish:slab:floor:storey:ground", "ClayTile_Black_Engobed")
+    assert lay.lay == "span"
+    assert lay.origin == (0, 0, 0)
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))      # the 6000 edge
+    assert lay.v == pytest.approx((0.0, 1.0, 0.0))
+
+
+def test_floor_turned_45_degrees(build):
+    turned = Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500))
+    out = build(_floor("floor", turned))
+    lay = out.lay("extrude:finish:slab:floor:storey:ground", "ClayTile_Black_Engobed")
+    root = math.sqrt(0.5)
+    assert lay.lay == "span"
+    assert lay.origin == (0, 0, 0)
+    assert lay.u == pytest.approx((root, root, 0.0), abs=1e-6)
+    assert lay.v == pytest.approx((-root, root, 0.0), abs=1e-6)
+
+
+def test_floor_shift_moves_the_pattern_origin(build):
+    shifted = Material(key="ClayTile_Black_Engobed", lay=Lay(shift_mm=(0, 120)))
+    out = build(_floor("floor", shifted))
+    lay = out.lay("extrude:finish:slab:floor:storey:ground", "ClayTile_Black_Engobed")
+    assert lay.origin == (0, 120, 0)
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))
+
+
+def test_isotropic_concrete_uses_the_world_frame(build):
+    slab = Slab(name="deck")
+    slab.add(Box(start=Point(x=0, y=0, z=-200), end=Point(x=6000, y=4000, z=0),
+                 material="Concrete_C30-37"))
+    out = build(slab)
+    assert "Concrete_C30-37" in out.doc.materials       # textured, sized ...
+    assert out.doc.materials["Concrete_C30-37"].grain == "none"
+    assert out.doc.elements == {}                       # ... and laid by the world frame
+    assert "warning: surfaces" not in out.err
+
+
+def test_a_lay_word_on_the_selection_overrides_the_registry(build):
+    out = build(_wall(material=Material(key="Brick_Red_DK", lay="world")))
+    assert "Brick_Red_DK" in out.doc.materials
+    assert out.doc.elements == {}
+
+
+def test_unresolvable_lay_warns_names_the_element_and_falls_back_to_world(build):
+    level = Material(key="ClayTile_Black_Engobed", lay="fall")          # a level floor has no fall
+    scan = Mesh(name="carved_beam", material="Timber_C24",              # a mesh has no sweep path
+                vertices=[Point(x=0, y=0, z=0), Point(x=1000, y=0, z=0),
+                          Point(x=0, y=1000, z=0), Point(x=0, y=0, z=1000)],
+                faces=[[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]])
+    out = build(_floor("floor", level), scan)
+
+    warnings = [line for line in out.err.splitlines() if line.startswith("warning: surfaces")]
+    assert len(warnings) == 2
+    assert any("extrude:finish:slab:floor:storey:ground" in w and "'fall'" in w for w in warnings)
+    assert any("mesh:carved_beam:storey:ground" in w and "'axis'" in w for w in warnings)
+    assert all("world frame" in w for w in warnings)
+    assert out.doc.elements == {}
+    assert {"ClayTile_Black_Engobed", "Timber_C24"} <= set(out.doc.materials)
+
+
+def test_window_member_path_is_where_the_member_stands(build):
+    """Inside a Window, coordinates are the opening's own; the sidecar's are the world's."""
+    wall = _wall(name="east", start=(5000, 0, 0), end=(5200, 4000, 2400))
+    window = Window(name="w", width=1000, height=1000)
+    window.add(Sweep(name="post", material=Material(key="Timber_C24", profile_mm=(45, 45)),
+                     path=[Point(x=250, y=0, z=100), Point(x=250, y=0, z=900)]))
+    wall.opening(window, along_center=1500, up=900)
+    out = build(wall)
+
+    name = "sweep:post:window:w:wall:east:storey:ground"
+    lay = out.lay(name, "Timber_C24")
+    low, high = out.bounds_mm(name)
+    assert lay.lay == "axis"
+    assert sorted(p[2] for p in lay.path) == [1000, 1800]
+    for point in lay.path:
+        for axis in (0, 1):                             # inside the member as the IFC has it
+            assert low[axis] - 1 <= point[axis] <= high[axis] + 1
+        assert abs(point[1] - (low[1] + high[1]) / 2) <= 1      # and down its middle
+
+
+def test_sidecar_names_the_copied_textures_with_their_hashes(build):
+    out = build(_wall())
+    assert set(out.doc.textures) == {"red_brick"}
+    texture = out.doc.textures["red_brick"]
+    file = texture.files["diff"]["1k"]
+    assert file.path == "textures/red_brick/red_brick_diff_1k.jpg"
+    copied = out.folder / file.path
+    assert copied.read_bytes() == (TEXTURES_DIR / "red_brick_diff_1k.jpg").read_bytes()
+    assert hashlib.sha256(copied.read_bytes()).hexdigest() == file.sha256
+    assert (texture.licence, texture.authors, texture.url) == (
+        "CC0-1.0", ["Rob Tuytel"], "https://polyhaven.com/a/red_brick")
+    assert out.doc.materials["Brick_Red_DK"].roughness == pytest.approx(0.8)
+    assert b"\r" not in out.sidecar_path.read_bytes()
+    # nothing about textures goes into the IFC
+    assert "TEXTURE" not in out.ifc.read_text(encoding="utf-8", errors="ignore").upper()
+
+
+def test_model_without_a_surfaced_material_writes_no_sidecar(build):
+    out = build(_wall(material="Chipboard_P6"),
+                Box(name="sketch", start=Point(x=0, y=0, z=0), end=Point(x=500, y=500, z=500)))
+    assert out.doc is None
+    assert not out.sidecar_path.exists()
+    assert not (out.folder / "textures").exists()
+    assert "warning: surfaces" not in out.err
+
+
+def test_recompiling_without_surfaces_removes_the_old_sidecar(build):
+    assert build(_wall()).sidecar_path.is_file()
+    assert not build(_wall(material="Chipboard_P6")).sidecar_path.exists()

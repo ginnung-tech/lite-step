@@ -7,6 +7,7 @@ and validated during Project extraction.
 
 from .primitives import BimInt, BimFloat, Point, Point2D
 from .material import Material, LayerSet
+from .surface import Lay
 from .elements import (
     BimElement,
     Transform,
@@ -53,7 +54,7 @@ __all__ = [
     "Point",
     "Point2D",
     # Material selection (v1.5 — registry-backed product spec)
-    "Material", "LayerSet",
+    "Material", "LayerSet", "Lay",
     # Placement types
     "Transform",
     "Anchor",

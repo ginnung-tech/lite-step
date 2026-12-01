@@ -63,7 +63,7 @@ A `Product` is the one OBJECT handle, and it has no path.
     from lite_step import compile_main
     from lite_step.models import (Project, Storey, Point, Point2D,
         Wall, Window, Door, Slab, Roof, Column, Beam, Space, Site, Element,
-        Box, Extrude, Sweep, Sheet, Pipe, Revolve, Mesh, Bar, Material, LayerSet,
+        Box, Extrude, Sweep, Sheet, Pipe, Revolve, Mesh, Bar, Material, LayerSet, Lay,
         ReferencePoint, GuideLine, Transform, Anchor)
     from lite_step.helpers import arc_path, stirrup_path
     from lite_step.materials.dk import MATERIALS   # stock introspection
@@ -130,7 +130,8 @@ mesh.add_random(seed=42, strength=500, walk=0, *, height_map_only=False) -> mesh
 mesh.simplify(strength=50, *, height_map_only=False) -> mesh  # decimation, strength 1..100
 
 # --- materials ---
-Material(key: str, thickness_mm: int = None, profile_mm: (w, h) = None)
+Material(key: str, thickness_mm: int = None, profile_mm: (w, h) = None, lay: Lay | str = None)
+Lay(turn_cdeg: int = 0, shift_mm: (u, v) = (0, 0))    # for Material(lay=…) only
 LayerSet(layers: list[Material], outward: (dx, dy, dz), name=None)
 
 # --- elements ---
@@ -484,6 +485,13 @@ Its `geometry.form` dictates the primitive: mass → `Box` / `Extrude` · sheet 
 `material=None` is sketch stage: `color=` carries the whole appearance.
 A registry key attaches material Psets itself — `props=` is for element-level Psets only (exposure class, U-values, fire rating), and floats are legal there because the int-mm gate covers geometry only.
 `MATERIALS["Timber_C24"].geometry.stock_profiles_mm` is readable from a model file when you need the stock list.
+
+**A textured material lays itself; `lay=` is for the one element where the default is wrong.**
+The compiler resolves the direction per element (a member along its path, brick along the wall's run, tiles up the roof's fall, a floor along its longest edge) and writes it to `output.surfaces.json` beside the IFC, never into the IFC.
+`Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))` turns that lay 45° about the face normal and shifts the pattern 120 mm along its v: integer centidegrees, integer mm.
+`lay="run"` (or `"axis"`, `"fall"`, `"span"`, `"world"`) replaces the lay word outright.
+A lay the compiler cannot resolve on an element is a `warning:` naming it, and that element uses the world frame.
+`lay=` on a material with no surface is a construction error.
 
 **`color` takes a hex string or a palette name, on EVERY element and every primitive.**
 `#RRGGBB`, `#RGB` shorthand, or `#RRGGBBAA` where the last byte is OPACITY (`"#9E9E9E80"` = 50 % ghost massing, `FF` opaque).

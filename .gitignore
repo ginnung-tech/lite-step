@@ -13,6 +13,11 @@ venv/
 output.ifc
 output.py.ifc
 styles/
+# ... and, for a model with textured materials, the surfaces sidecar and copies
+# of the textures it names.
+*.surfaces.json
+/textures/
+/examples/textures/
 
 # Blender writes a backup beside any .blend it opens.
 *.blend1
