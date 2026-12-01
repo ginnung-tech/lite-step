@@ -183,7 +183,8 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
 
     scenario = {**doc, "inputs": inputs}
     scenario_sha = canonical_sha256(doc)
-    staging = (run_dir or runs_dir()) / f".staging-{os.getpid()}"
+    # Beside the run folder, never in it: a named run folder holds in/, out/ and log.txt and nothing else.
+    staging = (Path(run_dir).resolve().parent if run_dir else runs_dir()) / f".staging-{os.getpid()}"
     if staging.exists():
         shutil.rmtree(staging)
     try:

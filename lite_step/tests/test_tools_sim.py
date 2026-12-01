@@ -211,6 +211,19 @@ def test_a_workspace_that_is_the_model_folder_keeps_beside_the_scenario_and_runs
     shutil.rmtree(project / "simulations" / "solvers" / "acme.warm-air")
 
 
+def test_a_named_run_folder_is_used_and_used_again(project, tmp_path):
+    inputs = {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60}
+    named = tmp_path / "my-run"
+    first = run(project, tmp_path, "named", inputs, run_dir=named)
+    assert Path(first["folder"]) == named / "out" and sorted(p.name for p in named.iterdir()) == ["in", "out"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".staging")) == [], "nothing is left beside it"
+    again = run(project, tmp_path, "named", {**inputs, "walking_speed_m_s": 0.9}, run_dir=named)
+    assert again["runId"] != first["runId"] and (named / "out" / "result.json").is_file(), "another run takes the folder over"
+    (named / "notes.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(SimError, match="not an empty folder or a run folder"):
+        run(project, tmp_path, "named", inputs, run_dir=named, fresh=True)
+
+
 def test_keeping_is_refused_before_the_run_when_there_is_nowhere_to_keep(project, tmp_path):
     loose = scenario(tmp_path, "loose", {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60})
     with pytest.raises(SimError, match="name the project"):
