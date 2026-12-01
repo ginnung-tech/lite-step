@@ -560,9 +560,10 @@ def rests_on(workdir: Path, item: dict[str, Any], fits: dict[str, dict[str, Any]
             with f.open("rb") as fh:
                 pics.update(_named(fh.read(MAX_EVIDENCE_BYTES).decode("utf-8", errors="replace"), fits))
         except OSError as exc:
-            # the pictures it names are unknown: said, and the item rests on what its own source names
-            logger.warning("survey plan: evidence file %s could not be read (%s); the pictures it names are not "
-                           "counted", _log_id(f.name), type(exc).__name__)
+            # which pictures it names is unknown, so it may name any of them: the item rests on all, never fewer
+            logger.warning("survey plan: evidence file %s could not be read (%s); the item rests on every picture",
+                           _log_id(f.name), type(exc).__name__)
+            pics.update(fits)
     if pics:
         return sorted(pics), True
     return (sorted(fits), False) if item.get("sure") == "measured" else ([], True)

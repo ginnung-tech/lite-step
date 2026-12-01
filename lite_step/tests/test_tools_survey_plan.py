@@ -608,8 +608,28 @@ def test_an_unreadable_evidence_file_is_said_and_not_fatal(tmp_path, monkeypatch
     with caplog.at_level("WARNING"):
         found = {u["id"]: u for u in sp.mark_unverified(wd, sp.read_plan(wd))}
     assert "could not be read" in caplog.text
-    # bay-along names only the file: it falls back to "measured, names no picture", so all three
-    assert found["bay-along"]["named"] is False
+    # bay-along names only the file, so it may name any picture: it rests on all three
+    assert found["bay-along"]["pictures"] == ["carport-a-outside", "carport-b-inside", "carport-c-corner"]
+
+
+def test_an_unreadable_file_never_narrows_what_an_item_rests_on(tmp_path, monkeypatch):
+    # CodeRabbit on lite-step#81: an item naming a lined-up photo and an unreadable file stays unverified
+    wd = _e6(tmp_path, "run5-round3")
+    cams = json.loads((wd / "survey" / "cameras.json").read_text(encoding="utf-8"))
+    cams["cameras"][0]["gate"] = "passed"  # carport-a-outside lined up; the file names b and c, which did not
+    (wd / "survey" / "cameras.json").write_text(json.dumps(cams), encoding="utf-8")
+    plan = sp.read_plan(wd)
+    plan["items"][2]["source"] = "carport-a-outside and survey/measure/round2-measure.json"
+    real_open = Path.open
+
+    def refuse(self, *a, **kw):
+        if self.name == "round2-measure.json":
+            raise PermissionError("denied")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    found = {u["id"]: u for u in sp.mark_unverified(wd, plan)}
+    assert found["bay-along"]["pictures"] == ["carport-b-inside", "carport-c-corner"]
 
 
 def test_a_report_that_fails_leaves_the_round_open(tmp_path, monkeypatch):
