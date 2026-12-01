@@ -118,6 +118,10 @@ class IFCGenerationResult:
     ifc_content: Optional[str] = None
     stats: Dict[str, Any] = field(default_factory=dict)
     error: Optional[str] = None
+    #: ``lite_step.surfaces.resolve.SurfacePlan`` when an emitted element has a
+    #: material with a surface; the caller writes the sidecar from it. Not
+    #: part of the IFC.
+    surfaces: Optional[Any] = None
 
 
 # =============================================================================
@@ -1518,10 +1522,12 @@ def generate_ifc(
             # a dangling pointer that segfaults on access. Must capture the return value.
             reassigned_site_products = []
             for site_elem in site_products:
+                old_step_id = site_elem.id()
                 new_elem = run("root.reassign_class", model,
                     product=site_elem,
                     ifc_class="IfcGeographicElement",
                     predefined_type="TERRAIN")
+                cache.rebind_surface_product(old_step_id, new_elem)
                 reassigned_site_products.append(new_elem)
 
             # Assign site elements to IfcSite (not storey) for BIM category filtering
@@ -1617,10 +1623,12 @@ def generate_ifc(
         # reassign_class returns a NEW reference — the old one dangles.
         reassigned_building_site_products = []
         for site_elem in building_site_products:
+            old_step_id = site_elem.id()
             new_elem = run("root.reassign_class", model,
                 product=site_elem,
                 ifc_class="IfcGeographicElement",
                 predefined_type="TERRAIN")
+            cache.rebind_surface_product(old_step_id, new_elem)
             reassigned_building_site_products.append(new_elem)
         _assign_container(model, site, reassigned_building_site_products)
         _set_relative_placements(reassigned_building_site_products, site.ObjectPlacement)
@@ -1717,6 +1725,11 @@ def generate_ifc(
         from lite_step.ifc.stable_ids import remap_manifest, stabilise_global_ids
         remap_manifest(model, stabilise_global_ids(model), LITESTEP_META_PSET_NAME)
 
+        # Surfaces: where each textured material lies on each element. Here
+        # because the sidecar is keyed by GlobalId and they are final only now.
+        # It reads the model and the tree and writes to neither.
+        surface_plan = _plan_surfaces(proj, cache, placement_matrices)
+
         # Serialize to string
         ifc_content = _model_to_string(model, drop_ids=cache.purged_ids)
 
@@ -1740,7 +1753,8 @@ def generate_ifc(
         return IFCGenerationResult(
             success=True,
             ifc_content=ifc_content,
-            stats=stats
+            stats=stats,
+            surfaces=surface_plan,
         )
 
     except CarveAssertionError as e:
@@ -1761,6 +1775,29 @@ def generate_ifc(
             success=False,
             error=f"IFC generation failed: {e}\n{traceback.format_exc()}"
         )
+
+
+def _plan_surfaces(proj, cache: EntityCache, placement_matrices):
+    """The surfaces sidecar's content, or ``None`` when no emitted element has a
+    material with a surface. A failure here costs the textures, never the IFC:
+    it comes back as a plan holding only the warning."""
+    from lite_step.materials import registry_definition
+
+    def surfaced(selection) -> bool:
+        mdef = registry_definition(selection.key)
+        return mdef is not None and mdef.surface is not None
+
+    uses = [use for use in cache.surface_uses if surfaced(use[2])]
+    if not uses:
+        return None
+    from lite_step.surfaces.resolve import SurfacePlan, plan_surfaces
+    try:
+        return plan_surfaces(proj, uses, placement_matrices,
+                             cache.opening_child_frames, cache.slice_containers)
+    except Exception as exc:
+        return SurfacePlan(warnings=[
+            f"surfaces: the sidecar could not be resolved "
+            f"({type(exc).__name__}: {exc}); the model renders with flat colours"])
 
 
 def _nearest_named_ancestor(product) -> Optional[str]:
@@ -2554,6 +2591,9 @@ def _process_opening_children(model, context, opening_elem, parent_fill,
     assert run is not None
     assert np is not None
     from lite_step.models import Sweep as SweepElem, Box as BoxElem, Extrude as ExtrudeElem
+
+    cache.opening_child_frames[id(opening_elem)] = (
+        origin_x, origin_y, origin_z, cos_a, sin_a)
 
     child_products = []
 
@@ -3606,6 +3646,7 @@ def _create_slab(model, context, slab: Slab, cache: EntityCache):
     # Layered slab (v15.2): the single body child is replaced by per-layer
     # slices; the buildup data rides the IfcMaterialLayerSetUsage chain.
     sliced = _layered_children(slab)
+    cache.note_slices(sliced, slab)
     if slab.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(slab)
@@ -4283,6 +4324,7 @@ def _create_roof(model, context, roof: Roof, cache: EntityCache):
 
     # Layered roof (v15.2): single body child → per-layer slices + usage chain.
     sliced = _layered_children(roof)
+    cache.note_slices(sliced, roof)
     if roof.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(roof)
@@ -5070,6 +5112,7 @@ def _apply_registry_material(model, product, solid_item, elem, cache: EntityCach
 
     ifc_material = cache.get_or_create_ifc_material(mat.key, mdef)
     cache.associate_material(product, ifc_material)
+    cache.record_surface_use(product, elem, mat)
 
     if mdef is None or solid_item is None:
         return False
@@ -7008,12 +7051,14 @@ def _create_element_generic(model, context, elem: 'Element', cache: EntityCache)
         wrapper_mdef = registry_definition(wrapper_mat.key)
         ifc_material = cache.get_or_create_ifc_material(wrapper_mat.key, wrapper_mdef)
         cache.associate_material(ifc_el, ifc_material)
+        cache.record_surface_use(ifc_el, elem, wrapper_mat)
         if wrapper_mdef is not None and not getattr(elem, "color", None):
             registry_render = wrapper_mdef.render
 
     # Layered planar Element (v15.2): single body child → per-layer slices +
     # usage chain (planar ifc_class enforced at construction).
     sliced = _layered_children(elem)
+    cache.note_slices(sliced, elem)
     if elem.layers is not None:
         from lite_step.compiler.layers import layer_outer_at_max
         _axis = _layer_direction_axis(elem)

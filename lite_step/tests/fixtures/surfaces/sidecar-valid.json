@@ -1,0 +1,34 @@
+{
+  "surfaces": "1.0",
+  "frame": "z-up",
+  "units": "mm",
+  "textures": {
+    "red_brick": {
+      "source": "polyhaven",
+      "files": {
+        "diff": { "1k": { "path": "textures/red_brick/red_brick_diff_1k.jpg", "sha256": "0000000000000000000000000000000000000000000000000000000000000001" } },
+        "nor_gl": { "1k": { "path": "textures/red_brick/red_brick_nor_gl_1k.jpg", "sha256": "0000000000000000000000000000000000000000000000000000000000000002" } }
+      },
+      "licence": "CC0-1.0",
+      "authors": ["Rob Tuytel"],
+      "url": "https://polyhaven.com/a/red_brick"
+    },
+    "coated_pine_02": {
+      "source": "polyhaven",
+      "files": {
+        "diff": { "1k": { "path": "textures/coated_pine_02/coated_pine_02_diff_1k.jpg", "sha256": "0000000000000000000000000000000000000000000000000000000000000003" } }
+      },
+      "licence": "CC0-1.0",
+      "authors": ["Dimitrios Savva", "Rico Cilliers"],
+      "url": "https://polyhaven.com/a/coated_pine_02"
+    }
+  },
+  "materials": {
+    "Brick_Red_DK": { "texture": "red_brick", "sizeMm": [1200, 600], "grain": "u", "repeat": { "kind": "plain" }, "roughness": 0.8, "metallic": 0.0 },
+    "Glulam_GL28h": { "texture": "coated_pine_02", "sizeMm": [300, 2000], "grain": "v", "repeat": { "kind": "random_offset" }, "roughness": 0.45, "metallic": 0.0 }
+  },
+  "elements": {
+    "2O2Fr$t4X7Zf8NOew3FLOH": { "Brick_Red_DK": { "lay": "run", "origin": [1000, 2000, 0], "u": [1, 0, 0], "v": [0, 0, 1] } },
+    "0jf0rYHfX3RAB3bSIRjmoa": { "Glulam_GL28h": { "lay": "axis", "path": [[0, 0, 2400], [4200, 0, 3100]], "v": [0, 1, 0] } }
+  }
+}

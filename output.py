@@ -7,7 +7,7 @@ import numpy as np
 from lite_step import compile_main
 from lite_step.models import (Project, Storey, Point, Point2D,
     Wall, Window, Door, Slab, Roof, Column, Beam, Space, Site, Element,
-    Box, Extrude, Sweep, Sheet, Pipe, Revolve, Mesh, Bar, Material, LayerSet,
+    Box, Extrude, Sweep, Sheet, Pipe, Revolve, Mesh, Bar, Material, LayerSet, Lay,
     ReferencePoint, GuideLine, Transform, Anchor)
 from lite_step.helpers import arc_path, stirrup_path
 from lite_step.materials.dk import MATERIALS   # noqa: F401 — stock introspection, e.g. MATERIALS["Timber_C24"].geometry.stock_profiles_mm

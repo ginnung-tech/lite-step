@@ -57,7 +57,7 @@ def create_namespace() -> Dict[str, Any]:
     from lite_step.models import (
         Point,
         Point2D,
-        Material, LayerSet,
+        Material, LayerSet, Lay,
         BimElement,
         Transform,
         Anchor,
@@ -103,6 +103,7 @@ def create_namespace() -> Dict[str, Any]:
         "Point2D": Point2D,
         "Material": Material,  # v1.5 registry material selection
         "LayerSet": LayerSet,    # → IfcMaterialLayerSetUsage chain
+        "Lay": Lay,              # Material(lay=Lay(...)): turn / shift a surface
         "BimElement": BimElement,
         # Opening & Fill Elements (for doors, windows, recesses)
         "Door": Door,

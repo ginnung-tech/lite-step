@@ -9,7 +9,8 @@ file is the checklist for adding one.
 > below, and the agent-facing skill for inline materials.
 
 A material answers **four independent questions**, and the commonest mistake is
-answering one of them in another's slot.
+answering one of them in another's slot. (A fifth, optional one, what PICTURE it
+shows, has its own section: [Surface](#surface--the-picture-optional).)
 
 | field | question | vocabulary |
 | --- | --- | --- |
@@ -93,6 +94,53 @@ is rejected at construction rather than surviving into a sweep).
 Which treatment a model uses is a **skill** decision, never a compiler one. The
 compiler emits what it was asked for and never inspects LOD.
 
+## Surface — the picture, optional
+
+`surface` says which texture a material shows, how large one repeat of the
+image is in the real world, how it repeats, and which way it lies by default.
+The compile writes it to `<ifc stem>.surfaces.json` beside the IFC (contract
+`surfaces` 1.0) and copies the texture files it names to `textures/<slug>/`;
+nothing goes into the IFC. Without a `surface` the material shows `render`'s
+flat colour.
+
+```python
+surface=Surface(asset="red_brick", size_mm=(1200, 600), grain="u"),
+```
+
+| field | meaning |
+| --- | --- |
+| `asset` | the texture's slug: the file name before `_diff_` |
+| `source` | `"polyhaven"` (default) or `"file"` |
+| `size_mm` | real size of ONE image repeat, `(u, v)`, integer mm |
+| `units_in_image` | `(columns, rows)` of the product's module the image shows |
+| `grain` | the image axis its grain or courses run along: `"u"`, `"v"`, `"none"` |
+| `repeat` | `Repeat(kind=…)`: `plain`, `row_offset` (with `fraction=(1, 2)`), `random_offset`, `stochastic`, `per_unit` |
+| `lay` | `"auto"` (default), `"axis"`, `"run"`, `"fall"`, `"span"`, `"world"` |
+| `maps` | the map files that exist: `diff` (required), `nor_gl`, `arm`, `disp` |
+
+**One source for the size.** Give `size_mm`, or give `units_in_image` and let
+the size follow the material's own geometry facts (`u = columns ×
+module_length_mm`, `v = rows × module_height_mm ÷ courses_per_module`), so a
+brick picture keeps the module its joints are modelled on. Both together is a
+construction error; `units_in_image` on a material without those facts is one
+too, and names them. With neither, the compile warns and the material renders
+flat.
+
+**`grain` meets `lay`.** The image axis named by `grain` is laid along the
+element's u. `lay="auto"` picks by form and place: `axis` for `member` and
+`bar` (along the sweep path), `run` for `mass` and `sheet` in a wall, `fall`
+for anything in a roof, `span` in a slab, and `world` for `fill`, cast-in-place
+concrete and every `grain="none"` material. A model overrides it on one element
+with `Material(key=…, lay=…)`.
+
+`texture="red_brick_diff_1k.jpg"` is the older spelling and still reads: alone
+it becomes `Surface(asset="red_brick")`, which has no size.
+
+The eight textures in [`../assets/textures`](../assets/textures) ship with
+Lite-STEP. Their provenance is in that folder's `NOTICE.md` and, for the
+sidecar, in [`../surfaces/bundled.py`](../surfaces/bundled.py); a test holds
+the two together, so a new bundled texture goes into both.
+
 ## Before you add one at all
 
 `material="SomeUnknownKey"` already works — it emits a plain named
@@ -107,6 +155,7 @@ those five matter.
 
 ```bash
 pytest lite_step/tests/test_treatments_and_draft.py lite_step/tests/test_materials.py
+pytest lite_step/tests/test_surfaces.py        # when the entry has a surface
 ```
 
 The family/hatch coverage and canonicalisation checks fail on a malformed

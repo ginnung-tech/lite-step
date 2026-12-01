@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import Literal, Optional, Tuple
+from typing import Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+from lite_step.models.surface import Lay, LayWord
 
 
 class Material(BaseModel):
@@ -38,7 +40,11 @@ class Material(BaseModel):
     * a dimension on the wrong ``geometry.form`` FAILS;
     * an unknown key with any dimension field FAILS (nothing to validate
       against). An unknown key alone is allowed — open vocabulary; the
-      compiler warns at validation time and emits a plain named material.
+      compiler warns at validation time and emits a plain named material;
+    * ``lay=`` on a material with no ``surface`` FAILS (there is no picture to
+      lay). ``lay="run"`` replaces the registry's lay word on this element;
+      ``lay=Lay(turn_cdeg=4500, shift_mm=(0, 120))`` turns and shifts the lay
+      the compiler resolved (integer centidegrees, integer millimetres).
 
     The one-source rule (a Material dimension vs the element's own
     ``section=``/``thickness=`` source) is enforced where the element pairs
@@ -50,6 +56,7 @@ class Material(BaseModel):
     key: str
     profile_mm: Optional[tuple[int, int]] = None    # member form only
     thickness_mm: Optional[int] = None              # planar-form layer/sheet thickness
+    lay: Optional[Union[Lay, LayWord]] = None       # surface lay override, this element only
 
     @model_validator(mode="after")
     def _against_catalog(self) -> "Material":
@@ -63,7 +70,12 @@ class Material(BaseModel):
             if self.profile_mm or self.thickness_mm:
                 raise ValueError(f"unknown material {self.key!r}: "
                                  f"cannot validate dimensions against a missing catalog")
+            if self.lay is not None:
+                raise ValueError(f"unknown material {self.key!r}: lay= needs a "
+                                 f"registry material with a surface")
             return self    # open vocabulary — compiler warns at emit
+        if self.lay is not None and mdef.surface is None:
+            raise ValueError(f"{self.key!r} has no surface; lay= has no picture to lay")
         geo = mdef.geometry
         if self.profile_mm is not None:
             if geo.form != "member":

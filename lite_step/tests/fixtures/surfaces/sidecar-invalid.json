@@ -1,0 +1,28 @@
+{
+  "note": "Each case is sidecar-valid.json with one change. `set` writes a value at a dotted path, `delete` removes it. A reader must refuse and name `path`.",
+  "cases": [
+    { "why": "unknown top-level key", "set": { "extra": 1 }, "path": "extra" },
+    { "why": "unsupported version", "set": { "surfaces": "2.0" }, "path": "surfaces" },
+    { "why": "wrong frame", "set": { "frame": "y-up" }, "path": "frame" },
+    { "why": "wrong units", "set": { "units": "m" }, "path": "units" },
+    { "why": "texture without a diff map", "delete": ["textures.red_brick.files.diff"], "path": "textures.red_brick.files" },
+    { "why": "path escapes the folder", "set": { "textures.red_brick.files.diff.1k.path": "../secrets.jpg" }, "path": "textures.red_brick.files.diff.1k.path" },
+    { "why": "absolute path", "set": { "textures.red_brick.files.diff.1k.path": "C:/textures/red_brick.jpg" }, "path": "textures.red_brick.files.diff.1k.path" },
+    { "why": "sha256 not 64 lower-case hex", "set": { "textures.red_brick.files.diff.1k.sha256": "ABC" }, "path": "textures.red_brick.files.diff.1k.sha256" },
+    { "why": "unknown map kind", "set": { "textures.red_brick.files.nor_dx": { "1k": { "path": "a.jpg", "sha256": "0000000000000000000000000000000000000000000000000000000000000009" } } }, "path": "textures.red_brick.files.nor_dx" },
+    { "why": "missing licence", "delete": ["textures.red_brick.licence"], "path": "textures.red_brick.licence" },
+    { "why": "material names a texture that is not listed", "set": { "materials.Brick_Red_DK.texture": "nope" }, "path": "materials.Brick_Red_DK.texture" },
+    { "why": "sizeMm not positive", "set": { "materials.Brick_Red_DK.sizeMm": [0, 600] }, "path": "materials.Brick_Red_DK.sizeMm" },
+    { "why": "unknown grain", "set": { "materials.Brick_Red_DK.grain": "x" }, "path": "materials.Brick_Red_DK.grain" },
+    { "why": "unknown repeat kind", "set": { "materials.Brick_Red_DK.repeat": { "kind": "herringbone" } }, "path": "materials.Brick_Red_DK.repeat.kind" },
+    { "why": "row_offset without a fraction", "set": { "materials.Brick_Red_DK.repeat": { "kind": "row_offset" } }, "path": "materials.Brick_Red_DK.repeat.fraction" },
+    { "why": "row_offset fraction not below one", "set": { "materials.Brick_Red_DK.repeat": { "kind": "row_offset", "fraction": [2, 2] } }, "path": "materials.Brick_Red_DK.repeat.fraction" },
+    { "why": "element material not in materials", "set": { "elements.2O2Fr$t4X7Zf8NOew3FLOH": { "Unknown": { "lay": "run", "origin": [0, 0, 0], "u": [1, 0, 0], "v": [0, 0, 1] } } }, "path": "elements.2O2Fr$t4X7Zf8NOew3FLOH.Unknown" },
+    { "why": "u and v not perpendicular", "set": { "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.v": [1, 0, 0] }, "path": "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.v" },
+    { "why": "u not unit length", "set": { "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.u": [2, 0, 0] }, "path": "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.u" },
+    { "why": "path with one point", "set": { "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.path": [[0, 0, 2400]] }, "path": "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.path" },
+    { "why": "axis lay with a frame as well as a path", "set": { "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.origin": [0, 0, 0] }, "path": "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.origin" },
+    { "why": "unknown lay", "set": { "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.lay": "diagonal" }, "path": "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.lay" },
+    { "why": "GlobalId not 22 characters", "set": { "elements.short": { "Brick_Red_DK": { "lay": "run", "origin": [0, 0, 0], "u": [1, 0, 0], "v": [0, 0, 1] } } }, "path": "elements.short" }
+  ]
+}

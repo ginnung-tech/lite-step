@@ -148,6 +148,23 @@ class EntityCache:
         """
         self.model = model
 
+        # (product, DSL element or None, Material selection) for every material
+        # association, in emission order. Read once at the end of generation
+        # by lite_step.surfaces.resolve; it never reaches the IFC.
+        self.surface_uses: list = []
+        # Step id of each record's product, so a record can follow a product
+        # that root.reassign_class replaced (the old handle dangles and
+        # must never be touched again).
+        self._surface_use_ids: list = []
+        # id(layer slice) -> the layered container it was cut from. A slice is
+        # a detached copy with no parent; `_slices_alive` keeps the slices
+        # referenced so an id is never reused within one generation.
+        self.slice_containers: Dict[int, Any] = {}
+        self._slices_alive: list = []
+        # id(Window/Door element) -> (origin_x, origin_y, origin_z, cos_a, sin_a):
+        # the opening-local -> world frame its children were emitted through.
+        self.opening_child_frames: Dict[int, tuple] = {}
+
         # Entity caches keyed by frozen dataclass
         self._directions: Dict[DirectionKey, Any] = {}
         self._points: Dict[PointKey, Any] = {}
@@ -638,6 +655,27 @@ class EntityCache:
         self._layer_sets[key] = ifc_set
         return ifc_set
 
+    def record_surface_use(self, product: Any, elem: Any, selection: Any) -> None:
+        """Note that ``product`` carries ``selection`` (for the surfaces sidecar)."""
+        self.surface_uses.append((product, elem, selection))
+        self._surface_use_ids.append(product.id())
+
+    def rebind_surface_product(self, old_step_id: int, new_product: Any) -> None:
+        """``root.reassign_class`` replaced the product that had step id
+        ``old_step_id``: point its records at the live one. Takes the id, never
+        the old handle, because the old handle dangles."""
+        for i, step_id in enumerate(self._surface_use_ids):
+            if step_id == old_step_id:
+                self.surface_uses[i] = (new_product,) + tuple(self.surface_uses[i][1:])
+                self._surface_use_ids[i] = new_product.id()
+
+    def note_slices(self, children: Any, container: Any) -> None:
+        """Remember which layered container each anonymous slice came from."""
+        for child in children or ():
+            if getattr(child, "_parent", None) is None and child is not container:
+                self.slice_containers[id(child)] = container
+                self._slices_alive.append(child)
+
     def associate_layer_usage(self, product: Any, layer_set: Any,
                               direction_axis: str,
                               offset_from_reference_line: float,
@@ -677,6 +715,9 @@ class EntityCache:
         across all of them.
         """
         import ifcopenshell
+
+        for layer_material in layer_set.layers:
+            self.record_surface_use(product, None, layer_material)
 
         ifc_set = self.get_or_create_layer_set(layer_set, thickness_scale)
         offset = snap_to_precision(offset_from_reference_line)
