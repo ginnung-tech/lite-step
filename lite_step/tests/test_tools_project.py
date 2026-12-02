@@ -40,7 +40,7 @@ class FakeApi:
                                       "expiresAt": "2026-12-02T12:00:00Z"}).encode("utf-8"))
 
 
-@pytest.fixture()
+@pytest.fixture
 def bare(tmp_path) -> Path:
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main", str(remote)], check=True)
@@ -69,7 +69,8 @@ def test_a_model_made_here_reaches_the_project_and_comes_back(bare, tmp_path):
     pushed = cli.push(here, "feat(model): a first model", token="client", api=API, opener=api)
     assert pushed["committed"] is True
     seen = subprocess.run(["git", "--git-dir", str(bare), "log", "--format=%H %s", "main"], capture_output=True, text=True).stdout
-    assert seen.startswith(pushed["commit"]) and "a first model" in seen, "the commit is on the project's main"
+    assert seen.startswith(pushed["commit"]), "the commit is on the project's main"
+    assert "a first model" in seen
     there = tmp_path / "there"
     assert cli.clone("P0001", there, token="client", api=API, opener=api)["commit"] == pushed["commit"]
     (here / "model" / "output.py").write_text("result = 1\n", encoding="utf-8")

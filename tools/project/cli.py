@@ -68,7 +68,7 @@ def git_token(project: str, scope: str, *, token: str, api: str, opener=urllib.r
         why = {401: "the client token was refused: sign in again", 403: f"this account may not {scope} {project}",
                404: f"no project {project}"}.get(exc.code, f"HTTP {exc.code}")
         raise ProjectError(f"Ginnung gave no Git token: {why}") from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:     # URLError is an OSError: unreachable, refused, timed out
         raise ProjectError(f"Ginnung could not be reached at {api} ({exc})") from exc
     for key in ("remote", "token", "scope"):
         if not isinstance(doc.get(key), str) or not doc[key]:
