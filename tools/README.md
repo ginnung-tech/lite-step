@@ -385,13 +385,36 @@ It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `
 
 Twenty people in a 6 m × 4 m room with one 0.9 m door: the door alone takes 20 / (1.3 × 0.9) = 17.1 s; the run clears in 18.0 s, the rest being the walk to the door. `lite_step/tests/test_tools_sim.py` holds this, and that no door ever passes more than its width allows.
 
+### The built-in solver: `ginnung.frame`
+
+Linear static analysis of a model's beams, columns and members (`tools/sim/frame.py`). It answers "how far does this bend under that load", and the app bends the members themselves to show it.
+
+```json
+{ "scenario": "1.0", "name": "snow", "title": "The lintel under its own weight and snow",
+  "solver": "ginnung.frame",
+  "inputs": { "line_loads": [ { "member": "beam:lintel", "n_per_m": 4000 } ] } }
+```
+
+- **Read from the IFC alone**, so any IFC with `IfcBeam`, `IfcColumn` or `IfcMember` serves (the `frame` model input):
+  - a member's **axis** is the longest direction of its geometry, through the centroid of its cross-section;
+  - its **section** (area, second moments about its principal axes) is measured on the cross-section cut at mid-length, so an I-section, a tube and a log get their own numbers with no profile table;
+  - its **material**: density from `Pset_MaterialCommon.MassDensity`; stiffness from `Pset_MaterialMechanical.YoungModulus` when IFC states it, else from what it does state: a timber strength grade (EN 338), a concrete strength (EN 1992), or the word steel, stainless or aluminium in the material's name. A material that says none of this is refused by name, never guessed.
+- **Joints:** the end of a member that lies on another is joined to it there, rigidly. **Supports:** whatever stands lowest is held fixed. A member that reaches no support is refused by name.
+- **Loads:** each member's own weight (`self_weight`, default true) and `line_loads` along named members, in newtons per metre, downward.
+- **The result** holds how every member bends (a `displacement`: 9 stations along each, a translation and a rotation), in 11 steps from no load to the whole load, the largest deflection as a series, and events: the member that moves most with its length over its deflection, what the supports carry, and **every assumption made**.
+- **What it is not:** no slabs or walls, no buckling, no yielding, no joints softer than rigid, no load combinations. It is level `experimental` and not a design check.
+
+#### Checked by hand (frame)
+
+A 200 × 300 mm C24 beam, 4.2 m long, held at both ends, under 4,000 N/m and its own weight sags `q L⁴ / (384 E I)` = 0.70 mm in the middle; the solver gives the same to four figures. The same beam on two 200 × 200 mm columns 4 m apart sags 1.9 mm, between the 0.6 mm of that span built in and the 2.9 mm of it simply supported, and the supports carry exactly the load put on (`lite_step/tests/test_tools_sim.py`).
+
 ### Your own solver
 
 A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, with a `solver.json` and a program in any language. `tools/sim/examples/acme.warm-air/` is one to copy (Python, 70 lines): it reads a voxel grid and writes a temperature field.
 
 - **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
 - **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
-- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`). `materials`, `terminals`, `surfaces` and `centerlines` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`). `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
 - **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
