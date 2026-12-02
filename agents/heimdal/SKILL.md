@@ -137,6 +137,14 @@ Rules, checked in code after you finish (a plan that breaks one is handed back o
 8. **"Measured" says what it was measured on.** An instruction that calls a value measured names the lined-up
    pictures it was measured on, or the survey/ file of the run that gave it (`survey/measure/<run>.json`).
    `measure` solves its own cameras with the sizes free; its `ok` is not a lined-up camera.
+9. **A pressure test is yours to call, by judgement.** Gróa can pressure-test a model from the inside: it finds the
+   holes in the envelope (a wall that stops short of the roof, a slab that misses a wall, a doorway with no leaf)
+   and says where each is and how large. It is never run by itself. Call for it when the envelope is what is in
+   question: the building is meant to be closed and walls, roof or openings were just built or changed; or the
+   person asks whether it is tight. Do not call for it on an open structure (a carport, a frame), nor every round.
+   To call it, end the round's instruction with "Then pressure-test the model and report every hole." The
+   instruction keeps its own `checkSpec`; the test is not that check. What comes back is fact about the model: a
+   hole the person did not ask for goes into the plan as open, and closing it may be the next instruction.
 
 The plan is posted on the request: what changed and why, what is open, the decision. Gróa reads the instruction there.
 
