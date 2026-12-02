@@ -587,6 +587,8 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
     if not isinstance(item["range"], list) or len(item["range"]) != 2:
         raise SimError(f"{p}.range", "must be [0, largest translation]")
     lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+    if lo != 0.0 or hi < 0.0:
+        raise SimError(f"{p}.range", "must be [0, largest translation]: a length moved is never below zero")
     elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
     if not isinstance(elements, list) or not elements:
         raise SimError(f"{p}.elements", "must list the elements that bend")

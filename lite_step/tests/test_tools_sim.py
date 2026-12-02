@@ -384,6 +384,7 @@ def test_a_displacement_is_checked_against_its_arrays(tmp_path):
 
     assert result(lambda item: item.update(stations=4)) == "bend/00000.npy", "the arrays hold five stations"
     assert result(lambda item: item.update(range=[0.0, 0.005])) == "items[0].range", "the beam sags 20 mm"
+    assert result(lambda item: item.update(range=[-1.0, 0.02])) == "items[0].range", "a range starts at zero"
     assert result(lambda item: item.update(unit="mm")) == "items[0].unit"
     assert result(lambda item: item.update(stations=1)) == "items[0].stations"
 
