@@ -438,6 +438,19 @@ A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, wit
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
 
+## 3d. A Ginnung project from any terminal (`tools/project`)
+
+```bash
+lite-step project clone P0001 my-project     # the project's repository, cloned
+lite-step project push my-project -m "feat(model): a wider door"
+lite-step project pull my-project
+```
+
+- It speaks **Ginnung's API**, not a socket on this machine. Each command asks for a short-lived Git token (`POST /git/tokens`, read scope for clone and pull, write scope for push) with your client token: `GINNUNG_CLIENT_TOKEN`, or `~/.ginnung/client-token.json` as signing in from VS Code writes it (`{"token", "apiBaseUrl"}`).
+- **The Git token is in no argument and in no file.** Git gets it from a credential helper that reads the environment of that one command; the clone's remote `ginnung` is the plain address.
+- `push` stages everything, commits when something changed (`-m`, else "Update the model") and pushes `HEAD` to the project's `main`. The project is the one `ginnung.json` names.
+- **Testing what an agent does with a model:** build the model here, push it, then ask Gróa in the app only for what you are testing (a simulation, a check). The model is then exactly the one you made.
+
 ## 4. Who may connect (Blender and VS Code)
 
 Both tools listen on this computer only (`127.0.0.1`), and a web page can reach that address. So each connection is checked before it is accepted:
