@@ -143,6 +143,13 @@ Element(ifc_class: str, predefined_type=None)              # PHYSICAL product â€
 SpatialElement(ifc_class: str, usage=None, predefined_type=None, long_name=None)
 Window(width=None, height=None, style='fixed', panes=1)
 Door(width=None, height=None, swing='left', style='hinged')
+# The IFC says what you STATE: width/height -> OverallWidth/OverallHeight (the inferred
+# size when omitted). Door swing 'left'|'right'|'double' x style 'hinged'|'sliding'|'folding'
+# -> OperationType (SINGLE_SWING_LEFT, SLIDING_TO_RIGHT, DOUBLE_DOOR_FOLDING, ...); a style
+# without a swing names no hand and is USERDEFINED with the style's word. Window style
+# ('fixed' = does not open, 'casement', 'sliding', 'awning') -> PartitioningType USERDEFINED
+# with the style's word. Left at its default, swing/style writes NOTDEFINED: a plain
+# Window() is NOT stated fixed, so write style='fixed' for a window that does not open.
 ReferencePoint(location: Point, point_type='survey', marker_color=, accuracy_mm=, survey_method=, crs=)
 GuideLine(points: list[Point], line_type='boundary', label=, buffer_width=, source=, constraint=)
 

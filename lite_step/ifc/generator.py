@@ -56,6 +56,7 @@ from lite_step.models import taxonomy as tx
 from lite_step.compiler import frames
 from lite_step.ifc.entity_cache import EntityCache, snap_to_precision
 from lite_step.ifc.schema_version import IFC_OUTPUT_SCHEMA
+from lite_step.ifc.opening_operation import door_operation, window_partitioning  # noqa: E402
 from lite_step.ifc.geometry import (
     dsl_to_ifc_point as _dsl_to_ifc_point,
     extend_cut_for_boolean as _extend_cut_for_boolean,
@@ -2515,10 +2516,20 @@ def _create_fill_from_assembly(model, context, ifc_opening, child,
 
     if isinstance(child, Door):
         ifc_fill = _create_ifc_entity(model, "IfcDoor", name=child.ifc_name, predefined_type="DOOR")
+        ifc_fill.OperationType, ifc_fill.UserDefinedOperationType = door_operation(child)
     elif isinstance(child, Window):
         ifc_fill = _create_ifc_entity(model, "IfcWindow", name=child.ifc_name, predefined_type="WINDOW")
+        ifc_fill.PartitioningType, ifc_fill.UserDefinedPartitioningType = window_partitioning(child)
     else:
         return None
+
+    # The opening's size, in the file's length unit (metres after normalize):
+    # the stated width/height, or the size inferred from the joinery. Both are
+    # IfcPositiveLengthMeasure, so a zero (which validation refuses earlier)
+    # is left unset rather than written invalid.
+    if place.width > 0 and place.height > 0:
+        ifc_fill.OverallWidth = float(place.width)
+        ifc_fill.OverallHeight = float(place.height)
 
     # Place fill at opening position
     matrix = np.array([
@@ -4672,6 +4683,34 @@ def _share_product_geometry(model, group, type_entity, occurrences, cache: Entit
     type_entity.RepresentationMaps = maps
 
 
+#: Per type entity, the attributes that say how its occurrences open. IFC4X3_ADD2 on IfcDoor / IfcWindow:
+#: the occurrence's value "shall only be used, if no type object is assigned", so with a type they live there.
+_OPERATION_ON_TYPE = {
+    "IfcDoorType": ("OperationType", "UserDefinedOperationType"),
+    "IfcWindowType": ("PartitioningType", "UserDefinedPartitioningType"),
+}
+
+
+def _operation_onto_type(type_entity, occurrences) -> None:
+    """Moves how a Product's doors or windows open from its occurrences onto its type.
+
+    Every occurrence of one Product comes from the same DSL element, so they agree; the first one's values are
+    the type's. The occurrences keep their size (OverallWidth / OverallHeight belong to the occurrence).
+    """
+    attrs = _OPERATION_ON_TYPE.get(type_entity.is_a())
+    if attrs is None or not occurrences:
+        return
+    enum_attr, user_attr = attrs
+    first = occurrences[0]
+    if getattr(first, enum_attr, None) is not None:
+        setattr(type_entity, enum_attr, getattr(first, enum_attr))
+        setattr(type_entity, user_attr, getattr(first, user_attr, None))
+    for occ in occurrences:
+        if hasattr(occ, enum_attr):
+            setattr(occ, enum_attr, None)
+            setattr(occ, user_attr, None)
+
+
 def _emit_product_types(model, proj, cache: EntityCache) -> None:
     """Emit one ``Ifc<Class>Type`` + one ``IfcRelDefinesByType`` per Product,
     and share the occurrences' geometry through it.
@@ -4725,6 +4764,7 @@ def _emit_product_types(model, proj, cache: EntityCache) -> None:
         # the shared tail; the optional trailing attributes are left unset.
         attrs.update({n: v for n, v in group.tail if v is not None})
         type_entity = model.create_entity(group.type_entity, **attrs)
+        _operation_onto_type(type_entity, occurrences)
         model.create_entity(
             "IfcRelDefinesByType",
             GlobalId=ifcopenshell.guid.new(),

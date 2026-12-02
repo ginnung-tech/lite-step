@@ -255,8 +255,13 @@ def _load(path: Path) -> Model:
                 lo, hi = local.min(axis=0), local.max(axis=0)
             if width > 0 and height > 0:
                 size_from = "stated"
+                # The size is stated; where along the wall it sits is the hole's, when it fills one.
+                # Not every writer puts the origin at the lower left corner: Lite-STEP puts it at the
+                # bottom centre of the hole, and read as a corner that moved every way out half a
+                # width sideways.
+                mid_x = (lo[0] + hi[0]) / 2 if hole else width / 2
                 mid_y = (lo[1] + hi[1]) / 2 if (hole or pts) else 0.0
-                centre = origin + x * width / 2 + y * mid_y
+                centre = origin + x * mid_x + y * mid_y
             elif hole or pts:
                 size_from = "opening" if hole else "parts"
                 width, height = float(hi[0] - lo[0]), float(hi[2] - lo[2])
