@@ -773,3 +773,12 @@ def test_988_a_text_entry_named_request_is_the_request_itself(tmp_path):
     (tmp_path / "survey").mkdir()
     (tmp_path / "survey" / "sources.json").write_text(json.dumps({"sources": [{"id": "request", "kind": "text"}]}))
     assert sp.check_evidence(tmp_path, _round1_citing_the_request(), {}) == []
+
+
+def test_heimdal_may_call_a_pressure_test_and_is_told_when_not_to():
+    """Decided 2026-12-02: the pressure test runs on command or by Heimdal's judgement, never by itself."""
+    text = SKILL.read_text(encoding="utf-8")
+    assert "A pressure test is yours to call, by judgement" in text
+    assert "Then pressure-test the model and report every hole." in text, "the words Gróa's instructions send to the solver"
+    assert "never run by itself" in text
+    assert "nor every round" in text
