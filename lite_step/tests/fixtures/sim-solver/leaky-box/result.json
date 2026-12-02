@@ -1,0 +1,63 @@
+{
+  "result": "1.0",
+  "runId": "run-1eac00000001",
+  "title": "Pressure test of a box with two holes",
+  "sim": {
+    "solver": "ginnung.leak",
+    "version": "0.1.0",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000a",
+    "level": "experimental",
+    "method": "The rooms are put under pressure on a grid of the model's surfaces; a hole is where room air still meets outside air",
+    "scenario": "tightness",
+    "scenarioSha256": "000000000000000000000000000000000000000000000000000000000000000b",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000f",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 1.0,
+    "frames": 1,
+    "complete": true
+  },
+  "compression": "none",
+  "grid": null,
+  "items": [
+    {
+      "id": "leaks",
+      "kind": "samples",
+      "in": "space",
+      "owners": "leaks/owners.json",
+      "count": 2,
+      "values": [
+        {
+          "id": "velocity",
+          "quantity": "air_velocity",
+          "unit": "m/s",
+          "vector": true,
+          "range": [
+            0.0,
+            5.6
+          ]
+        },
+        {
+          "id": "flow",
+          "quantity": "air_flow",
+          "unit": "l/s",
+          "range": [
+            0.0,
+            10600.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "events",
+      "kind": "events",
+      "file": "events.jsonl"
+    }
+  ]
+}

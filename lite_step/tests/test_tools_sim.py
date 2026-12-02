@@ -369,6 +369,9 @@ def test_the_contracts_valid_fixtures_are_read():
     bent = check_result(CONTRACT / "bent-beam", known_refs=set())
     assert bent["record"]["items"][0]["kind"] == "displacement"
     assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"
+    leaky = check_result(CONTRACT / "leaky-box")
+    assert leaky["record"]["items"][0]["kind"] == "samples"
+    assert leaky["record"]["items"][0]["count"] == 2
     ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.egress" / "solver.json").read_text(encoding="utf-8"))
     assert ours["inputs"]["properties"].keys() == egress["inputs"]["properties"].keys(), "the built-in solver takes what the contract's fixture says"
 
