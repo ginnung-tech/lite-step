@@ -131,6 +131,10 @@ def _descriptor(folder: Path, project: str, given: object) -> str:
     run yet that could commit one), ``missing`` when neither. Ginnung is the file's author; it is written as
     given and never made up here. The next push commits it."""
     path = folder / "ginnung.json"
+    if path.is_symlink() or (os.path.lexists(path) and not path.is_file()):
+        # A link (even one that points nowhere) or a folder under that name came from the repository: writing
+        # "through" it could put the file outside the clone.
+        raise ProjectError(f"{path} in the repository is not a plain file: nothing was written")
     if path.is_file():
         return "present"
     if given is None:

@@ -173,3 +173,30 @@ def test_a_descriptor_is_never_made_up_and_never_another_projects(bare, tmp_path
             cli.clone("P0001", folder, token="client", api=API, opener=FakeApi(bare, project=wrong))
         assert not (folder / "ginnung.json").exists()
 
+
+def test_a_descriptor_is_never_written_through_what_the_repository_put_in_its_place(bare, tmp_path):
+    """A repository may carry anything under the name ginnung.json: a link that points out of the clone (even at
+    nothing), or a folder. Writing there could create a file outside the clone."""
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "--quiet", str(bare), str(seed)], check=True, capture_output=True)
+    (seed / "ginnung.json").mkdir()
+    (seed / "ginnung.json" / "keep").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "--all"], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "chore: a folder where the file belongs"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "--quiet", "origin", "HEAD:refs/heads/main"], cwd=seed, check=True, capture_output=True)
+    with pytest.raises(cli.ProjectError, match="not a plain file"):
+        cli.clone("P0001", tmp_path / "here", token="client", api=API, opener=FakeApi(bare, project=DESCRIPTOR))
+
+
+def test_a_descriptor_is_never_written_through_a_link(tmp_path):
+    """The link itself, on the function: a checkout makes a real link only where the system allows one."""
+    folder, outside = tmp_path / "linked", tmp_path / "outside.json"
+    folder.mkdir()
+    try:
+        (folder / "ginnung.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("this system does not let the test make a symbolic link")
+    with pytest.raises(cli.ProjectError, match="not a plain file"):
+        cli._descriptor(folder, "P0001", DESCRIPTOR)
+    assert not outside.exists(), "nothing was written through the link"
+
