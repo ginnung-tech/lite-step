@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from tools.sim import cli, runner  # noqa: E402
+from tools.sim import cli, heat, runner  # noqa: E402
 from tools.sim.records import SimError, check_result, check_solver, read_npy  # noqa: E402
 
 ROOM = '''
@@ -923,3 +923,54 @@ def test_a_door_leaf_and_a_pane_in_a_walls_hole_are_surfaces_of_their_own(projec
     assert by[WINDOW]["uWPerM2K"] == pytest.approx(1 / (0.13 + 0.02 / 1.0 + 0.04), rel=1e-5)
     assert by["wall:south"]["areaM2"] == pytest.approx(15 - 0.9 * 2.1, abs=1e-3)
     assert "roof" not in {s["kind"] for s in by.values()}, "the room has no lid, and none is made up"
+
+
+def test_the_cold_surfaces_of_a_room_are_shown_where_they_are(heat_box, tmp_path):
+    """Checked by hand. A surface is colder on the inside than the room by the drop across its inside surface
+    resistance, ``U x Rsi x (inside - other side)``. In the closed concrete box at 20 °C with -12 °C outside:
+
+        walls   3.704 x 0.13 x 32 = 15.41   ->   4.59 °C
+        roof    4.167 x 0.10 x 32 = 13.33   ->   6.67 °C
+        floor   3.704 x 0.17 x 10 =  6.30   ->  13.70 °C   (10 °C in the ground)
+    """
+    s = run_heat(heat_box, tmp_path, "cold", {})
+    folder = Path(s["folder"])
+    item = next(i for i in json.loads((folder / "result.json").read_text(encoding="utf-8"))["items"] if i["id"] == "surfaces")
+    assert (item["kind"], item["in"], item["values"][0]["quantity"], item["values"][0]["unit"]) == ("samples", "space", "surface_temperature", "degC")
+    owner, = json.loads((folder / "surfaces" / "owners.json").read_text(encoding="utf-8"))
+    assert owner["ref"] == "space:room" and owner["sizeM"] == pytest.approx([6.0, 4.0, 2.5], abs=1e-3), "the room's own box"
+    points = read_npy(folder / "surfaces" / "points.npy").astype(float) / 65535.0 * np.array(owner["sizeM"]) + np.array(owner["origin"])
+    temps = read_npy(folder / "surfaces" / "temperature" / "00000.npy")
+    assert len(points) == len(temps) == item["count"] == owner["count"]
+    # Places about a metre apart, evenly over each surface: the walls are 2.5 m high (rounded half up: three rows),
+    # so 6 x 3 + 6 x 3 + 4 x 3 + 4 x 3 = 60 on the walls, and 6 x 4 = 24 on the roof and on the floor.
+    assert len(temps) == 108, len(temps)
+    low, high = np.array(owner["origin"]), np.array(owner["origin"]) + np.array(owner["sizeM"])
+    on_roof, on_floor = np.isclose(points[:, 2], high[2], atol=0.05), np.isclose(points[:, 2], low[2], atol=0.05)
+    on_wall = ~on_roof & ~on_floor
+    assert on_roof.sum() == 24 and on_floor.sum() == 24, "a place in the middle of every square metre"
+    assert temps[on_wall] == pytest.approx(20 - U_WALL * 0.13 * 32, abs=1e-3) and 20 - U_WALL * 0.13 * 32 == pytest.approx(4.59, abs=0.005)
+    assert temps[on_roof] == pytest.approx(20 - U_ROOF * 0.10 * 32, abs=1e-3) and 20 - U_ROOF * 0.10 * 32 == pytest.approx(6.67, abs=0.005)
+    assert temps[on_floor] == pytest.approx(20 - U_FLOOR_ON_GROUND * 0.17 * 10, abs=1e-3)
+    assert 20 - U_FLOOR_ON_GROUND * 0.17 * 10 == pytest.approx(13.70, abs=0.005)
+    assert np.all((points >= low - 1e-3) & (points <= high + 1e-3)), "every place is in its room"
+    on_a_wall = np.isclose(points[on_wall][:, [0, 1]], np.array([low[:2], high[:2]])[:, None, :].reshape(2, 1, 2), atol=0.05).any(axis=(0, 2))
+    assert on_a_wall.all(), "a wall's places lie on the walls"
+    coldest = next(e for e in s["events"] if e["kind"] == "coldest")
+    assert coldest["text"].startswith("the coldest surface on the inside is wall:") and "about 4.6 °C with 20 °C in the room" in coldest["text"]
+    assert len(coldest["at"]) == 3
+
+
+def test_a_surface_with_no_u_value_has_no_temperature_and_one_to_a_room_is_as_warm_as_the_room(two_rooms, tmp_path):
+    s = run_heat(two_rooms, tmp_path, "two-cold", {})
+    zones = _zones(s)
+    window = zones["space:living"]["by"]["window:view:wall:south"]
+    assert window["uWPerM2K"] is None and window["places"], "the window is placed, and has no U-value"
+    assert heat.inside_surface_c(window, 20.0, -12.0, 10.0) is None, "not computed, not guessed"
+    between = next(sf for sf in zones["space:living"]["surfaces"] if sf["to"] == "zone")
+    assert heat.inside_surface_c(between, 20.0, -12.0, 10.0) == 20.0
+    folder = Path(s["folder"])
+    owners = json.loads((folder / "surfaces" / "owners.json").read_text(encoding="utf-8"))
+    assert [o["ref"] for o in owners] == ["space:living", "space:bed"] or {o["ref"] for o in owners} == {"space:living", "space:bed"}
+    temps = read_npy(folder / "surfaces" / "temperature" / "00000.npy")
+    assert sum(o["count"] for o in owners) == len(temps) and float(temps.max()) == pytest.approx(20.0), "the wall between the rooms"

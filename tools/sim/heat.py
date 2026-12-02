@@ -59,6 +59,9 @@ GROUND_BAND_M = 0.5
 #: EN ISO 6946 surface resistances (m2K/W): inside by the direction the heat goes, and outside.
 RSI = {"wall": 0.13, "window": 0.13, "door": 0.13, "roof": 0.10, "floor": 0.17}
 RSE = 0.04
+PLACE_M = 1.0            # a surface is given places on a grid of this step (at least one), for results drawn in the room
+PLACE_INSIDE_M = 0.02    # a place lies this far into the room from its surface
+MAX_PLACES = 64          # per part of a surface on one face of a room
 #: Heat capacity of air by volume (Wh/m3K).
 AIR_WH_M3K = 0.34
 SERIES_ID_LENGTH = 31
@@ -279,6 +282,26 @@ def _on_face(face: dict, near: dict) -> dict[int, dict]:
     return found
 
 
+def _places(shape: Any, face: dict) -> list[list[float]]:
+    """Points on a part of a room's face, in the model's frame: a grid of PLACE_M over the part (its own middle
+    when the grid misses it), a little inside the room. They are where a result about the surface is shown."""
+    from shapely.geometry import Point as Dot
+
+    if shape.is_empty:
+        return []
+    x0, y0, x1, y1 = shape.bounds
+    nx, ny = max(1, int((x1 - x0) / PLACE_M + 0.5)), max(1, int((y1 - y0) / PLACE_M + 0.5))
+    xs, ys = x0 + (np.arange(nx) + 0.5) * (x1 - x0) / nx, y0 + (np.arange(ny) + 0.5) * (y1 - y0) / ny   # evenly, edge to edge
+    flat = [(float(x), float(y)) for x in xs for y in ys if shape.contains(Dot(float(x), float(y)))]
+    if not flat:
+        middle = shape.representative_point()
+        flat = [(float(middle.x), float(middle.y))]
+    if len(flat) > MAX_PLACES:
+        flat = flat[::int(np.ceil(len(flat) / MAX_PLACES))]
+    inside = face["origin"] - face["n"] * PLACE_INSIDE_M
+    return [[round(float(c), 3) for c in inside + face["u"] * x + face["v"] * y] for x, y in flat]
+
+
 def _behind(face: dict, zone: int, every: dict) -> list[tuple[int, Any]]:
     """The other rooms that lie behind ``face``, each with the part of the face it lies behind."""
     gap = (every["origin"] - face["origin"]) @ face["n"]
@@ -313,12 +336,16 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
         kind = _kind(entries[owner]["ifcClass"], float(face["n"][2]))
         left = hit["region"] if entries[owner]["ifcClass"] in OPENINGS else hit["region"].difference(holes)
         for other, shape in behind:
-            parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": left.intersection(shape).area,
-                          "thicknessM": hit["thicknessM"]})
+            shared = left.intersection(shape)
+            parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
+                          "thicknessM": hit["thicknessM"], "shape": shared})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
-                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"]})
-    return [p for p in parts if p["area"] >= MIN_AREA_M2]
+                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left})
+    kept = [p for p in parts if p["area"] >= MIN_AREA_M2]
+    for p in kept:
+        p["places"] = _places(p.pop("shape"), face)
+    return kept
 
 
 def _gathered(parts: list[dict]) -> list[dict]:
@@ -327,8 +354,9 @@ def _gathered(parts: list[dict]) -> list[dict]:
     surfaces: dict[tuple, dict] = {}
     for p in parts:
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"]),
-                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0})
+                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": []})
         s["area"] += p["area"]
+        s["places"] = s["places"] + p["places"]
         if p["thicknessM"] is not None:
             s["measured"] += p["area"]
             s["thicknessM"] += p["area"] * p["thicknessM"]
@@ -367,7 +395,7 @@ def _surface(s: dict, entries: list[dict], refs: list[str]) -> tuple[dict, Optio
     u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"])
     return ({"kind": s["kind"], "ref": entry["ref"], "globalId": entry["globalId"], "areaM2": round(s["area"], 4),
              "to": s["to"], "toZone": refs[s["toZone"]] if s["toZone"] is not None else None,
-             "uWPerM2K": u, "uFrom": u_from}, assumed)
+             "uWPerM2K": u, "uFrom": u_from, "places": s["places"]}, assumed)
 
 
 # ------------------------------------------------------------------------------------- the export
@@ -411,8 +439,12 @@ def export(model: Any) -> dict:
             if assumed is not None and assumed not in derived:
                 derived.append(assumed)
         surfaces.sort(key=lambda s: (KINDS.index(s["kind"]), s["ref"], s["to"], s["toZone"] or ""))
+        corners = room["tris"].reshape(-1, 3)
         zones.append({"ref": space["ref"], "globalId": space["globalId"], "floorM": space["floorM"], "heightM": space["heightM"],
-                      "areaM2": space["areaM2"], "volumeM3": round(room["volume"], 3), "surfaces": surfaces})
+                      "areaM2": space["areaM2"], "volumeM3": round(room["volume"], 3),
+                      "boxM": {"min": [round(float(v), 3) for v in corners.min(axis=0)],
+                               "max": [round(float(v), 3) for v in corners.max(axis=0)]},
+                      "surfaces": surfaces})
     assumptions = [
         f"a room's surfaces are the parts of walls, slabs, roofs, windows and doors that lie within {GAP_M * 100:g} cm of the "
         f"room's own boundary (its IfcSpace solid) and face it; a window or a door may sit up to {REVEAL_M:g} m into its wall",
@@ -444,6 +476,42 @@ def surface_loss(surface: dict, inside: float, outside: float, ground: float) ->
     if surface["uWPerM2K"] is None:
         return None
     return surface["uWPerM2K"] * surface["areaM2"] * (inside - (ground if surface["to"] == "ground" else outside))
+
+
+def inside_surface_c(surface: dict, inside: float, outside: float, ground: float) -> Optional[float]:
+    """How warm a surface is on the room's side: the room's air less the drop across the inside surface
+    resistance, ``inside - U x Rsi x (inside - other side)``. As warm as the room towards another room. None
+    with no U-value: not computed, not guessed."""
+    if surface["to"] in ("zone", "unheated"):
+        return inside
+    if surface["uWPerM2K"] is None:
+        return None
+    return inside - surface["uWPerM2K"] * RSI[surface["kind"]] * (inside - (ground if surface["to"] == "ground" else outside))
+
+
+def _surface_samples(zones: list[dict], inside: float, outside: float, ground: float) -> tuple[list[dict], np.ndarray, np.ndarray, Optional[dict]]:
+    """Every place of every surface whose temperature is known, room by room: the owners (each room's box),
+    the places as fractions of their room's box, their temperatures, and the coldest surface."""
+    owners, points, temps = [], [], []
+    coldest: Optional[dict] = None
+    for zone in zones:
+        low, high = np.array(zone["boxM"]["min"], dtype=float), np.array(zone["boxM"]["max"], dtype=float)
+        size = np.maximum(high - low, 1e-6)
+        first = len(points)
+        for surface in zone["surfaces"]:
+            warm = inside_surface_c(surface, inside, outside, ground)
+            if warm is None:
+                continue
+            if surface["to"] not in ("zone", "unheated") and (coldest is None or warm < coldest["c"]):
+                coldest = {"c": warm, "ref": surface["ref"], "room": zone["ref"], "at": surface["places"][0] if surface["places"] else None}
+            for place in surface["places"]:
+                points.append(np.clip((np.array(place, dtype=float) - low) / size, 0.0, 1.0))
+                temps.append(warm)
+        owners.append({"ref": zone["ref"], "globalId": zone["globalId"], "origin": [float(v) for v in low],
+                       "axes": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "sizeM": [round(float(v), 6) for v in size],
+                       "first": first, "count": len(points) - first})
+    raw = np.round(np.array(points).reshape(-1, 3) * 65535.0).astype("<u2")
+    return owners, raw, np.array(temps, dtype="<f4"), coldest
 
 
 def _bound(colder_by: list[float]) -> str:
@@ -543,8 +611,20 @@ def solve(run: Path) -> dict:
                    "text": f"{len(zones)} room(s) lose {before}{total:,.0f} W in all at {outside:g} °C outside and {inside:g} °C inside: "
                            f"{total - air:,.0f} through what bounds them, {air:,.0f} with the air{after}"})
 
+    owners, places, temps, coldest = _surface_samples(zones, inside, outside, float(inputs["ground_c"]))
+    if coldest is not None:
+        events.append({"t": 0.0, "kind": "coldest", **({"at": coldest["at"]} if coldest["at"] else {}),
+                       "text": f"the coldest surface on the inside is {coldest['ref']} in {coldest['room']}: about {coldest['c']:.1f} °C "
+                               f"with {inside:g} °C in the room"})
+
     out = run / "out"
     (out / "loss").mkdir(parents=True, exist_ok=True)
+    (out / "surfaces" / "temperature").mkdir(parents=True, exist_ok=True)
+    write_json(out / "surfaces" / "owners.json", owners)
+    if len(temps):
+        (out / "surfaces" / "points.npy").write_bytes(npy_bytes(places, "<u2"))
+        (out / "surfaces" / "temperature" / "00000.npy").write_bytes(npy_bytes(temps, "<f4"))
+    span = [float(np.floor(temps.min())), float(np.ceil(max(temps.max(), inside)))] if len(temps) else [inside - 1.0, inside]
     write_json(out / "loss" / "elements.json", elements)
     (out / "loss" / "00000.npy").write_bytes(npy_bytes(values, "<f4"))
     known = values[np.isfinite(values)].astype(np.float64)
@@ -565,6 +645,8 @@ def solve(run: Path) -> dict:
         "items": [{"id": "loss", "kind": "field", "on": "element", "quantity": "heat_flow", "unit": "W", "dtype": "<f4",
                    "scale": 1.0, "offset": 0.0, "elements": "loss/elements.json",
                    "range": [float(min(known.min(initial=0.0), 0.0)), float(max(known.max(initial=0.0), 0.0))]},
+                  {"id": "surfaces", "kind": "samples", "in": "space", "owners": "surfaces/owners.json", "count": int(len(temps)),
+                   "values": [{"id": "temperature", "quantity": "surface_temperature", "unit": "degC", "range": span}]},
                   {"id": "rooms", "kind": "series", "file": "rooms.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}
     write_json(out / "result.json", record)
