@@ -62,6 +62,8 @@ RSE = 0.04
 #: Heat capacity of air by volume (Wh/m3K).
 AIR_WH_M3K = 0.34
 SERIES_ID_LENGTH = 31
+#: The solver's budget, as its ``solver.json`` states it.
+MAX_ROOMS = 2000
 
 
 # ------------------------------------------------------------------- what IFC states of an element
@@ -222,24 +224,32 @@ def _soup(entries: list[dict], meshes: dict) -> dict:
     all_tris = np.concatenate(tris)
     reach = np.array([REVEAL_M if entries[i]["ifcClass"] in OPENINGS else GAP_M for i in owners], dtype=float)
     return {"tris": all_tris, "normals": np.concatenate(normals), "owner": np.array(owners, dtype=np.int64),
-            "middle": all_tris.mean(axis=1), "reach": reach}
+            "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
 
 
 def _near(soup: dict, tris: np.ndarray) -> dict:
-    """The part of the soup that lies about a room: what is far away cannot bound it."""
+    """The part of the soup that reaches into the box about a room: what is far away cannot bound it.
+    A triangle counts by its own extent, not its middle: a long wall's lie far from a short room."""
     pts = tris.reshape(-1, 3)
     lo, hi = pts.min(axis=0) - MAX_THICKNESS_M, pts.max(axis=0) + MAX_THICKNESS_M
-    keep = ((soup["middle"] >= lo) & (soup["middle"] <= hi)).all(axis=1)
+    keep = ((soup["hi"] >= lo) & (soup["lo"] <= hi)).all(axis=1)
     return {key: value[keep] for key, value in soup.items()}
 
 
-def _mean_depth(region: Any, tris: np.ndarray, depth: np.ndarray, face: dict) -> tuple[Optional[float], float]:
-    """How far from a face the triangles lie, each counting by its area within ``region``; and that area."""
-    covered, weighted = 0.0, 0.0
-    for shape, d in _flat(tris, depth, face):
-        part = shape.intersection(region).area
-        covered += part
-        weighted += part * d
+def _mean_depth(region: Any, tris: np.ndarray, depth: np.ndarray, face: dict, farthest: bool) -> tuple[Optional[float], float]:
+    """How far from a face the triangles lie over ``region``, by area; and the area they cover.
+    At each place only the nearest of them counts (or the ``farthest``): where two parts of one
+    element meet inside it, the faces between them are not its outside."""
+    order = np.argsort(-depth if farthest else depth, kind="stable")
+    left, covered, weighted = region, 0.0, 0.0
+    for shape, d in _flat(tris[order], depth[order], face):
+        if left.is_empty:
+            break
+        part = shape.intersection(left).area
+        if part > 0:
+            covered += part
+            weighted += part * d
+            left = left.difference(shape)
     return (weighted / covered if covered > 0 else None), covered
 
 
@@ -247,8 +257,8 @@ def _thickness(region: Any, near: dict, mine: np.ndarray, along: np.ndarray, dep
     """An element's thickness behind ``region``: from its faces that look into the room to its faces
     that look away, where they lie behind most of the region. None when it has no far side there."""
     back = mine & (along > COS) & (depth > 0.0) & (depth <= MAX_THICKNESS_M)
-    near_side, _covered = _mean_depth(region, near["tris"][front], depth[front], face)
-    far_side, covered = _mean_depth(region, near["tris"][back], depth[back], face)
+    near_side, _covered = _mean_depth(region, near["tris"][front], depth[front], face, farthest=False)
+    far_side, covered = _mean_depth(region, near["tris"][back], depth[back], face, farthest=True)
     if near_side is None or far_side is None or covered < 0.5 * region.area or far_side <= near_side:
         return None
     return far_side - near_side
@@ -436,17 +446,33 @@ def surface_loss(surface: dict, inside: float, outside: float, ground: float) ->
     return surface["uWPerM2K"] * surface["areaM2"] * (inside - (ground if surface["to"] == "ground" else outside))
 
 
+def _bound(colder_by: list[float]) -> str:
+    """What a total is when surfaces are left out of it, from how much colder the other side of each
+    is: a surface to a colder side could only add to the total, one to a warmer side only take from it."""
+    if not colder_by:
+        return "exact"
+    if all(d >= 0 for d in colder_by):
+        return "least"
+    return "most" if all(d <= 0 for d in colder_by) else "open"
+
+
+#: How a total of each kind is worded: before the number, and after the sentence.
+WORDED = {"exact": ("", ""), "least": ("at least ", ""), "most": ("at most ", ""),
+          "open": ("", "; the surfaces with no U-value are not counted, and may add to it or take from it")}
+
+
 def zone_loss(zone: dict, inputs: dict) -> dict:
     """One room: what each surface lets out, the sums by kind, the air's share and the total."""
-    inside, outside = float(inputs["inside_c"]), float(inputs["outside_c"])
-    per_surface = [surface_loss(s, inside, outside, float(inputs["ground_c"])) for s in zone["surfaces"]]
+    inside, outside, ground = float(inputs["inside_c"]), float(inputs["outside_c"]), float(inputs["ground_c"])
+    per_surface = [surface_loss(s, inside, outside, ground) for s in zone["surfaces"]]
+    missing = [s for s, q in zip(zone["surfaces"], per_surface) if q is None]
     by_kind: dict[str, float] = {}
     for s, q in zip(zone["surfaces"], per_surface):
         if q is not None:
             by_kind[s["kind"]] = by_kind.get(s["kind"], 0.0) + q
     air = AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"] * (inside - outside)
-    return {"perSurface": per_surface, "byKind": by_kind, "air": air, "total": sum(by_kind.values()) + air,
-            "missing": [s for s, q in zip(zone["surfaces"], per_surface) if q is None]}
+    return {"perSurface": per_surface, "byKind": by_kind, "air": air, "total": sum(by_kind.values()) + air, "missing": missing,
+            "bound": _bound([inside - (ground if s["to"] == "ground" else outside) for s in missing])}
 
 
 def _series_ids(refs: list[str]) -> list[str]:
@@ -464,10 +490,10 @@ def _series_ids(refs: list[str]) -> list[str]:
 
 
 def _room_events(zone: dict, lost: dict, outside: float) -> list[dict]:
-    least = "at least " if lost["missing"] else ""
+    before, after = WORDED[lost["bound"]]
     shares = [f"{PLURAL[k]} {lost['byKind'][k]:,.0f}" for k in KINDS if k in lost["byKind"]] + [f"air {lost['air']:,.0f}"]
     events = [{"t": 0.0, "kind": "room", "ref": zone["ref"],
-               "text": f"{zone['ref']} loses {least}{lost['total']:,.0f} W at {outside:g} °C outside: {', '.join(shares)}"}]
+               "text": f"{zone['ref']} loses {before}{lost['total']:,.0f} W at {outside:g} °C outside: {', '.join(shares)}{after}"}]
     events += [{"t": 0.0, "kind": "missing", "ref": s["ref"],
                 "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zone['ref']} to {s['to']}) has no U-value: IFC states none "
                         "and its thickness and material do not give one; what it loses is not counted"} for s in lost["missing"]]
@@ -493,6 +519,8 @@ def solve(run: Path) -> dict:
     thermal = json.loads((run / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
     inputs = scenario["inputs"]
     zones = _chosen(thermal["zones"], list(inputs.get("rooms", [])))
+    if len(zones) > MAX_ROOMS:
+        raise SimError("inputs.rooms", f"{len(zones)} rooms is over this solver's budget of {MAX_ROOMS}: name the rooms to count")
     inside, outside = float(inputs["inside_c"]), float(inputs["outside_c"])
     losses = [zone_loss(zone, inputs) for zone in zones]
     elements, values = _per_element(zones, losses)
@@ -502,10 +530,11 @@ def solve(run: Path) -> dict:
     events = [e for zone, lost in zip(zones, losses) for e in _room_events(zone, lost, outside)]
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in thermal["assumptions"]]
     total, air = sum(lost["total"] for lost in losses), sum(lost["air"] for lost in losses)
-    least = "at least " if any(lost["missing"] for lost in losses) else ""
+    bounds = {lost["bound"] for lost in losses} - {"exact"}
+    before, after = WORDED[bounds.pop() if len(bounds) == 1 else "open" if bounds else "exact"]
     events.append({"t": 0.0, "kind": "total",
-                   "text": f"{len(zones)} room(s) lose {least}{total:,.0f} W in all at {outside:g} °C outside and {inside:g} °C inside: "
-                           f"{total - air:,.0f} through what bounds them, {air:,.0f} with the air"})
+                   "text": f"{len(zones)} room(s) lose {before}{total:,.0f} W in all at {outside:g} °C outside and {inside:g} °C inside: "
+                           f"{total - air:,.0f} through what bounds them, {air:,.0f} with the air{after}"})
 
     out = run / "out"
     (out / "loss").mkdir(parents=True, exist_ok=True)

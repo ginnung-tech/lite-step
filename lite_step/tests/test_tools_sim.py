@@ -689,9 +689,10 @@ def wall(name, x0, y0, x1, y1):
     return w
 
 
-def slab(name, z):
+def slab(name, z):                                         # two layers of 100 mm that touch: one slab of 200 mm
     s = Slab(name=name)
-    s.add(Box(name="body", start=Point(x=-T, y=-T, z=z), end=Point(x=7400, y=LY + T, z=z + 200), material=CONCRETE))
+    for layer, z0 in (("lower", z), ("upper", z + 100)):
+        s.add(Box(name=layer, start=Point(x=-T, y=-T, z=z0), end=Point(x=16400, y=LY + T, z=z0 + 100), material=CONCRETE))
     return s
 
 
@@ -703,13 +704,13 @@ def room(name, x0, x1):
 
 def generate_project():
     proj = Project(name="Two rooms")
-    south = wall("south", -T, -T, 7400, 0)
+    south = wall("south", -T, -T, 16400, 0)
     win = Window(name="view", width=1200, height=1200)     # a frame and a pane: two materials, and no U-value stated
     win.add(Box(name="frame", start=Point(x=0, y=60, z=0), end=Point(x=1200, y=140, z=50), material=Material(key="Timber_C24")))
     win.add(Box(name="glass", start=Point(x=0, y=90, z=50), end=Point(x=1200, y=110, z=1200), material=Material(key="Glass_Monolithic")))
     south.opening(win, along_center=2000 + T, up=900)
-    proj.add(south, wall("north", -T, LY, 7400, LY + T), wall("west", -T, 0, 0, LY), wall("east", 7200, 0, 7400, LY),
-             wall("middle", 4000, 0, 4200, LY), slab("floor", -200), slab("lid", H), room("living", 0, 4000), room("bed", 4200, 7200))
+    proj.add(south, wall("north", -T, LY, 16400, LY + T), wall("west", -T, 0, 0, LY), wall("east", 16200, 0, 16400, LY),
+             wall("middle", 4000, 0, 4200, LY), slab("floor", -200), slab("lid", H), room("living", 0, 4000), room("bed", 4200, 16200))
     return proj
 
 
@@ -806,7 +807,7 @@ def test_a_closed_box_loses_what_the_hand_calculation_says(heat_box, tmp_path):
 
 
 def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms, tmp_path):
-    """Checked by hand. Two rooms 2.5 m high, a living room of 4 x 3 m and a bedroom of 3 x 3 m, with
+    """Checked by hand. Two rooms 2.5 m high, a living room of 4 x 3 m and a long bedroom of 12 x 3 m, with
     200 mm of concrete all round and between them; the living room's south wall holds a window of
     1.2 x 1.2 m made of a timber frame and a pane, which states no U-value.
 
@@ -814,15 +815,18 @@ def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_mis
                 the wall to the bedroom, 7.5 m2: nothing, the bedroom is as warm
                 roof 12 x 4.167 x 32 = 1,600.0   floor 12 x 3.704 x 10 = 444.4   air 0.34 x 0.5 x 30 x 32 = 163.2
                 at least 5,296.2 W: the window is not counted
-        bed     walls 3 x 7.5 = 22.5 m2   22.5 x 3.704 x 32 = 2,666.7 W
-                roof 9 x 4.167 x 32 = 1,200.0   floor 9 x 3.704 x 10 = 333.3   air 0.34 x 0.5 x 22.5 x 32 = 122.4
-                4,322.4 W
+        bed     walls 30 + 30 + 7.5 = 67.5 m2   67.5 x 3.704 x 32 = 8,000.0 W
+                roof 36 x 4.167 x 32 = 4,800.0   floor 36 x 3.704 x 10 = 1,333.3   air 0.34 x 0.5 x 90 x 32 = 489.6
+                14,622.9 W
     """
     s = run_heat(two_rooms, tmp_path, "two-rooms", {})
     zones = _zones(s)
     living, bed = zones["space:living"], zones["space:bed"]
     assert living["by"]["wall:south"]["areaM2"] == pytest.approx(10 - 1.44, abs=1e-3), "the wall is net of its window"
-    assert bed["by"]["wall:south"]["areaM2"] == pytest.approx(7.5, abs=1e-3), "the same wall, the part that faces the other room"
+    assert bed["by"]["wall:south"]["areaM2"] == pytest.approx(30.0, abs=1e-3), "the same wall, the part that faces the other room"
+    assert living["by"]["wall:north"]["areaM2"] == pytest.approx(10.0, abs=1e-3), "4 m of a wall 16.6 m long"
+    assert bed["by"]["slab:lid"]["uWPerM2K"] == pytest.approx(U_ROOF, rel=1e-5), "two layers that touch are 200 mm thick, not their mean"
+    assert bed["by"]["slab:floor"]["uWPerM2K"] == pytest.approx(U_FLOOR_ON_GROUND, rel=1e-5)
     between = living["by"]["wall:middle"]
     assert between["to"] == "zone"
     assert between["toZone"] == "space:bed"
@@ -834,21 +838,25 @@ def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_mis
     assert window["uFrom"] is None
 
     living_by_hand = 26.06 * U_WALL * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
-    bed_by_hand = 22.5 * U_WALL * 32 + 9 * U_ROOF * 32 + 9 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 22.5 * 32
+    bed_by_hand = 67.5 * U_WALL * 32 + 36 * U_ROOF * 32 + 36 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 90 * 32
     totals = _room_totals(s)
     assert totals["space_living"] == pytest.approx(living_by_hand, rel=1e-5)
     assert totals["space_bed"] == pytest.approx(bed_by_hand, rel=1e-5)
     rooms = {e["ref"]: e["text"] for e in s["events"] if e["kind"] == "room"}
     assert rooms["space:living"].startswith("space:living loses at least 5,296 W"), rooms["space:living"]
-    assert rooms["space:bed"].startswith("space:bed loses 4,322 W"), "a room with nothing missing is not hedged"
+    assert rooms["space:bed"].startswith("space:bed loses 14,623 W"), "a room with nothing missing is not hedged"
     missing = [e for e in s["events"] if e["kind"] == "missing"]
     assert [e["ref"] for e in missing] == ["window:view:wall:south"], "only the window: the wall between the rooms loses nothing whatever its U-value"
-    assert "at least 9,619 W in all" in next(e["text"] for e in s["events"] if e["kind"] == "total")
+    assert "at least 19,919 W in all" in next(e["text"] for e in s["events"] if e["kind"] == "total")
     losses = _element_losses(s, zones)
-    assert losses["wall:south"] == pytest.approx((8.56 + 7.5) * U_WALL * 32, rel=1e-5), "an element's loss is summed over the rooms it faces"
+    assert losses["wall:south"] == pytest.approx((8.56 + 30) * U_WALL * 32, rel=1e-5), "an element's loss is summed over the rooms it faces"
     assert losses["wall:middle"] == pytest.approx(0.0, abs=1e-9)
     assert np.isnan(losses["window:view:wall:south"]), "no data, not zero"
     assert s["unresolvedRefs"] == []
+
+    summer = run_heat(two_rooms, tmp_path, "two-rooms-warm", {"outside_c": 30, "rooms": ["space:living"]})
+    told = next(e["text"] for e in summer["events"] if e["kind"] == "room")
+    assert "loses at most" in told, "with a warmer outside, what the window lets in could only lower the total"
 
 
 def test_a_u_value_ifc_states_is_used_as_it_is(two_rooms, tmp_path):
@@ -897,6 +905,9 @@ def test_a_room_the_model_does_not_have_is_refused_by_name(two_rooms, tmp_path):
         run_heat(only_a_beam, tmp_path, "no-rooms", {})
     assert no_rooms.value.path == "thermal"
     assert "IfcSpace" in no_rooms.value.reason
+    from tools.sim import heat
+    stated = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.heat-loss" / "solver.json").read_text(encoding="utf-8"))
+    assert stated["budget"] == {"maxRooms": heat.MAX_ROOMS}, "the budget the solver keeps to is the one it states"
 
 
 def test_a_door_leaf_and_a_pane_in_a_walls_hole_are_surfaces_of_their_own(project, tmp_path):
