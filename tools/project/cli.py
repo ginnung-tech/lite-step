@@ -121,7 +121,25 @@ def clone(project: str, folder: Path, *, token: str, api: str, opener=urllib.req
     grant = git_token(project, "read", token=token, api=api, opener=opener)
     _must(_git(["clone", "--quiet", "--origin", REMOTE, grant["remote"], str(folder)], secret=grant["token"]), "the clone")
     head = _git(["rev-parse", "--verify", "--quiet", "HEAD"], cwd=folder)
-    return {"project": project, "folder": str(folder), "commit": head.stdout.strip() or None, "empty": head.returncode != 0}
+    return {"project": project, "folder": str(folder), "commit": head.stdout.strip() or None, "empty": head.returncode != 0,
+            "descriptor": _descriptor(folder, project, grant.get("project"))}
+
+
+def _descriptor(folder: Path, project: str, given: object) -> str:
+    """Sees to the clone's ``ginnung.json``: ``present`` when the repository carries one, ``written`` when it had
+    none and Ginnung's token reply named the project's (a project cloned before its first build: nothing has
+    run yet that could commit one), ``missing`` when neither. Ginnung is the file's author; it is written as
+    given and never made up here. The next push commits it."""
+    path = folder / "ginnung.json"
+    if path.is_file():
+        return "present"
+    if given is None:
+        return "missing"
+    if not isinstance(given, dict) or given.get("schemaVersion") != 1 or given.get("projectId") != project:
+        raise ProjectError(f"Ginnung's reply describes another project than {project}, or in a form this version "
+                           "does not read: nothing was written (update lite-step, or report it)")
+    path.write_bytes((json.dumps(given, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return "written"
 
 
 def push(folder: Path, message: str | None, *, token: str, api: str, opener=urllib.request.urlopen) -> dict:
@@ -165,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "clone":
             out = clone(a.project, Path(a.folder or a.project).resolve(), token=token, api=api)
             said = f"cloned {out['project']} into {out['folder']}" + (" (the project is empty)" if out["empty"] else f" at {out['commit'][:7]}")
+            if out["descriptor"] == "written":
+                said += "\nwrote ginnung.json (the project had none yet); your next push commits it"
+            elif out["descriptor"] == "missing":
+                said += ("\nthe project has no ginnung.json yet and Ginnung named none: `lite-step project push` "
+                         "will refuse this clone until the project has been built once in the app")
         elif a.command == "push":
             out = push(Path(a.folder).resolve(), a.message, token=token, api=api)
             said = f"pushed {out['commit'][:7]} to {out['project']}" + ("" if out["committed"] else " (nothing new to commit)")
