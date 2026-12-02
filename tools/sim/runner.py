@@ -30,7 +30,8 @@ BUILTIN_DIR = Path(__file__).resolve().parent / "solvers"
 #: Built-in solvers: the module whose ``solve(run_dir)`` is the solver, and the sources its hash covers.
 BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
             "ginnung.frame": ("tools.sim.frame", ("frame.py",)),
-            "ginnung.leak": ("tools.sim.leak", ("leak.py",))}
+            "ginnung.leak": ("tools.sim.leak", ("leak.py",)),
+            "ginnung.heat-loss": ("tools.sim.heat", ("heat.py",))}
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.

@@ -20,14 +20,14 @@ from tools.survey.layers import LayerError, npy_bytes as _npy_bytes, read_npy as
 
 VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
-EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "materials", "terminals", "surfaces")
+EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
 KINDS = ("field", "vectors", "displacement", "samples", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area")
+              "air_flow", "area", "heat_flow")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",

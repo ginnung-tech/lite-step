@@ -427,13 +427,36 @@ A pressure test of the model from the inside (`tools/sim/leak.py`), as a blower-
 
 A closed box of 6 x 4 x 2.5 m is tight. With a 300 x 300 mm hole in its lid the test finds one hole, in the lid, of 900 cm2, letting out `0.61 x 0.09 x sqrt(2 x 50 / 1.2)` = 0.50 m3/s. With no lid the room stands open. A doorway of 900 x 2100 mm with no leaf is named as the door that does not close (`lite_step/tests/test_tools_sim.py`).
 
+### The built-in solver: `ginnung.heat-loss`
+
+What each room loses on a cold day (`tools/sim/heat.py`): steady heat loss at a design temperature, through every element that bounds the room and with the air. It needs no input but a model with rooms (`IfcSpace`):
+
+```json
+{ "scenario": "1.0", "name": "cold-day", "title": "Heat loss at -12 °C", "solver": "ginnung.heat-loss",
+  "inputs": { "outside_c": -12 } }
+```
+
+- **Read from the IFC alone**, so any IFC with rooms serves (the `thermal` model input):
+  - a room's **surfaces** are the parts of walls, slabs, roofs, windows and doors that lie on the room's own boundary (its `IfcSpace` solid, within 5 cm) and face it, measured in the plane of that boundary. A wall that runs past two rooms gives each its own part. A window or a door is a surface of its own, and its wall is net of it;
+  - **what a surface is** comes from its element's class: a slab above the room is a `roof`, a slab below it a `floor`;
+  - **the other side** is another room where one lies within 1 m behind the surface, the ground under a floor on the lowest floor level, else outside. No unheated space is told apart: IFC has no plain statement of one;
+  - **the U-value** is `ThermalTransmittance` where IFC states it (`Pset_WallCommon`, `Pset_SlabCommon`, `Pset_RoofCommon`, `Pset_WindowCommon`, `Pset_DoorCommon`). Else it is derived: `1 / (Rsi + d / lambda + Rse)` from the element's material layers, or from its thickness measured on its geometry and its one material's `Pset_MaterialThermal.ThermalConductivity`, with the surface resistances of EN ISO 6946 (inside 0.13 for a wall, 0.10 for a roof, 0.17 for a floor; outside 0.04, nothing against the ground). An element of several materials and no layers gets none.
+- **The method:** per surface `Q = U x A x (inside - other side)`, the other side being `outside_c` (default -12), `ground_c` (10), or for another room the same as inside (nothing is lost). With the air `Q = 0.34 x air_changes_per_h x volume x (inside - outside)` (default 0.5 an hour). `inside_c` is 20 by default; `rooms` names the rooms to count (all by default).
+- **A surface with no U-value is not counted and not guessed.** It is an event `missing` that names the element, its element shows as "no data", and the room's total is worded "at least".
+- **The result** (one frame): `loss`, what each element lets out in watts, summed over the rooms it faces, which the app colours the elements by; `rooms`, each room's total with the air; and events: a line per room ("space:living loses at least 5,296 W at -12 °C outside: walls 3,089, roof 1,600, floor 444, air 163"), every `missing` surface, **every assumption made** (each derived U-value with its thickness, material and resistances) and the total.
+- **What it is not:** no solar gains, no thermal bridges, no internal gains, no dynamics, no moisture. It is level `experimental` and not a design calculation.
+
+#### Checked by hand (heat loss)
+
+A closed room of 6 x 4 x 2.5 m inside 200 mm of concrete (2.0 W/mK), at 20 °C with -12 °C outside and 10 °C in the ground: the walls are 50 m2 at `1 / (0.13 + 0.1 + 0.04)` = 3.70 W/m2K and lose 5,926 W, the roof 24 m2 at 4.17 loses 3,200 W, the floor on the ground 24 m2 at 3.70 loses 889 W, and half an air change an hour takes `0.34 x 0.5 x 60 x 32` = 326 W: 10,341 W in all, which is what the solver gives. Of two such rooms side by side, the wall between them loses nothing, the wall that runs past both is shared out by the part that faces each, and a window of frame and pane with no stated U-value is reported as missing and the room's total as "at least" (`lite_step/tests/test_tools_sim.py`).
+
 ### Your own solver
 
 A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, with a `solver.json` and a program in any language. `tools/sim/examples/acme.warm-air/` is one to copy (Python, 70 lines): it reads a voxel grid and writes a temperature field.
 
 - **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
 - **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
-- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`), `thermal` (the rooms and what bounds them: each surface's area, what is on its other side and its U-value; see `ginnung.heat-loss`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
 - **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
