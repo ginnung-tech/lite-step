@@ -461,6 +461,13 @@ WORDED = {"exact": ("", ""), "least": ("at least ", ""), "most": ("at most ", ""
           "open": ("", "; the surfaces with no U-value are not counted, and may add to it or take from it")}
 
 
+def _one_bound(bounds: set[str]) -> str:
+    """What the sum of several rooms' totals is, from what each of the hedged ones is."""
+    if not bounds:
+        return "exact"
+    return next(iter(bounds)) if len(bounds) == 1 else "open"
+
+
 def zone_loss(zone: dict, inputs: dict) -> dict:
     """One room: what each surface lets out, the sums by kind, the air's share and the total."""
     inside, outside, ground = float(inputs["inside_c"]), float(inputs["outside_c"]), float(inputs["ground_c"])
@@ -531,7 +538,7 @@ def solve(run: Path) -> dict:
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in thermal["assumptions"]]
     total, air = sum(lost["total"] for lost in losses), sum(lost["air"] for lost in losses)
     bounds = {lost["bound"] for lost in losses} - {"exact"}
-    before, after = WORDED[bounds.pop() if len(bounds) == 1 else "open" if bounds else "exact"]
+    before, after = WORDED[_one_bound(bounds)]
     events.append({"t": 0.0, "kind": "total",
                    "text": f"{len(zones)} room(s) lose {before}{total:,.0f} W in all at {outside:g} °C outside and {inside:g} °C inside: "
                            f"{total - air:,.0f} through what bounds them, {air:,.0f} with the air{after}"})
