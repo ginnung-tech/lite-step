@@ -363,8 +363,31 @@ def test_the_contracts_valid_fixtures_are_read():
     check_scenario(json.loads((CONTRACT / "scenario.json").read_text(encoding="utf-8")), egress)
     assert check_result(CONTRACT / "one-room")["people"] == 3
     assert check_result(CONTRACT / "heat-box")["record"]["grid"]["shape"] == [4, 3, 2]
+    per_element = check_result(CONTRACT / "frame-load")
+    assert per_element["record"]["grid"] is None
+    assert per_element["record"]["compression"] == "none"
+    bent = check_result(CONTRACT / "bent-beam", known_refs=set())
+    assert bent["record"]["items"][0]["kind"] == "displacement"
+    assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"
     ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.egress" / "solver.json").read_text(encoding="utf-8"))
     assert ours["inputs"]["properties"].keys() == egress["inputs"]["properties"].keys(), "the built-in solver takes what the contract's fixture says"
+
+
+def test_a_displacement_is_checked_against_its_arrays(tmp_path):
+    def result(change):
+        shutil.copytree(CONTRACT / "bent-beam", tmp_path / "r", dirs_exist_ok=True)
+        doc = json.loads((CONTRACT / "bent-beam" / "result.json").read_text(encoding="utf-8"))
+        change(doc["items"][0])
+        (tmp_path / "r" / "result.json").write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(SimError) as refused:
+            check_result(tmp_path / "r")
+        return refused.value.path
+
+    assert result(lambda item: item.update(stations=4)) == "bend/00000.npy", "the arrays hold five stations"
+    assert result(lambda item: item.update(range=[0.0, 0.005])) == "items[0].range", "the beam sags 20 mm"
+    assert result(lambda item: item.update(range=[-1.0, 0.02])) == "items[0].range", "a range starts at zero"
+    assert result(lambda item: item.update(unit="mm")) == "items[0].unit"
+    assert result(lambda item: item.update(stations=1)) == "items[0].stations"
 
 
 def _refusals():

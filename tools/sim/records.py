@@ -22,7 +22,7 @@ VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
 EXPORTS = ("spaces", "openings", "walkable", "voxels", "materials", "terminals", "surfaces", "centerlines")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
-KINDS = ("field", "vectors", "paths", "states", "series", "events")
+KINDS = ("field", "vectors", "displacement", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
@@ -575,5 +575,52 @@ def _check_events(ctx: _Reading, item: dict, p: str) -> None:
             ctx.refs.append(_text(ev["ref"], f"{where}.ref"))
 
 
-_ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "paths": _check_paths, "states": _check_states,
+def _bent_elements(ctx: _Reading, item: dict, p: str) -> int:
+    """The elements a displacement names, each with its rest axis; how many there are."""
+    elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
+    if not isinstance(elements, list) or not elements:
+        raise SimError(f"{p}.elements", "must list the elements that bend")
+    for i, e in enumerate(elements):
+        at = f"{p}.elements[{i}]"
+        _keys(e, ["globalId", "axis"], (), at)
+        _text(e["globalId"], f"{at}.globalId")
+        axis = e["axis"]
+        if not (isinstance(axis, list) and len(axis) == 2 and all(isinstance(end, list) and len(end) == 3 for end in axis)):
+            raise SimError(f"{at}.axis", "must be [[x, y, z], [x, y, z]]")
+        ends = np.array([[_num(v, f"{at}.axis") for v in end] for end in axis])
+        if float(np.linalg.norm(ends[1] - ends[0])) <= 0.0:
+            raise SimError(f"{at}.axis", "must have a length")
+        ctx.refs.append(e["globalId"])
+    return len(elements)
+
+
+def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
+    """How elements bend (contract 1.1): per element, stations along its rest axis, each with a
+    translation in metres and a rotation vector in radians."""
+    _keys(item, ["id", "kind", "elements", "stations", "unit", "range"], (), p)
+    stations = _whole(item["stations"], f"{p}.stations", 2)
+    if stations > 64:
+        raise SimError(f"{p}.stations", "must be at most 64")
+    if item["unit"] != "m":
+        raise SimError(f"{p}.unit", "displacements are in metres")
+    if not isinstance(item["range"], list) or len(item["range"]) != 2:
+        raise SimError(f"{p}.range", "must be [0, largest translation]")
+    lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+    if abs(lo) > 1e-12 or hi < 0.0:
+        raise SimError(f"{p}.range", "must be [0, largest translation]: a length moved is never below zero")
+    shape = (_bent_elements(ctx, item, p), stations, 6)
+    tol = 1e-6 * max(1.0, hi)
+    for frame in range(ctx.frames):
+        rel = f"{item['id']}/{frame:05d}{ctx.suffix}"
+        data = read_npy(_file(ctx.root, rel, f"{p} frame {frame}"))
+        if data.shape != shape or data.dtype != np.dtype("<f4"):
+            raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
+        moved = np.linalg.norm(data[..., :3].astype(np.float64), axis=-1)
+        moved = moved[np.isfinite(moved)]
+        if len(moved) and moved.max() > hi + tol:
+            raise SimError(f"{p}.range", f"frame {frame} moves up to {moved.max():g} m, beyond {hi:g}")
+
+
+_ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
+                "paths": _check_paths, "states": _check_states,
                 "series": _check_series, "events": _check_events}
