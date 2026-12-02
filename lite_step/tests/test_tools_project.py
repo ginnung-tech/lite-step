@@ -28,16 +28,19 @@ SECRET = "art_v1_abcdef0123456789?expires=1790000000"
 class FakeApi:
     """Answers POST /git/tokens with a token for the bare repository, and keeps what it was asked."""
 
-    def __init__(self, remote: Path, status: int = 200):
-        self.remote, self.status, self.asked = remote, status, []
+    def __init__(self, remote: Path, status: int = 200, project: object = None):
+        self.remote, self.status, self.asked, self.project = remote, status, [], project
 
     def __call__(self, request, timeout=30):
         self.asked.append({"url": request.full_url, "body": json.loads(request.data), "headers": dict(request.header_items())})
         if self.status != 200:
             raise urllib.error.HTTPError(request.full_url, self.status, "refused", {}, io.BytesIO(b""))
         scope = self.asked[-1]["body"]["scope"]
-        return io.BytesIO(json.dumps({"remote": str(self.remote), "repoName": "user.P0001", "scope": scope, "token": SECRET,
-                                      "expiresAt": "2026-12-02T12:00:00Z"}).encode("utf-8"))
+        reply = {"remote": str(self.remote), "repoName": "user.P0001", "scope": scope, "token": SECRET,
+                 "expiresAt": "2026-12-02T12:00:00Z"}
+        if self.project is not None:
+            reply["project"] = self.project
+        return io.BytesIO(json.dumps(reply).encode("utf-8"))
 
 
 @pytest.fixture
@@ -129,3 +132,71 @@ def test_refusals_say_what_to_do(bare, tmp_path, monkeypatch):
     plain.mkdir()
     with pytest.raises(cli.ProjectError, match="no ginnung.json"):
         cli.push(plain, None, token="t", api=API, opener=FakeApi(bare))
+
+
+DESCRIPTOR = {"schemaVersion": 1, "projectId": "P0001", "name": "Blåbær & co", "ifcSchema": "IFC4X3_ADD2",
+              "bcf": {"baseUrl": "https://api.example.invalid/bcf/2.1", "projectId": "P0001"},
+              "files": {"origin": "https://example.invalid"}, "git": {"hub": "ginnung", "upstreams": []},
+              "resolver": "ginnung"}
+
+
+def test_a_project_cloned_before_its_first_build_gets_its_descriptor_and_can_be_pushed(bare, tmp_path):
+    """Found 2026-12-02: a project made in the app and cloned before any build had no ginnung.json (nothing had
+    run that could commit one), and the push from that clone was refused. Ginnung's token reply names the
+    descriptor; the clone writes it as given and the first push commits it."""
+    api = FakeApi(bare, project=DESCRIPTOR)
+    here = tmp_path / "here"
+    assert cli.clone("P0001", here, token="client", api=API, opener=api)["descriptor"] == "written"
+    written = (here / "ginnung.json").read_bytes()
+    assert written == (json.dumps(DESCRIPTOR, indent=2, ensure_ascii=False) + "\n").encode("utf-8"), "as given, LF, UTF-8"
+    assert b"\r" not in written and "Blåbær & co".encode("utf-8") in written
+    (here / "model").mkdir()
+    (here / "model" / "output.py").write_text("result = None\n", encoding="utf-8")
+    pushed = cli.push(here, "feat(model): a first model", token="client", api=API, opener=api)
+    tree = subprocess.run(["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", pushed["commit"]],
+                          capture_output=True, text=True).stdout.split()
+    assert "ginnung.json" in tree, "the first push commits the descriptor"
+    # A clone of a repository that carries one keeps it, whatever the reply says.
+    there = tmp_path / "there"
+    other = FakeApi(bare, project={**DESCRIPTOR, "name": "Renamed since"})
+    assert cli.clone("P0001", there, token="client", api=API, opener=other)["descriptor"] == "present"
+    assert json.loads((there / "ginnung.json").read_text(encoding="utf-8")) == DESCRIPTOR, "the committed one, not the reply's"
+
+
+def test_a_descriptor_is_never_made_up_and_never_another_projects(bare, tmp_path):
+    none_named = tmp_path / "none"
+    assert cli.clone("P0001", none_named, token="client", api=API, opener=FakeApi(bare))["descriptor"] == "missing"
+    assert not (none_named / "ginnung.json").exists(), "no reply, no file"
+    for i, wrong in enumerate(({**DESCRIPTOR, "projectId": "P0002"}, {**DESCRIPTOR, "schemaVersion": 2}, "P0001", [DESCRIPTOR])):
+        folder = tmp_path / f"wrong-{i}"
+        with pytest.raises(cli.ProjectError, match="nothing was written"):
+            cli.clone("P0001", folder, token="client", api=API, opener=FakeApi(bare, project=wrong))
+        assert not (folder / "ginnung.json").exists()
+
+
+def test_a_descriptor_is_never_written_through_what_the_repository_put_in_its_place(bare, tmp_path):
+    """A repository may carry anything under the name ginnung.json: a link that points out of the clone (even at
+    nothing), or a folder. Writing there could create a file outside the clone."""
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "--quiet", str(bare), str(seed)], check=True, capture_output=True)
+    (seed / "ginnung.json").mkdir()
+    (seed / "ginnung.json" / "keep").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "--all"], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "chore: a folder where the file belongs"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "--quiet", "origin", "HEAD:refs/heads/main"], cwd=seed, check=True, capture_output=True)
+    with pytest.raises(cli.ProjectError, match="not a plain file"):
+        cli.clone("P0001", tmp_path / "here", token="client", api=API, opener=FakeApi(bare, project=DESCRIPTOR))
+
+
+def test_a_descriptor_is_never_written_through_a_link(tmp_path):
+    """The link itself, on the function: a checkout makes a real link only where the system allows one."""
+    folder, outside = tmp_path / "linked", tmp_path / "outside.json"
+    folder.mkdir()
+    try:
+        (folder / "ginnung.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("this system does not let the test make a symbolic link")
+    with pytest.raises(cli.ProjectError, match="not a plain file"):
+        cli._descriptor(folder, "P0001", DESCRIPTOR)
+    assert not outside.exists(), "nothing was written through the link"
+

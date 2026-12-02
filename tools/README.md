@@ -471,6 +471,7 @@ lite-step project pull my-project
 
 - It speaks **Ginnung's API**, not a socket on this machine. Each command asks for a short-lived Git token (`POST /git/tokens`, read scope for clone and pull, write scope for push) with your client token: `GINNUNG_CLIENT_TOKEN`, or `~/.ginnung/client-token.json` as signing in from VS Code writes it (`{"token", "apiBaseUrl"}`).
 - **The Git token is in no argument and in no file.** Git gets it from a credential helper that reads the environment of that one command; the clone's remote `ginnung` is the plain address.
+- A project made in the app and cloned before its first build has no `ginnung.json` yet. `clone` then writes the one Ginnung's token reply names, as given, and says so; your first push commits it. It never makes one up, and never replaces one the repository carries.
 - `push` stages everything, commits when something changed (`-m`, else "Update the model") and pushes `HEAD` to the project's `main`. The project is the one `ginnung.json` names.
 - **Testing what an agent does with a model:** build the model here, push it, then ask Gróa in the app only for what you are testing (a simulation, a check). The model is then exactly the one you made.
 
