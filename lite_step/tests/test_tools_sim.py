@@ -874,14 +874,27 @@ def test_a_u_value_ifc_states_is_used_as_it_is(two_rooms, tmp_path):
     assert "windows 51" in told
     assert not any(e["kind"] == "missing" for e in s["events"])
 
+    # A wall that states its U-value says nothing of the window in it.
+    ifc = ifcopenshell.open(str(two_rooms / "model" / "output.ifc"))
+    south = next(w for w in ifc.by_type("IfcWall") if w.Name == "wall:south")
+    pset = ifcopenshell.api.run("pset.add_pset", ifc, product=south, name="Pset_WallCommon")
+    ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties={"ThermalTransmittance": 0.3})
+    ifc.write(str(tmp_path / "walled.ifc"))
+    assert cli.main(["export", "--ifc", str(tmp_path / "walled.ifc"), "--out", str(tmp_path / "walled"), "--needs", "thermal"]) == 0
+    thermal = json.loads((tmp_path / "walled" / "thermal.json").read_text(encoding="utf-8"))
+    by = {s["ref"]: s for s in next(z for z in thermal["zones"] if z["ref"] == "space:living")["surfaces"]}
+    assert by["wall:south"]["uWPerM2K"] == pytest.approx(0.3)
+    assert by["window:view:wall:south"]["uWPerM2K"] is None, "the window is aggregated under the wall, and is still its own surface"
+
 
 def test_a_room_the_model_does_not_have_is_refused_by_name(two_rooms, tmp_path):
     with pytest.raises(SimError) as refused:
         run_heat(two_rooms, tmp_path, "wrong-room", {"rooms": ["space:nope"]})
     assert refused.value.path == "inputs.rooms[0]"
     assert "space:living" in refused.value.reason, "the refusal names the rooms there are"
+    only_a_beam = _frame_project(tmp_path / "beam", portal=False)
     with pytest.raises(SimError) as no_rooms:
-        run_heat(_frame_project(tmp_path / "beam", portal=False), tmp_path, "no-rooms", {})
+        run_heat(only_a_beam, tmp_path, "no-rooms", {})
     assert no_rooms.value.path == "thermal"
     assert "IfcSpace" in no_rooms.value.reason
 

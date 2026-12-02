@@ -27,6 +27,7 @@ could not be counted.
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -66,7 +67,7 @@ SERIES_ID_LENGTH = 31
 # ------------------------------------------------------------------- what IFC states of an element
 
 def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         return None
     return float(value)
 
@@ -82,14 +83,15 @@ def _owner(product: Any, element: Any) -> Any:
 
 
 def _stated_u(owner: Any, element: Any) -> tuple[Optional[float], Optional[str]]:
-    """``ThermalTransmittance`` of the element, or of the roof or wall it is a part of."""
-    at = owner
-    while at is not None:
+    """``ThermalTransmittance`` of the element itself; a slab that is part of a roof may take the roof's.
+    A door or a window never takes its wall's: it is a surface of its own."""
+    above = element.get_aggregate(owner)
+    roof = [above] if owner.is_a("IfcSlab") and above is not None and above.is_a("IfcRoof") else []
+    for at in [owner, *roof]:
         for cls, pset in ENVELOPE.items():
             value = _number(element.get_psets(at).get(pset, {}).get("ThermalTransmittance")) if at.is_a(cls) else None
             if value is not None:
                 return value, f"{pset}.ThermalTransmittance"
-        at = element.get_aggregate(at)
     return None, None
 
 
