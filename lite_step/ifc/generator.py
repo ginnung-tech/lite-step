@@ -56,6 +56,7 @@ from lite_step.models import taxonomy as tx
 from lite_step.compiler import frames
 from lite_step.ifc.entity_cache import EntityCache, snap_to_precision
 from lite_step.ifc.schema_version import IFC_OUTPUT_SCHEMA
+from lite_step.ifc.opening_operation import door_operation, window_partitioning  # noqa: E402
 from lite_step.ifc.geometry import (
     dsl_to_ifc_point as _dsl_to_ifc_point,
     extend_cut_for_boolean as _extend_cut_for_boolean,
@@ -2515,10 +2516,20 @@ def _create_fill_from_assembly(model, context, ifc_opening, child,
 
     if isinstance(child, Door):
         ifc_fill = _create_ifc_entity(model, "IfcDoor", name=child.ifc_name, predefined_type="DOOR")
+        ifc_fill.OperationType, ifc_fill.UserDefinedOperationType = door_operation(child)
     elif isinstance(child, Window):
         ifc_fill = _create_ifc_entity(model, "IfcWindow", name=child.ifc_name, predefined_type="WINDOW")
+        ifc_fill.PartitioningType, ifc_fill.UserDefinedPartitioningType = window_partitioning(child)
     else:
         return None
+
+    # The opening's size, in the file's length unit (metres after normalize):
+    # the stated width/height, or the size inferred from the joinery. Both are
+    # IfcPositiveLengthMeasure, so a zero (which validation refuses earlier)
+    # is left unset rather than written invalid.
+    if place.width > 0 and place.height > 0:
+        ifc_fill.OverallWidth = float(place.width)
+        ifc_fill.OverallHeight = float(place.height)
 
     # Place fill at opening position
     matrix = np.array([

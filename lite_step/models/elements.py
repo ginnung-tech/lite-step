@@ -831,6 +831,12 @@ class BimElement(BaseModel):
             # collide in the ID-uniqueness compile check.
             merged.pop("id", None)
         derived = cls(**merged)
+        # The copy states what the template stated plus the overrides, not
+        # every field it was constructed with: a default carried over is
+        # still a default (a Door's ``swing`` is NOTDEFINED in the IFC until
+        # someone writes it, see ``ifc.opening_operation``).
+        object.__setattr__(derived, "__pydantic_fields_set__",
+                           set(self.model_fields_set) | set(overrides))
         # Deep-copy private mutable state (child lists, boolean operands) so
         # a derived copy never shares containers with its template.
         private_state = self.__pydantic_private__ or {}
