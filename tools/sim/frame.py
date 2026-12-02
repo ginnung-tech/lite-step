@@ -415,7 +415,8 @@ def solve(run: Path) -> dict:
     loads: dict[str, float] = {}
     for i, load in enumerate(inputs.get("line_loads", [])):
         if load["member"] not in by_ref:
-            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'")
+            names = ", ".join(m["ref"] for m in frame["members"][:20])
+            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'; its members are: {names}")
         ref = by_ref[load["member"]]["ref"]
         loads[ref] = loads.get(ref, 0.0) + float(load["n_per_m"])
     solved = analyse(frame, loads, bool(inputs.get("self_weight", True)))
