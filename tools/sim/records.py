@@ -20,7 +20,7 @@ from tools.survey.layers import LayerError, npy_bytes as _npy_bytes, read_npy as
 
 VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
-EXPORTS = ("spaces", "openings", "walkable", "voxels", "materials", "terminals", "surfaces", "centerlines")
+EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
 KINDS = ("field", "vectors", "displacement", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",

@@ -8,9 +8,11 @@ frame: metres, Z up, the IFC's coordinates.
 - ``walkable``: one floor as a grid, a cell blocked where anything solid stands between ankle and
   head height. Doors stand open and are not obstacles; windows are.
 - ``voxels``: the surfaces of everything solid as a 3D grid.
+- ``frame``: every beam, column and member as a line with its section and stiffness, joined into a
+  frame (``tools/sim/frame.py``).
 
-The other exports of the contract (``materials``, ``terminals``, ``surfaces``, ``centerlines``) are
-not built yet and are refused by name.
+The other exports of the contract (``materials``, ``terminals``, ``surfaces``) are not built yet and
+are refused by name.
 """
 from __future__ import annotations
 
@@ -32,14 +34,14 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "1"
+CACHE_VERSION = "2"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
 #: A door's or a window's footprint reaches this far either side of its plane, to pass the wall.
 THROUGH_M = 0.35
 MAX_CELLS = 16_000_000
-BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels")
+BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame")
 _CHUNK_POINTS = 2_000_000
 
 
@@ -85,6 +87,9 @@ class Model:
     storeys: list[dict] = field(default_factory=list)
     #: every product's name and GlobalId: what a result may refer to
     refs: set[str] = field(default_factory=set)
+    #: beams, columns and members: {ref, globalId, ifcClass, meshIds, parts (GlobalIds that carry the
+    #: geometry), material (what IFC states of it) | None}
+    structural: list[dict] = field(default_factory=list)
 
     def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
         """Every solid triangle as (n, 3, 3)."""
@@ -135,7 +140,7 @@ def _pack(model: Model, target: Path) -> None:
     tris = [model.meshes[i][2] for i in ids]
     facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
-             "refs": sorted(model.refs),
+             "refs": sorted(model.refs), "structural": model.structural,
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
                            "sill": o.sill, "sizeFrom": o.size_from, "halfDepth": o.half_depth} for o in model.openings]}
@@ -161,6 +166,7 @@ def _unpack(source: Path) -> Model:
                                  tris[t_ends[n] - data["tri_counts"][n]:t_ends[n]])
     model.not_solid, model.door_parts = set(facts["notSolid"]), set(facts["doorParts"])
     model.spaces, model.storeys, model.refs = facts["spaces"], facts["storeys"], set(facts["refs"])
+    model.structural = facts["structural"]
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
                               height=o["height"], sill=o["sill"], size_from=o["sizeFrom"], half_depth=o["halfDepth"])
@@ -252,6 +258,25 @@ def _load(path: Path) -> Model:
                 along=flat / np.linalg.norm(flat), through=through / np.linalg.norm(through),
                 width=float(width), height=float(height), sill=float(centre[2]), size_from=size_from,
                 half_depth=half_depth))
+
+    from tools.sim import frame as sim_frame
+    seen_structural: set[int] = set()
+    for cls in sim_frame.STRUCTURAL:
+        for product in ifc.by_type(cls):
+            if product.id() in seen_structural:
+                continue
+            seen_structural.add(product.id())
+            # The geometry and the material may sit on the element or on the parts it is made of.
+            family = [product, *element.get_decomposition(product)]
+            carrying = [p for p in family if p.id() in model.meshes and len(model.meshes[p.id()][2])]
+            material = next((m for m in (element.get_material(p) for p in family) if m is not None), None)
+            if material is not None and not material.is_a("IfcMaterial"):
+                inner = [m for m in ifc.traverse(material) if m.is_a("IfcMaterial")]
+                material = inner[0] if inner else None
+            model.structural.append({
+                "ref": _ref(product, names), "globalId": product.GlobalId, "ifcClass": product.is_a(),
+                "meshIds": [p.id() for p in carrying], "parts": [p.GlobalId for p in carrying],
+                "material": sim_frame.material_facts(material, element.get_psets(material)) if material is not None else None})
 
     for storey in ifc.by_type("IfcBuildingStorey"):
         model.storeys.append({"ref": _ref(storey, names), "globalId": storey.GlobalId,
@@ -406,6 +431,10 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
             write_json(out_dir / "openings.json", {"openings": "1.0", "units": "m", "frame": "z-up",
                                                    "items": [o.record() for o in model.openings]})
             written.append("openings.json")
+        elif kind == "frame":
+            from tools.sim import frame as sim_frame
+            write_json(out_dir / "frame.json", sim_frame.export(model.structural, model.meshes))
+            written.append("frame.json")
         elif kind == "walkable":
             level = floor_m if floor_m is not None else floor_of(model, [])
             record, grid = walkable(model, level, cell_m=float(need.get("cellM", 0.1)))

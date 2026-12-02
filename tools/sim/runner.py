@@ -28,7 +28,8 @@ from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result,
 
 BUILTIN_DIR = Path(__file__).resolve().parent / "solvers"
 #: Built-in solvers: the module whose ``solve(run_dir)`` is the solver, and the sources its hash covers.
-BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",))}
+BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
+            "ginnung.frame": ("tools.sim.frame", ("frame.py",))}
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.

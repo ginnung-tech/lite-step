@@ -1,0 +1,52 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.frame",
+  "version": "0.1.0",
+  "title": "Frame under load",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "Linear static analysis of beams, columns and members as lines with stiffness (direct stiffness method); axes, sections and joints are measured on the model's geometry and the lowest points are held fixed",
+    "validFor": "Small deflections of straight members that stay elastic. No slabs or walls, no buckling, no yielding, no connections softer than rigid. Not a design check",
+    "validation": [
+      {
+        "case": "cantilever-under-its-own-weight",
+        "report": "tools/README.md#checked-by-hand"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    { "export": "frame" }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "self_weight": { "type": "boolean", "default": true, "title": "Count the members' own weight" },
+      "line_loads": {
+        "type": "array",
+        "default": [],
+        "title": "Loads along members, downward",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["member", "n_per_m"],
+          "properties": {
+            "member": { "type": "string", "x-ref": { "ifcClass": ["IfcBeam", "IfcColumn", "IfcMember"] }, "title": "The member" },
+            "n_per_m": { "type": "number", "minimum": 0, "maximum": 10000000, "title": "Newtons per metre of its length" }
+          }
+        }
+      }
+    }
+  },
+  "outputs": [
+    { "id": "bend", "kind": "displacement" },
+    { "id": "summary", "kind": "series" },
+    { "id": "events", "kind": "events" }
+  ],
+  "budget": { "maxMembers": 2000 },
+  "run": { "env": "builtin", "gpu": "none", "timeoutS": 600 }
+}

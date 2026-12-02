@@ -299,7 +299,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress"]
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 
@@ -436,3 +436,106 @@ def test_placement_uses_a_shuffle_any_implementation_can_repeat():
     # Pinned: the C++ engine of this solver must give these exact orders.
     assert shuffled(8, 1) == SHUFFLE_8_SEED_1
     assert shuffled(1, 5) == [0] and shuffled(0, 5) == []
+
+
+# ------------------------------------------------------------------------------------- the frame
+
+FRAME_MODEL = '''
+from lite_step import compile_main
+from lite_step.models import Project, Column, Beam, Box, Point, Material
+
+TIMBER = Material(key="Timber_C24")
+
+
+def generate_project():
+    proj = Project(name="Frame")
+    parts = []
+    if {portal}:
+        for name, x in (("west", 0), ("east", 4000)):
+            c = Column(name=name)
+            c.add(Box(name="body", start=Point(x=x - 100, y=-100, z=0), end=Point(x=x + 100, y=100, z=3000), material=TIMBER))
+            parts.append(c)
+    beam = Beam(name="lintel")
+    beam.add(Box(name="body", start=Point(x=-100, y=-100, z=3000), end=Point(x=4100, y=100, z=3300), material=TIMBER))
+    proj.add(*parts, beam)
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+'''
+BEAM_B, BEAM_H, BEAM_L, E_C24, RHO_C24 = 0.2, 0.3, 4.2, 11.0e9, 420.0
+
+
+def _frame_project(root: Path, portal: bool) -> Path:
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(FRAME_MODEL.replace("{portal}", str(portal)), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    assert (root / "model" / "output.ifc").is_file(), "the compile wrote the IFC"
+    return root
+
+
+def run_frame(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
+    return runner.run_scenario(scenario(tmp_path, name, inputs, solver="ginnung.frame"), ifc=project / "model" / "output.ifc", project=project)
+
+
+def _bend(summary: dict) -> tuple[list, np.ndarray]:
+    folder = Path(summary["folder"])
+    elements = json.loads((folder / "bend" / "elements.json").read_text(encoding="utf-8"))
+    return elements, read_npy(folder / "bend" / f"{summary['frames'] - 1:05d}.npy")
+
+
+def test_a_beam_held_at_both_ends_sags_as_the_formula_says(tmp_path):
+    """Checked by hand: an even load q on a beam built in at both ends sags q L^4 / (384 E I) in the middle."""
+    project = _frame_project(tmp_path / "beam", portal=False)
+    line = 4000.0
+    s = run_frame(project, tmp_path, "one-beam", {"line_loads": [{"member": "beam:lintel", "n_per_m": line}]})
+    frame = json.loads((Path(s["folder"]).parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    member = frame["members"][0]
+    assert member["areaM2"] == pytest.approx(BEAM_B * BEAM_H, rel=1e-6), "the section is measured on the geometry"
+    assert member["iyM4"] == pytest.approx(BEAM_B * BEAM_H ** 3 / 12, rel=1e-6)
+    assert member["izM4"] == pytest.approx(BEAM_H * BEAM_B ** 3 / 12, rel=1e-6)
+    assert member["axis"] == [[-0.1, 0.0, 3.15], [4.1, 0.0, 3.15]], "the axis runs through the middle of the section"
+    assert member["eNPerM2"] == pytest.approx(E_C24), "stiffness from the strength grade IFC states"
+    assert "C24" in member["eFrom"], "and it says where it came from"
+    q = line + RHO_C24 * BEAM_B * BEAM_H * 9.81
+    by_hand = q * BEAM_L ** 4 / (384 * E_C24 * BEAM_B * BEAM_H ** 3 / 12)
+    elements, moved = _bend(s)
+    assert moved.shape == (1, 9, 6)
+    assert len(elements) == 1
+    assert -moved[0, 4, 2] == pytest.approx(by_hand, rel=1e-4), f"mid-span sag {-moved[0, 4, 2] * 1000:.3f} mm; by hand {by_hand * 1000:.3f} mm"
+    assert np.allclose(moved[0, [0, 8]], 0.0, atol=1e-9), "the ends neither move nor turn"
+    assert any(e["kind"] == "assumed" and "lowest" in e["text"] for e in s["events"]), "what was assumed is in the result"
+    assert s["unresolvedRefs"] == [], "the result names the solid that carries the beam's geometry"
+
+
+def test_a_portal_frame_lies_between_built_in_and_simply_supported(tmp_path):
+    project = _frame_project(tmp_path / "portal", portal=True)
+    s = run_frame(project, tmp_path, "portal", {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]})
+    elements, moved = _bend(s)
+    assert len(elements) == 3
+    q, span, ei = 4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81, 4.0, E_C24 * BEAM_B * BEAM_H ** 3 / 12
+    sags = -moved[:, 4, 2]
+    beam = int(np.argmax(sags))
+    assert q * span ** 4 / (384 * ei) < sags[beam] < 5 * q * span ** 4 / (384 * ei), "columns hold the beam's ends less than a wall, more than a hinge"
+    columns = [i for i in range(3) if i != beam]
+    assert moved[columns[0], 4, 0] == pytest.approx(-moved[columns[1], 4, 0], rel=1e-4), "the columns bow alike"
+    assert abs(moved[columns[0], 4, 0]) > 1e-5, "and they do bow"
+    carried = float(next(e["text"] for e in s["events"] if e["kind"] == "reaction").split("carry ")[1].split(" kN")[0])
+    weight = (q * BEAM_L + 2 * RHO_C24 * 0.04 * 9.81 * 3.15) / 1000
+    assert carried == pytest.approx(weight, abs=0.06), "what the supports carry is what was put on"
+
+
+def test_a_frame_says_what_it_cannot_take(tmp_path, project):
+    with pytest.raises(SimError) as refused:
+        run_frame(project, tmp_path, "no-frame", {})
+    assert refused.value.path == "frame", "a model with no members has no frame"
+    assert "IfcBeam" in refused.value.reason
+    frame_project = _frame_project(tmp_path / "beam", portal=False)
+    with pytest.raises(SimError) as refused:
+        run_frame(frame_project, tmp_path, "wrong-member", {"line_loads": [{"member": "beam:nope", "n_per_m": 1.0}]})
+    assert refused.value.path == "inputs.line_loads[0].member"

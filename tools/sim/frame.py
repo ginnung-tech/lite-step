@@ -1,0 +1,458 @@
+"""The frame: a model's beams, columns and members as lines with stiffness, and a linear solver on them.
+
+Two parts, both read from the IFC alone (any IFC: nothing here knows Lite-STEP).
+
+**The export** (``frame.json``, the ``frame`` need of a solver). For every ``IfcBeam``, ``IfcColumn``
+and ``IfcMember``:
+
+- its axis: the longest direction of its own geometry, through the centroid of its cross-section;
+- its section: area and second moments measured on the cross-section cut at mid-length, so an
+  I-section, a tube and a log all get their own numbers, with no profile table;
+- its material: density and stiffness from the material's property sets where IFC states them
+  (``Pset_MaterialMechanical``), else derived from what it does state (a timber strength grade, a
+  concrete strength, the word "steel"), and the export says which.
+
+Members are joined where the end of one lies on another, and whatever stands lowest is held fixed.
+Every such step that IFC did not state is listed in ``assumptions``: a result names them.
+
+**The solver** (``ginnung.frame``): linear static analysis by the direct stiffness method, a straight
+member having twelve degrees of freedom. The loads are the members' own weight and line loads the
+scenario names. It writes how each member bends (a ``displacement``), in steps from no load to the
+whole load so a replay can show it happen.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+from tools.sim.records import SimError, npy_bytes, write_json
+
+STRUCTURAL = ("IfcBeam", "IfcColumn", "IfcMember")
+G_M_S2 = 9.81
+#: Stations along every member in the result, and load steps from nothing to everything.
+STATIONS = 9
+STEPS = 10
+#: The end of a member is joined to another when it lies this close to the other's surface (metres).
+JOIN_M = 0.05
+#: Nodes closer than this are one node.
+MERGE_M = 0.02
+#: Mean modulus of elasticity along the grain, EN 338 and EN 14080 (N/m2).
+TIMBER_E = {"C14": 7.0e9, "C16": 8.0e9, "C18": 9.0e9, "C20": 9.5e9, "C22": 10.0e9, "C24": 11.0e9, "C27": 11.5e9,
+            "C30": 12.0e9, "C35": 13.0e9, "C40": 14.0e9, "GL24H": 11.5e9, "GL28H": 12.6e9, "GL30H": 13.6e9,
+            "GL32H": 14.2e9}
+
+
+# ------------------------------------------------------------------------------------- the material
+
+def material_facts(material: Any, psets: dict) -> dict:
+    """What an IFC material states that a frame needs, as read: nothing is guessed here."""
+    def number(pset: str, key: str) -> Optional[float]:
+        v = psets.get(pset, {}).get(key)
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    grade = psets.get("Pset_MaterialWood", {}).get("StrengthGrade")
+    return {"name": str(getattr(material, "Name", "") or ""), "category": str(getattr(material, "Category", "") or ""),
+            "densityKgPerM3": number("Pset_MaterialCommon", "MassDensity"),
+            "eNPerM2": number("Pset_MaterialMechanical", "YoungModulus"),
+            "gNPerM2": number("Pset_MaterialMechanical", "ShearModulus"),
+            "timberGrade": str(grade) if isinstance(grade, str) else None,
+            "concreteFckNPerM2": number("Pset_MaterialConcrete", "CompressiveStrength")}
+
+
+TIMBER_WORDS = ("timber", "wood", "glulam", "spruce", "pine", "oak", "log")
+
+
+def _timber(facts: dict) -> tuple[float, str]:
+    grade = (facts.get("timberGrade") or "").upper().replace(" ", "")
+    if grade in TIMBER_E:
+        return TIMBER_E[grade], f"EN 338 mean modulus for strength grade {grade}"
+    return 11.0e9, "timber of no stated grade, taken as C24"
+
+
+def _concrete(facts: dict) -> tuple[float, str]:
+    fck = facts.get("concreteFckNPerM2")
+    if not fck:
+        return 33.0e9, "concrete of no stated strength, taken as C30/37"
+    fck_mpa = fck / 1e6 if fck > 1e4 else fck          # Pa as IFC says, or MPa as many files do
+    return 22.0e9 * ((fck_mpa + 8.0) / 10.0) ** 0.3, f"EN 1992 secant modulus for fck {fck_mpa:g} MPa"
+
+
+def _metal(words: str) -> Optional[tuple[float, str]]:
+    if "stainless" in words:
+        return 200.0e9, "stainless steel, 200 GPa"
+    if "steel" in words:
+        return 210.0e9, "steel, 210 GPa"
+    if "alumin" in words:
+        return 70.0e9, "aluminium, 70 GPa"
+    return None
+
+
+def stiffness(facts: dict) -> Optional[dict]:
+    """E and G for a material, with where each came from; None when nothing says what it is."""
+    words = f"{facts['name']} {facts['category']}".lower()
+    # E / G: about 16 for timber along the grain (EN 338), 2.4 for concrete, 2.6 for metals.
+    if facts.get("timberGrade") or any(w in words for w in TIMBER_WORDS):
+        ratio, derived = 16.0, _timber(facts)
+    elif facts.get("concreteFckNPerM2") or "concrete" in words:
+        ratio, derived = 2.4, _concrete(facts)
+    else:
+        ratio, derived = 2.6, _metal(words)
+    stated = facts.get("eNPerM2")
+    if stated is None and derived is None:
+        return None
+    e, source = (float(stated), "Pset_MaterialMechanical.YoungModulus") if stated is not None else derived
+    g = facts.get("gNPerM2")
+    return {"eNPerM2": float(e), "gNPerM2": float(g) if g else float(e) / ratio, "eFrom": source,
+            "gFrom": "Pset_MaterialMechanical.ShearModulus" if g else f"E / {ratio:g}"}
+
+
+# -------------------------------------------------------------------------------------- the section
+
+def section(tris: np.ndarray, origin: np.ndarray, e1: np.ndarray, e2: np.ndarray, e3: np.ndarray) -> Optional[dict]:
+    """Area, centroid and second moments of the cross-section a mesh has on the plane through
+    ``origin`` across ``e1``, measured in the (``e2``, ``e3``) frame. None when the plane cuts nothing closed."""
+    d = (tris - origin) @ e1                                    # (n, 3) signed distances
+    a_pts, b_pts = [], []
+    for tri, dist in zip(tris[(d.min(axis=1) < 0) & (d.max(axis=1) > 0)], d[(d.min(axis=1) < 0) & (d.max(axis=1) > 0)]):
+        cut = []
+        for i in range(3):
+            j = (i + 1) % 3
+            if (dist[i] < 0) != (dist[j] < 0):
+                w = dist[i] / (dist[i] - dist[j])
+                cut.append(tri[i] + w * (tri[j] - tri[i]))
+        if len(cut) != 2:
+            continue
+        p = np.array([(cut[0] - origin) @ e2, (cut[0] - origin) @ e3])
+        q = np.array([(cut[1] - origin) @ e2, (cut[1] - origin) @ e3])
+        normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+        outward = np.array([normal @ e2, normal @ e3])
+        run = q - p
+        if (run[1] * outward[0] - run[0] * outward[1]) < 0:   # keep the solid on the left: loops run anticlockwise
+            p, q = q, p
+        a_pts.append(p)
+        b_pts.append(q)
+    if not a_pts:
+        return None
+    p, q = np.array(a_pts), np.array(b_pts)
+    cross = p[:, 0] * q[:, 1] - q[:, 0] * p[:, 1]
+    if cross.sum() < 0:          # a mesh whose faces look inward: the same outline, walked the other way
+        p, q, cross = q, p, -cross
+    area = float(cross.sum() / 2.0)
+    if area <= 1e-10:
+        return None
+    cy = float(((p[:, 0] + q[:, 0]) * cross).sum() / (6.0 * area))
+    cz = float(((p[:, 1] + q[:, 1]) * cross).sum() / (6.0 * area))
+    i_yy = float(((p[:, 1] ** 2 + p[:, 1] * q[:, 1] + q[:, 1] ** 2) * cross).sum() / 12.0) - area * cz * cz   # about the e2 axis
+    i_zz = float(((p[:, 0] ** 2 + p[:, 0] * q[:, 0] + q[:, 0] ** 2) * cross).sum() / 12.0) - area * cy * cy   # about the e3 axis
+    i_yz = float(((p[:, 0] * q[:, 1] + 2 * p[:, 0] * p[:, 1] + 2 * q[:, 0] * q[:, 1] + q[:, 0] * p[:, 1]) * cross).sum() / 24.0) - area * cy * cz
+    return {"area": area, "centroid": (cy, cz), "iyy": i_yy, "izz": i_zz, "iyz": i_yz,
+            "half": float(max(np.abs(p).max(), np.abs(q).max()))}
+
+
+def member_of(entry: dict, tris: np.ndarray) -> dict:
+    """One structural element as a line with a section: its facts in ``entry``, its triangles (n, 3, 3)."""
+    pts = tris.reshape(-1, 3)
+    # The longest direction of the surface itself, each triangle counting by its area: how the mesh
+    # happens to be cut into triangles must not turn the axis.
+    areas = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1) / 2.0
+    centre = (tris.mean(axis=1) * areas[:, None]).sum(axis=0) / areas.sum()
+    d = tris - centre
+    spread = np.einsum("t,tki,tkj->ij", areas / 12.0, d, d) + np.einsum("t,ti,tj->ij", areas / 12.0, d.sum(axis=1), d.sum(axis=1))
+    _vals, vecs = np.linalg.eigh(spread)
+    e1 = vecs[:, 2] / np.linalg.norm(vecs[:, 2])
+    # Point the axis up for a column and along +x (else +y) for a beam, so "start" is where a person expects it.
+    lead = int(np.argmax(np.abs(e1)))
+    if e1[lead] < 0:
+        e1 = -e1
+    e2 = np.cross([0.0, 0.0, 1.0], e1)
+    e2 = np.array([1.0, 0.0, 0.0]) if np.linalg.norm(e2) < 1e-6 else e2 / np.linalg.norm(e2)
+    e3 = np.cross(e1, e2)
+    along = (pts - centre) @ e1
+    cut = section(tris, centre + e1 * (along.min() + along.max()) / 2.0, e1, e2, e3)
+    if cut is None:
+        raise SimError("frame", f"{entry['ref']} has no closed cross-section at mid-length: its geometry is not a solid there")
+    # Turn the section frame to its principal axes: a member bends about those.
+    turn = 0.5 * math.atan2(-2.0 * cut["iyz"], cut["iyy"] - cut["izz"]) if abs(cut["iyz"]) > 1e-12 * max(cut["iyy"], cut["izz"]) else 0.0
+    y_dir = math.cos(turn) * e2 + math.sin(turn) * e3
+    z_dir = np.cross(e1, y_dir)
+    mean, diff = (cut["iyy"] + cut["izz"]) / 2.0, math.hypot((cut["iyy"] - cut["izz"]) / 2.0, cut["iyz"])
+    about_y = mean + diff if (cut["iyy"] >= cut["izz"]) else mean - diff     # second moment about y_dir
+    about_z = 2.0 * mean - about_y
+    mid = centre + e1 * (along.min() + along.max()) / 2.0 + e2 * cut["centroid"][0] + e3 * cut["centroid"][1]
+    half_len = (along.max() - along.min()) / 2.0
+    polar = about_y + about_z
+    return {**entry, "start": mid - e1 * half_len, "end": mid + e1 * half_len, "x": e1, "y": y_dir, "z": z_dir,
+            "areaM2": cut["area"], "iyM4": about_y, "izM4": about_z,
+            # Saint-Venant's estimate for a solid section; exact for a circle.
+            "jM4": cut["area"] ** 4 / (4.0 * math.pi ** 2 * polar) if polar > 0 else 0.0,
+            "halfM": cut["half"]}
+
+
+# ---------------------------------------------------------------------------------------- the frame
+
+def _on_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, float]:
+    run = b - a
+    t = float(np.clip((p - a) @ run / (run @ run), 0.0, 1.0))
+    return a + t * run, t
+
+
+def _joined(members: list[dict]) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]]]:
+    """Each member's two ends, moved onto the member they rest on, and where others meet each member."""
+    ends = [[m["start"].copy(), m["end"].copy()] for m in members]
+    stops: list[list[np.ndarray]] = [[] for _ in members]
+    for i, m in enumerate(members):
+        for k, end in enumerate((m["start"], m["end"])):
+            near = [(float(np.linalg.norm(_on_segment(end, o["start"], o["end"])[0] - end)), j)
+                    for j, o in enumerate(members) if j != i]
+            near = [(gap, j) for gap, j in near if gap <= members[j]["halfM"] + JOIN_M]
+            if near:
+                _gap, j = min(near)
+                on_other = _on_segment(end, members[j]["start"], members[j]["end"])[0]
+                ends[i][k] = on_other
+                stops[j].append(on_other)
+    return ends, stops
+
+
+def _chains(members: list[dict], ends: list, stops: list) -> tuple[list[np.ndarray], list[list[int]]]:
+    """The frame's nodes, and each member as the chain of nodes along it."""
+    nodes: list[np.ndarray] = []
+
+    def node(p: np.ndarray) -> int:
+        for n, have in enumerate(nodes):
+            if np.linalg.norm(have - p) <= MERGE_M:
+                return n
+        nodes.append(np.asarray(p, dtype=float))
+        return len(nodes) - 1
+
+    chains: list[list[int]] = []
+    for m, (a, b), met in zip(members, ends, stops):
+        if np.linalg.norm(b - a) < MERGE_M:
+            raise SimError("frame", f"{m['ref']} has no length once joined to its neighbours")
+        chain: list[int] = []
+        for t in sorted({round(_on_segment(p, a, b)[1], 6) for p in [a, b, *met]}):
+            n = node(a + t * (b - a))
+            if not chain or chain[-1] != n:
+                chain.append(n)
+        chains.append(chain)
+    return nodes, chains
+
+
+def _unsupported(members: list[dict], chains: list[list[int]], supports: list[int]) -> list[str]:
+    """The members that reach no support through joints: a part of the frame that hangs in the air."""
+    reach = set(supports)
+    grew = True
+    while grew:
+        grew = False
+        for chain in chains:
+            if not reach.isdisjoint(chain) and not reach.issuperset(chain):
+                reach.update(chain)
+                grew = True
+    return [m["ref"] for m, chain in zip(members, chains) if not reach.issuperset(chain)]
+
+
+def build(members: list[dict]) -> dict:
+    """Joins members into a frame: nodes, each member as a chain of nodes, the supports, and what was assumed."""
+    assumptions: list[str] = []
+    ends, stops = _joined(members)
+    if any(stops):
+        assumptions.append("a member whose end lies on another is joined to it there, rigidly; the short reach between the two axes is ignored")
+    nodes, chains = _chains(members, ends, stops)
+    lowest = min(float(n[2]) for n in nodes)
+    supports = [n for n, p in enumerate(nodes) if p[2] <= lowest + 0.05]
+    assumptions.append(f"the {len(supports)} lowest point(s) of the frame are held fixed, in every direction and against turning")
+    loose = _unsupported(members, chains, supports)
+    if loose:
+        raise SimError("frame", f"{', '.join(loose[:5])} {'is' if len(loose) == 1 else 'are'} not joined to anything that stands on a support")
+    return {"nodes": nodes, "chains": chains, "supports": supports, "assumptions": assumptions}
+
+
+def export(structural: list[dict], meshes: dict) -> dict:
+    """``frame.json`` for a read model: ``structural`` as model.py gathered it, ``meshes`` its geometry by product id."""
+    if not structural:
+        raise SimError("frame", "the model has no IfcBeam, IfcColumn or IfcMember: there is no frame to analyse")
+    members: list[dict] = []
+    notes: list[str] = []
+    for s in structural:
+        parts = [meshes[i][1][meshes[i][2]] for i in s["meshIds"] if i in meshes and len(meshes[i][2])]
+        if not parts:
+            raise SimError("frame", f"{s['ref']} has no geometry")
+        if s.get("material") is None:
+            raise SimError("frame", f"{s['ref']} has no material: a frame needs to know what each member is made of")
+        stiff = stiffness(s["material"])
+        if stiff is None:
+            raise SimError("frame", f"{s['ref']} is of '{s['material']['name']}', which states no stiffness "
+                           "(Pset_MaterialMechanical.YoungModulus) and is no timber, concrete, steel or aluminium by name")
+        if s["material"].get("densityKgPerM3") is None:
+            raise SimError("frame", f"{s['ref']} is of '{s['material']['name']}', which states no density (Pset_MaterialCommon.MassDensity)")
+        member = member_of({"ref": s["ref"], "globalId": s["globalId"], "ifcClass": s["ifcClass"], "parts": s["parts"],
+                            "material": s["material"]["name"], "densityKgPerM3": s["material"]["densityKgPerM3"], **stiff},
+                           np.concatenate(parts))
+        members.append(member)
+        if not stiff["eFrom"].startswith("Pset_"):
+            notes.append(f"{s['material']['name']}: {stiff['eFrom']}")
+    frame = build(members)
+    assumptions = ["each member's axis and section are measured on its geometry: the longest direction, and the cross-section at mid-length",
+                   *frame["assumptions"], *[f"stiffness of {n}" for n in sorted(set(notes))]]
+    rnd = lambda v: [round(float(x), 6) for x in v]   # noqa: E731
+    return {"frame": "1.0", "units": "m", "frame_of": "z-up",
+            "nodes": [rnd(n) for n in frame["nodes"]],
+            "members": [{"ref": m["ref"], "globalId": m["globalId"], "ifcClass": m["ifcClass"], "parts": m["parts"],
+                         "axis": [rnd(m["start"]), rnd(m["end"])], "nodes": frame["chains"][i],
+                         "x": rnd(m["x"]), "y": rnd(m["y"]), "z": rnd(m["z"]),
+                         "areaM2": float(f"{m['areaM2']:.9g}"), "iyM4": float(f"{m['iyM4']:.9g}"), "izM4": float(f"{m['izM4']:.9g}"),
+                         "jM4": float(f"{m['jM4']:.9g}"), "material": m["material"], "densityKgPerM3": m["densityKgPerM3"],
+                         "eNPerM2": m["eNPerM2"], "gNPerM2": m["gNPerM2"], "eFrom": m["eFrom"], "gFrom": m["gFrom"]}
+                        for i, m in enumerate(members)],
+            "supports": [{"node": n, "fixed": True} for n in frame["supports"]],
+            "assumptions": assumptions}
+
+
+# --------------------------------------------------------------------------------------- the solver
+
+def _local_stiffness(e: float, g: float, a: float, iy: float, iz: float, j: float, length: float) -> np.ndarray:
+    """A straight member's stiffness in its own axes: u, v, w, rx, ry, rz at each end."""
+    k = np.zeros((12, 12))
+    ax, tor = e * a / length, g * j / length
+    for i, jn, v in ((0, 6, ax), (3, 9, tor)):
+        k[i, i] = k[jn, jn] = v
+        k[i, jn] = k[jn, i] = -v
+    for (d, r, ei, sign) in ((1, 5, e * iz, 1.0), (2, 4, e * iy, -1.0)):     # bending in x-y (about z), then in x-z (about y)
+        d2, r2 = d + 6, r + 6
+        a12, a6, a4, a2 = 12 * ei / length ** 3, 6 * ei / length ** 2, 4 * ei / length, 2 * ei / length
+        k[d, d] = k[d2, d2] = a12
+        k[d, d2] = k[d2, d] = -a12
+        k[r, r] = k[r2, r2] = a4
+        k[r, r2] = k[r2, r] = a2
+        for p, q, v in ((d, r, a6), (d, r2, a6), (d2, r, -a6), (d2, r2, -a6)):
+            k[p, q] = k[q, p] = sign * v
+    return k
+
+
+def _fixed_end(q: np.ndarray, length: float) -> np.ndarray:
+    """What an even load ``q`` (N/m, the member's own axes) puts on a member's two ends."""
+    f = np.zeros(12)
+    f[[0, 6]] = q[0] * length / 2.0
+    f[[1, 7]] = q[1] * length / 2.0
+    f[[2, 8]] = q[2] * length / 2.0
+    f[5], f[11] = q[1] * length ** 2 / 12.0, -q[1] * length ** 2 / 12.0
+    f[4], f[10] = -q[2] * length ** 2 / 12.0, q[2] * length ** 2 / 12.0
+    return f
+
+
+def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True) -> dict:
+    """Solves the frame under its own weight and the named line loads (N/m, downward, by member ref).
+    Returns per member ``stations`` (STATIONS, 6): translation and rotation in the model's axes."""
+    nodes = np.array(frame["nodes"], dtype=float)
+    size = 6 * len(nodes)
+    k_all, f_all = np.zeros((size, size)), np.zeros(size)
+    pieces: list[dict] = []
+    for m in frame["members"]:
+        rot = np.array([m["x"], m["y"], m["z"]], dtype=float)        # rows: the member's axes in the model's
+        load = (m["densityKgPerM3"] * m["areaM2"] * G_M_S2 if self_weight else 0.0) + float(line_loads.get(m["ref"], 0.0))
+        q_local = rot @ np.array([0.0, 0.0, -load])
+        for a, b in zip(m["nodes"][:-1], m["nodes"][1:]):
+            length = float(np.linalg.norm(nodes[b] - nodes[a]))
+            t = np.zeros((12, 12))
+            for blk in range(4):
+                t[blk * 3:blk * 3 + 3, blk * 3:blk * 3 + 3] = rot
+            k = _local_stiffness(m["eNPerM2"], m["gNPerM2"], m["areaM2"], m["iyM4"], m["izM4"], m["jM4"], length)
+            dofs = [a * 6 + i for i in range(6)] + [b * 6 + i for i in range(6)]
+            k_all[np.ix_(dofs, dofs)] += t.T @ k @ t
+            f_all[dofs] += t.T @ _fixed_end(q_local, length)
+            pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs,
+                           "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"]})
+    held = {s["node"] * 6 + i for s in frame["supports"] for i in range(6)}
+    free = [i for i in range(size) if i not in held]
+    u = np.zeros(size)
+    try:
+        u[free] = np.linalg.solve(k_all[np.ix_(free, free)], f_all[free])
+    except np.linalg.LinAlgError as exc:
+        raise SimError("frame", "the frame is a mechanism: some part of it can move without bending anything") from exc
+    reactions = k_all @ u - f_all
+
+    out: dict[str, np.ndarray] = {}
+    for m in frame["members"]:
+        a, b = np.array(m["axis"][0]), np.array(m["axis"][1])
+        own = [p for p in pieces if p["member"] == m["ref"]]
+        stations = np.zeros((STATIONS, 6))
+        for s in range(STATIONS):
+            at = a + (b - a) * s / (STATIONS - 1)
+            piece = min(own, key=lambda p, at=at: float(np.linalg.norm(_on_segment(at, nodes[p["a"]], nodes[p["b"]])[0] - at)))
+            _q, xi = _on_segment(at, nodes[piece["a"]], nodes[piece["b"]])
+            length, ul, q = piece["length"], piece["t"] @ u[piece["dofs"]], piece["q"]
+            x = xi * length
+            n1, n3 = 1 - 3 * xi ** 2 + 2 * xi ** 3, 3 * xi ** 2 - 2 * xi ** 3
+            n2, n4 = length * xi * (1 - xi) ** 2, length * xi ** 2 * (xi - 1)
+            d1, d3 = (-6 * xi + 6 * xi ** 2) / length, (6 * xi - 6 * xi ** 2) / length
+            d2, d4 = 1 - 4 * xi + 3 * xi ** 2, 3 * xi ** 2 - 2 * xi
+            sag = x ** 2 * (length - x) ** 2 / 24.0                  # an even load between two held ends
+            dsag = (2 * x * (length - x) ** 2 - 2 * x ** 2 * (length - x)) / 24.0
+            v = n1 * ul[1] + n2 * ul[5] + n3 * ul[7] + n4 * ul[11] + q[1] * sag / piece["eiz"]
+            w = n1 * ul[2] - n2 * ul[4] + n3 * ul[8] - n4 * ul[10] + q[2] * sag / piece["eiy"]
+            rz = d1 * ul[1] + d2 * ul[5] + d3 * ul[7] + d4 * ul[11] + q[1] * dsag / piece["eiz"]
+            ry = -(d1 * ul[2] - d2 * ul[4] + d3 * ul[8] - d4 * ul[10] + q[2] * dsag / piece["eiy"])
+            local = np.array([(1 - xi) * ul[0] + xi * ul[6], v, w, (1 - xi) * ul[3] + xi * ul[9], ry, rz])
+            stations[s, :3] = piece["rot"].T @ local[:3]
+            stations[s, 3:] = piece["rot"].T @ local[3:]
+        out[m["ref"]] = stations
+    return {"stations": out, "nodes": u.reshape(-1, 6), "reactionsN": {int(n): reactions[n * 6:n * 6 + 3].tolist() for n in sorted({s["node"] for s in frame["supports"]})}}
+
+
+def solve(run: Path) -> dict:
+    """Runs the scenario in ``run/in`` and writes ``run/out``. Returns the result record."""
+    started = time.perf_counter()
+    run = Path(run)
+    scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
+    info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
+    frame = json.loads((run / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    inputs = scenario["inputs"]
+    by_ref = {m["ref"]: m for m in frame["members"]} | {m["globalId"]: m for m in frame["members"]}
+    loads: dict[str, float] = {}
+    for i, load in enumerate(inputs.get("line_loads", [])):
+        if load["member"] not in by_ref:
+            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'")
+        ref = by_ref[load["member"]]["ref"]
+        loads[ref] = loads.get(ref, 0.0) + float(load["n_per_m"])
+    solved = analyse(frame, loads, bool(inputs.get("self_weight", True)))
+
+    out = run / "out"
+    (out / "bend").mkdir(parents=True, exist_ok=True)
+    # One row per piece of geometry: every solid of a member bends as the member does.
+    rows = [(part, m) for m in frame["members"] for part in m["parts"]]
+    write_json(out / "bend" / "elements.json", [{"globalId": part, "axis": m["axis"]} for part, m in rows])
+    full = np.stack([solved["stations"][m["ref"]] for _part, m in rows])
+    for step in range(STEPS + 1):
+        (out / "bend" / f"{step:05d}.npy").write_bytes(npy_bytes((full * step / STEPS).astype("<f4"), "<f4"))
+    moved = np.linalg.norm(full[..., :3], axis=-1)
+    worst_row = int(np.argmax(moved.max(axis=1)))
+    worst, worst_member = float(moved.max()), rows[worst_row][1]
+    span = float(np.linalg.norm(np.array(worst_member["axis"][1]) - np.array(worst_member["axis"][0])))
+    carried = sum(r[2] for r in solved["reactionsN"].values())
+    events = [{"t": float(STEPS), "kind": "deflection", "ref": worst_member["ref"],
+               "text": f"{worst_member['ref']} moves most: {worst * 1000:.1f} mm" + (f", its length over {span / worst:.0f}" if worst > 0 else "")},
+              {"t": float(STEPS), "kind": "reaction", "text": f"the supports carry {carried / 1000:.1f} kN in all"}]
+    events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
+    (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    write_json(out / "summary.json", {"series": [
+        {"id": "largest_deflection", "quantity": "displacement", "unit": "m", "v": [round(worst * s / STEPS, 9) for s in range(STEPS + 1)]}]})
+    solver = info["solver"]
+    record = {
+        "result": "1.0", "runId": info["runId"], "title": scenario["title"],
+        "sim": {"solver": solver["id"], "version": solver["version"], "solverSha256": solver["sha256"],
+                "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
+                "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
+                "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
+        "frame": "z-up", "units": "m",
+        "time": {"t0": 0.0, "dt": 1.0, "frames": STEPS + 1, "complete": True},
+        "compression": "none", "grid": None,
+        "items": [{"id": "bend", "kind": "displacement", "elements": "bend/elements.json", "stations": STATIONS,
+                   "unit": "m", "range": [0.0, float(np.float32(worst)) * 1.000001 + 1e-12]},
+                  {"id": "summary", "kind": "series", "file": "summary.json"},
+                  {"id": "events", "kind": "events", "file": "events.jsonl"}]}
+    write_json(out / "result.json", record)
+    return record
