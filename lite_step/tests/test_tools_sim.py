@@ -539,3 +539,4 @@ def test_a_frame_says_what_it_cannot_take(tmp_path, project):
     with pytest.raises(SimError) as refused:
         run_frame(frame_project, tmp_path, "wrong-member", {"line_loads": [{"member": "beam:nope", "n_per_m": 1.0}]})
     assert refused.value.path == "inputs.line_loads[0].member"
+    assert "beam:lintel" in refused.value.reason, "the refusal names the members there are, so the next try can be right"
