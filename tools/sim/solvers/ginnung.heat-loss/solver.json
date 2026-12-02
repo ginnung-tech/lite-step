@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-loss",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Heat loss",
   "author": "Ginnung",
   "licence": "MIT",
@@ -39,6 +39,7 @@
   },
   "outputs": [
     { "id": "loss", "kind": "field" },
+    { "id": "surfaces", "kind": "samples" },
     { "id": "rooms", "kind": "series" },
     { "id": "events", "kind": "events" }
   ],
