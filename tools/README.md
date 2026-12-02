@@ -408,13 +408,32 @@ Linear static analysis of a model's beams, columns and members (`tools/sim/frame
 
 A 200 × 300 mm C24 beam, 4.2 m long, held at both ends, under 4,000 N/m and its own weight sags `q L⁴ / (384 E I)` = 0.70 mm in the middle; the solver gives the same to four figures. The same beam on two 200 × 200 mm columns 4 m apart sags 1.9 mm, between the 0.6 mm of that span built in and the 2.9 mm of it simply supported, and the supports carry exactly the load put on (`lite_step/tests/test_tools_sim.py`).
 
+### The built-in solver: `ginnung.leak`
+
+A pressure test of the model from the inside (`tools/sim/leak.py`), as a blower-door test is of a finished house: the rooms are put under pressure and the holes in the envelope are found. It needs no input but a model with rooms (`IfcSpace`):
+
+```json
+{ "scenario": "1.0", "name": "tightness", "title": "Pressure test", "solver": "ginnung.leak", "inputs": {} }
+```
+
+- **What it finds:** a wall that stops short of the roof, a slab that misses a wall, a door or a window that does not fill its opening (a doorway with no leaf is the commonest). Doors and windows are shut for the test.
+- **How:** on a grid of the model's surfaces (`cell_m`, default 0.1 m), air from outside reaches a room only through a hole. Every gap narrower than about twice the probe (`seal_m`, default 0.5 m) is then sealed, and where room air and outside air still meet half-way through the wall is a hole. A room the outside air reaches even then is reported as standing **open** (a missing wall or roof), not as a hole.
+- **How large:** the open cells across the passage, half-way through the wall. An opening whose edges fall on the grid is counted exactly; one whose edges do not reads up to a cell narrower each way.
+- **How much air:** each hole as a sharp-edged opening at the test pressure (`pressure_pa`, default 50): `Q = 0.61 A sqrt(2 dp / rho)`.
+- **The result:** an event per hole (where it is, its area, the door or window it is in or the elements beside it, its flow), an event per room (`tight`, `leaks` or `open`), the total, and the holes as `samples` with the air's velocity out of each, which the app shows as puffs of air.
+- **What it is not:** a prediction of a blower-door result. Cracks, membranes, joints and workmanship are not in a model; a tight model only means the model has no holes of a cell or more.
+
+#### Checked by hand (leak)
+
+A closed box of 6 x 4 x 2.5 m is tight. With a 300 x 300 mm hole in its lid the test finds one hole, in the lid, of 900 cm2, letting out `0.61 x 0.09 x sqrt(2 x 50 / 1.2)` = 0.50 m3/s. With no lid the room stands open. A doorway of 900 x 2100 mm with no leaf is named as the door that does not close (`lite_step/tests/test_tools_sim.py`).
+
 ### Your own solver
 
 A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, with a `solver.json` and a program in any language. `tools/sim/examples/acme.warm-air/` is one to copy (Python, 70 lines): it reads a voxel grid and writes a temperature field.
 
 - **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
 - **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
-- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`). `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
 - **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
