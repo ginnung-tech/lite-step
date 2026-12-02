@@ -4683,6 +4683,34 @@ def _share_product_geometry(model, group, type_entity, occurrences, cache: Entit
     type_entity.RepresentationMaps = maps
 
 
+#: Per type entity, the attributes that say how its occurrences open. IFC4X3_ADD2 on IfcDoor / IfcWindow:
+#: the occurrence's value "shall only be used, if no type object is assigned", so with a type they live there.
+_OPERATION_ON_TYPE = {
+    "IfcDoorType": ("OperationType", "UserDefinedOperationType"),
+    "IfcWindowType": ("PartitioningType", "UserDefinedPartitioningType"),
+}
+
+
+def _operation_onto_type(type_entity, occurrences) -> None:
+    """Moves how a Product's doors or windows open from its occurrences onto its type.
+
+    Every occurrence of one Product comes from the same DSL element, so they agree; the first one's values are
+    the type's. The occurrences keep their size (OverallWidth / OverallHeight belong to the occurrence).
+    """
+    attrs = _OPERATION_ON_TYPE.get(type_entity.is_a())
+    if attrs is None or not occurrences:
+        return
+    enum_attr, user_attr = attrs
+    first = occurrences[0]
+    if getattr(first, enum_attr, None) is not None:
+        setattr(type_entity, enum_attr, getattr(first, enum_attr))
+        setattr(type_entity, user_attr, getattr(first, user_attr, None))
+    for occ in occurrences:
+        if hasattr(occ, enum_attr):
+            setattr(occ, enum_attr, None)
+            setattr(occ, user_attr, None)
+
+
 def _emit_product_types(model, proj, cache: EntityCache) -> None:
     """Emit one ``Ifc<Class>Type`` + one ``IfcRelDefinesByType`` per Product,
     and share the occurrences' geometry through it.
@@ -4736,6 +4764,7 @@ def _emit_product_types(model, proj, cache: EntityCache) -> None:
         # the shared tail; the optional trailing attributes are left unset.
         attrs.update({n: v for n, v in group.tail if v is not None})
         type_entity = model.create_entity(group.type_entity, **attrs)
+        _operation_onto_type(type_entity, occurrences)
         model.create_entity(
             "IfcRelDefinesByType",
             GlobalId=ifcopenshell.guid.new(),

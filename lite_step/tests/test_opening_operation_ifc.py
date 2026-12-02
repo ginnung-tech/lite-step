@@ -160,10 +160,41 @@ def test_a_product_occurrence_keeps_notdefined():
     wall.anchor(unit.occurrence(name="b"), along=3000, up=900)
     ground.add(wall)
     proj.add_storey(ground)
-    windows = _compile(proj).by_type("IfcWindow")
+    model = _compile(proj)
+    windows = model.by_type("IfcWindow")
     assert len(windows) == 2
-    assert {(w.PartitioningType, w.UserDefinedPartitioningType) for w in windows} == {("NOTDEFINED", None)}
+    (window_type,) = model.by_type("IfcWindowType")
+    assert (window_type.PartitioningType, window_type.UserDefinedPartitioningType) == ("NOTDEFINED", None)
+    assert {(w.PartitioningType, w.UserDefinedPartitioningType) for w in windows} == {(None, None)}, "it is said on the type"
     assert {round(w.OverallWidth * 1000) for w in windows} == {1000}
+
+
+def test_a_product_says_how_it_opens_on_its_type_not_its_occurrences():
+    """IFC4X3_ADD2 on IfcDoor / IfcWindow: the occurrence's OperationType "shall only be used, if no type object
+    is assigned". A Product has a type, so a catalog door's swing is said there, once, and its occurrences carry
+    none (found in review, 2026-12-02: the type said NOTDEFINED while each occurrence said SINGLE_SWING_RIGHT)."""
+    proj = Project(name="catalog")
+    ground = Storey(name="ground")
+    wall = Wall(name="south")
+    wall.add(Box(name="body", start=P(x=0, y=0, z=0), end=P(x=6000, y=300, z=2700)))
+    door = Product(Door(width=900, height=2100, swing="right", style="hinged"), name="door_900")
+    pane = Product(Window(width=1000, height=1200, style="casement"), name="casement_1000")
+    wall.anchor(door.occurrence(name="a"), along=500)
+    wall.anchor(door.occurrence(name="b"), along=2000)
+    wall.anchor(pane.occurrence(name="w"), along=4000, up=900)
+    ground.add(wall)
+    proj.add_storey(ground)
+    model = _compile(proj)
+    (door_type,) = model.by_type("IfcDoorType")
+    (window_type,) = model.by_type("IfcWindowType")
+    assert (door_type.OperationType, door_type.UserDefinedOperationType) == ("SINGLE_SWING_RIGHT", None)
+    assert (window_type.PartitioningType, window_type.UserDefinedPartitioningType) == ("USERDEFINED", "casement")
+    assert {(d.OperationType, d.UserDefinedOperationType) for d in model.by_type("IfcDoor")} == {(None, None)}
+    assert {(w.PartitioningType, w.UserDefinedPartitioningType) for w in model.by_type("IfcWindow")} == {(None, None)}
+    assert {round(d.OverallWidth * 1000) for d in model.by_type("IfcDoor")} == {900}, "the size stays on each occurrence"
+    logger = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(model, logger, express_rules=True)
+    assert not logger.statements, logger.statements[:3]
 
 
 @pytest.mark.parametrize(("style", "swing"), sorted(DOOR_OPERATIONS))
