@@ -64,34 +64,48 @@ def material_facts(material: Any, psets: dict) -> dict:
             "concreteFckNPerM2": number("Pset_MaterialConcrete", "CompressiveStrength")}
 
 
+TIMBER_WORDS = ("timber", "wood", "glulam", "spruce", "pine", "oak", "log")
+
+
+def _timber(facts: dict) -> tuple[float, str]:
+    grade = (facts.get("timberGrade") or "").upper().replace(" ", "")
+    if grade in TIMBER_E:
+        return TIMBER_E[grade], f"EN 338 mean modulus for strength grade {grade}"
+    return 11.0e9, "timber of no stated grade, taken as C24"
+
+
+def _concrete(facts: dict) -> tuple[float, str]:
+    fck = facts.get("concreteFckNPerM2")
+    if not fck:
+        return 33.0e9, "concrete of no stated strength, taken as C30/37"
+    fck_mpa = fck / 1e6 if fck > 1e4 else fck          # Pa as IFC says, or MPa as many files do
+    return 22.0e9 * ((fck_mpa + 8.0) / 10.0) ** 0.3, f"EN 1992 secant modulus for fck {fck_mpa:g} MPa"
+
+
+def _metal(words: str) -> Optional[tuple[float, str]]:
+    if "stainless" in words:
+        return 200.0e9, "stainless steel, 200 GPa"
+    if "steel" in words:
+        return 210.0e9, "steel, 210 GPa"
+    if "alumin" in words:
+        return 70.0e9, "aluminium, 70 GPa"
+    return None
+
+
 def stiffness(facts: dict) -> Optional[dict]:
     """E and G for a material, with where each came from; None when nothing says what it is."""
     words = f"{facts['name']} {facts['category']}".lower()
-    e, source = facts.get("eNPerM2"), "Pset_MaterialMechanical.YoungModulus"
-    ratio = 2.6                                     # E / G for steel and most metals
-    if facts.get("timberGrade") or any(w in words for w in ("timber", "wood", "glulam", "spruce", "pine", "oak", "log")):
-        ratio = 16.0                                # EN 338: G is about E / 16 along the grain
-        if e is None:
-            grade = (facts.get("timberGrade") or "").upper().replace(" ", "")
-            e = TIMBER_E.get(grade)
-            source = f"EN 338 mean modulus for strength grade {grade}" if e else source
-            if e is None:
-                e, source = 11.0e9, "timber of no stated grade, taken as C24"
+    # E / G: about 16 for timber along the grain (EN 338), 2.4 for concrete, 2.6 for metals.
+    if facts.get("timberGrade") or any(w in words for w in TIMBER_WORDS):
+        ratio, derived = 16.0, _timber(facts)
     elif facts.get("concreteFckNPerM2") or "concrete" in words:
-        ratio = 2.4
-        if e is None:
-            fck = facts.get("concreteFckNPerM2")
-            if fck:
-                fck_mpa = fck / 1e6 if fck > 1e4 else fck          # Pa as IFC says, or MPa as many files do
-                e, source = 22.0e9 * ((fck_mpa + 8.0) / 10.0) ** 0.3, f"EN 1992 secant modulus for fck {fck_mpa:g} MPa"
-            else:
-                e, source = 33.0e9, "concrete of no stated strength, taken as C30/37"
-    elif e is None and ("steel" in words or "stainless" in words):
-        e, source = (200.0e9, "stainless steel, 200 GPa") if "stainless" in words else (210.0e9, "steel, 210 GPa")
-    elif e is None and "alumin" in words:
-        e, source = 70.0e9, "aluminium, 70 GPa"
-    if e is None:
+        ratio, derived = 2.4, _concrete(facts)
+    else:
+        ratio, derived = 2.6, _metal(words)
+    stated = facts.get("eNPerM2")
+    if stated is None and derived is None:
         return None
+    e, source = (float(stated), "Pset_MaterialMechanical.YoungModulus") if stated is not None else derived
     g = facts.get("gNPerM2")
     return {"eNPerM2": float(e), "gNPerM2": float(g) if g else float(e) / ratio, "eFrom": source,
             "gFrom": "Pset_MaterialMechanical.ShearModulus" if g else f"E / {ratio:g}"}
@@ -187,27 +201,25 @@ def _on_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray
     return a + t * run, t
 
 
-def build(members: list[dict]) -> dict:
-    """Joins members into a frame: nodes, each member as a chain of nodes, the supports, and what was assumed."""
-    assumptions: list[str] = []
+def _joined(members: list[dict]) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]]]:
+    """Each member's two ends, moved onto the member they rest on, and where others meet each member."""
     ends = [[m["start"].copy(), m["end"].copy()] for m in members]
-    stops: list[list[np.ndarray]] = [[] for _ in members]         # where others meet each member along its length
+    stops: list[list[np.ndarray]] = [[] for _ in members]
     for i, m in enumerate(members):
-        for k in (0, 1):
-            best: Optional[tuple[float, int, np.ndarray]] = None
-            for j, other in enumerate(members):
-                if j == i:
-                    continue
-                q, _t = _on_segment(m["start" if k == 0 else "end"], other["start"], other["end"])
-                gap = float(np.linalg.norm(q - (m["start"] if k == 0 else m["end"])))
-                if gap <= other["halfM"] + JOIN_M and (best is None or gap < best[0]):
-                    best = (gap, j, q)
-            if best is not None:
-                ends[i][k] = best[2]
-                stops[best[1]].append(best[2])
-    if any(len(s) for s in stops):
-        assumptions.append("a member whose end lies on another is joined to it there, rigidly; the short reach between the two axes is ignored")
+        for k, end in enumerate((m["start"], m["end"])):
+            near = [(float(np.linalg.norm(_on_segment(end, o["start"], o["end"])[0] - end)), j)
+                    for j, o in enumerate(members) if j != i]
+            near = [(gap, j) for gap, j in near if gap <= members[j]["halfM"] + JOIN_M]
+            if near:
+                _gap, j = min(near)
+                on_other = _on_segment(end, members[j]["start"], members[j]["end"])[0]
+                ends[i][k] = on_other
+                stops[j].append(on_other)
+    return ends, stops
 
+
+def _chains(members: list[dict], ends: list, stops: list) -> tuple[list[np.ndarray], list[list[int]]]:
+    """The frame's nodes, and each member as the chain of nodes along it."""
     nodes: list[np.ndarray] = []
 
     def node(p: np.ndarray) -> int:
@@ -218,32 +230,42 @@ def build(members: list[dict]) -> dict:
         return len(nodes) - 1
 
     chains: list[list[int]] = []
-    for i, m in enumerate(members):
-        a, b = ends[i]
+    for m, (a, b), met in zip(members, ends, stops):
         if np.linalg.norm(b - a) < MERGE_M:
             raise SimError("frame", f"{m['ref']} has no length once joined to its neighbours")
-        along = sorted({round(_on_segment(p, a, b)[1], 6): p for p in [a, b, *stops[i]]}.items())
         chain: list[int] = []
-        for t, _p in along:
+        for t in sorted({round(_on_segment(p, a, b)[1], 6) for p in [a, b, *met]}):
             n = node(a + t * (b - a))
             if not chain or chain[-1] != n:
                 chain.append(n)
         chains.append(chain)
+    return nodes, chains
 
-    lowest = min(float(n[2]) for n in nodes)
-    supports = [n for n, p in enumerate(nodes) if p[2] <= lowest + 0.05]
-    assumptions.append(f"the {len(supports)} lowest point(s) of the frame are held fixed, in every direction and against turning")
 
-    # Every member must reach a support through joints, or the frame has a part that hangs in the air.
+def _unsupported(members: list[dict], chains: list[list[int]], supports: list[int]) -> list[str]:
+    """The members that reach no support through joints: a part of the frame that hangs in the air."""
     reach = set(supports)
     grew = True
     while grew:
         grew = False
         for chain in chains:
-            if any(n in reach for n in chain) and not all(n in reach for n in chain):
+            if not reach.isdisjoint(chain) and not reach.issuperset(chain):
                 reach.update(chain)
                 grew = True
-    loose = [members[i]["ref"] for i, chain in enumerate(chains) if not all(n in reach for n in chain)]
+    return [m["ref"] for m, chain in zip(members, chains) if not reach.issuperset(chain)]
+
+
+def build(members: list[dict]) -> dict:
+    """Joins members into a frame: nodes, each member as a chain of nodes, the supports, and what was assumed."""
+    assumptions: list[str] = []
+    ends, stops = _joined(members)
+    if any(stops):
+        assumptions.append("a member whose end lies on another is joined to it there, rigidly; the short reach between the two axes is ignored")
+    nodes, chains = _chains(members, ends, stops)
+    lowest = min(float(n[2]) for n in nodes)
+    supports = [n for n, p in enumerate(nodes) if p[2] <= lowest + 0.05]
+    assumptions.append(f"the {len(supports)} lowest point(s) of the frame are held fixed, in every direction and against turning")
+    loose = _unsupported(members, chains, supports)
     if loose:
         raise SimError("frame", f"{', '.join(loose[:5])} {'is' if len(loose) == 1 else 'are'} not joined to anything that stands on a support")
     return {"nodes": nodes, "chains": chains, "supports": supports, "assumptions": assumptions}
@@ -344,8 +366,8 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
             f_all[dofs] += t.T @ _fixed_end(q_local, length)
             pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs,
                            "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"]})
-    held = sorted(s["node"] * 6 + i for s in frame["supports"] for i in range(6))
-    free = [i for i in range(size) if i not in set(held)]
+    held = {s["node"] * 6 + i for s in frame["supports"] for i in range(6)}
+    free = [i for i in range(size) if i not in held]
     u = np.zeros(size)
     try:
         u[free] = np.linalg.solve(k_all[np.ix_(free, free)], f_all[free])
@@ -360,7 +382,7 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
         stations = np.zeros((STATIONS, 6))
         for s in range(STATIONS):
             at = a + (b - a) * s / (STATIONS - 1)
-            piece = min(own, key=lambda p: float(np.linalg.norm(_on_segment(at, nodes[p["a"]], nodes[p["b"]])[0] - at)))
+            piece = min(own, key=lambda p, at=at: float(np.linalg.norm(_on_segment(at, nodes[p["a"]], nodes[p["b"]])[0] - at)))
             _q, xi = _on_segment(at, nodes[piece["a"]], nodes[piece["b"]])
             length, ul, q = piece["length"], piece["t"] @ u[piece["dofs"]], piece["q"]
             x = xi * length

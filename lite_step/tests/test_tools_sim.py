@@ -474,7 +474,8 @@ def _frame_project(root: Path, portal: bool) -> Path:
     (root / "model" / "output.py").write_text(FRAME_MODEL.replace("{portal}", str(portal)), encoding="utf-8")
     done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
                           env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0 and (root / "model" / "output.ifc").is_file(), done.stdout[-2000:] + done.stderr[-2000:]
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    assert (root / "model" / "output.ifc").is_file(), "the compile wrote the IFC"
     return root
 
 
