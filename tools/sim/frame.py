@@ -403,6 +403,14 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
     return {"stations": out, "nodes": u.reshape(-1, 6), "reactionsN": {int(n): reactions[n * 6:n * 6 + 3].tolist() for n in sorted({s["node"] for s in frame["supports"]})}}
 
 
+def member_names(frame: dict, shown: int = 20) -> str:
+    """The frame's members by name, for a refusal: all of them, or the first few and how many more."""
+    refs = [m["ref"] for m in frame["members"]]
+    if len(refs) <= shown:
+        return f"its members are: {', '.join(refs)}"
+    return f"the first {shown} of its {len(refs)} members are: {', '.join(refs[:shown])}"
+
+
 def solve(run: Path) -> dict:
     """Runs the scenario in ``run/in`` and writes ``run/out``. Returns the result record."""
     started = time.perf_counter()
@@ -415,8 +423,7 @@ def solve(run: Path) -> dict:
     loads: dict[str, float] = {}
     for i, load in enumerate(inputs.get("line_loads", [])):
         if load["member"] not in by_ref:
-            names = ", ".join(m["ref"] for m in frame["members"][:20])
-            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'; its members are: {names}")
+            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'; {member_names(frame)}")
         ref = by_ref[load["member"]]["ref"]
         loads[ref] = loads.get(ref, 0.0) + float(load["n_per_m"])
     solved = analyse(frame, loads, bool(inputs.get("self_weight", True)))

@@ -540,3 +540,14 @@ def test_a_frame_says_what_it_cannot_take(tmp_path, project):
         run_frame(frame_project, tmp_path, "wrong-member", {"line_loads": [{"member": "beam:nope", "n_per_m": 1.0}]})
     assert refused.value.path == "inputs.line_loads[0].member"
     assert "beam:lintel" in refused.value.reason, "the refusal names the members there are, so the next try can be right"
+
+
+def test_a_long_list_of_members_says_it_is_cut_short():
+    from tools.sim.frame import member_names
+    few = {"members": [{"ref": f"beam:b{i}"} for i in range(3)]}
+    assert member_names(few) == "its members are: beam:b0, beam:b1, beam:b2"
+    many = {"members": [{"ref": f"beam:b{i}"} for i in range(25)]}
+    told = member_names(many)
+    assert told.startswith("the first 20 of its 25 members are: beam:b0, ")
+    assert "beam:b19" in told
+    assert "beam:b20" not in told
