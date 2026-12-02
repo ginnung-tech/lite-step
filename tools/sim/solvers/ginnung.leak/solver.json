@@ -1,0 +1,47 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.leak",
+  "version": "0.1.0",
+  "title": "Pressure test",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "The rooms are put under pressure on a grid of the model's surfaces, doors and windows shut; a hole is where room air still meets outside air once every gap narrower than the probe is sealed, sized at its narrowest; the flow through it is that of a sharp-edged opening at the test pressure",
+    "validFor": "Finding holes in a model's envelope of one grid cell and larger. It tests the model, not a built house: cracks, membranes, joints and workmanship are not in a model, so a tight model says nothing of a blower-door result",
+    "validation": [
+      {
+        "case": "a-box-with-one-hole",
+        "report": "tools/README.md#checked-by-hand-leak"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    { "export": "voxels", "cellM": { "from": "inputs.cell_m" }, "owners": true },
+    { "export": "spaces" },
+    { "export": "openings" }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "pressure_pa": { "type": "number", "minimum": 10, "maximum": 100, "default": 50, "x-unit": "Pa", "title": "Pressure in the rooms above outside" },
+      "cell_m": { "type": "number", "minimum": 0.05, "maximum": 0.5, "default": 0.1, "x-unit": "m", "title": "Grid cell: the smallest hole found" },
+      "seal_m": { "type": "number", "minimum": 0.1, "maximum": 2.0, "default": 0.5, "x-unit": "m", "title": "Probe: an opening wider than about twice this is the room standing open, not a hole" },
+      "rooms": {
+        "type": "array",
+        "default": [],
+        "title": "Rooms to test (all when empty)",
+        "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
+      }
+    }
+  },
+  "outputs": [
+    { "id": "leaks", "kind": "samples" },
+    { "id": "events", "kind": "events" }
+  ],
+  "budget": { "maxCells": 40000000 },
+  "run": { "env": "builtin", "gpu": "none", "timeoutS": 900 }
+}

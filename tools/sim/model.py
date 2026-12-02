@@ -34,7 +34,7 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "2"
+CACHE_VERSION = "3"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
@@ -87,6 +87,8 @@ class Model:
     storeys: list[dict] = field(default_factory=list)
     #: every product's name and GlobalId: what a result may refer to
     refs: set[str] = field(default_factory=set)
+    #: product id -> (ref, GlobalId) of everything that has geometry: what a voxel can be owned by
+    named: dict[int, tuple[str, str]] = field(default_factory=dict)
     #: beams, columns and members: {ref, globalId, ifcClass, meshIds, parts (GlobalIds that carry the
     #: geometry), material (what IFC states of it) | None}
     structural: list[dict] = field(default_factory=list)
@@ -141,6 +143,7 @@ def _pack(model: Model, target: Path) -> None:
     facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
              "refs": sorted(model.refs), "structural": model.structural,
+             "named": {str(k): list(v) for k, v in model.named.items()},
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
                            "sill": o.sill, "sizeFrom": o.size_from, "halfDepth": o.half_depth} for o in model.openings]}
@@ -167,6 +170,7 @@ def _unpack(source: Path) -> Model:
     model.not_solid, model.door_parts = set(facts["notSolid"]), set(facts["doorParts"])
     model.spaces, model.storeys, model.refs = facts["spaces"], facts["storeys"], set(facts["refs"])
     model.structural = facts["structural"]
+    model.named = {int(k): (v[0], v[1]) for k, v in facts["named"].items()}
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
                               height=o["height"], sill=o["sill"], size_from=o["sizeFrom"], half_depth=o["halfDepth"])
@@ -209,6 +213,10 @@ def _load(path: Path) -> Model:
             names[p.Name.strip()] = names.get(p.Name.strip(), 0) + 1
             model.refs.add(p.Name.strip())
         model.refs.add(p.GlobalId)
+
+    for pid in model.meshes:
+        product = ifc.by_id(pid)
+        model.named[pid] = (_ref(product, names), product.GlobalId)
 
     for cls in ("IfcDoor", "IfcWindow"):
         for product in ifc.by_type(cls):
@@ -372,9 +380,24 @@ def walkable(model: Model, floor_m: float, *, cell_m: float = 0.1, margin_m: flo
     return record, grid
 
 
-def voxels(model: Model, cell_m: float) -> tuple[dict, np.ndarray]:
+def _sunk(tris: np.ndarray, depth: float) -> np.ndarray:
+    """The triangles drawn ``depth`` into their own solid: each moved against its normal, and its
+    corners drawn that far towards its middle. A face, or the edge of a face, that lies exactly on
+    the boundary between two cells then falls in the cell on the solid's side, by rule and not by
+    rounding: an opening 300 mm wide on a 100 mm grid is three cells wide, always."""
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    inward = tris.mean(axis=1, keepdims=True) - tris
+    reach = np.linalg.norm(inward, axis=2, keepdims=True)
+    return tris + inward / np.where(reach > 0, reach, 1.0) * np.minimum(depth, reach * 0.5)         - (normals / np.where(lengths > 0, lengths, 1.0) * depth)[:, None, :]
+
+
+def voxels(model: Model, cell_m: float, owners: bool = False) -> tuple[dict, np.ndarray, Optional[np.ndarray]]:
     """The surfaces of everything solid as a grid: 1 where a surface passes through the cell.
-    Doors are shut here (their parts are solid). The inside of a solid is not filled."""
+    Doors are shut here (their parts are solid). The inside of a solid is not filled.
+
+    With ``owners`` a second grid says whose surface it is: 0, or 1 + the index into the record's
+    ``elements`` (where two elements share a cell, one of them)."""
     tris = model.solid_triangles(doors_open=False)
     if not len(tris):
         raise SimError("voxels", "the model has nothing solid")
@@ -384,12 +407,29 @@ def voxels(model: Model, cell_m: float) -> tuple[dict, np.ndarray]:
     if int(np.prod(shape)) > MAX_CELLS * 8:
         raise SimError("voxels", f"{'x'.join(str(int(s)) for s in shape)} cells of {cell_m} m is more than {MAX_CELLS * 8}; use a larger cell")
     grid = np.zeros(tuple(int(s) for s in shape), dtype=np.uint8)
-    for pts in _surface_points(tris, cell_m / 2):
-        idx = np.floor((pts - origin) / cell_m).astype(np.int64)
-        grid[idx[:, 0], idx[:, 1], idx[:, 2]] = 1
     record = {"voxels": "1.0", "origin": _r(origin), "cellM": cell_m, "shape": [int(s) for s in shape],
               "file": "voxels.npy", "codes": {"0": "air or the inside of a solid", "1": "a surface"}}
-    return record, grid
+    if not owners:
+        for pts in _surface_points(_sunk(tris, cell_m * 1e-3), cell_m / 2):
+            idx = np.floor((pts - origin) / cell_m).astype(np.int64)
+            grid[idx[:, 0], idx[:, 1], idx[:, 2]] = 1
+        return record, grid, None
+    whose = np.zeros(grid.shape, dtype=np.uint16)
+    elements: list[dict] = []
+    for pid, (cls, verts, faces) in model.meshes.items():
+        if pid in model.not_solid or not len(faces):
+            continue
+        if len(elements) >= 65535:
+            raise SimError("voxels", "more than 65,535 elements have geometry: owners cannot be numbered")
+        ref, global_id = model.named.get(pid, (str(pid), ""))
+        elements.append({"ref": ref, "globalId": global_id, "ifcClass": cls})
+        for pts in _surface_points(_sunk(verts[faces], cell_m * 1e-3), cell_m / 2):
+            idx = np.floor((pts - origin) / cell_m).astype(np.int64)
+            grid[idx[:, 0], idx[:, 1], idx[:, 2]] = 1
+            whose[idx[:, 0], idx[:, 1], idx[:, 2]] = len(elements)
+    record["elements"] = elements
+    record["owners"] = "voxel-owners.npy"
+    return record, grid, whose
 
 
 def floor_of(model: Model, refs: Iterable[str]) -> float:
@@ -448,10 +488,13 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
                 if not inputs or not isinstance(inputs.get(key), (int, float)):
                     raise SimError(f"needs[{i}].cellM", f"the scenario has no number at inputs.{key}")
                 cell = inputs[key]
-            record, grid = voxels(model, float(cell))
+            record, grid, whose = voxels(model, float(cell), owners=bool(need.get("owners")))
             write_json(out_dir / "voxels.json", record)
             (out_dir / "voxels.npy").write_bytes(npy_bytes(grid, "|u1"))
             written += ["voxels.json", "voxels.npy"]
+            if whose is not None:
+                (out_dir / "voxel-owners.npy").write_bytes(npy_bytes(whose, "<u2"))
+                written.append("voxel-owners.npy")
     return written
 
 

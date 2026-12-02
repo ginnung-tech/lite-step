@@ -22,11 +22,12 @@ VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
 EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
-KINDS = ("field", "vectors", "displacement", "paths", "states", "series", "events")
+KINDS = ("field", "vectors", "displacement", "samples", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
-              "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed")
+              "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
+              "air_flow", "area")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
@@ -190,7 +191,7 @@ def check_solver(doc: Any) -> dict:
         if not isinstance(need, dict) or "export" not in need:
             raise SimError(f"needs[{i}].export", "missing")
         kind = _one_of(need["export"], EXPORTS, f"needs[{i}].export")
-        extra = {"voxels": ("cellM",), "walkable": ("cellM",), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
+        extra = {"voxels": ("cellM", "owners"), "walkable": ("cellM",), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
         _keys(need, ("export",), extra, f"needs[{i}]")
         if "cellM" in need and not isinstance(need["cellM"], dict):
             if _num(need["cellM"], f"needs[{i}].cellM") <= 0:
@@ -566,13 +567,82 @@ def _check_events(ctx: _Reading, item: dict, p: str) -> None:
             event = json.loads(line)
         except ValueError as exc:
             raise SimError(where, f"is not JSON ({exc})") from exc
-        ev = _keys(event, ("t", "kind", "text"), ("ref",), where)
+        ev = _keys(event, ("t", "kind", "text"), ("ref", "at"), where)
+        if "at" in ev and not (isinstance(ev["at"], list) and len(ev["at"]) == 3 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in ev["at"])):
+            raise SimError(f"{where}.at", "must be [x, y, z]")
         _num(ev["t"], f"{where}.t")
         _text(ev["kind"], f"{where}.kind")
         if not isinstance(ev["text"], str):
             raise SimError(f"{where}.text", "must be a string")
         if "ref" in ev:
             ctx.refs.append(_text(ev["ref"], f"{where}.ref"))
+
+
+def _sample_owners(ctx: _Reading, item: dict, p: str, count: int) -> None:
+    """The boxes samples are placed in: every sample has one owner, and the owners follow each other."""
+    owners = _json_file(_file(ctx.root, item["owners"], f"{p}.owners"), f"{p}.owners")
+    if not isinstance(owners, list) or not owners:
+        raise SimError(f"{p}.owners", "must list the owners the samples are placed in")
+    next_first = 0
+    for i, owner in enumerate(owners):
+        at = f"{p}.owners[{i}]"
+        _keys(owner, ("ref", "globalId", "origin", "axes", "sizeM", "first", "count"), (), at)
+        _text(owner["ref"], f"{at}.ref")
+        for key in ("origin", "sizeM"):
+            if not (isinstance(owner[key], list) and len(owner[key]) == 3):
+                raise SimError(f"{at}.{key}", "must hold three numbers")
+            for v in owner[key]:
+                _num(v, f"{at}.{key}")
+        if not (isinstance(owner["axes"], list) and len(owner["axes"]) == 3 and all(isinstance(a, list) and len(a) == 3 for a in owner["axes"])):
+            raise SimError(f"{at}.axes", "must hold three directions")
+        if _whole(owner["first"], f"{at}.first") != next_first:
+            raise SimError(f"{at}.first", f"must be {next_first}: the owners' samples follow each other")
+        next_first += _whole(owner["count"], f"{at}.count")
+        if owner["ref"] != "model":
+            ctx.refs.append(owner["ref"])
+    if next_first != count:
+        raise SimError(f"{p}.count", f"the owners hold {next_first} samples; the item says {count}")
+
+
+def _check_samples(ctx: _Reading, item: dict, p: str) -> None:
+    """Points with values (contract 1.1): each point in its owner's box, each value per frame."""
+    _keys(item, ("id", "kind", "in", "owners", "count", "values"), (), p)
+    _one_of(item["in"], ("space", "element"), f"{p}.in")
+    count = _whole(item["count"], f"{p}.count")
+    _sample_owners(ctx, item, p, count)
+    if not isinstance(item["values"], list) or not item["values"]:
+        raise SimError(f"{p}.values", MUST_BE_FULL_LIST)
+    if count:
+        points = read_npy(_file(ctx.root, f"{item['id']}/points.npy", f"{p} points"))
+        if points.shape != (count, 3) or points.dtype != np.dtype("<u2"):
+            raise SimError(f"{item['id']}/points.npy", f"is {points.dtype.str} {points.shape}; the record says <u2 {(count, 3)}")
+    seen: set[str] = set()
+    for n, value in enumerate(item["values"]):
+        at = f"{p}.values[{n}]"
+        _keys(value, ("id", "quantity", "unit", "range"), ("vector",), at)
+        name = _match(value["id"], _ITEM_ID, f"{at}.id", "a value id")
+        if name in seen:
+            raise SimError(f"{at}.id", USED_TWICE)
+        seen.add(name)
+        _one_of(value["quantity"], QUANTITIES, f"{at}.quantity")
+        _text(value["unit"], f"{at}.unit")
+        vector = value.get("vector", False)
+        if not isinstance(vector, bool):
+            raise SimError(f"{at}.vector", "must be true or false")
+        if not isinstance(value["range"], list) or len(value["range"]) != 2:
+            raise SimError(f"{at}.range", "must be [min, max]")
+        lo, hi = _num(value["range"][0], f"{at}.range[0]"), _num(value["range"][1], f"{at}.range[1]")
+        shape = (count, 3) if vector else (count,)
+        tol = 1e-5 * max(1.0, abs(lo), abs(hi))
+        for frame in range(ctx.frames if count else 0):
+            rel = f"{item['id']}/{name}/{frame:05d}{ctx.suffix}"
+            data = read_npy(_file(ctx.root, rel, f"{at} frame {frame}"))
+            if data.shape != shape or data.dtype != np.dtype("<f4"):
+                raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
+            held = np.linalg.norm(data.astype(np.float64), axis=-1) if vector else data.astype(np.float64)
+            held = held[np.isfinite(held)]
+            if len(held) and (held.min() < lo - tol or held.max() > hi + tol):
+                raise SimError(f"{at}.range", f"frame {frame} holds {held.min():g} to {held.max():g}, outside {lo:g} to {hi:g}")
 
 
 def _bent_elements(ctx: _Reading, item: dict, p: str) -> int:
@@ -622,5 +692,6 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
 
 
 _ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
+                "samples": _check_samples,
                 "paths": _check_paths, "states": _check_states,
                 "series": _check_series, "events": _check_events}

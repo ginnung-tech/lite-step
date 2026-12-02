@@ -299,7 +299,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame"], "the built-in solvers are still listed"
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.leak"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 
@@ -369,6 +369,9 @@ def test_the_contracts_valid_fixtures_are_read():
     bent = check_result(CONTRACT / "bent-beam", known_refs=set())
     assert bent["record"]["items"][0]["kind"] == "displacement"
     assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"
+    leaky = check_result(CONTRACT / "leaky-box")
+    assert leaky["record"]["items"][0]["kind"] == "samples"
+    assert leaky["record"]["items"][0]["count"] == 2
     ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.egress" / "solver.json").read_text(encoding="utf-8"))
     assert ours["inputs"]["properties"].keys() == egress["inputs"]["properties"].keys(), "the built-in solver takes what the contract's fixture says"
 
@@ -551,3 +554,120 @@ def test_a_long_list_of_members_says_it_is_cut_short():
     assert told.startswith("the first 20 of its 25 members are: beam:b0, ")
     assert "beam:b19" in told
     assert "beam:b20" not in told
+
+
+# ------------------------------------------------------------------------------- the pressure test
+
+BOX_MODEL = '''
+from lite_step import compile_main
+from lite_step.models import Project, Wall, Door, Slab, Space, Box, Point, Material
+
+T, H, LX, LY = 200, 2500, 6000, 4000
+CONCRETE = Material(key="Concrete_C25-30")
+LID = "{lid}"
+DOORWAY = "{doorway}"
+
+
+def wall(name, x0, y0, x1, y1):
+    w = Wall(name=name)
+    w.add(Box(name="body", start=Point(x=x0, y=y0, z=0), end=Point(x=x1, y=y1, z=H), material=CONCRETE))
+    return w
+
+
+def generate_project():
+    proj = Project(name="Box")
+    room = Space(name="room")
+    room.add(Box(start=Point(x=0, y=0, z=0), end=Point(x=LX, y=LY, z=H)))
+    floor = Slab(name="floor")
+    floor.add(Box(name="body", start=Point(x=-T, y=-T, z=-200), end=Point(x=LX + T, y=LY + T, z=0), material=CONCRETE))
+    south = wall("south", -T, -T, LX + T, 0)
+    if DOORWAY == "yes":       # a door with no leaf: the doorway stands open
+        south.opening(Door(name="way_out", width=900, height=2100), along_center=3050 + T, up=0)   # edges on the 100 mm grid
+    parts = [south, wall("north", -T, LY, LX + T, LY + T), wall("west", -T, 0, 0, LY),
+             wall("east", LX, 0, LX + T, LY), floor, room]
+    if LID != "none":
+        lid = Slab(name="lid")
+        if LID == "whole":
+            pieces = [(-T, -T, LX + T, LY + T)]
+        else:   # a 300 x 300 mm hole in the middle
+            pieces = [(-T, -T, 2000, LY + T), (2300, -T, LX + T, LY + T), (2000, -T, 2300, 1800), (2000, 2100, 2300, LY + T)]
+        for i, (x0, y0, x1, y1) in enumerate(pieces):
+            lid.add(Box(name=f"piece_{i}", start=Point(x=x0, y=y0, z=H), end=Point(x=x1, y=y1, z=H + 200), material=CONCRETE))
+        parts.append(lid)
+    proj.add(*parts)
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+'''
+
+
+def _box_project(root: Path, lid: str, doorway: bool = False) -> Path:
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(BOX_MODEL.replace("{lid}", lid).replace("{doorway}", "yes" if doorway else "no"), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
+def run_leak(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
+    return runner.run_scenario(scenario(tmp_path, name, inputs, solver="ginnung.leak"), ifc=project / "model" / "output.ifc", project=project)
+
+
+def test_a_closed_box_is_tight(tmp_path):
+    s = run_leak(_box_project(tmp_path / "whole", "whole"), tmp_path, "tight", {})
+    kinds = [e["kind"] for e in s["events"]]
+    assert "leak" not in kinds, [e["text"] for e in s["events"]]
+    assert kinds.count("tight") == 2, "the room is tight, and so the model"
+    record = json.loads((Path(s["folder"]) / "result.json").read_text(encoding="utf-8"))
+    assert record["items"][0]["count"] == 0
+    assert not (Path(s["folder"]) / "leaks" / "points.npy").exists(), "a test that found nothing writes no arrays"
+
+
+def test_a_hole_in_the_lid_is_found_where_it_is_and_as_large_as_it_is(tmp_path):
+    """Checked by hand: a 300 x 300 mm hole is 900 cm2; at 50 Pa a sharp-edged opening lets out
+    0.61 x 0.09 m2 x sqrt(2 x 50 / 1.2) = 0.501 m3/s."""
+    s = run_leak(_box_project(tmp_path / "hole", "hole"), tmp_path, "one-hole", {})
+    leaks = [e for e in s["events"] if e["kind"] == "leak"]
+    assert len(leaks) == 1, [e["text"] for e in s["events"]]
+    assert leaks[0]["at"][0] == pytest.approx(2.15, abs=0.06)
+    assert leaks[0]["at"][1] == pytest.approx(1.95, abs=0.06)
+    assert 2.4 < leaks[0]["at"][2] < 2.8, "in the thickness of the lid"
+    assert "900 cm2" in leaks[0]["text"], leaks[0]["text"]
+    assert "slab:lid" in leaks[0]["text"] or "lid" in leaks[0].get("ref", ""), "the hole is named by what lies beside it"
+    folder = Path(s["folder"])
+    flow = read_npy(folder / "leaks" / "flow" / "00000.npy")
+    assert float(flow[0]) == pytest.approx(501.0, rel=0.01)
+    velocity = read_npy(folder / "leaks" / "velocity" / "00000.npy")
+    assert velocity[0, 2] > 5.0, "the air leaves upward, through the lid"
+    assert abs(velocity[0, 0]) < 1.0
+    assert abs(velocity[0, 1]) < 1.0
+    owners = json.loads((folder / "leaks" / "owners.json").read_text(encoding="utf-8"))
+    raw = read_npy(folder / "leaks" / "points.npy")[0].astype(float)
+    placed = [owners[0]["origin"][i] + owners[0]["sizeM"][i] * raw[i] / 65535 for i in range(3)]
+    assert placed == pytest.approx(leaks[0]["at"], abs=0.01), "a sample's place is read back from its owner's box"
+    assert any(e["kind"] == "leaks" and e["ref"] == "space:room" for e in s["events"])
+
+
+def test_a_room_with_no_lid_stands_open_and_is_not_called_a_hole(tmp_path):
+    s = run_leak(_box_project(tmp_path / "none", "none"), tmp_path, "open", {})
+    kinds = [e["kind"] for e in s["events"]]
+    assert "open" in kinds
+    assert "leak" not in kinds
+    with pytest.raises(SimError) as refused:
+        run_leak(tmp_path / "none", tmp_path, "wrong-room", {"rooms": ["space:nope"]})
+    assert refused.value.path == "inputs.rooms[0]"
+    assert "space:room" in refused.value.reason
+
+
+def test_a_doorway_with_no_leaf_is_named_as_the_door_that_does_not_close(tmp_path):
+    s = run_leak(_box_project(tmp_path / "doorway", "whole", doorway=True), tmp_path, "doorway", {})
+    leaks = [e for e in s["events"] if e["kind"] == "leak"]
+    assert len(leaks) == 1, [e["text"] for e in s["events"]]
+    assert leaks[0]["ref"].startswith("door:way_out"), leaks[0]
+    assert "the door does not close it" in leaks[0]["text"]
+    assert "18900 cm2" in leaks[0]["text"], "900 x 2100 mm, counted exactly on a grid it lines up with"

@@ -1,0 +1,2 @@
+{"t": 0.0, "kind": "leak", "ref": "slab:lid", "at": [2.15, 1.95, 2.6], "text": "a hole of about 900 cm2 beside slab:lid lets out about 501 l/s at 50 Pa"}
+{"t": 0.0, "kind": "leak", "ref": "door:way_out", "at": [3.0, -0.1, 1.05], "text": "a hole of about 18900 cm2 in the opening of door:way_out (the door does not close it) lets out about 10527 l/s at 50 Pa"}
