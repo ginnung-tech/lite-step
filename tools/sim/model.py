@@ -10,6 +10,8 @@ frame: metres, Z up, the IFC's coordinates.
 - ``voxels``: the surfaces of everything solid as a 3D grid.
 - ``frame``: every beam, column and member as a line with its section and stiffness, joined into a
   frame (``tools/sim/frame.py``).
+- ``thermal``: every room with the walls, slabs, roofs, windows and doors that bound it, their
+  areas and U-values (``tools/sim/heat.py``).
 
 The other exports of the contract (``materials``, ``terminals``, ``surfaces``) are not built yet and
 are refused by name.
@@ -34,14 +36,14 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "3"
+CACHE_VERSION = "4"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
 #: A door's or a window's footprint reaches this far either side of its plane, to pass the wall.
 THROUGH_M = 0.35
 MAX_CELLS = 16_000_000
-BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame")
+BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal")
 _CHUNK_POINTS = 2_000_000
 
 
@@ -92,6 +94,9 @@ class Model:
     #: beams, columns and members: {ref, globalId, ifcClass, meshIds, parts (GlobalIds that carry the
     #: geometry), material (what IFC states of it) | None}
     structural: list[dict] = field(default_factory=list)
+    #: walls, slabs, roofs, windows and doors: {ref, globalId, ifcClass, meshIds, uStated, uStatedFrom,
+    #: layers | None, materials} as IFC states them (``tools/sim/heat.py``)
+    thermal: list[dict] = field(default_factory=list)
 
     def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
         """Every solid triangle as (n, 3, 3)."""
@@ -142,7 +147,7 @@ def _pack(model: Model, target: Path) -> None:
     tris = [model.meshes[i][2] for i in ids]
     facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
-             "refs": sorted(model.refs), "structural": model.structural,
+             "refs": sorted(model.refs), "structural": model.structural, "thermal": model.thermal,
              "named": {str(k): list(v) for k, v in model.named.items()},
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
@@ -170,6 +175,7 @@ def _unpack(source: Path) -> Model:
     model.not_solid, model.door_parts = set(facts["notSolid"]), set(facts["doorParts"])
     model.spaces, model.storeys, model.refs = facts["spaces"], facts["storeys"], set(facts["refs"])
     model.structural = facts["structural"]
+    model.thermal = facts["thermal"]
     model.named = {int(k): (v[0], v[1]) for k, v in facts["named"].items()}
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
@@ -206,6 +212,8 @@ def _load(path: Path) -> Model:
                 model.not_solid.add(shape.id)
             if not it.next():
                 break
+
+    _uncut_fillings(ifc, element, model)
 
     names: dict[str, int] = {}
     for p in ifc.by_type("IfcProduct"):
@@ -286,6 +294,9 @@ def _load(path: Path) -> Model:
                 "meshIds": [p.id() for p in carrying], "parts": [p.GlobalId for p in carrying],
                 "material": sim_frame.material_facts(material, element.get_psets(material)) if material is not None else None})
 
+    from tools.sim import heat as sim_heat
+    model.thermal = sim_heat.envelope(ifc, element, model.meshes, model.not_solid, scale, lambda p: _ref(p, names))
+
     for storey in ifc.by_type("IfcBuildingStorey"):
         model.storeys.append({"ref": _ref(storey, names), "globalId": storey.GlobalId,
                               "elevationM": round(float(storey.Elevation or 0.0) * scale, 4)})
@@ -305,6 +316,31 @@ def _load(path: Path) -> Model:
             "floorM": round(float(mesh[1][:, 2].min()), 4), "heightM": round(float(np.ptp(mesh[1][:, 2])), 4),
             "areaM2": round(area, 3), "outline": outline, "holes": holes})
     return model
+
+
+def _uncut_fillings(ifc: Any, element: Any, model: Model) -> None:
+    """Reads a door or a window that fills a hole, and its parts, again with no hole cut out of them.
+
+    Read with everything else, a part has the holes of whatever it is aggregated under cut out of
+    it. A door aggregated under its wall stands in that wall's hole, so nothing was left of its
+    leaf, nor of a window's pane: a shut door was air, and a window had no surface."""
+    import ifcopenshell.geom
+
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    settings.set("disable-opening-subtractions", True)
+    fillings = [p for cls in ("IfcDoor", "IfcWindow") for p in ifc.by_type(cls)
+                if p.FillsVoids and element.get_aggregate(p) is not None]
+    for part in [p for filling in fillings for p in (filling, *element.get_decomposition(filling))]:
+        if part.id() not in model.meshes or part.Representation is None:
+            continue
+        try:
+            shape = ifcopenshell.geom.create_shape(settings, part)
+        except RuntimeError as exc:  # what was read with the rest stays, and it is said
+            print(f"warning: {part.Name or part.GlobalId} could not be read without its wall's hole ({exc})", file=sys.stderr)
+            continue
+        model.meshes[part.id()] = (part.is_a(), np.asarray(shape.geometry.verts, dtype=np.float64).reshape(-1, 3),
+                                   np.asarray(shape.geometry.faces, dtype=np.int64).reshape(-1, 3))
 
 
 def _outline(verts: np.ndarray, tris: np.ndarray) -> tuple[Optional[list], list, float]:
@@ -475,6 +511,10 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
             from tools.sim import frame as sim_frame
             write_json(out_dir / "frame.json", sim_frame.export(model.structural, model.meshes))
             written.append("frame.json")
+        elif kind == "thermal":
+            from tools.sim import heat as sim_heat
+            write_json(out_dir / "thermal.json", sim_heat.export(model))
+            written.append("thermal.json")
         elif kind == "walkable":
             level = floor_m if floor_m is not None else floor_of(model, [])
             record, grid = walkable(model, level, cell_m=float(need.get("cellM", 0.1)))

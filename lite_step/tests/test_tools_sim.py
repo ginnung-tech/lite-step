@@ -299,7 +299,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.leak"], "the built-in solvers are still listed"
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.leak"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 
@@ -671,3 +671,255 @@ def test_a_doorway_with_no_leaf_is_named_as_the_door_that_does_not_close(tmp_pat
     assert leaks[0]["ref"].startswith("door:way_out"), leaks[0]
     assert "the door does not close it" in leaks[0]["text"]
     assert "18900 cm2" in leaks[0]["text"], "900 x 2100 mm, counted exactly on a grid it lines up with"
+
+
+# --------------------------------------------------------------------------------------- heat loss
+
+TWO_ROOMS = """
+from lite_step import compile_main
+from lite_step.models import Project, Wall, Window, Slab, Space, Box, Point, Material
+
+T, H, LY = 200, 2500, 3000
+CONCRETE = Material(key="Concrete_C25-30")
+
+
+def wall(name, x0, y0, x1, y1):
+    w = Wall(name=name)
+    w.add(Box(name="body", start=Point(x=x0, y=y0, z=0), end=Point(x=x1, y=y1, z=H), material=CONCRETE))
+    return w
+
+
+def slab(name, z):                                         # two layers of 100 mm that touch: one slab of 200 mm
+    s = Slab(name=name)
+    for layer, z0 in (("lower", z), ("upper", z + 100)):
+        s.add(Box(name=layer, start=Point(x=-T, y=-T, z=z0), end=Point(x=16400, y=LY + T, z=z0 + 100), material=CONCRETE))
+    return s
+
+
+def room(name, x0, x1):
+    r = Space(name=name)
+    r.add(Box(start=Point(x=x0, y=0, z=0), end=Point(x=x1, y=LY, z=H)))
+    return r
+
+
+def generate_project():
+    proj = Project(name="Two rooms")
+    south = wall("south", -T, -T, 16400, 0)
+    win = Window(name="view", width=1200, height=1200)     # a frame and a pane: two materials, and no U-value stated
+    win.add(Box(name="frame", start=Point(x=0, y=60, z=0), end=Point(x=1200, y=140, z=50), material=Material(key="Timber_C24")))
+    win.add(Box(name="glass", start=Point(x=0, y=90, z=50), end=Point(x=1200, y=110, z=1200), material=Material(key="Glass_Monolithic")))
+    south.opening(win, along_center=2000 + T, up=900)
+    proj.add(south, wall("north", -T, LY, 16400, LY + T), wall("west", -T, 0, 0, LY), wall("east", 16200, 0, 16400, LY),
+             wall("middle", 4000, 0, 4200, LY), slab("floor", -200), slab("lid", H), room("living", 0, 4000), room("bed", 4200, 16200))
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+"""
+# 200 mm of concrete at 2.0 W/mK between the surface resistances of EN ISO 6946.
+U_WALL, U_ROOF, U_FLOOR_ON_GROUND = 1 / (0.13 + 0.1 + 0.04), 1 / (0.10 + 0.1 + 0.04), 1 / (0.17 + 0.1 + 0.0)
+
+
+@pytest.fixture(scope="module")
+def heat_box(tmp_path_factory) -> Path:
+    return _box_project(tmp_path_factory.mktemp("heat") / "box", "whole")
+
+
+@pytest.fixture(scope="module")
+def two_rooms(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("heat") / "two-rooms"
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(TWO_ROOMS, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
+def run_heat(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
+    return runner.run_scenario(scenario(tmp_path, name, inputs, solver="ginnung.heat-loss"), ifc=project / "model" / "output.ifc", project=project)
+
+
+def _zones(summary: dict) -> dict:
+    """The run's ``thermal`` input: per room, its record and its surfaces by element."""
+    thermal = json.loads((Path(summary["folder"]).parent / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
+    return {z["ref"]: {**z, "by": {s["ref"]: s for s in z["surfaces"]}} for z in thermal["zones"]}
+
+
+def _room_totals(summary: dict) -> dict:
+    doc = json.loads((Path(summary["folder"]) / "rooms.json").read_text(encoding="utf-8"))
+    return {s["id"]: s["v"][0] for s in doc["series"]}
+
+
+def _element_losses(summary: dict, zones: dict) -> dict:
+    """What each element lets out, by its name."""
+    folder = Path(summary["folder"])
+    names = {s["globalId"]: s["ref"] for z in zones.values() for s in z["surfaces"]}
+    ids = json.loads((folder / "loss" / "elements.json").read_text(encoding="utf-8"))
+    return {names[i]: float(v) for i, v in zip(ids, read_npy(folder / "loss" / "00000.npy"))}
+
+
+def test_a_closed_box_loses_what_the_hand_calculation_says(heat_box, tmp_path):
+    """Checked by hand. The room is 6 x 4 x 2.5 m inside 200 mm of concrete (2.0 W/mK), at 20 °C
+    with -12 °C outside, 10 °C in the ground and half an air change an hour:
+
+        walls   2 x 15 + 2 x 10 = 50 m2   U = 1 / (0.13 + 0.2 / 2.0 + 0.04) = 3.704   50 x 3.704 x 32 = 5,925.9 W
+        roof    24 m2                     U = 1 / (0.10 + 0.2 / 2.0 + 0.04) = 4.167   24 x 4.167 x 32 = 3,200.0 W
+        floor   24 m2, on the ground      U = 1 / (0.17 + 0.2 / 2.0 + 0)    = 3.704   24 x 3.704 x 10 =   888.9 W
+        air     60 m3                     0.34 x 0.5 x 60 x 32                                        =   326.4 W
+                                                                                                in all 10,341.2 W
+    """
+    s = run_heat(heat_box, tmp_path, "box", {})
+    room = _zones(s)["space:room"]
+    assert room["volumeM3"] == pytest.approx(60.0, abs=1e-3)
+    areas = {ref: surface["areaM2"] for ref, surface in room["by"].items()}
+    assert areas == pytest.approx({"wall:south": 15.0, "wall:north": 15.0, "wall:west": 10.0, "wall:east": 10.0,
+                                   "slab:lid": 24.0, "slab:floor": 24.0}, abs=1e-3), "each element's part that faces the room"
+    kinds = {ref: (surface["kind"], surface["to"]) for ref, surface in room["by"].items()}
+    assert kinds["slab:lid"] == ("roof", "outside"), "a slab above the room is its roof"
+    assert kinds["slab:floor"] == ("floor", "ground"), "a slab below the lowest room lies on the ground"
+    assert kinds["wall:south"] == ("wall", "outside")
+    assert room["by"]["wall:south"]["uWPerM2K"] == pytest.approx(U_WALL, rel=1e-5)
+    assert room["by"]["slab:lid"]["uWPerM2K"] == pytest.approx(U_ROOF, rel=1e-5)
+    assert room["by"]["slab:floor"]["uWPerM2K"] == pytest.approx(U_FLOOR_ON_GROUND, rel=1e-5)
+    assert "200 mm Concrete_C25-30" in room["by"]["wall:south"]["uFrom"], "a derived U-value says what it was derived from"
+
+    by_hand = 50 * U_WALL * 32 + 24 * U_ROOF * 32 + 24 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 60 * 32
+    assert by_hand == pytest.approx(10341.2, abs=0.05), "the docstring's sum"
+    assert _room_totals(s)["space_room"] == pytest.approx(by_hand, rel=1e-5)
+    losses = _element_losses(s, {"space:room": room})
+    assert losses["wall:south"] == pytest.approx(15 * U_WALL * 32, rel=1e-5)
+    assert losses["slab:floor"] == pytest.approx(24 * U_FLOOR_ON_GROUND * 10, rel=1e-5)
+    told = next(e["text"] for e in s["events"] if e["kind"] == "room")
+    assert told == "space:room loses 10,341 W at -12 °C outside: walls 5,926, roof 3,200, floor 889, air 326"
+    assert "10,341 W in all" in next(e["text"] for e in s["events"] if e["kind"] == "total")
+    assert not any(e["kind"] == "missing" for e in s["events"])
+    assumed = [e["text"] for e in s["events"] if e["kind"] == "assumed"]
+    assert any("U 3.7 W/m2K" in text and "EN ISO 6946" in text for text in assumed), "every derived U-value is told as an assumption"
+    assert s["unresolvedRefs"] == [], "the runner's own check passed, and every element and room named is in the model"
+
+    warmer = run_heat(heat_box, tmp_path, "box-mild", {"outside_c": 4, "air_changes_per_h": 0})
+    mild = 50 * U_WALL * 16 + 24 * U_ROOF * 16 + 24 * U_FLOOR_ON_GROUND * 10
+    assert _room_totals(warmer)["space_room"] == pytest.approx(mild, rel=1e-5), "the ground stays at its own temperature"
+
+
+def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms, tmp_path):
+    """Checked by hand. Two rooms 2.5 m high, a living room of 4 x 3 m and a long bedroom of 12 x 3 m, with
+    200 mm of concrete all round and between them; the living room's south wall holds a window of
+    1.2 x 1.2 m made of a timber frame and a pane, which states no U-value.
+
+        living  walls to outside (10 - 1.44) + 10 + 7.5 = 26.06 m2   26.06 x 3.704 x 32 = 3,088.6 W
+                the wall to the bedroom, 7.5 m2: nothing, the bedroom is as warm
+                roof 12 x 4.167 x 32 = 1,600.0   floor 12 x 3.704 x 10 = 444.4   air 0.34 x 0.5 x 30 x 32 = 163.2
+                at least 5,296.2 W: the window is not counted
+        bed     walls 30 + 30 + 7.5 = 67.5 m2   67.5 x 3.704 x 32 = 8,000.0 W
+                roof 36 x 4.167 x 32 = 4,800.0   floor 36 x 3.704 x 10 = 1,333.3   air 0.34 x 0.5 x 90 x 32 = 489.6
+                14,622.9 W
+    """
+    s = run_heat(two_rooms, tmp_path, "two-rooms", {})
+    zones = _zones(s)
+    living, bed = zones["space:living"], zones["space:bed"]
+    assert living["by"]["wall:south"]["areaM2"] == pytest.approx(10 - 1.44, abs=1e-3), "the wall is net of its window"
+    assert bed["by"]["wall:south"]["areaM2"] == pytest.approx(30.0, abs=1e-3), "the same wall, the part that faces the other room"
+    assert living["by"]["wall:north"]["areaM2"] == pytest.approx(10.0, abs=1e-3), "4 m of a wall 16.6 m long"
+    assert bed["by"]["slab:lid"]["uWPerM2K"] == pytest.approx(U_ROOF, rel=1e-5), "two layers that touch are 200 mm thick, not their mean"
+    assert bed["by"]["slab:floor"]["uWPerM2K"] == pytest.approx(U_FLOOR_ON_GROUND, rel=1e-5)
+    between = living["by"]["wall:middle"]
+    assert between["to"] == "zone"
+    assert between["toZone"] == "space:bed"
+    assert between["areaM2"] == pytest.approx(7.5, abs=1e-3)
+    window = living["by"]["window:view:wall:south"]
+    assert window["kind"] == "window"
+    assert window["areaM2"] == pytest.approx(1.44, abs=1e-3), "frame and pane together are the window"
+    assert window["uWPerM2K"] is None, "two materials and no stated U-value: none is made up"
+    assert window["uFrom"] is None
+
+    living_by_hand = 26.06 * U_WALL * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+    bed_by_hand = 67.5 * U_WALL * 32 + 36 * U_ROOF * 32 + 36 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 90 * 32
+    totals = _room_totals(s)
+    assert totals["space_living"] == pytest.approx(living_by_hand, rel=1e-5)
+    assert totals["space_bed"] == pytest.approx(bed_by_hand, rel=1e-5)
+    rooms = {e["ref"]: e["text"] for e in s["events"] if e["kind"] == "room"}
+    assert rooms["space:living"].startswith("space:living loses at least 5,296 W"), rooms["space:living"]
+    assert rooms["space:bed"].startswith("space:bed loses 14,623 W"), "a room with nothing missing is not hedged"
+    missing = [e for e in s["events"] if e["kind"] == "missing"]
+    assert [e["ref"] for e in missing] == ["window:view:wall:south"], "only the window: the wall between the rooms loses nothing whatever its U-value"
+    assert "at least 19,919 W in all" in next(e["text"] for e in s["events"] if e["kind"] == "total")
+    losses = _element_losses(s, zones)
+    assert losses["wall:south"] == pytest.approx((8.56 + 30) * U_WALL * 32, rel=1e-5), "an element's loss is summed over the rooms it faces"
+    assert losses["wall:middle"] == pytest.approx(0.0, abs=1e-9)
+    assert np.isnan(losses["window:view:wall:south"]), "no data, not zero"
+    assert s["unresolvedRefs"] == []
+
+    summer = run_heat(two_rooms, tmp_path, "two-rooms-warm", {"outside_c": 30, "rooms": ["space:living"]})
+    told = next(e["text"] for e in summer["events"] if e["kind"] == "room")
+    assert "loses at most" in told, "with a warmer outside, what the window lets in could only lower the total"
+
+
+def test_a_u_value_ifc_states_is_used_as_it_is(two_rooms, tmp_path):
+    """The same two rooms, with the window stating 1.1 W/m2K: 1.44 x 1.1 x 32 = 50.7 W more, and nothing missing."""
+    import ifcopenshell
+    import ifcopenshell.api
+
+    stated = tmp_path / "stated"
+    (stated / "model").mkdir(parents=True)
+    ifc = ifcopenshell.open(str(two_rooms / "model" / "output.ifc"))
+    pset = ifcopenshell.api.run("pset.add_pset", ifc, product=ifc.by_type("IfcWindow")[0], name="Pset_WindowCommon")
+    ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties={"ThermalTransmittance": 1.1})
+    ifc.write(str(stated / "model" / "output.ifc"))
+
+    s = run_heat(stated, tmp_path, "stated", {"rooms": ["space:living"]})
+    window = _zones(s)["space:living"]["by"]["window:view:wall:south"]
+    assert window["uWPerM2K"] == pytest.approx(1.1)
+    assert window["uFrom"] == "Pset_WindowCommon.ThermalTransmittance"
+    by_hand = 26.06 * U_WALL * 32 + 1.44 * 1.1 * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+    assert _room_totals(s) == pytest.approx({"space_living": by_hand}, rel=1e-5), "only the room asked for"
+    told = next(e["text"] for e in s["events"] if e["kind"] == "room")
+    assert "at least" not in told
+    assert "windows 51" in told
+    assert not any(e["kind"] == "missing" for e in s["events"])
+
+    # A wall that states its U-value says nothing of the window in it.
+    ifc = ifcopenshell.open(str(two_rooms / "model" / "output.ifc"))
+    south = next(w for w in ifc.by_type("IfcWall") if w.Name == "wall:south")
+    pset = ifcopenshell.api.run("pset.add_pset", ifc, product=south, name="Pset_WallCommon")
+    ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties={"ThermalTransmittance": 0.3})
+    ifc.write(str(tmp_path / "walled.ifc"))
+    assert cli.main(["export", "--ifc", str(tmp_path / "walled.ifc"), "--out", str(tmp_path / "walled"), "--needs", "thermal"]) == 0
+    thermal = json.loads((tmp_path / "walled" / "thermal.json").read_text(encoding="utf-8"))
+    by = {s["ref"]: s for s in next(z for z in thermal["zones"] if z["ref"] == "space:living")["surfaces"]}
+    assert by["wall:south"]["uWPerM2K"] == pytest.approx(0.3)
+    assert by["window:view:wall:south"]["uWPerM2K"] is None, "the window is aggregated under the wall, and is still its own surface"
+
+
+def test_a_room_the_model_does_not_have_is_refused_by_name(two_rooms, tmp_path):
+    with pytest.raises(SimError) as refused:
+        run_heat(two_rooms, tmp_path, "wrong-room", {"rooms": ["space:nope"]})
+    assert refused.value.path == "inputs.rooms[0]"
+    assert "space:living" in refused.value.reason, "the refusal names the rooms there are"
+    only_a_beam = _frame_project(tmp_path / "beam", portal=False)
+    with pytest.raises(SimError) as no_rooms:
+        run_heat(only_a_beam, tmp_path, "no-rooms", {})
+    assert no_rooms.value.path == "thermal"
+    assert "IfcSpace" in no_rooms.value.reason
+    from tools.sim import heat
+    stated = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.heat-loss" / "solver.json").read_text(encoding="utf-8"))
+    assert stated["budget"] == {"maxRooms": heat.MAX_ROOMS}, "the budget the solver keeps to is the one it states"
+
+
+def test_a_door_leaf_and_a_pane_in_a_walls_hole_are_surfaces_of_their_own(project, tmp_path):
+    """The first room's door (0.9 x 2.1 m, a 40 mm timber leaf) and window (1.2 x 1.2 m, a 20 mm pane)
+    are aggregated under their walls and stand in the walls' holes."""
+    assert cli.main(["export", "--ifc", str(project / "model" / "output.ifc"), "--out", str(tmp_path / "x"), "--needs", "thermal"]) == 0
+    thermal = json.loads((tmp_path / "x" / "thermal.json").read_text(encoding="utf-8"))
+    by = {s["ref"]: s for s in thermal["zones"][0]["surfaces"]}
+    assert by[DOOR]["kind"] == "door"
+    assert by[DOOR]["areaM2"] == pytest.approx(0.9 * 2.1, abs=1e-3)
+    assert by[DOOR]["uWPerM2K"] == pytest.approx(1 / (0.13 + 0.04 / 0.12 + 0.04), rel=1e-5)
+    assert by[WINDOW]["areaM2"] == pytest.approx(1.44, abs=1e-3)
+    assert by[WINDOW]["uWPerM2K"] == pytest.approx(1 / (0.13 + 0.02 / 1.0 + 0.04), rel=1e-5)
+    assert by["wall:south"]["areaM2"] == pytest.approx(15 - 0.9 * 2.1, abs=1e-3)
+    assert "roof" not in {s["kind"] for s in by.values()}, "the room has no lid, and none is made up"

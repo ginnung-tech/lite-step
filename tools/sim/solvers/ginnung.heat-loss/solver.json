@@ -1,0 +1,47 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.heat-loss",
+  "version": "0.1.0",
+  "title": "Heat loss",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "Steady heat loss at a design temperature: U x A x (inside - other side) through every surface that bounds a room, and 0.34 x air changes x volume x (inside - outside) with the air; a surface with no U-value is reported and not counted",
+    "validFor": "A first estimate of what each room loses on a cold day. No solar gains, no thermal bridges, no internal gains, no dynamics, no moisture; a surface to another room or to an unheated space is counted as losing nothing. Not a design calculation",
+    "validation": [
+      {
+        "case": "a-closed-concrete-box",
+        "report": "tools/README.md#checked-by-hand-heat-loss"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    { "export": "thermal" }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "inside_c": { "type": "number", "minimum": -50, "maximum": 50, "default": 20, "x-unit": "degC", "title": "Temperature in the rooms" },
+      "outside_c": { "type": "number", "minimum": -60, "maximum": 50, "default": -12, "x-unit": "degC", "title": "Design temperature outside" },
+      "ground_c": { "type": "number", "minimum": -30, "maximum": 40, "default": 10, "x-unit": "degC", "title": "Temperature of the ground under the lowest floor" },
+      "air_changes_per_h": { "type": "number", "minimum": 0, "maximum": 20, "default": 0.5, "title": "Air changes per hour" },
+      "rooms": {
+        "type": "array",
+        "default": [],
+        "title": "Rooms to count (all when empty)",
+        "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
+      }
+    }
+  },
+  "outputs": [
+    { "id": "loss", "kind": "field" },
+    { "id": "rooms", "kind": "series" },
+    { "id": "events", "kind": "events" }
+  ],
+  "budget": { "maxRooms": 2000 },
+  "run": { "env": "builtin", "gpu": "none", "timeoutS": 600 }
+}
