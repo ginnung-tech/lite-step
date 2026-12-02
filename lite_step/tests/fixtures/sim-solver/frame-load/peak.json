@@ -1,0 +1,14 @@
+{
+  "series": [
+    {
+      "id": "peak_utilisation",
+      "quantity": "utilisation",
+      "unit": "1",
+      "v": [
+        0.45,
+        0.8,
+        0.9
+      ]
+    }
+  ]
+}
