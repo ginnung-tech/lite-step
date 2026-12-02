@@ -364,7 +364,8 @@ def test_the_contracts_valid_fixtures_are_read():
     assert check_result(CONTRACT / "one-room")["people"] == 3
     assert check_result(CONTRACT / "heat-box")["record"]["grid"]["shape"] == [4, 3, 2]
     per_element = check_result(CONTRACT / "frame-load")
-    assert per_element["record"]["grid"] is None and per_element["record"]["compression"] == "none"
+    assert per_element["record"]["grid"] is None
+    assert per_element["record"]["compression"] == "none"
     bent = check_result(CONTRACT / "bent-beam", known_refs=set())
     assert bent["record"]["items"][0]["kind"] == "displacement"
     assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"

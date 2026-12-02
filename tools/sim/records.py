@@ -575,20 +575,8 @@ def _check_events(ctx: _Reading, item: dict, p: str) -> None:
             ctx.refs.append(_text(ev["ref"], f"{where}.ref"))
 
 
-def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
-    """How elements bend (contract 1.1): per element, stations along its rest axis, each with a
-    translation in metres and a rotation vector in radians."""
-    _keys(item, ["id", "kind", "elements", "stations", "unit", "range"], (), p)
-    stations = _whole(item["stations"], f"{p}.stations", 2)
-    if stations > 64:
-        raise SimError(f"{p}.stations", "must be at most 64")
-    if item["unit"] != "m":
-        raise SimError(f"{p}.unit", "displacements are in metres")
-    if not isinstance(item["range"], list) or len(item["range"]) != 2:
-        raise SimError(f"{p}.range", "must be [0, largest translation]")
-    lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
-    if lo != 0.0 or hi < 0.0:
-        raise SimError(f"{p}.range", "must be [0, largest translation]: a length moved is never below zero")
+def _bent_elements(ctx: _Reading, item: dict, p: str) -> int:
+    """The elements a displacement names, each with its rest axis; how many there are."""
     elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
     if not isinstance(elements, list) or not elements:
         raise SimError(f"{p}.elements", "must list the elements that bend")
@@ -603,8 +591,25 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
         if float(np.linalg.norm(ends[1] - ends[0])) <= 0.0:
             raise SimError(f"{at}.axis", "must have a length")
         ctx.refs.append(e["globalId"])
-    shape = (len(elements), stations, 6)
-    tol = 1e-6 * max(1.0, abs(hi))
+    return len(elements)
+
+
+def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
+    """How elements bend (contract 1.1): per element, stations along its rest axis, each with a
+    translation in metres and a rotation vector in radians."""
+    _keys(item, ["id", "kind", "elements", "stations", "unit", "range"], (), p)
+    stations = _whole(item["stations"], f"{p}.stations", 2)
+    if stations > 64:
+        raise SimError(f"{p}.stations", "must be at most 64")
+    if item["unit"] != "m":
+        raise SimError(f"{p}.unit", "displacements are in metres")
+    if not isinstance(item["range"], list) or len(item["range"]) != 2:
+        raise SimError(f"{p}.range", "must be [0, largest translation]")
+    lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+    if abs(lo) > 1e-12 or hi < 0.0:
+        raise SimError(f"{p}.range", "must be [0, largest translation]: a length moved is never below zero")
+    shape = (_bent_elements(ctx, item, p), stations, 6)
+    tol = 1e-6 * max(1.0, hi)
     for frame in range(ctx.frames):
         rel = f"{item['id']}/{frame:05d}{ctx.suffix}"
         data = read_npy(_file(ctx.root, rel, f"{p} frame {frame}"))
@@ -612,8 +617,8 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
             raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
         moved = np.linalg.norm(data[..., :3].astype(np.float64), axis=-1)
         moved = moved[np.isfinite(moved)]
-        if len(moved) and (moved.min() < lo - tol or moved.max() > hi + tol):
-            raise SimError(f"{p}.range", f"frame {frame} moves {moved.min():g} to {moved.max():g} m, outside {lo:g} to {hi:g}")
+        if len(moved) and moved.max() > hi + tol:
+            raise SimError(f"{p}.range", f"frame {frame} moves up to {moved.max():g} m, beyond {hi:g}")
 
 
 _ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
