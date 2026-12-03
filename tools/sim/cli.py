@@ -68,6 +68,8 @@ def _cmd_solvers(a: argparse.Namespace) -> int:
                                        "method": s.record["method"], "folder": str(s.folder),
                                        "requires": s.record.get("requires", []), "env": s.record["run"]["env"],
                                        "cannotRun": envs.ready(s.record, s.folder)} for s in found],
+                          "adapters": [{"id": s.id, "title": s.record["title"], "added": any(f.id == s.id for f in found)}
+                                       for s in runner.adapters()],
                           "refused": refused}, indent=2))
     else:
         for s in found:
@@ -78,6 +80,23 @@ def _cmd_solvers(a: argparse.Namespace) -> int:
                 print(f"  cannot run here: {missing}")
         for r in refused:
             print(f"refused {r['file']} at {r['at']}: {r['reason']}", file=sys.stderr)
+        have = {s.id for s in found}
+        for s in runner.adapters():
+            if s.id not in have:
+                print(f"can be added (lite-step sim add {s.id}): {s.record['title']}")
+    return 0
+
+
+def _cmd_add(a: argparse.Namespace) -> int:
+    project = _project(a.project, Path.cwd())
+    folder = runner.add_adapter(a.adapter, project)
+    solver = next(s for s in runner.adapters() if s.id == a.adapter)
+    missing = envs.ready(solver.record, folder)
+    if a.json:
+        print(json.dumps({"added": solver.id, "folder": str(folder), "cannotRun": missing}))
+    else:
+        print(f"added {solver.id} to {folder}: {solver.record['method']['summary']}")
+        print(f"  cannot run here yet: {missing}" if missing else "  its packages are installed the first time it runs")
     return 0
 
 
@@ -132,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("solvers", parents=[common], help="the solvers this project can run")
     p.add_argument("--project")
     p.set_defaults(fn=_cmd_solvers)
+
+    p = sub.add_parser("add", parents=[common], help="add an adapter for an outside solver to the project, as its own solver")
+    p.add_argument("adapter", help="the adapter's id (lite-step sim solvers lists them)")
+    p.add_argument("--project")
+    p.set_defaults(fn=_cmd_add)
 
     p = sub.add_parser("run", parents=[common], help="run a scenario and check the result")
     p.add_argument("scenario", help="a scenario file (model/simulations/<name>.json)")

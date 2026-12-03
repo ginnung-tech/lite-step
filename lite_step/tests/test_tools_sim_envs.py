@@ -15,11 +15,13 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from lite_step.tests.test_tools_sim import REPO, WARM, own_solver, project, runs, scenario  # noqa: F401  (fixtures)
+from lite_step.tests.test_tools_sim import (REPO, WARM, _bend, _frame_project, own_solver, project, run_frame, runs,  # noqa: F401  (fixtures)
+                                              scenario)
 from tools.sim import cli, envs, runner  # noqa: E402
-from tools.sim.records import SimError, check_solver, version_fits  # noqa: E402
+from tools.sim.records import SimError, check_solver, read_npy, version_fits  # noqa: E402
 
 HERE = {"program": "py-here", "version": ">=3.8", "get": "https://www.python.org/downloads/"}
 VARIABLE = "LITE_STEP_PROGRAM_PY_HERE"
@@ -267,3 +269,60 @@ def test_a_uv_solver_runs_with_the_packages_it_names(project, tmp_path):
     assert s["solver"] == "acme.warm-air 0.1.0" and s["frames"] == 4
     made = list((tmp_path / "runs" / "envs").iterdir())
     assert len(made) == 1 and (made[0] / ".ready").is_file()
+
+
+# --- adapters: an outside solver on the same scenario
+
+def test_an_adapter_is_added_to_a_project_as_its_own_solver_once(tmp_path, capsys):
+    project_dir = tmp_path / "house"
+    (project_dir / "model").mkdir(parents=True)
+    assert [a.id for a in runner.adapters()] == ["pynite.frame"]
+    assert cli.main(["solvers", "--project", str(project_dir)]) == 0
+    assert "can be added (lite-step sim add pynite.frame)" in capsys.readouterr().out
+    assert cli.main(["add", "pynite.frame", "--project", str(project_dir)]) == 0
+    folder = project_dir / "simulations" / "solvers" / "pynite.frame"
+    assert sorted(p.name for p in folder.iterdir()) == ["requirements.txt", "solve.py", "solver.json"]
+    found, refused = runner.solvers(project_dir)
+    assert "pynite.frame" in [s.id for s in found] and refused == []
+    assert cli.main(["solvers", "--project", str(project_dir)]) == 0
+    assert "can be added" not in capsys.readouterr().out
+    (folder / "solve.py").write_text("# changed by the person\n", encoding="utf-8")
+    assert cli.main(["add", "pynite.frame", "--project", str(project_dir)]) == 1
+    assert (folder / "solve.py").read_text(encoding="utf-8") == "# changed by the person\n", "what is theirs is left as it is"
+    with pytest.raises(SimError, match="no adapter 'calculix.solid'"):
+        runner.add_adapter("calculix.solid", project_dir)
+
+
+def test_the_pynite_adapter_takes_the_scenarios_of_the_built_in_frame_solver():
+    ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.frame" / "solver.json").read_text(encoding="utf-8"))
+    theirs = check_solver(json.loads((REPO / "tools" / "sim" / "adapters" / "pynite.frame" / "solver.json").read_text(encoding="utf-8")))
+    assert theirs["inputs"] == ours["inputs"], "one scenario file serves both: no field renamed or re-typed"
+    assert theirs["outputs"] == ours["outputs"] and theirs["needs"] == ours["needs"]
+    assert theirs["run"]["env"] == "uv" and theirs["source"] == "project" and theirs["level"] == "experimental"
+    assert "PyNite" in theirs["method"]["summary"]
+
+
+def _all_frames(summary: dict, item: str) -> np.ndarray:
+    folder = Path(summary["folder"]) / item
+    return np.stack([read_npy(f) for f in sorted(folder.glob("*.npy"))])
+
+
+@needs_uv
+@pytest.mark.skipif(not os.environ.get("LITE_STEP_TEST_NETWORK"), reason="installs PyNite from the package index (set LITE_STEP_TEST_NETWORK=1)")
+def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
+    """Two programs that share no code, on the same frame and the same loads."""
+    portal = _frame_project(tmp_path / "portal", portal=True)
+    runner.add_adapter("pynite.frame", portal)
+    inputs = {"cases": [{"id": "own", "title": "Own weight", "self_weight": True},
+                        {"id": "snow", "title": "Snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]}],
+              "combinations": [{"id": "uls", "title": "1.35 own + 1.5 snow", "factors": [{"case": "own", "factor": 1.35}, {"case": "snow", "factor": 1.5}]}]}
+    ours = run_frame(portal, tmp_path, "cases", inputs)
+    theirs = runner.run_scenario(scenario(tmp_path, "cases", inputs, solver="pynite.frame"), ifc=portal / "model" / "output.ifc", project=portal)
+    assert theirs["solver"] == "pynite.frame 0.1.0" and theirs["frames"] == ours["frames"] == 33 and theirs["items"] == ours["items"]
+    for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
+        a, b = _all_frames(ours, item), _all_frames(theirs, item)
+        assert a.shape == b.shape, item
+        assert np.abs(a - b).max() <= 1e-5 * np.abs(a).max() + 1e-9, f"{item}: {np.abs(a - b).max()} of {np.abs(a).max()}"
+    assert np.abs(_all_frames(ours, "bend")[..., :3]).max() > 1e-4, "and the frame does move"
+    ours_events = [e["text"] for e in ours["events"] if e["kind"] in ("deflection", "reaction")]
+    assert [e["text"] for e in theirs["events"] if e["kind"] in ("deflection", "reaction")] == ours_events

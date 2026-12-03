@@ -1,0 +1,2 @@
+# What this solver runs on. PyNite is MIT licensed; it is installed by uv, never shipped with Ginnung.
+PyNiteFEA==3.2.1

@@ -347,6 +347,7 @@ Tests: `test_tools_survey_plan.py` (the fixtures are a real carport plan whose r
 
 ```bash
 lite-step sim solvers                                   # what can run here, with each solver's method and what it is valid for
+lite-step sim add pynite.frame                          # an outside solver, added to the project as its own (see Adapters)
 lite-step sim run model/simulations/evacuation.json --keep    # run, check, keep in model/simulations/results/evacuation/
 lite-step sim check model/simulations/results/evacuation      # check a result somebody else made
 lite-step sim export --ifc model/output.ifc --out inputs/ --needs spaces openings walkable voxels --cell 0.25
@@ -526,6 +527,18 @@ A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, wit
 - **A Python solver with packages of its own** says `"env": "uv"` and keeps a `pyproject.toml` (with a `uv.lock`, exactly what the lock says) or a `requirements.txt` in its folder. The first run installs them with [uv](https://docs.astral.sh/uv/) into an environment kept outside the project, named by those files' bytes; later runs find it again. `python` as the first word of `argv` is that environment's Python. The solver's own folder is not installed: it is run from `{solver}` as always.
 - **A solver that drives a program you install yourself** (EnergyPlus, CalculiX) lists it: `"requires": [{"program": "energyplus", "version": ">=23.1", "get": "https://energyplus.net/downloads"}]`, and names it in `argv` as `{program:energyplus}`. It is found on `PATH`, or where `LITE_STEP_PROGRAM_ENERGYPLUS` says (the full path). Its version is the first dotted number in what `energyplus --version` prints (`versionArgv` names other arguments). A program that is missing or too old is refused before anything runs, with where to get it, and `lite-step sim solvers` says "cannot run here" beside the solver. The run records the program's version, never its path, and another version of the program is another run.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).
+
+### Adapters: an outside solver on the same scenario
+
+An adapter is a solver folder we wrote for somebody else's solver. `lite-step sim add <id>` copies it into your project as `simulations/solvers/<id>/`. From then on it is your project's own solver: yours to read and to change, and run only by this runner on your computer. The outside solver itself is never shipped with Ginnung; uv installs it the first time the solver runs.
+
+| Adapter | Solves with | The same scenario as |
+| --- | --- | --- |
+| `pynite.frame` | [PyNite](https://github.com/JWock82/Pynite) 3.2 (MIT) | `ginnung.frame` |
+
+To run a scenario with it, change the scenario's `"solver"` to `pynite.frame`; nothing else in the file changes, and the app plays the result with the same looks (the bent members, the force diagrams, the reactions, the load cases).
+
+Checked against each other: on a portal frame under its own weight, a line load and a combination of the two, PyNite and `ginnung.frame` agree to 1 part in 100,000 on every displacement, reaction and diagram. That comparison found one thing our own solver left out (a column's shortening between its ends under its own weight), which is now counted.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 
