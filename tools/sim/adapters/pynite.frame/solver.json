@@ -1,0 +1,204 @@
+{
+  "simSolver": "1.0",
+  "id": "pynite.frame",
+  "version": "0.1.0",
+  "title": "Frame under load (PyNite)",
+  "author": "Ginnung (adapter); PyNite by D. Craig Brinck",
+  "licence": "MIT",
+  "source": "project",
+  "method": {
+    "summary": "Linear static analysis of beams, columns and members as 3D frame elements, solved by PyNite 3.2; axes, sections and joints are measured on the model's geometry and the lowest points are held fixed",
+    "validFor": "Small deflections of straight members that stay elastic. No slabs or walls, no buckling, no yielding, no connections softer than rigid. Load combinations are plain sums with the factors given. Not a design check"
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "frame"
+    },
+    {
+      "export": "spaces"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "self_weight": {
+        "type": "boolean",
+        "title": "Count the members' own weight (yes, unless the scenario names load cases)"
+      },
+      "line_loads": {
+        "type": "array",
+        "title": "Loads along members, downward",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "n_per_m"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "n_per_m": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000000,
+              "title": "Newtons per metre of its length"
+            }
+          }
+        }
+      },
+      "cases": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 12,
+        "title": "Load cases, each solved on its own",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "title": "A short name: a-z, 0-9, - and _"
+            },
+            "title": {
+              "type": "string",
+              "title": "What a person calls it"
+            },
+            "self_weight": {
+              "type": "boolean",
+              "default": false,
+              "title": "Count the members' own weight in this case"
+            },
+            "line_loads": {
+              "type": "array",
+              "title": "Loads along members, downward",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "n_per_m"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "n_per_m": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000000,
+                    "title": "Newtons per metre of its length"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "combinations": {
+        "type": "array",
+        "maxItems": 12,
+        "title": "Load cases added up with factors",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "factors"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "title": "A short name: a-z, 0-9, - and _"
+            },
+            "title": {
+              "type": "string",
+              "title": "What a person calls it"
+            },
+            "factors": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "title": "The cases and their factors",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "case",
+                  "factor"
+                ],
+                "properties": {
+                  "case": {
+                    "type": "string",
+                    "title": "The case's id"
+                  },
+                  "factor": {
+                    "type": "number",
+                    "minimum": -10,
+                    "maximum": 10,
+                    "title": "Its factor"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "bend",
+      "kind": "displacement"
+    },
+    {
+      "id": "forces",
+      "kind": "diagram"
+    },
+    {
+      "id": "reactions",
+      "kind": "field"
+    },
+    {
+      "id": "summary",
+      "kind": "series"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "budget": null,
+  "run": {
+    "env": "uv",
+    "argv": [
+      "python",
+      "{solver}/solve.py"
+    ],
+    "gpu": "none",
+    "timeoutS": 600
+  }
+}

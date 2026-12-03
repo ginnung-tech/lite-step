@@ -31,6 +31,8 @@ from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result,
 MAX_INPUT_FILE_BYTES = 64_000_000
 
 BUILTIN_DIR = Path(__file__).resolve().parent / "solvers"
+#: solver folders we write for outside solvers; a person adds one to their project (``lite-step sim add``)
+ADAPTER_DIR = Path(__file__).resolve().parent / "adapters"
 #: Built-in solvers: the module whose ``solve(run_dir)`` is the solver, and the sources its hash covers.
 BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
             "ginnung.frame": ("tools.sim.frame", ("frame.py",)),
@@ -82,6 +84,31 @@ def _load_solver(folder: Path) -> Solver:
     if record["id"] in BUILTINS and folder.parent == BUILTIN_DIR:
         files += [(f"module/{name}", Path(__file__).resolve().parent / name) for name in BUILTINS[record["id"]][1]]
     return Solver(record=record, folder=folder, sha256=_hash_files(files))
+
+
+def adapters() -> list[Solver]:
+    """The adapters this runner carries, each a solver folder that can be added to a project."""
+    return [_load_solver(folder) for folder in sorted(ADAPTER_DIR.iterdir())
+            if (folder / "solver.json").is_file()] if ADAPTER_DIR.is_dir() else []
+
+
+def add_adapter(adapter_id: str, project: Optional[Path]) -> Path:
+    """Copies an adapter into the project as its own solver, ``simulations/solvers/<id>/``.
+    From then on it is the project's: the person may change it, and it runs where a project's solver may."""
+    if project is None:
+        raise SimError("--project", "name the project the solver is added to (--project): none was found from here")
+    found = next((a for a in adapters() if a.id == adapter_id), None)
+    if found is None:
+        raise SimError("adapter", f"there is no adapter '{adapter_id}' (there are: {', '.join(a.id for a in adapters()) or 'none'})")
+    target = Path(project) / "simulations" / "solvers" / found.id
+    if target.exists():
+        raise SimError("adapter", f"{target} is already there: the project has this solver, and it is left as it is")
+    # A solver is known by the id it states, not by its folder: one of the project's may hold this id already.
+    holder = next((s for s in solvers(project)[0] if s.id == found.id), None)
+    if holder is not None:
+        raise SimError("adapter", f"the project already has a solver that calls itself '{found.id}' ({holder.folder}): nothing was added")
+    shutil.copytree(found.folder, target, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    return target
 
 
 def solvers(project: Optional[Path] = None) -> tuple[list[Solver], list[dict]]:
