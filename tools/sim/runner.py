@@ -24,14 +24,18 @@ from typing import Any, Optional
 
 from tools.sim import model as sim_model
 from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result, check_scenario, check_solver,
-                               with_defaults, write_json)
+                               file_inputs, with_defaults, write_json)
+
+#: A file a scenario names (``x-file``) is at most this large.
+MAX_INPUT_FILE_BYTES = 64_000_000
 
 BUILTIN_DIR = Path(__file__).resolve().parent / "solvers"
 #: Built-in solvers: the module whose ``solve(run_dir)`` is the solver, and the sources its hash covers.
 BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
             "ginnung.frame": ("tools.sim.frame", ("frame.py",)),
             "ginnung.leak": ("tools.sim.leak", ("leak.py",)),
-            "ginnung.heat-loss": ("tools.sim.heat", ("heat.py",))}
+            "ginnung.heat-loss": ("tools.sim.heat", ("heat.py",)),
+            "ginnung.heat-year": ("tools.sim.heat_year", ("heat_year.py", "heat.py"))}
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.
@@ -146,6 +150,22 @@ class Run:
     wall_s: float = 0.0
 
 
+def _copy_files(named: list[tuple[str, str, str]], beside: Path, into: Path) -> list[str]:
+    """The files a scenario names (``x-file``), copied from beside the scenario into ``in/files/``."""
+    copied = []
+    for path, value, rel in named:
+        source = beside / value
+        if not source.is_file():
+            raise SimError(path, f"no file {value} beside the scenario ({source})")
+        if source.stat().st_size > MAX_INPUT_FILE_BYTES:
+            raise SimError(path, f"{value} is {source.stat().st_size / 1e6:.0f} MB; a file a scenario names is at most "
+                                 f"{MAX_INPUT_FILE_BYTES // 1_000_000} MB")
+        (into / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, into / rel)
+        copied.append(rel)
+    return sorted(copied)
+
+
 def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, run_dir: Optional[Path] = None,
             fresh: bool = False, builtin_only: bool = False) -> Run:
     """Validates the scenario, picks its solver and fills ``<run>/in``. With ``builtin_only`` a project's
@@ -194,7 +214,9 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         shutil.rmtree(staging)
     try:
         written = sim_model.write_exports(model, solver.record["needs"], staging / "in" / "model", floor_m=floor, inputs=inputs)
-        inputs_sha = _hash_files([(name, staging / "in" / "model" / name) for name in written])
+        copied = _copy_files(file_inputs(solver.record["inputs"], inputs), scenario_path.parent, staging / "in" / "files")
+        inputs_sha = _hash_files([(name, staging / "in" / "model" / name) for name in written]
+                                 + [(f"files/{name}", staging / "in" / "files" / name) for name in copied])
         run_id = "run-" + hashlib.sha256(f"{scenario_sha}{inputs_sha}{solver.sha256}".encode("ascii")).hexdigest()[:12]
         folder = Path(run_dir) if run_dir else runs_dir() / run_id
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():

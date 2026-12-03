@@ -104,6 +104,36 @@ def _conductivity(material: Any, element: Any) -> Optional[float]:
     return _number(element.get_psets(material).get("Pset_MaterialThermal", {}).get("ThermalConductivity"))
 
 
+def _stores(material: Any, element: Any) -> dict:
+    """What a material says of the heat it stores: its density and its specific heat, each or None."""
+    psets = element.get_psets(material)
+    return {"densityKgPerM3": _number(psets.get("Pset_MaterialCommon", {}).get("MassDensity")),
+            "specificHeatJPerKgK": _number(psets.get("Pset_MaterialThermal", {}).get("SpecificHeatCapacity"))}
+
+
+NO_STORE = {"densityKgPerM3": None, "specificHeatJPerKgK": None}
+
+
+def _stated_g(owner: Any, element: Any) -> Optional[float]:
+    """A window's stated share of the sun's heat that comes through its glass (0 to 1)."""
+    if not owner.is_a("IfcWindow"):
+        return None
+    value = _number(element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance"))
+    return value if value is not None and value <= 1.0 else None
+
+
+def true_north(ifc: Any) -> Optional[list[float]]:
+    """Where north is in the model's plan, as IFC states it (``TrueNorth``); None when it does not."""
+    for context in ifc.by_type("IfcGeometricRepresentationContext", include_subtypes=False):
+        north = getattr(context, "TrueNorth", None)
+        if north is not None and len(north.DirectionRatios) >= 2:
+            x, y = float(north.DirectionRatios[0]), float(north.DirectionRatios[1])
+            length = math.hypot(x, y)
+            if length > 1e-9:
+                return [x / length, y / length]
+    return None
+
+
 def _layers(material: Any, element: Any, scale: float) -> Optional[list[dict]]:
     """The layers of a layered material, inside out as IFC lists them; None when it is not layered."""
     if material is None or material.is_a() not in ("IfcMaterialLayerSetUsage", "IfcMaterialLayerSet"):
@@ -111,7 +141,8 @@ def _layers(material: Any, element: Any, scale: float) -> Optional[list[dict]]:
     layer_set = material.ForLayerSet if material.is_a("IfcMaterialLayerSetUsage") else material
     return [{"name": str(layer.Material.Name or "") if layer.Material is not None else "",
              "thicknessM": float(layer.LayerThickness or 0.0) * scale,
-             "conductivity": _conductivity(layer.Material, element) if layer.Material is not None else None}
+             "conductivity": _conductivity(layer.Material, element) if layer.Material is not None else None,
+             **(_stores(layer.Material, element) if layer.Material is not None else NO_STORE)}
             for layer in layer_set.MaterialLayers or []]
 
 
@@ -120,10 +151,10 @@ def _plain_materials(ifc: Any, materials: Iterable[Any], element: Any) -> list[d
     found: dict[int, dict] = {}
     for material in materials:
         if material is None:
-            found[0] = {"name": "", "conductivity": None}
+            found[0] = {"name": "", "conductivity": None, **NO_STORE}
             continue
         for one in ([material] if material.is_a("IfcMaterial") else [m for m in ifc.traverse(material) if m.is_a("IfcMaterial")]):
-            found[one.id()] = {"name": str(one.Name or ""), "conductivity": _conductivity(one, element)}
+            found[one.id()] = {"name": str(one.Name or ""), "conductivity": _conductivity(one, element), **_stores(one, element)}
     return list(found.values())
 
 
@@ -143,7 +174,8 @@ def envelope(ifc: Any, element: Any, meshes: dict, not_solid: set[int], scale: f
             stated, stated_from = _stated_u(owner, element)
             entries[owner.id()] = {"ref": ref_of(owner), "globalId": owner.GlobalId,
                                    "ifcClass": next(cls for cls in ENVELOPE if owner.is_a(cls)),
-                                   "meshIds": [], "uStated": stated, "uStatedFrom": stated_from}
+                                   "meshIds": [], "uStated": stated, "uStatedFrom": stated_from,
+                                   "gStated": _stated_g(owner, element)}
             materials[owner.id()] = []
         entries[owner.id()]["meshIds"].append(pid)
         materials[owner.id()].append(element.get_material(part) or element.get_material(owner))
@@ -338,10 +370,10 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
         for other, shape in behind:
             shared = left.intersection(shape)
             parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
-                          "thicknessM": hit["thicknessM"], "shape": shared})
+                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"]})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
-                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left})
+                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"]})
     kept = [p for p in parts if p["area"] >= MIN_AREA_M2]
     for p in kept:
         p["places"] = _places(p.pop("shape"), face)
@@ -354,8 +386,9 @@ def _gathered(parts: list[dict]) -> list[dict]:
     surfaces: dict[tuple, dict] = {}
     for p in parts:
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"]),
-                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": []})
+                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": [], "n": np.zeros(3)})
         s["area"] += p["area"]
+        s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)
         s["places"] = s["places"] + p["places"]
         if p["thicknessM"] is not None:
             s["measured"] += p["area"]
@@ -390,12 +423,50 @@ def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float]) -> tu
                                     f"with surface resistances {rsi:g} inside and {rse:g} on the other side (EN ISO 6946)")
 
 
-def _surface(s: dict, entries: list[dict], refs: list[str]) -> tuple[dict, Optional[str]]:
+def capacity(entry: dict, kind: str, thickness_m: Optional[float]) -> tuple[Optional[float], Optional[str]]:
+    """The heat a construction stores per square metre and kelvin (J/m2K) and where the figure came
+    from: thickness x density x specific heat, over its layers or its one material. None where IFC
+    does not state both for every layer, and for a window or a door."""
+    if kind in ("window", "door"):
+        return None, None
+    layers, materials = entry.get("layers"), entry["materials"]
+    if layers and all(layer["densityKgPerM3"] and layer["specificHeatJPerKgK"] and layer["thicknessM"] > 0 for layer in layers):
+        stored = sum(layer["thicknessM"] * layer["densityKgPerM3"] * layer["specificHeatJPerKgK"] for layer in layers)
+        return float(f"{stored:.6g}"), "material layers: thickness x MassDensity x SpecificHeatCapacity"
+    if not layers and thickness_m and len(materials) == 1 and materials[0]["densityKgPerM3"] and materials[0]["specificHeatJPerKgK"]:
+        stored = thickness_m * materials[0]["densityKgPerM3"] * materials[0]["specificHeatJPerKgK"]
+        return float(f"{stored:.6g}"), (f"{thickness_m * 1000:.0f} mm {materials[0]['name']}: thickness x MassDensity x "
+                                        "SpecificHeatCapacity")
+    return None, None
+
+
+def looks_towards(normal: Any, north: Optional[list[float]]) -> tuple[Optional[float], float]:
+    """Which way a surface's side away from the room looks: the compass direction (0 north, 90
+    east; None for one that looks straight up or down) and the angle from straight up."""
+    n = np.asarray(normal, dtype=np.float64)
+    length = float(np.linalg.norm(n))
+    if length < 1e-9:
+        return None, 90.0
+    n = n / length
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(n[2])))))
+    if tilt < 1.0 or tilt > 179.0:
+        return None, round(tilt, 2)
+    nx, ny = north or [0.0, 1.0]
+    east = (ny, -nx)
+    azimuth = math.degrees(math.atan2(n[0] * east[0] + n[1] * east[1], n[0] * nx + n[1] * ny)) % 360.0
+    return round(azimuth, 2) % 360.0, round(tilt, 2)
+
+
+def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
     entry = entries[s["owner"]]
     u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"])
+    stored, stored_from = capacity(entry, s["kind"], s["thicknessM"])
+    azimuth, tilt = looks_towards(s["n"], north)
     return ({"kind": s["kind"], "ref": entry["ref"], "globalId": entry["globalId"], "areaM2": round(s["area"], 4),
              "to": s["to"], "toZone": refs[s["toZone"]] if s["toZone"] is not None else None,
-             "uWPerM2K": u, "uFrom": u_from, "places": s["places"]}, assumed)
+             "uWPerM2K": u, "uFrom": u_from, "places": s["places"], "azimuthDeg": azimuth, "tiltDeg": tilt,
+             "capacityJPerM2K": stored, "capacityFrom": stored_from,
+             "gValue": entry.get("gStated") if s["kind"] == "window" else None}, assumed)
 
 
 # ------------------------------------------------------------------------------------- the export
@@ -434,7 +505,7 @@ def export(model: Any) -> dict:
         parts = [p for face in room["faces"] for p in _face_parts(face, z, entries, near, every, on_ground)]
         surfaces = []
         for s in _gathered(parts):
-            record, assumed = _surface(s, entries, refs)
+            record, assumed = _surface(s, entries, refs, model.north)
             surfaces.append(record)
             if assumed is not None and assumed not in derived:
                 derived.append(assumed)
@@ -452,8 +523,9 @@ def export(model: Any) -> dict:
         f"another room within {ADJACENT_M:g} m behind a surface is on its other side; the floor of a room on the lowest floor "
         "level lies on the ground; every other surface faces outside",
         "no unheated space is told apart: IFC has no plain statement of one",
+        "north is as the IFC states it (TrueNorth)" if model.north else "north is along the model's +Y: the IFC states no TrueNorth",
         *sorted(derived)]
-    return {"thermal": "1.0", "units": "m", "zones": zones, "assumptions": assumptions}
+    return {"thermal": "1.1", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver

@@ -11,6 +11,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -27,11 +28,11 @@ MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "w
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area", "heat_flow", "force", "moment")
-UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
+              "air_flow", "area", "heat_flow", "force", "moment", "irradiance")
+UNITS = ("m", "s", "m/s", "degC", "K", "W", "W/m2", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
-               "maximum", "default", "title", "description", "additionalProperties", "x-unit", "x-ref", "x-ui")
+               "maximum", "default", "title", "description", "additionalProperties", "x-unit", "x-ref", "x-ui", "x-file")
 SCHEMA_TYPES = ("object", "array", "number", "integer", "string", "boolean")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _SOLVER_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+")
@@ -40,6 +41,12 @@ _ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 _RUN_ID = re.compile(r"run-[0-9a-f]{12}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+_FILE_PART = re.compile(r"[A-Za-z0-9._-]+")
+_EXTENSION = re.compile(r"[a-z0-9]{1,12}")
+_CALENDAR = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+#: A file a scenario names lies under this folder beside the scenario.
+INPUT_FILES = "inputs"
+MAX_FILE_PATH = 200
 RESULT_FILE = "result.json"
 MUST_BE_OBJECT = "must be an object"
 MUST_BE_LIST = "must be a list"
@@ -144,7 +151,32 @@ def _match(v: Any, pattern: re.Pattern, path: str, what: str) -> str:
 
 # ------------------------------------------------------------------------ solver.json
 
-def check_schema(schema: Any, path: str = "inputs") -> None:
+def input_file(value: Any, extensions: Sequence[str], path: str) -> str:
+    """A file a scenario names (``x-file``): a path under ``inputs/`` beside the scenario. Returns
+    the part after ``inputs/``, which is where it lies in ``<run>/in/files/``."""
+    if not isinstance(value, str) or not value or len(value) > MAX_FILE_PATH:
+        raise SimError(path, f"must name a file under {INPUT_FILES}/ (at most {MAX_FILE_PATH} characters)")
+    parts = value.split("/")
+    if parts[0] != INPUT_FILES or len(parts) < 2:
+        raise SimError(path, f"must start with {INPUT_FILES}/: a file the scenario names lies beside it, under {INPUT_FILES}/")
+    if any(not _FILE_PART.fullmatch(part) or set(part) == {"."} for part in parts):
+        raise SimError(path, "each part of the path is of A-Z, a-z, 0-9, '.', '_' and '-', and none is '.' or '..'")
+    if "." not in parts[-1] or parts[-1].rsplit(".", 1)[1].lower() not in extensions:
+        raise SimError(path, f"must end in .{' or .'.join(extensions)}")
+    return "/".join(parts[1:])
+
+
+def file_inputs(schema: dict, value: Any, path: str = "inputs") -> list[tuple[str, str, str]]:
+    """Every file ``value`` names where ``schema`` says ``x-file``: ``(path, the value, where it lies in in/files/)``."""
+    if schema.get("type") == "object" and isinstance(value, dict):
+        return [found for key, sub in schema.get("properties", {}).items() if key in value
+                for found in file_inputs(sub, value[key], f"{path}.{key}")]
+    if "x-file" in schema:
+        return [(path, value, input_file(value, schema["x-file"]["extensions"], path))]
+    return []
+
+
+def check_schema(schema: Any, path: str = "inputs", in_list: bool = False) -> None:
     """The restricted JSON Schema a solver may use for its inputs."""
     if not isinstance(schema, dict):
         raise SimError(path, MUST_BE_OBJECT)
@@ -159,7 +191,7 @@ def check_schema(schema: Any, path: str = "inputs") -> None:
         if not isinstance(props, dict):
             raise SimError(f"{path}.properties", MUST_BE_OBJECT)
         for name, sub in props.items():
-            check_schema(sub, f"{path}.properties.{name}")
+            check_schema(sub, f"{path}.properties.{name}", in_list)
         for i, name in enumerate(schema.get("required", [])):
             if name not in props:
                 raise SimError(f"{path}.required[{i}]", f"'{name}' is not a property")
@@ -168,11 +200,17 @@ def check_schema(schema: Any, path: str = "inputs") -> None:
     if kind == "array":
         if "items" not in schema:
             raise SimError(f"{path}.items", "missing")
-        check_schema(schema["items"], f"{path}.items")
+        check_schema(schema["items"], f"{path}.items", True)
     if "x-unit" in schema:
         _one_of(schema["x-unit"], UNITS, f"{path}.x-unit")
     if "x-ui" in schema:
         _one_of(schema["x-ui"], ("slider", "choice", "curve"), f"{path}.x-ui")
+    if "x-file" in schema:
+        if kind != "string" or in_list or "default" in schema:
+            raise SimError(f"{path}.x-file", "belongs to a string that is not in a list and has no default")
+        named = _keys(schema["x-file"], ("extensions",), (), f"{path}.x-file")["extensions"]
+        if not isinstance(named, list) or not named or not all(isinstance(e, str) and _EXTENSION.fullmatch(e) for e in named):
+            raise SimError(f"{path}.x-file.extensions", "must list extensions in lower case, without the dot")
     if "x-ref" in schema:
         ref = _keys(schema["x-ref"], ("ifcClass",), (), f"{path}.x-ref")
         if not isinstance(ref["ifcClass"], list) or not ref["ifcClass"] or not all(isinstance(c, str) and c.startswith("Ifc") for c in ref["ifcClass"]):
@@ -292,6 +330,8 @@ def check_value(schema: dict, value: Any, path: str) -> None:
     elif kind == "string":
         if not isinstance(value, str):
             raise SimError(path, "must be a string")
+        if "x-file" in schema:
+            input_file(value, schema["x-file"]["extensions"], path)
     elif not isinstance(value, bool):
         raise SimError(path, "must be true or false")
 
@@ -381,7 +421,14 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
         raise SimError("frame", "must be \"z-up\"")
     if d["units"] != "m":
         raise SimError("units", "must be \"m\"")
-    time = _keys(d["time"], ("t0", "dt", "frames", "complete"), (), "time")
+    time = _keys(d["time"], ("t0", "dt", "frames", "complete"), ("calendar",), "time")
+    if "calendar" in time:
+        start = _keys(time["calendar"], ("start",), (), "time.calendar")["start"]
+        _match(start, _CALENDAR, "time.calendar.start", "a date and hour as YYYY-MM-DDTHH:MM")
+        try:
+            datetime.strptime(start, "%Y-%m-%dT%H:%M")
+        except ValueError:
+            raise SimError("time.calendar.start", "is not a date and hour there is") from None
     _num(time["t0"], "time.t0")
     if _num(time["dt"], "time.dt") <= 0:
         raise SimError("time.dt", MUST_BE_ABOVE_0)
@@ -497,12 +544,57 @@ def _stored_values(data: np.ndarray, vectors: bool, scale: float, offset: float)
     return values[np.isfinite(values)] * scale + offset
 
 
+def _check_space_field(ctx: _Reading, item: dict, p: str) -> None:
+    """A number per room and frame (``on: "space"``): the whole run in one array, ``(frames, rooms)``."""
+    _keys(item, ("id", "kind", "on", "quantity", "unit", "dtype", "scale", "offset", "range", "spaces"), (), p)
+    _one_of(item["quantity"], QUANTITIES, f"{p}.quantity")
+    _text(item["unit"], f"{p}.unit")
+    _one_of(item["dtype"], ("<f4",), f"{p}.dtype")
+    if _num(item["scale"], f"{p}.scale") != 1.0 or _num(item["offset"], f"{p}.offset") != 0.0:
+        raise SimError(f"{p}.scale", "a field on rooms is stored as it is: scale 1 and offset 0")
+    if not isinstance(item["range"], list) or len(item["range"]) != 2:
+        raise SimError(f"{p}.range", "must be [min, max]")
+    lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+    rooms = _json_file(_file(ctx.root, item["spaces"], f"{p}.spaces"), f"{p}.spaces")
+    if not isinstance(rooms, list) or not rooms:
+        raise SimError(f"{p}.spaces", MUST_BE_FULL_LIST)
+    seen: set[str] = set()
+    for i, room in enumerate(rooms):
+        at = f"{p}.spaces[{i}]"
+        r = _keys(room, ("ref", "globalId", "boxM"), (), at)
+        if _text(r["ref"], f"{at}.ref") in seen:
+            raise SimError(f"{at}.ref", USED_TWICE)
+        seen.add(r["ref"])
+        _text(r["globalId"], f"{at}.globalId")
+        box = _keys(r["boxM"], ("min", "max"), (), f"{at}.boxM")
+        corners = []
+        for end in ("min", "max"):
+            if not isinstance(box[end], list) or len(box[end]) != 3:
+                raise SimError(f"{at}.boxM.{end}", "must be [x, y, z]")
+            corners.append([_num(v, f"{at}.boxM.{end}[{k}]") for k, v in enumerate(box[end])])
+        if any(hi_ < lo_ for lo_, hi_ in zip(*corners)):
+            raise SimError(f"{at}.boxM", "max lies under min")
+        ctx.refs.append(r["ref"])
+    rel = f"{item['id']}/frames.npy"
+    data = read_npy(_file(ctx.root, rel, f"{p} frames"))
+    shape = (ctx.frames, len(rooms))
+    if data.shape != shape or data.dtype != np.dtype("<f4"):
+        raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
+    values = data[np.isfinite(data)]
+    tol = 1e-6 * max(1.0, abs(lo), abs(hi))
+    if len(values) and (values.min() < lo - tol or values.max() > hi + tol):
+        raise SimError(f"{p}.range", f"holds {values.min():g} to {values.max():g}, outside {lo:g} to {hi:g}")
+
+
 def _check_field(ctx: _Reading, item: dict, p: str) -> None:
     vectors = item["kind"] == "vectors"
+    if not vectors and item.get("on") == "space":
+        _check_space_field(ctx, item, p)
+        return
     on_element = not vectors and item.get("on") == "element"
     required = ["id", "kind", "on", "quantity", "unit", "dtype", "range"] + ([] if vectors else ["scale", "offset"])
     _keys(item, required + (["elements"] if on_element else []), () if on_element else ("tiers",), p)
-    _one_of(item["on"], ("grid",) if vectors else ("grid", "element"), f"{p}.on")
+    _one_of(item["on"], ("grid",) if vectors else ("grid", "element", "space"), f"{p}.on")
     _one_of(item["quantity"], QUANTITIES, f"{p}.quantity")
     _text(item["unit"], f"{p}.unit")
     dtype = _one_of(item["dtype"], ("<f2", "<f4") if vectors else ELEMENT_TYPES, f"{p}.dtype")

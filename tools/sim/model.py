@@ -36,7 +36,7 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "4"
+CACHE_VERSION = "5"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
@@ -97,6 +97,8 @@ class Model:
     #: walls, slabs, roofs, windows and doors: {ref, globalId, ifcClass, meshIds, uStated, uStatedFrom,
     #: layers | None, materials} as IFC states them (``tools/sim/heat.py``)
     thermal: list[dict] = field(default_factory=list)
+    #: where north is in the model's plan ([x, y], a unit vector) when the IFC states it, else None
+    north: Optional[list[float]] = None
 
     def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
         """Every solid triangle as (n, 3, 3)."""
@@ -147,7 +149,7 @@ def _pack(model: Model, target: Path) -> None:
     tris = [model.meshes[i][2] for i in ids]
     facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
-             "refs": sorted(model.refs), "structural": model.structural, "thermal": model.thermal,
+             "refs": sorted(model.refs), "structural": model.structural, "thermal": model.thermal, "north": model.north,
              "named": {str(k): list(v) for k, v in model.named.items()},
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
@@ -176,6 +178,7 @@ def _unpack(source: Path) -> Model:
     model.spaces, model.storeys, model.refs = facts["spaces"], facts["storeys"], set(facts["refs"])
     model.structural = facts["structural"]
     model.thermal = facts["thermal"]
+    model.north = facts["north"]
     model.named = {int(k): (v[0], v[1]) for k, v in facts["named"].items()}
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
@@ -301,6 +304,7 @@ def _load(path: Path) -> Model:
 
     from tools.sim import heat as sim_heat
     model.thermal = sim_heat.envelope(ifc, element, model.meshes, model.not_solid, scale, lambda p: _ref(p, names))
+    model.north = sim_heat.true_north(ifc)
 
     for storey in ifc.by_type("IfcBuildingStorey"):
         model.storeys.append({"ref": _ref(storey, names), "globalId": storey.GlobalId,
