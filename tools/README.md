@@ -388,7 +388,7 @@ Twenty people in a 6 m × 4 m room with one 0.9 m door: the door alone takes 20 
 
 ### The built-in solver: `ginnung.frame`
 
-Linear static analysis of a model's beams, columns and members (`tools/sim/frame.py`). It answers "how far does this bend under that load", and the app bends the members themselves to show it.
+Linear static analysis of a model's beams, columns and members (`tools/sim/frame.py`). It answers "how far does this bend under that load" and "what forces run through it", and the app bends the members themselves and stands the force diagrams on them to show it.
 
 ```json
 { "scenario": "1.0", "name": "snow", "title": "The lintel under its own weight and snow",
@@ -404,12 +404,34 @@ Linear static analysis of a model's beams, columns and members (`tools/sim/frame
 - **Loads:** each member's own weight (`self_weight`, default true; the weight of its own length, also where the line it is analysed as runs on to another member's axis) and `line_loads` along named members, in newtons per metre, downward.
 - **The result** holds how every member bends (a `displacement`: 9 stations along each, a translation and a rotation), in 11 steps from no load to the whole load, the largest deflection as a series, and events: the member that moves most with its length over its deflection, what the supports carry, and **every assumption made**.
 - **What each support carries** (`reactions`, since 0.2.0): a field on elements, quantity `force`, in kN, with one value per member that stands on a support, at each of the 11 steps: the vertical force its support carries, positive where the support pushes up. A member on a support at both ends gets the sum; a support that several members stand on is shared out evenly between them, and the result says so. The members are named by GlobalId (`reactions/elements.json`), so a drawing can write one with `{value:reactions/column:north}`. An event per supported member says it in words at the last step ("column:north carries 21.3 kN"), after the line with the total.
+- **The forces inside each member** (`forces`, since 0.3.0): a `diagram` with 17 stations along every member and five values, in the member's own axes (`frame.json`'s `x`, `y`, `z`; `z` is up for a level beam):
+  - `n`, the axial force in kN, positive in tension;
+  - `vy` and `vz`, the shear in kN: what the part of the member beyond the station puts on the part before it;
+  - `my` and `mz`, the moment in kNm, bending about `y` and about `z`. A moment is positive when it stretches the member's `-z` side (`my`) or `-y` side (`mz`): a sagging beam has a positive `my`. The app draws a moment on the side it stretches.
+  - A station that falls on a joint holds the value just beyond it.
+- **Load cases** (since 0.3.0). In place of `self_weight` and `line_loads`, a scenario may name cases and combinations of them:
+
+  ```json
+  "inputs": {
+    "cases": [ { "id": "dead", "title": "Own weight", "self_weight": true },
+               { "id": "snow", "title": "Snow", "line_loads": [ { "member": "beam:lintel", "n_per_m": 4000 } ] } ],
+    "combinations": [ { "id": "uls", "title": "1.35 G + 1.5 S",
+                        "factors": [ { "case": "dead", "factor": 1.35 }, { "case": "snow", "factor": 1.5 } ] } ] }
+  ```
+
+  - Each case is solved on its own; a case counts the members' own weight only when it says `self_weight: true`. A combination is the cases added up with its factors (-10 to 10), which is exact for a linear method.
+  - Up to 12 cases and 12 combinations. An id is a-z, 0-9, `-` and `_`, and is used once.
+  - The result holds the cases in the order given, then the combinations, 11 frames each, and names them in `cases` (`[{id, title, frames: [first, last]}]`). Every item follows the frames, and each case's events carry its title and the time of its last frame.
+  - Refused where it is wrong: cases beside a top-level `self_weight` or `line_loads`, a case with no load, a combination that names a case that is not there or names one twice.
+  - A plain scenario is the one case `load`, with the same 11 frames as before.
 - **How large:** at most 2,000 members (`budget.maxMembers`); a model with more is refused before anything is solved.
-- **What it is not:** no slabs or walls, no buckling, no yielding, no joints softer than rigid, no load combinations. It is level `experimental` and not a design check.
+- **What it is not:** no slabs or walls, no buckling, no yielding, no joints softer than rigid, no point loads, no loads sideways, and no rule for which combinations a code asks for: a combination is the sum you state. It is level `experimental` and not a design check.
 
 #### Checked by hand (frame)
 
 A 200 × 300 mm C24 beam, 4.2 m long, held at both ends, under 4,000 N/m and its own weight sags `q L⁴ / (384 E I)` = 0.70 mm in the middle; the solver gives the same to four figures. The same beam on two 200 × 200 mm columns 4 m apart sags 1.9 mm, between the 0.6 mm of that span built in and the 2.9 mm of it simply supported, and the supports carry exactly the load put on. Each column carries half of what lies on it and its own weight: the beam bears `4,000 + 420 x 0.2 x 0.3 x 9.81` = 4,247.2 N/m over 4.2 m, 17,838 N, half of it 8,919 N; a column is 3.0 m tall and weighs `420 x 0.04 x 9.81 x 3.0` = 494 N (its own length, not the 3.15 m of the line that joins it to the beam's axis); so each support carries 9.4136 kN, which is what `reactions` holds to five figures, and the two add up to the 18.827 kN put on (`lite_step/tests/test_tools_sim.py`).
+
+A cantilever of 3 m under 2,000 N/m and no weight of its own carries, beyond a point at `x`, a load of `2,000 (3 - x)` N: the shear at its root is 6.000 kN and the moment `2,000 x 3² / 2` = 9.000 kNm, 2.250 kNm half-way, nothing at the tip. The solver gives `vz` = -6.000 and `my` = -9.000 at the root (negative: the load stretches the top) and the parabola between at every station. The 4.2 m beam above, held at both ends under 4,247.2 N/m, has `q L / 2` = 8.919 kN of shear at each end, `q L² / 12` = 6.243 kNm stretching its top there and `q L² / 24` = 3.122 kNm stretching its underside in the middle; the diagram holds all three to five figures.
 
 ### The built-in solver: `ginnung.leak`
 

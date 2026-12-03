@@ -1,0 +1,78 @@
+{
+  "result": "1.0",
+  "runId": "run-ca5e00000001",
+  "title": "A cantilever under two load cases",
+  "sim": {
+    "solver": "acme.frame",
+    "version": "0.1.0",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000a",
+    "level": "experimental",
+    "method": "A made-up cantilever: the file format for diagrams and cases",
+    "scenario": "cantilever-cases",
+    "scenarioSha256": "000000000000000000000000000000000000000000000000000000000000000b",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000f",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 1.0,
+    "frames": 4,
+    "complete": true
+  },
+  "cases": [
+    {
+      "id": "dead",
+      "title": "Its own weight",
+      "frames": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "snow",
+      "title": "Snow",
+      "frames": [
+        2,
+        3
+      ]
+    }
+  ],
+  "compression": "none",
+  "grid": null,
+  "items": [
+    {
+      "id": "forces",
+      "kind": "diagram",
+      "elements": "forces/elements.json",
+      "stations": 5,
+      "values": [
+        {
+          "id": "vz",
+          "quantity": "force",
+          "unit": "kN",
+          "along": "z",
+          "side": 1,
+          "range": [
+            -6.0,
+            0.0
+          ]
+        },
+        {
+          "id": "my",
+          "quantity": "moment",
+          "unit": "kNm",
+          "along": "z",
+          "side": -1,
+          "range": [
+            -9.0,
+            0.0
+          ]
+        }
+      ]
+    }
+  ]
+}

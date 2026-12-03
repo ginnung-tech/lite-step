@@ -17,14 +17,16 @@ Every such step that IFC did not state is listed in ``assumptions``: a result na
 
 **The solver** (``ginnung.frame``): linear static analysis by the direct stiffness method, a straight
 member having twelve degrees of freedom. The loads are the members' own weight and line loads the
-scenario names. It writes how each member bends (a ``displacement``) and what the support under each
-member carries (``reactions``, a field on elements), in steps from no load to the whole load so a
-replay can show it happen.
+scenario names, as one load or as named load cases and combinations of them. It writes how each
+member bends (a ``displacement``), the forces inside it (``forces``, a ``diagram``: axial force, shear
+and moment along its axis) and what the support under each member carries (``reactions``, a field on
+elements), every case in steps from no load to the whole load so a replay can show it happen.
 """
 from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -38,6 +40,14 @@ G_M_S2 = 9.81
 #: Stations along every member in the result, and load steps from nothing to everything.
 STATIONS = 9
 STEPS = 10
+#: Stations along every member in the diagrams of its inner forces.
+FORCE_STATIONS = 17
+#: The diagrams: id, quantity, unit, the member's cross axis each is drawn along, and the side.
+#: A moment is positive when it stretches the side ``along`` points away from, and is drawn there.
+FORCES = (("n", "force", "kN", "z", 1), ("vy", "force", "kN", "y", 1), ("vz", "force", "kN", "z", 1),
+          ("my", "moment", "kNm", "z", -1), ("mz", "moment", "kNm", "y", -1))
+MAX_CASES = 12
+_CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 #: The end of a member is joined to another when it lies this close to the other's surface (metres).
 JOIN_M = 0.05
 #: Nodes closer than this are one node.
@@ -177,8 +187,12 @@ def member_of(entry: dict, tris: np.ndarray) -> dict:
     cut = section(tris, centre + e1 * (along.min() + along.max()) / 2.0, e1, e2, e3)
     if cut is None:
         raise SimError("frame", f"{entry['ref']} has no closed cross-section at mid-length: its geometry is not a solid there")
-    # Turn the section frame to its principal axes: a member bends about those.
+    # Turn the section frame to its principal axes: a member bends about those. The angle found is to
+    # the axis of the larger second moment; where that is the other axis, y is a quarter turn from it,
+    # so y and z never turn more than 45 degrees from where they started and z stays the upward one.
     turn = 0.5 * math.atan2(-2.0 * cut["iyz"], cut["iyy"] - cut["izz"]) if abs(cut["iyz"]) > 1e-12 * max(cut["iyy"], cut["izz"]) else 0.0
+    if turn and cut["iyy"] < cut["izz"]:
+        turn -= math.copysign(math.pi / 2.0, turn)
     y_dir = math.cos(turn) * e2 + math.sin(turn) * e3
     z_dir = np.cross(e1, y_dir)
     mean, diff = (cut["iyy"] + cut["izz"]) / 2.0, math.hypot((cut["iyy"] - cut["izz"]) / 2.0, cut["iyz"])
@@ -345,9 +359,36 @@ def _fixed_end(q: np.ndarray, length: float) -> np.ndarray:
     return f
 
 
+def _inner_forces(piece: dict, u: np.ndarray, x: float) -> np.ndarray:
+    """What the part of a member beyond ``x`` (metres from the piece's start) puts on the part before
+    it, in the member's own axes: n, vy, vz in newtons, my, mz in newton metres.
+
+    The part before ``x`` is in balance under what its start node puts on it, the even load on it and
+    these. ``my`` is positive when it stretches the member's -z side and ``mz`` its -y side."""
+    ul = piece["t"] @ u[piece["dofs"]]
+    end = piece["k"] @ ul - _fixed_end(piece["q"], piece["length"])     # what the two nodes put on the piece
+    q = piece["q"]
+    return np.array([-(end[0] + q[0] * x), -(end[1] + q[1] * x), -(end[2] + q[2] * x),
+                     end[4] + x * end[2] + q[2] * x * x / 2.0,
+                     -end[5] + x * end[1] + q[1] * x * x / 2.0])
+
+
+def _piece_beyond(own: list[dict], nodes: np.ndarray, at: np.ndarray) -> tuple[dict, float]:
+    """The piece of a member a station lies on and how far along it (0 to 1). A station on a joint
+    belongs to the piece beyond it: a shear jumps there, and the value just beyond is the one held."""
+    best = None
+    for k, piece in enumerate(own):
+        on, xi = _on_segment(at, nodes[piece["a"]], nodes[piece["b"]])
+        key = (round(float(np.linalg.norm(on - at)), 6), xi >= 1.0 - 1e-9 and k < len(own) - 1)
+        if best is None or key < best[0]:
+            best = (key, piece, xi)
+    return best[1], best[2]
+
+
 def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True) -> dict:
     """Solves the frame under its own weight and the named line loads (N/m, downward, by member ref).
-    Returns per member ``stations`` (STATIONS, 6): translation and rotation in the model's axes."""
+    Returns per member ``stations`` (STATIONS, 6): translation and rotation in the model's axes, and
+    ``forces`` (FORCE_STATIONS, 5): n, vy, vz (N), my, mz (Nm) in the member's own axes."""
     nodes = np.array(frame["nodes"], dtype=float)
     size = 6 * len(nodes)
     k_all, f_all = np.zeros((size, size)), np.zeros(size)
@@ -371,7 +412,7 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
             dofs = [a * 6 + i for i in range(6)] + [b * 6 + i for i in range(6)]
             k_all[np.ix_(dofs, dofs)] += t.T @ k @ t
             f_all[dofs] += t.T @ _fixed_end(q_local, length)
-            pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs,
+            pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs, "k": k,
                            "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"]})
     held = {s["node"] * 6 + i for s in frame["supports"] for i in range(6)}
     free = [i for i in range(size) if i not in held]
@@ -383,9 +424,14 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
     reactions = k_all @ u - f_all
 
     out: dict[str, np.ndarray] = {}
+    inner: dict[str, np.ndarray] = {}
     for m in frame["members"]:
         a, b = np.array(m["axis"][0]), np.array(m["axis"][1])
         own = [p for p in pieces if p["member"] == m["ref"]]
+        inner[m["ref"]] = np.zeros((FORCE_STATIONS, 5))
+        for s in range(FORCE_STATIONS):
+            piece, xi = _piece_beyond(own, nodes, a + (b - a) * s / (FORCE_STATIONS - 1))
+            inner[m["ref"]][s] = _inner_forces(piece, u, xi * piece["length"])
         stations = np.zeros((STATIONS, 6))
         for s in range(STATIONS):
             at = a + (b - a) * s / (STATIONS - 1)
@@ -407,7 +453,16 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
             stations[s, :3] = piece["rot"].T @ local[:3]
             stations[s, 3:] = piece["rot"].T @ local[3:]
         out[m["ref"]] = stations
-    return {"stations": out, "nodes": u.reshape(-1, 6), "reactionsN": {int(n): reactions[n * 6:n * 6 + 3].tolist() for n in sorted({s["node"] for s in frame["supports"]})}}
+    return {"stations": out, "forces": inner, "nodes": u.reshape(-1, 6),
+            "reactionsN": {int(n): reactions[n * 6:n * 6 + 3].tolist() for n in sorted({s["node"] for s in frame["supports"]})}}
+
+
+def combine(solved: list[tuple[float, dict]]) -> dict:
+    """Solutions added up with factors: the method is linear, so the sum is the solution of the summed loads."""
+    first = solved[0][1]
+    return {"stations": {ref: sum(f * s["stations"][ref] for f, s in solved) for ref in first["stations"]},
+            "forces": {ref: sum(f * s["forces"][ref] for f, s in solved) for ref in first["forces"]},
+            "reactionsN": {n: [sum(f * s["reactionsN"][n][i] for f, s in solved) for i in range(3)] for n in first["reactionsN"]}}
 
 
 def member_names(frame: dict, shown: int = 20) -> str:
@@ -438,32 +493,110 @@ def member_reactions(frame: dict, reactions_n: dict[int, list[float]]) -> tuple[
     return carried, any(count > 1 for count in standing.values())
 
 
-def _reaction_events(carried: list[dict], total_n: float, shared: bool) -> list[dict]:
-    """What the supports carry, in words: the total, then each supported member's own support."""
-    events = [{"t": float(STEPS), "kind": "reaction", "text": f"the supports carry {total_n / 1000:.1f} kN in all"}]
+def _reaction_events(carried: list[dict], total_n: float, at_t: float, said: str) -> list[dict]:
+    """What the supports carry in one case, in words: the total, then each supported member's own support."""
+    events = [{"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {total_n / 1000:.1f} kN in all"}]
     for c in carried:
         ref, kn = c["member"]["ref"], c["n"] / 1000.0
         text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
-        events.append({"t": float(STEPS), "kind": "reaction", "ref": ref, "at": c["at"], "text": text})
-    if shared:
-        events.append({"t": 0.0, "kind": "assumed",
-                       "text": "a support that several members stand on is shared out evenly between them in the reactions"})
+        events.append({"t": at_t, "kind": "reaction", "ref": ref, "at": c["at"], "text": said + text})
     return events
 
 
-def _write_reactions(out: Path, carried: list[dict]) -> dict:
-    """``reactions``: a field on elements, kN, one value per supported member at every load step.
-    Returns the item of the record."""
+def _steps(whole: np.ndarray) -> list[np.ndarray]:
+    """One case's frames: the whole answer grown from nothing in STEPS steps, as stored."""
+    return [(whole * step / STEPS).astype("<f4") for step in range(STEPS + 1)]
+
+
+def _write_reactions(out: Path, carried: list[list[dict]]) -> dict:
+    """``reactions``: a field on elements, kN, one value per supported member at every frame, the
+    cases one after the other (``carried`` per case, alike in their members). Returns the item of the record."""
     (out / "reactions").mkdir(parents=True, exist_ok=True)
-    write_json(out / "reactions" / "elements.json", [c["member"]["globalId"] for c in carried])
-    whole = np.array([c["n"] / 1000.0 for c in carried], dtype=np.float64)
-    low, high = 0.0, 0.0
-    for step in range(STEPS + 1):
-        stored = (whole * step / STEPS).astype("<f4")
-        (out / "reactions" / f"{step:05d}.npy").write_bytes(npy_bytes(stored, "<f4"))
-        low, high = min(low, float(stored.min())), max(high, float(stored.max()))
+    write_json(out / "reactions" / "elements.json", [c["member"]["globalId"] for c in carried[0]])
+    low, high, frame = 0.0, 0.0, 0
+    for case in carried:
+        for stored in _steps(np.array([c["n"] / 1000.0 for c in case], dtype=np.float64)):
+            (out / "reactions" / f"{frame:05d}.npy").write_bytes(npy_bytes(stored, "<f4"))
+            low, high, frame = min(low, float(stored.min())), max(high, float(stored.max())), frame + 1
     return {"id": "reactions", "kind": "field", "on": "element", "quantity": "force", "unit": "kN", "dtype": "<f4",
             "scale": 1.0, "offset": 0.0, "elements": "reactions/elements.json", "range": [low, high]}
+
+
+def _write_forces(out: Path, frame: dict, solved: list[dict]) -> dict:
+    """``forces``: a diagram per member, kN and kNm, at every frame. Returns the item of the record."""
+    write_json(out / "forces" / "elements.json", [{"globalId": m["globalId"], "axis": m["axis"], "y": m["y"], "z": m["z"]}
+                                                    for m in frame["members"]])
+    values = []
+    for column, (name, quantity, unit, along, side) in enumerate(FORCES):
+        (out / "forces" / name).mkdir(parents=True, exist_ok=True)
+        low, high, at = 0.0, 0.0, 0
+        for case in solved:
+            whole = np.stack([case["forces"][m["ref"]][:, column] for m in frame["members"]]) / 1000.0
+            for stored in _steps(whole):
+                (out / "forces" / name / f"{at:05d}.npy").write_bytes(npy_bytes(stored, "<f4"))
+                low, high, at = min(low, float(stored.min())), max(high, float(stored.max())), at + 1
+        values.append({"id": name, "quantity": quantity, "unit": unit, "along": along, "side": side, "range": [low, high]})
+    return {"id": "forces", "kind": "diagram", "elements": "forces/elements.json", "stations": FORCE_STATIONS, "values": values}
+
+
+def _line_loads(frame: dict, listed: list, path: str) -> dict[str, float]:
+    """Line loads by member ref, from a list that names members by ref or GlobalId."""
+    by_ref = {m["ref"]: m for m in frame["members"]} | {m["globalId"]: m for m in frame["members"]}
+    loads: dict[str, float] = {}
+    for i, load in enumerate(listed):
+        if load["member"] not in by_ref:
+            raise SimError(f"{path}[{i}].member", f"the frame has no member '{load['member']}'; {member_names(frame)}")
+        ref = by_ref[load["member"]]["ref"]
+        loads[ref] = loads.get(ref, 0.0) + float(load["n_per_m"])
+    return loads
+
+
+def load_cases(frame: dict, inputs: dict) -> tuple[list[dict], list[dict]]:
+    """The scenario's loads as cases ``[{id, title, self_weight, loads}]`` and combinations
+    ``[{id, title, factors: [(case index, factor)]}]``. The plain form is the one case ``load``."""
+    if "cases" not in inputs:
+        if "combinations" in inputs:
+            raise SimError("inputs.combinations", "combinations add up load cases, and the scenario names none (inputs.cases)")
+        return [{"id": "load", "title": "Load", "self_weight": bool(inputs.get("self_weight", True)),
+                 "loads": _line_loads(frame, inputs.get("line_loads", []), "inputs.line_loads")}], []
+    for key in ("self_weight", "line_loads"):
+        if key in inputs:
+            raise SimError(f"inputs.{key}", "the scenario names load cases: say each load in its case, not beside them")
+    seen: dict[str, int] = {}
+    cases: list[dict] = []
+
+    def named(entry: dict, path: str) -> str:
+        if not _CASE_ID.fullmatch(entry["id"]):
+            raise SimError(f"{path}.id", "must be a-z, 0-9, - and _, starting with a letter or a digit, at most 31 long")
+        if entry["id"] in seen:
+            raise SimError(f"{path}.id", "used twice")
+        seen[entry["id"]] = len(seen)
+        return entry["id"]
+
+    for i, case in enumerate(inputs["cases"]):
+        path = f"inputs.cases[{i}]"
+        cid = named(case, path)
+        loads = _line_loads(frame, case.get("line_loads", []), f"{path}.line_loads")
+        own = bool(case.get("self_weight", False))
+        if not own and not any(loads.values()):
+            raise SimError(path, "this case holds no load: give it line_loads, or self_weight true")
+        cases.append({"id": cid, "title": (case.get("title") or "").strip() or cid, "self_weight": own, "loads": loads})
+    index = dict(seen)
+    combos: list[dict] = []
+    for i, combo in enumerate(inputs.get("combinations", [])):
+        path = f"inputs.combinations[{i}]"
+        cid = named(combo, path)
+        used: set[str] = set()
+        factors = []
+        for k, part in enumerate(combo["factors"]):
+            if part["case"] not in index:
+                raise SimError(f"{path}.factors[{k}].case", f"there is no case '{part['case']}'; the cases are: {', '.join(index)}")
+            if part["case"] in used:
+                raise SimError(f"{path}.factors[{k}].case", "named twice: give the case one factor")
+            used.add(part["case"])
+            factors.append((index[part["case"]], float(part["factor"])))
+        combos.append({"id": cid, "title": (combo.get("title") or "").strip() or cid, "factors": factors})
+    return cases, combos
 
 
 def solve(run: Path) -> dict:
@@ -473,37 +606,43 @@ def solve(run: Path) -> dict:
     scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
     info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
     frame = json.loads((run / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
-    inputs = scenario["inputs"]
-    by_ref = {m["ref"]: m for m in frame["members"]} | {m["globalId"]: m for m in frame["members"]}
-    loads: dict[str, float] = {}
-    for i, load in enumerate(inputs.get("line_loads", [])):
-        if load["member"] not in by_ref:
-            raise SimError(f"inputs.line_loads[{i}].member", f"the frame has no member '{load['member']}'; {member_names(frame)}")
-        ref = by_ref[load["member"]]["ref"]
-        loads[ref] = loads.get(ref, 0.0) + float(load["n_per_m"])
-    solved = analyse(frame, loads, bool(inputs.get("self_weight", True)))
+    cases, combos = load_cases(frame, scenario["inputs"])
+    own = [analyse(frame, c["loads"], c["self_weight"]) for c in cases]
+    solved = own + [combine([(factor, own[i]) for i, factor in combo["factors"]]) for combo in combos]
+    named = [{"id": c["id"], "title": c["title"], "frames": [i * (STEPS + 1), i * (STEPS + 1) + STEPS]}
+             for i, c in enumerate(cases + combos)]
 
     out = run / "out"
     (out / "bend").mkdir(parents=True, exist_ok=True)
     # One row per piece of geometry: every solid of a member bends as the member does.
     rows = [(part, m) for m in frame["members"] for part in m["parts"]]
     write_json(out / "bend" / "elements.json", [{"globalId": part, "axis": m["axis"]} for part, m in rows])
-    full = np.stack([solved["stations"][m["ref"]] for _part, m in rows])
-    for step in range(STEPS + 1):
-        (out / "bend" / f"{step:05d}.npy").write_bytes(npy_bytes((full * step / STEPS).astype("<f4"), "<f4"))
-    moved = np.linalg.norm(full[..., :3], axis=-1)
-    worst_row = int(np.argmax(moved.max(axis=1)))
-    worst, worst_member = float(moved.max()), rows[worst_row][1]
-    span = float(np.linalg.norm(np.array(worst_member["axis"][1]) - np.array(worst_member["axis"][0])))
-    carried, shared = member_reactions(frame, solved["reactionsN"])
-    reactions_item = _write_reactions(out, carried)
-    events = [{"t": float(STEPS), "kind": "deflection", "ref": worst_member["ref"],
-               "text": f"{worst_member['ref']} moves most: {worst * 1000:.1f} mm" + (f", its length over {span / worst:.0f}" if worst > 0 else "")}]
-    events += _reaction_events(carried, sum(r[2] for r in solved["reactionsN"].values()), shared)
+    events: list[dict] = []
+    carried: list[list[dict]] = []
+    deflection: list[float] = []
+    largest, shared = 0.0, False
+    for case, answer in zip(named, solved):
+        full = np.stack([answer["stations"][m["ref"]] for _part, m in rows])
+        for step, stored in enumerate(_steps(full)):
+            (out / "bend" / f"{case['frames'][0] + step:05d}.npy").write_bytes(npy_bytes(stored, "<f4"))
+        moved = np.linalg.norm(full[..., :3], axis=-1)
+        worst, worst_member = float(moved.max()), rows[int(np.argmax(moved.max(axis=1)))][1]
+        span = float(np.linalg.norm(np.array(worst_member["axis"][1]) - np.array(worst_member["axis"][0])))
+        largest = max(largest, worst)
+        deflection += [round(worst * s / STEPS, 9) for s in range(STEPS + 1)]
+        at_t, said = float(case["frames"][1]), f"{case['title']}: " if len(named) > 1 else ""
+        events.append({"t": at_t, "kind": "deflection", "ref": worst_member["ref"],
+                       "text": f"{said}{worst_member['ref']} moves most: {worst * 1000:.1f} mm" + (f", its length over {span / worst:.0f}" if worst > 0 else "")})
+        on_supports, shared = member_reactions(frame, answer["reactionsN"])
+        carried.append(on_supports)
+        events += _reaction_events(on_supports, sum(r[2] for r in answer["reactionsN"].values()), at_t, said)
+    if shared:
+        events.append({"t": 0.0, "kind": "assumed",
+                       "text": "a support that several members stand on is shared out evenly between them in the reactions"})
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     write_json(out / "summary.json", {"series": [
-        {"id": "largest_deflection", "quantity": "displacement", "unit": "m", "v": [round(worst * s / STEPS, 9) for s in range(STEPS + 1)]}]})
+        {"id": "largest_deflection", "quantity": "displacement", "unit": "m", "v": deflection}]})
     solver = info["solver"]
     record = {
         "result": "1.0", "runId": info["runId"], "title": scenario["title"],
@@ -512,11 +651,13 @@ def solve(run: Path) -> dict:
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
         "frame": "z-up", "units": "m", "storeys": model_storeys(run),
-        "time": {"t0": 0.0, "dt": 1.0, "frames": STEPS + 1, "complete": True},
+        "time": {"t0": 0.0, "dt": 1.0, "frames": len(named) * (STEPS + 1), "complete": True},
+        "cases": named,
         "compression": "none", "grid": None,
         "items": [{"id": "bend", "kind": "displacement", "elements": "bend/elements.json", "stations": STATIONS,
-                   "unit": "m", "range": [0.0, float(np.float32(worst)) * 1.000001 + 1e-12]},
-                  reactions_item,
+                   "unit": "m", "range": [0.0, float(np.float32(largest)) * 1.000001 + 1e-12]},
+                  _write_forces(out, frame, solved),
+                  _write_reactions(out, carried),
                   {"id": "summary", "kind": "series", "file": "summary.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}
     write_json(out / "result.json", record)

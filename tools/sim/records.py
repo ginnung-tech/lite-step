@@ -22,12 +22,12 @@ VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
 EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
-KINDS = ("field", "vectors", "displacement", "samples", "paths", "states", "series", "events")
+KINDS = ("field", "vectors", "displacement", "diagram", "samples", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area", "heat_flow", "force")
+              "air_flow", "area", "heat_flow", "force", "moment")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
@@ -353,7 +353,7 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
     if not (root / RESULT_FILE).is_file():
         raise SimError(RESULT_FILE, "missing")
     d = _keys(_json_file(root / "result.json", "result.json"),
-              ("result", "runId", "title", "sim", "frame", "units", "time", "compression", "grid", "items"), ("storeys",), "")
+              ("result", "runId", "title", "sim", "frame", "units", "time", "compression", "grid", "items"), ("storeys", "cases"), "")
     if d["result"] != VERSION:
         raise SimError("result", f"must be \"{VERSION}\"")
     _match(d["runId"], _RUN_ID, "runId", "run- and 12 lower-case hex characters")
@@ -395,6 +395,8 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
 
     ctx = _Reading(root=root, frames=frames, suffix=suffix, grid_shape=grid_shape)
     ctx.refs += _check_storeys(d.get("storeys", []))
+    if "cases" in d:
+        _check_cases(d["cases"], frames)
     seen: dict[str, str] = {}
     for i, item in enumerate(d["items"]):
         p = f"items[{i}]"
@@ -445,6 +447,30 @@ def _check_storeys(storeys: Any) -> list[str]:
             raise SimError(f"{at}.elevationM", "storeys are listed lowest first")
         below = level
     return [s["globalId"] for s in storeys]
+
+
+def _check_cases(cases: Any, frames: int) -> None:
+    """Which frames are which answer (contract 1.2): named, in frame order, never overlapping."""
+    if not isinstance(cases, list) or not cases:
+        raise SimError("cases", MUST_BE_FULL_LIST)
+    seen: set[str] = set()
+    after = 0
+    for i, case in enumerate(cases):
+        at = f"cases[{i}]"
+        c = _keys(case, ("id", "title", "frames"), (), at)
+        name = _match(c["id"], _ITEM_ID, f"{at}.id", "a case id")
+        if name in seen:
+            raise SimError(f"{at}.id", USED_TWICE)
+        seen.add(name)
+        _text(c["title"], f"{at}.title")
+        if not isinstance(c["frames"], list) or len(c["frames"]) != 2:
+            raise SimError(f"{at}.frames", "must be [first, last]")
+        first, last = _whole(c["frames"][0], f"{at}.frames"), _whole(c["frames"][1], f"{at}.frames")
+        if last < first or last >= frames:
+            raise SimError(f"{at}.frames", f"must be [first, last] within the result's {frames} frame(s)")
+        if first < after:
+            raise SimError(f"{at}.frames", "cases are in frame order and do not overlap")
+        after = last + 1
 
 
 def _check_grid(grid: Any) -> tuple[int, ...]:
@@ -722,7 +748,81 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
             raise SimError(f"{p}.range", f"frame {frame} moves up to {moved.max():g} m, beyond {hi:g}")
 
 
+def _unit_vector(v: Any, path: str) -> np.ndarray:
+    if not isinstance(v, list) or len(v) != 3:
+        raise SimError(path, "must be [x, y, z]")
+    out = np.array([_num(c, path) for c in v])
+    if abs(float(np.linalg.norm(out)) - 1.0) > 1e-3:
+        raise SimError(path, "must be a unit vector")
+    return out
+
+
+def _diagram_elements(ctx: _Reading, item: dict, p: str) -> int:
+    """The elements a diagram stands on, each with its rest axis and its two cross axes; how many there are."""
+    elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
+    if not isinstance(elements, list) or not elements:
+        raise SimError(f"{p}.elements", "must list the elements the diagram stands on")
+    for i, e in enumerate(elements):
+        at = f"{p}.elements[{i}]"
+        _keys(e, ["globalId", "axis", "y", "z"], (), at)
+        _text(e["globalId"], f"{at}.globalId")
+        axis = e["axis"]
+        if not (isinstance(axis, list) and len(axis) == 2 and all(isinstance(end, list) and len(end) == 3 for end in axis)):
+            raise SimError(f"{at}.axis", "must be [[x, y, z], [x, y, z]]")
+        ends = np.array([[_num(v, f"{at}.axis") for v in end] for end in axis])
+        length = float(np.linalg.norm(ends[1] - ends[0]))
+        if length <= 0.0:
+            raise SimError(f"{at}.axis", "must have a length")
+        along, y, z = (ends[1] - ends[0]) / length, _unit_vector(e["y"], f"{at}.y"), _unit_vector(e["z"], f"{at}.z")
+        if abs(float(y @ along)) > 1e-3:
+            raise SimError(f"{at}.y", "must be square to the axis")
+        if abs(float(z @ along)) > 1e-3 or abs(float(z @ y)) > 1e-3:
+            raise SimError(f"{at}.z", "must be square to the axis and to y")
+        ctx.refs.append(e["globalId"])
+    return len(elements)
+
+
+def _check_diagram(ctx: _Reading, item: dict, p: str) -> None:
+    """Values along elements, drawn standing on each element's axis (contract 1.2)."""
+    _keys(item, ["id", "kind", "elements", "stations", "values"], (), p)
+    stations = _whole(item["stations"], f"{p}.stations", 2)
+    if stations > 64:
+        raise SimError(f"{p}.stations", "must be at most 64")
+    if not isinstance(item["values"], list) or not item["values"]:
+        raise SimError(f"{p}.values", MUST_BE_FULL_LIST)
+    shape = (_diagram_elements(ctx, item, p), stations)
+    seen: set[str] = set()
+    for n, value in enumerate(item["values"]):
+        at = f"{p}.values[{n}]"
+        _keys(value, ("id", "quantity", "unit", "along", "side", "range"), (), at)
+        name = _match(value["id"], _ITEM_ID, f"{at}.id", "a value id")
+        if name in seen:
+            raise SimError(f"{at}.id", USED_TWICE)
+        seen.add(name)
+        _one_of(value["quantity"], QUANTITIES, f"{at}.quantity")
+        _text(value["unit"], f"{at}.unit")
+        _one_of(value["along"], ("y", "z"), f"{at}.along")
+        if isinstance(value["side"], bool) or value["side"] not in (1, -1):
+            raise SimError(f"{at}.side", "must be 1 or -1")
+        if not isinstance(value["range"], list) or len(value["range"]) != 2:
+            raise SimError(f"{at}.range", "must be [min, max]")
+        lo, hi = _num(value["range"][0], f"{at}.range[0]"), _num(value["range"][1], f"{at}.range[1]")
+        if hi < lo:
+            raise SimError(f"{at}.range", "must be [min, max]")
+        tol = 1e-5 * max(1.0, abs(lo), abs(hi))
+        for frame in range(ctx.frames):
+            rel = f"{item['id']}/{name}/{frame:05d}{ctx.suffix}"
+            data = read_npy(_file(ctx.root, rel, f"{at} frame {frame}"))
+            if data.shape != shape or data.dtype != np.dtype("<f4"):
+                raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
+            held = data.astype(np.float64)
+            held = held[np.isfinite(held)]
+            if len(held) and (held.min() < lo - tol or held.max() > hi + tol):
+                raise SimError(f"{at}.range", f"frame {frame} holds {held.min():g} to {held.max():g}, outside {lo:g} to {hi:g}")
+
+
 _ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
+                "diagram": _check_diagram,
                 "samples": _check_samples,
                 "paths": _check_paths, "states": _check_states,
                 "series": _check_series, "events": _check_events}
