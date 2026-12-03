@@ -254,7 +254,10 @@ def analyse(frame: dict, loads: dict, self_weight: bool, node_loads: dict) -> di
             own = np.array(piece.T())[:3, :3]
             piece.rotation = float(np.degrees(np.arctan2(np.dot(m["y"], own[2]), np.dot(m["y"], own[1]))))
             turned = np.array(piece.T())[:3, :3]
-            if not (np.allclose(turned[1], m["y"], atol=1e-5) and np.allclose(turned[2], m["z"], atol=1e-5)):
+            # A joint counted as on the axis may lie up to ON_AXIS_M beside it, at either end: the piece
+            # then leans by that much over its length, and so do the cross axes PyNite gives it.
+            lean = 1e-6 + 2.0 * ON_AXIS_M / float(np.linalg.norm(b[0] - a[0]))
+            if not (np.allclose(turned[1], m["y"], atol=lean) and np.allclose(turned[2], m["z"], atol=lean)):
                 refuse("frame", f"{m['ref']}: its cross axes could not be given to PyNite as the model states them")
             for way, value in zip(("FX", "FY", "FZ"), pushed):      # capitals: the model's axes, not the member's
                 if value:
