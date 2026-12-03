@@ -1,14 +1,14 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-year",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "Heat over a year",
   "author": "Ginnung",
   "licence": "MIT",
   "source": "builtin",
   "method": {
     "summary": "A year of hours from a weather file: each room's air is one temperature, each wall, roof and floor one heat store between two resistances, windows let the sun in, and a heater holds the air at the wanted temperature or warmer; solved hour by hour (backward Euler)",
-    "validFor": "A first picture of a year: when each room needs heat, how much, and when it gets warm. No shading, no sun on walls and roofs, no heat between rooms, no cooling, no schedules, no thermal bridges, no moisture; the ground is one temperature all year. Not an energy-frame calculation",
+    "validFor": "A first picture of a year: when each room needs heat, how much, and when it gets warm. No shading, no sun on walls and roofs, no heat between two heated rooms, no cooling, no schedules, no thermal bridges, no moisture; the ground is one temperature all year. Not an energy-frame calculation",
     "validation": [
       {
         "case": "a-closed-concrete-box-in-steady-weather",
@@ -37,6 +37,12 @@
         "type": "array",
         "default": [],
         "title": "Rooms to count (all when empty)",
+        "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
+      },
+      "unheated": {
+        "type": "array",
+        "default": [],
+        "title": "Rooms with no heater (none when empty)",
         "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
       }
     }

@@ -1595,6 +1595,77 @@ def test_a_door_with_a_pane_lets_the_sun_in_and_a_plain_door_does_not(tmp_path):
     assert float(unsaid["sunIn"].sum()) == pytest.approx(float(glazed["sunIn"].sum()) * 0.5 / 0.6, rel=1e-9) and unsaid["noG"] == ["door:front"]
 
 
+#: The wall between the two rooms: 200 mm of concrete with a room's surface resistance on both sides.
+U_BETWEEN = 1 / (0.13 + 0.1 + 0.13)
+
+
+def _bed_with_no_heater(outside: float = -12.0) -> float:
+    """Checked by hand. The bedroom of TWO_ROOMS with no heater, beside a living room at 20 °C:
+
+        to the outside   walls 67.5 m2 x 3.704 + roof 36 m2 x 4.167 + air 0.34 x 0.5 x 90 = 250.0 + 150.0 + 15.3 = 415.3 W/K
+        to the ground    floor 36 m2 x 3.704                                              = 133.3 W/K, at 10 °C
+        to the living    wall 7.5 m2 x 2.778                                              =  20.8 W/K, at 20 °C
+
+        T = (415.3 x -12 + 133.3 x 10 + 20.8 x 20) / (415.3 + 133.3 + 20.8) = -5.68 °C
+    """
+    out, ground, beside = 67.5 * U_WALL + 36 * U_ROOF + 0.34 * 0.5 * 90, 36 * U_FLOOR_ON_GROUND, 7.5 * U_BETWEEN
+    return (out * outside + ground * 10.0 + beside * 20.0) / (out + ground + beside)
+
+
+def test_a_room_with_no_heater_finds_its_own_temperature_and_the_room_beside_it_loses_to_it(two_rooms, tmp_path):
+    cold = _bed_with_no_heater()
+    assert cold == pytest.approx(-5.68, abs=0.01)
+    s = run_heat(two_rooms, tmp_path, "no-heater", {"unheated": ["space:bed"]})
+    told = next(e for e in s["events"] if e["kind"] == "unheated")
+    assert told["ref"] == "space:bed" and len(told["at"]) == 3
+    assert told["text"] == f"space:bed is not heated: {cold:.1f} °C with -12 °C outside, with {7.5 * U_BETWEEN * (20 - cold):,.0f} W from the rooms beside it"
+    living = 26.06 * U_WALL * 32 + 1.44 * U_WINDOW * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+    through = 7.5 * U_BETWEEN * (20 - cold)
+    assert _room_totals(s) == pytest.approx({"space_living": living + through}, rel=1e-4), "only the heated room has a total"
+    room = next(e["text"] for e in s["events"] if e["kind"] == "room")
+    assert f"to unheated rooms {through:,.0f}" in room
+    assert "1 room(s) lose" in next(e["text"] for e in s["events"] if e["kind"] == "total")
+    zones = _zones(s)
+    losses = _element_losses(s, zones)
+    assert losses["wall:middle"] == pytest.approx(through, rel=1e-4), "what passes between the rooms is counted once, from the heated side"
+    assert losses["wall:north"] == pytest.approx(10 * U_WALL * 32 + 30 * U_WALL * (cold + 12), rel=1e-4),         "a wall past both rooms lets out what each room loses through it, the cold room at its own temperature"
+    between = next(sf for sf in zones["space:living"]["surfaces"] if sf["to"] == "zone")
+    assert heat.inside_surface_c(between, 20.0, -12.0, 10.0, {"space:bed": cold}) == pytest.approx(20 - U_BETWEEN * 0.13 * (20 - cold))
+    with_heat = run_heat(two_rooms, tmp_path, "both-heated", {})
+    assert _room_totals(with_heat)["space_living"] == pytest.approx(living, rel=1e-4), "with a heater in both, nothing passes between them"
+
+    only = run_heat(two_rooms, tmp_path, "only-living", {"rooms": ["space:living"], "unheated": ["space:bed"]})
+    assert _room_totals(only) == pytest.approx({"space_living": living + through}, rel=1e-4), "a room with no heater is part of the run whatever rooms says"
+    with pytest.raises(SimError) as unknown:
+        run_heat(two_rooms, tmp_path, "no-such", {"unheated": ["space:attic"]})
+    assert unknown.value.path == "inputs.unheated[0]" and "space:attic" in unknown.value.reason
+
+
+def test_over_a_year_a_room_with_no_heater_settles_where_the_steady_figure_says(two_rooms, tmp_path):
+    """A weather file of -12 °C and no sun all year: the bedroom with no heater ends at the temperature the
+    steady balance gives it, and the living room's heater gives what the steady loss says, the wall
+    between them included."""
+    _epw(tmp_path / "inputs" / "weather.epw")
+    s = run_year(two_rooms, tmp_path, "no-heater-year", {"unheated": ["space:bed"]})
+    refs, air = _rooms_over_the_year(s, "air")
+    _refs, power = _rooms_over_the_year(s, "heating")
+    living, bed = refs.index("space:living"), refs.index("space:bed")
+    cold = _bed_with_no_heater()
+    assert float(air[-1, bed]) == pytest.approx(cold, abs=0.02)
+    assert float(power[:, bed].max()) == 0.0, "no heater gives no heat"
+    steady = (26.06 * U_WALL * 32 + 1.44 * U_WINDOW * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+              + 7.5 * U_BETWEEN * (20 - cold))
+    assert float(power[-1, living]) == pytest.approx(steady, abs=1.0)
+    told = {e["ref"]: e["text"] for e in s["events"] if e["kind"] == "room"}
+    assert told["space:bed"].startswith(f"space:bed is not heated: coldest {cold:.1f} °C on ")
+    total = next(e["text"] for e in s["events"] if e["kind"] == "total")
+    assert total.startswith("1 room(s) need ") and f"{power[:, living].sum(dtype=np.float64) / 1000 / 12:,.1f} kWh per m2 of floor" in total,         "the floor of the heated room only"
+    assert any("1 room(s) have no heater: space:bed" in e["text"] for e in s["events"] if e["kind"] == "assumed")
+    with pytest.raises(SimError) as none:
+        run_year(two_rooms, tmp_path, "nothing-heated", {"unheated": ["space:bed", "space:living"]})
+    assert none.value.path == "inputs.unheated" and "nothing to heat" in none.value.reason
+
+
 def _with_a_stated_window(two_rooms: Path, into: Path, g: Optional[float] = None) -> Path:
     """The two rooms with the window stating 1.1 W/m2K, and how much of the sun's heat its glass lets through when asked."""
     import ifcopenshell
