@@ -562,15 +562,17 @@ def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path
     assert by_hand_kn == pytest.approx(9.4383, abs=5e-5), "the arithmetic of the docstring"
     assert s["frames"] == 11
     last = read_npy(folder / "reactions" / "00010.npy")
-    assert last.dtype == np.dtype("<f4") and last.shape == (2,)
+    assert last.dtype == np.dtype("<f4")
+    assert last.shape == (2,)
     assert last.tolist() == pytest.approx([by_hand_kn, by_hand_kn], rel=1e-5), "positive: the support pushes up"
     assert float(last.astype(np.float64).sum()) == pytest.approx((beam_n + 2 * column_n) / 1000, rel=1e-5), "they add up to all that was put on"
     assert np.abs(read_npy(folder / "reactions" / "00000.npy")).max() < 1e-9, "no load, nothing to carry"
     assert read_npy(folder / "reactions" / "00005.npy").tolist() == pytest.approx([by_hand_kn / 2] * 2, rel=1e-5), "half the load, half the reaction"
-    assert item["range"][0] == pytest.approx(0.0, abs=1e-12) and item["range"][1] == pytest.approx(by_hand_kn, rel=1e-5)
+    assert item["range"] == pytest.approx([0.0, by_hand_kn], rel=1e-5, abs=1e-12)
 
     said = [e for e in s["events"] if e["kind"] == "reaction"]
-    assert said[0]["text"] == "the supports carry 18.9 kN in all" and "ref" not in said[0], "the total is still said, first"
+    assert said[0]["text"] == "the supports carry 18.9 kN in all", "the total is still said, first"
+    assert "ref" not in said[0]
     assert {e["ref"]: e["text"] for e in said[1:]} == {"column:west": "column:west carries 9.4 kN", "column:east": "column:east carries 9.4 kN"}
     assert all(e["t"] == pytest.approx(10.0) and e["at"][2] == pytest.approx(0.0, abs=1e-6) for e in said[1:]), "at the last step, at the foot"
 
@@ -1150,7 +1152,8 @@ def test_a_results_storeys_are_checked_and_a_result_without_them_is_still_read(t
     (tmp_path / "run" / "in" / "model").mkdir(parents=True)
     with pytest.raises(SimError) as missing:
         model_storeys(tmp_path / "run")
-    assert missing.value.path == "needs" and "spaces" in missing.value.reason, "a run with no spaces input is not read as a model with no storeys"
+    assert missing.value.path == "needs", "a run with no spaces input is not read as a model with no storeys"
+    assert "spaces" in missing.value.reason
     (tmp_path / "run" / "in" / "model" / "spaces.json").write_text(json.dumps({"storeys": [upper, ground], "items": []}), encoding="utf-8")
     assert [s["ref"] for s in model_storeys(tmp_path / "run")] == ["storey:ground", "storey:upper"]
 
