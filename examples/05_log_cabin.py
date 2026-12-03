@@ -615,6 +615,15 @@ def make_door(name: str, width: int = 1000, height: int = 2100) -> Door:
     return door
 
 
+def log_name(prefix: str, tier: int) -> str:
+    """A log is named by its wall and its tier, counted from the foundation: what a person sees.
+
+    Which log of the generated stock landed on the tier is the stacking solver's
+    choice and differs from one compile to the next, so it is not part of the name.
+    """
+    return f"{prefix}_tier_{tier}"
+
+
 def generate_project() -> Project:
     proj = Project(name="Laftehus — Procedural Log Cabin (4x6 m Single Room)")
 
@@ -655,7 +664,7 @@ def generate_project() -> Project:
             wall.add(
                 build_log_mesh(
                     w_logs[lid], opt[1][rank], opt[2][rank], opt[3][rank][0], opt[3][rank][1],
-                    pal[rank % len(pal)], f"{prefix}_tier_{rank + 1}_id_{lid}", axis, ox, oy, 0.0,
+                    pal[rank % len(pal)], log_name(prefix, rank + 1), axis, ox, oy, 0.0,
                 )
             )
 

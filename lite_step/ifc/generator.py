@@ -1267,7 +1267,8 @@ def generate_ifc(
         from lite_step.compiler.placement import resolve_placement_matrices
         placement_matrices = resolve_placement_matrices(proj)
 
-        # (ifc_storey, label) for the 2D drawing pass at the end.
+        # (ifc_storey, label) for the 2D drawing pass at the end. The label is
+        # also the Name an anonymous storey is given once GlobalIds are final.
         drawing_storeys: list = []
 
         # Process each storey. P1: only storeys that actually have elements get
@@ -1311,7 +1312,7 @@ def generate_ifc(
 
             stats["storeys"] += 1
             drawing_storeys.append(
-                (ifc_storey, storey_data._canonical_name or f"L{stats['storeys']}"))
+                (ifc_storey, storey_attrs.name or storeys.default_name(stats["storeys"])))
 
             # Process elements in this storey
             products = []
@@ -1389,27 +1390,32 @@ def generate_ifc(
                         products.append(ifc_elem)
                         stats["sweeps"] += 1
 
-                # --- Semantic element classes (architecture sketching) ---
+                # --- Semantic element classes ---
+                # Their bodies, and the bodies of their aggregated parts, are
+                # filed under Body / MODEL_VIEW like every other element's
+                # (lite-step#13): under Sketch / SKETCH_VIEW a tool that reads
+                # the model view dropped them. Only ``type="sketch"`` solids
+                # and sweeps (above) and spaces go to the Sketch subcontext.
                 elif isinstance(elem, Column):
-                    ifc_elem = _create_column(model, sketch_context, elem, cache)
+                    ifc_elem = _create_column(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["columns"] += 1
 
                 elif isinstance(elem, Beam):
-                    ifc_elem = _create_beam(model, sketch_context, elem, cache)
+                    ifc_elem = _create_beam(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["beams"] += 1
 
                 elif isinstance(elem, Slab):
-                    ifc_elem = _create_slab(model, sketch_context, elem, cache)
+                    ifc_elem = _create_slab(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["slabs"] += 1
 
                 elif isinstance(elem, Roof):
-                    ifc_elem = _create_roof(model, sketch_context, elem, cache)
+                    ifc_elem = _create_roof(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["roofs"] += 1
@@ -1725,6 +1731,13 @@ def generate_ifc(
         from lite_step.ifc.embedder import LITESTEP_META_PSET_NAME
         from lite_step.ifc.stable_ids import remap_manifest, stabilise_global_ids
         remap_manifest(model, stabilise_global_ids(model), LITESTEP_META_PSET_NAME)
+
+        # An anonymous storey gets its plain Name only now. GlobalIds are made
+        # from names, so writing it earlier would move the storey's id and the
+        # id of every relationship that touches it; see ``storeys.default_name``.
+        for ifc_storey, label in drawing_storeys:
+            if not ifc_storey.Name:
+                ifc_storey.Name = label
 
         # Surfaces: where each textured material lies on each element. Here
         # because the sidecar is keyed by GlobalId and they are final only now.

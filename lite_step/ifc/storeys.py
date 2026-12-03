@@ -50,6 +50,17 @@ be a second spelling of the same fact, free to drift from the first, and
 Until the DSL grows a distinct human title, ``$`` is the honest answer. Pinned
 by a test so it stays a decision rather than an oversight.
 
+**An anonymous storey is named by its order: ``L1``.** ``Storey(name=...)``
+is optional and the single storey ``proj.add(...)`` creates has none, so its
+``Name`` was ``$`` and a viewer's storey list showed a blank. It now carries
+the label the emitter already gave that storey's plan drawing
+(``PLAN_L1``): :func:`default_name`, the storey's 1-based place among the
+emitted storeys. The uppercase letter is not legal in a leaf, so the name can
+never be read as, or collide with, a canonical name. It is NOT part of the
+storey's identity: the emitter writes it after GlobalIds are settled, so an
+anonymous storey keeps the id it always had (GlobalIds are made from names;
+see ``stable_ids``). A named storey is untouched: ``storey:<leaf>``.
+
 **CompositionType stays ``$``.** It is DEPRECATED in IFC4 (``IfcElementCompositionEnum``
 on ``IfcSpatialStructureElement``); emitting it would be re-introducing a
 retired attribute. Also pinned.
@@ -70,7 +81,7 @@ class StoreyAttributes:
     ``name`` is attribute 3.
     """
 
-    name: Optional[str]              #: IfcRoot.Name — the stamped canonical
+    name: Optional[str]              #: IfcRoot.Name — the stamped canonical; None when anonymous (see ``default_name``)
     long_name: Optional[str]         #: IfcSpatialStructureElement.LongName
     composition_type: Optional[str]  #: DEPRECATED in IFC4 — always None
     elevation: float                 #: IfcBuildingStorey.Elevation, in METRES
@@ -89,6 +100,16 @@ def elevation_of(storey: Any) -> float:
     which is invalid P21 (see ``step_writer.encode_real``).
     """
     return float(getattr(storey, "elevation", 0.0) or 0.0)
+
+
+def default_name(ordinal: int) -> str:
+    """The Name of an anonymous storey: ``L<ordinal>``, 1-based among emitted storeys.
+
+    Also the label of that storey's plan drawing, so the file calls the storey
+    one thing. Written by the emitter after GlobalIds are final (see the module
+    docstring), never at creation.
+    """
+    return f"L{ordinal}"
 
 
 def attributes_of(storey: Any) -> StoreyAttributes:
