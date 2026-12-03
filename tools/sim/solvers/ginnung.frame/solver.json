@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.frame",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Frame under load",
   "author": "Ginnung",
   "licence": "MIT",
@@ -44,6 +44,7 @@
   },
   "outputs": [
     { "id": "bend", "kind": "displacement" },
+    { "id": "reactions", "kind": "field" },
     { "id": "summary", "kind": "series" },
     { "id": "events", "kind": "events" }
   ],

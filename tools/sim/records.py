@@ -27,7 +27,7 @@ MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "w
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area", "heat_flow")
+              "air_flow", "area", "heat_flow", "force")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",

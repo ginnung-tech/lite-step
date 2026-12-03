@@ -533,6 +533,64 @@ def test_a_portal_frame_lies_between_built_in_and_simply_supported(tmp_path):
     assert carried == pytest.approx(weight, abs=0.06), "what the supports carry is what was put on"
 
 
+def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path):
+    """Checked by hand: a 200 x 300 mm C24 beam, 4.2 m long, lies on two 200 x 200 mm columns under
+    4,000 N/m and its own weight. The frame is alike on both sides, so each column takes half of
+    what lies on it, whatever the joints are, and its own weight on top:
+
+    - the beam weighs 420 kg/m3 x 0.2 m x 0.3 m x 9.81 = 247.212 N/m, so it bears 4,247.212 N/m;
+    - over 4.2 m that is 17,838.290 N, half of it 8,919.145 N;
+    - a column is a line of 3.15 m (up to the beam's axis): 420 x 0.04 m2 x 9.81 x 3.15 = 519.145 N;
+    - each support carries 8,919.145 + 519.145 = 9,438.290 N = 9.4383 kN, the two 18.8766 kN.
+    """
+    project = _frame_project(tmp_path / "portal", portal=True)
+    s = run_frame(project, tmp_path, "reactions", {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]})
+    folder = Path(s["folder"])
+    record = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    item = next(i for i in record["items"] if i["id"] == "reactions")
+    assert (item["kind"], item["on"], item["quantity"], item["unit"]) == ("field", "element", "force", "kN")
+
+    frame = json.loads((folder.parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    names = {m["globalId"]: m["ref"] for m in frame["members"]}
+    ids = json.loads((folder / "reactions" / "elements.json").read_text(encoding="utf-8"))
+    assert sorted(names[i] for i in ids) == ["column:east", "column:west"], "the members that stand on a support, by GlobalId"
+    assert s["unresolvedRefs"] == [], "and the model has them"
+
+    beam_n = (4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81) * BEAM_L
+    column_n = RHO_C24 * 0.04 * 9.81 * 3.15
+    by_hand_kn = (beam_n / 2 + column_n) / 1000
+    assert by_hand_kn == pytest.approx(9.4383, abs=5e-5), "the arithmetic of the docstring"
+    assert s["frames"] == 11
+    last = read_npy(folder / "reactions" / "00010.npy")
+    assert last.dtype == np.dtype("<f4") and last.shape == (2,)
+    assert last.tolist() == pytest.approx([by_hand_kn, by_hand_kn], rel=1e-5), "positive: the support pushes up"
+    assert float(last.astype(np.float64).sum()) == pytest.approx((beam_n + 2 * column_n) / 1000, rel=1e-5), "they add up to all that was put on"
+    assert np.abs(read_npy(folder / "reactions" / "00000.npy")).max() < 1e-9, "no load, nothing to carry"
+    assert read_npy(folder / "reactions" / "00005.npy").tolist() == pytest.approx([by_hand_kn / 2] * 2, rel=1e-5), "half the load, half the reaction"
+    assert item["range"][0] == pytest.approx(0.0, abs=1e-12) and item["range"][1] == pytest.approx(by_hand_kn, rel=1e-5)
+
+    said = [e for e in s["events"] if e["kind"] == "reaction"]
+    assert said[0]["text"] == "the supports carry 18.9 kN in all" and "ref" not in said[0], "the total is still said, first"
+    assert {e["ref"]: e["text"] for e in said[1:]} == {"column:west": "column:west carries 9.4 kN", "column:east": "column:east carries 9.4 kN"}
+    assert all(e["t"] == pytest.approx(10.0) and e["at"][2] == pytest.approx(0.0, abs=1e-6) for e in said[1:]), "at the last step, at the foot"
+
+
+def test_a_member_on_two_supports_gets_both_and_a_shared_support_is_shared_out():
+    from tools.sim.frame import _reaction_events, member_reactions
+    frame = {"nodes": [[0, 0, 0], [4, 0, 0], [2, 0, 0], [2, 0, 3]],
+             "members": [{"ref": "beam:sill", "globalId": "a", "nodes": [0, 2, 1]},
+                         {"ref": "column:post", "globalId": "b", "nodes": [2, 3]},
+                         {"ref": "beam:top", "globalId": "c", "nodes": [3]}]}
+    carried, shared = member_reactions(frame, {0: [0.0, 0.0, 1000.0], 1: [0.0, 0.0, 3000.0], 2: [5.0, 0.0, -2000.0]})
+    assert shared, "the sill and the post stand on one support"
+    assert [(c["member"]["ref"], c["n"]) for c in carried] == [("beam:sill", pytest.approx(3000.0)), ("column:post", pytest.approx(-1000.0))], \
+        "both ends and half of the shared support; half of it for the post; nothing for a member on no support"
+    assert sum(c["n"] for c in carried) == pytest.approx(2000.0), "shared out, the values still add up to the whole"
+    texts = [e["text"] for e in _reaction_events(carried, 2000.0, shared)]
+    assert texts[:3] == ["the supports carry 2.0 kN in all", "beam:sill carries 3.0 kN", "column:post is held down with 1.0 kN: its support pulls"]
+    assert "shared out evenly" in texts[3], "what was assumed is said"
+
+
 def test_a_frame_says_what_it_cannot_take(tmp_path, project):
     with pytest.raises(SimError) as refused:
         run_frame(project, tmp_path, "no-frame", {})

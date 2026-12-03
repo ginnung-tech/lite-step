@@ -17,8 +17,9 @@ Every such step that IFC did not state is listed in ``assumptions``: a result na
 
 **The solver** (``ginnung.frame``): linear static analysis by the direct stiffness method, a straight
 member having twelve degrees of freedom. The loads are the members' own weight and line loads the
-scenario names. It writes how each member bends (a ``displacement``), in steps from no load to the
-whole load so a replay can show it happen.
+scenario names. It writes how each member bends (a ``displacement``) and what the support under each
+member carries (``reactions``, a field on elements), in steps from no load to the whole load so a
+replay can show it happen.
 """
 from __future__ import annotations
 
@@ -411,6 +412,54 @@ def member_names(frame: dict, shown: int = 20) -> str:
     return f"the first {shown} of its {len(refs)} members are: {', '.join(refs[:shown])}"
 
 
+def member_reactions(frame: dict, reactions_n: dict[int, list[float]]) -> tuple[list[dict], bool]:
+    """The vertical force the support under each member carries, in newtons, positive where the
+    support pushes up: ``[{member, n, at}]`` for every member that stands on a support, in the
+    frame's order, and whether any support is shared.
+
+    A member on a support at both ends gets the sum. A support that several members stand on is
+    shared out evenly between them, so the values still add up to what the supports carry."""
+    standing: dict[int, int] = {}
+    for m in frame["members"]:
+        for node in set(m["nodes"]) & set(reactions_n):
+            standing[node] = standing.get(node, 0) + 1
+    carried: list[dict] = []
+    for m in frame["members"]:
+        own = sorted(set(m["nodes"]) & set(reactions_n))
+        if own:
+            carried.append({"member": m, "n": sum(reactions_n[node][2] / standing[node] for node in own),
+                            "at": [round(float(v), 3) for v in frame["nodes"][own[0]]]})
+    return carried, any(count > 1 for count in standing.values())
+
+
+def _reaction_events(carried: list[dict], total_n: float, shared: bool) -> list[dict]:
+    """What the supports carry, in words: the total, then each supported member's own support."""
+    events = [{"t": float(STEPS), "kind": "reaction", "text": f"the supports carry {total_n / 1000:.1f} kN in all"}]
+    for c in carried:
+        ref, kn = c["member"]["ref"], c["n"] / 1000.0
+        text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
+        events.append({"t": float(STEPS), "kind": "reaction", "ref": ref, "at": c["at"], "text": text})
+    if shared:
+        events.append({"t": 0.0, "kind": "assumed",
+                       "text": "a support that several members stand on is shared out evenly between them in the reactions"})
+    return events
+
+
+def _write_reactions(out: Path, carried: list[dict]) -> dict:
+    """``reactions``: a field on elements, kN, one value per supported member at every load step.
+    Returns the item of the record."""
+    (out / "reactions").mkdir(parents=True, exist_ok=True)
+    write_json(out / "reactions" / "elements.json", [c["member"]["globalId"] for c in carried])
+    whole = np.array([c["n"] / 1000.0 for c in carried], dtype=np.float64)
+    low, high = 0.0, 0.0
+    for step in range(STEPS + 1):
+        stored = (whole * step / STEPS).astype("<f4")
+        (out / "reactions" / f"{step:05d}.npy").write_bytes(npy_bytes(stored, "<f4"))
+        low, high = min(low, float(stored.min())), max(high, float(stored.max()))
+    return {"id": "reactions", "kind": "field", "on": "element", "quantity": "force", "unit": "kN", "dtype": "<f4",
+            "scale": 1.0, "offset": 0.0, "elements": "reactions/elements.json", "range": [low, high]}
+
+
 def solve(run: Path) -> dict:
     """Runs the scenario in ``run/in`` and writes ``run/out``. Returns the result record."""
     started = time.perf_counter()
@@ -440,10 +489,11 @@ def solve(run: Path) -> dict:
     worst_row = int(np.argmax(moved.max(axis=1)))
     worst, worst_member = float(moved.max()), rows[worst_row][1]
     span = float(np.linalg.norm(np.array(worst_member["axis"][1]) - np.array(worst_member["axis"][0])))
-    carried = sum(r[2] for r in solved["reactionsN"].values())
+    carried, shared = member_reactions(frame, solved["reactionsN"])
+    reactions_item = _write_reactions(out, carried)
     events = [{"t": float(STEPS), "kind": "deflection", "ref": worst_member["ref"],
-               "text": f"{worst_member['ref']} moves most: {worst * 1000:.1f} mm" + (f", its length over {span / worst:.0f}" if worst > 0 else "")},
-              {"t": float(STEPS), "kind": "reaction", "text": f"the supports carry {carried / 1000:.1f} kN in all"}]
+               "text": f"{worst_member['ref']} moves most: {worst * 1000:.1f} mm" + (f", its length over {span / worst:.0f}" if worst > 0 else "")}]
+    events += _reaction_events(carried, sum(r[2] for r in solved["reactionsN"].values()), shared)
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     write_json(out / "summary.json", {"series": [
@@ -460,6 +510,7 @@ def solve(run: Path) -> dict:
         "compression": "none", "grid": None,
         "items": [{"id": "bend", "kind": "displacement", "elements": "bend/elements.json", "stations": STATIONS,
                    "unit": "m", "range": [0.0, float(np.float32(worst)) * 1.000001 + 1e-12]},
+                  reactions_item,
                   {"id": "summary", "kind": "series", "file": "summary.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}
     write_json(out / "result.json", record)
