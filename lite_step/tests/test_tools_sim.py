@@ -1641,6 +1641,43 @@ def test_a_room_with_no_heater_finds_its_own_temperature_and_the_room_beside_it_
     assert unknown.value.path == "inputs.unheated[0]" and "space:attic" in unknown.value.reason
 
 
+def test_a_slab_between_two_rooms_has_one_u_value_from_either_side():
+    slab = {"uStated": None, "uStatedFrom": None, "layers": None, "materials": [{"name": "concrete", "conductivity": 2.0}]}
+    by_hand = 1 / (0.10 + 0.2 / 2.0 + 0.17)          # a ceiling under, a floor over: 2.703
+    for to in ("zone", "unheated"):
+        below, _from, said = heat.u_value(slab, "roof", to, 0.2)
+        above = heat.u_value(slab, "floor", to, 0.2)[0]
+        assert below == pytest.approx(by_hand, rel=1e-5) and above == pytest.approx(by_hand, rel=1e-5),             "what leaves the room under is what enters the room over"
+        assert "0.1 inside and 0.17 on the other side" in said
+    assert heat.u_value(slab, "wall", "zone", 0.2)[0] == pytest.approx(U_BETWEEN, rel=1e-5), "a wall is a wall from both sides"
+    assert heat.u_value(slab, "roof", "outside", 0.2)[0] == pytest.approx(U_ROOF, rel=1e-5), "and nothing changes towards the outside"
+
+
+def test_a_room_named_twice_as_unheated_is_one_room(two_rooms, tmp_path):
+    once = run_heat(two_rooms, tmp_path, "once", {"unheated": ["space:bed"]})
+    bed = _zones(once)["space:bed"]["globalId"]
+    zones = [{"ref": "space:bed", "globalId": bed}, {"ref": "space:living", "globalId": "x"}]
+    assert heat.named_zones(zones, ["space:bed", bed, "space:living", "space:bed"], "inputs.unheated") == ["space:bed", "space:living"]
+    twice = run_heat(two_rooms, tmp_path, "twice", {"unheated": ["space:bed", bed, "space:bed"]})
+    assert _room_totals(twice) == pytest.approx(_room_totals(once), rel=1e-9)
+    assert [e["text"] for e in twice["events"] if e["kind"] == "unheated"] == [e["text"] for e in once["events"] if e["kind"] == "unheated"]
+
+
+def test_a_wall_with_no_u_value_between_a_room_and_one_with_no_heater_is_not_shown_as_no_loss():
+    still = {"inside_c": 20, "outside_c": -12, "ground_c": 10, "air_changes_per_h": 0.5}
+    shared = {"kind": "wall", "ref": "wall:middle", "globalId": "m", "areaM2": 7.5, "to": "zone", "uWPerM2K": None}
+    beside = {"kind": "wall", "ref": "wall:lobby", "globalId": "l", "areaM2": 4.0, "to": "unheated", "toZone": None, "uWPerM2K": None}
+    bed = {"ref": "space:bed", "volumeM3": 30.0, "surfaces": [{**shared, "toZone": "space:living"}, beside]}
+    living = {"ref": "space:living", "volumeM3": 30.0, "surfaces": [{**shared, "toZone": "space:bed"}]}
+    cold = {"space:bed": -12.0}
+    not_heated = heat.unheated_room(bed, still, cold)
+    assert not_heated["perSurface"] == [None, 0.0], "not known towards the room; nothing towards a space taken to be as warm"
+    assert [s["ref"] for s in not_heated["missing"]] == ["wall:middle"]
+    heated = heat.zone_loss(living, still, cold)
+    refs, values = heat._per_element([living, bed], [heated, not_heated])
+    assert np.isnan(values[refs.index("m")]), "the wall holds no data, not 0 W"
+
+
 def test_a_room_with_no_heater_that_nothing_joins_to_anything_is_refused_by_name():
     still = {"inside_c": 20, "outside_c": -12, "ground_c": 10, "air_changes_per_h": 0}
     wall = {"kind": "wall", "ref": "wall:a", "areaM2": 10.0, "to": "outside", "toZone": None, "uWPerM2K": None}

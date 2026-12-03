@@ -59,6 +59,14 @@ GROUND_BAND_M = 0.5
 #: EN ISO 6946 surface resistances (m2K/W): inside by the direction the heat goes, and outside.
 RSI = {"wall": 0.13, "window": 0.13, "door": 0.13, "roof": 0.10, "floor": 0.17}
 RSE = 0.04
+#: what a surface between two rooms is on its far side: a ceiling here is a floor there
+FAR_KIND = {"roof": "floor", "floor": "roof"}
+
+
+def far_rsi(kind: str) -> float:
+    """The surface resistance on the far side of a surface between two rooms: that of the kind the
+    other room sees, so both rooms count the same construction with the same U-value."""
+    return RSI[FAR_KIND.get(kind, kind)]
 PLACE_M = 1.0            # a surface is given places on a grid of this step (at least one), for results drawn in the room
 PLACE_INSIDE_M = 0.02    # a place lies this far into the room from its surface
 MAX_PLACES = 64          # per part of a surface on one face of a room
@@ -526,7 +534,7 @@ def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float], s: Op
     if entry["uStated"] is not None:
         return entry["uStated"], entry["uStatedFrom"], None
     rsi = RSI[kind]
-    rse = {"ground": 0.0, "zone": rsi, "unheated": rsi}.get(to, RSE)
+    rse = {"ground": 0.0, "zone": far_rsi(kind), "unheated": far_rsi(kind)}.get(to, RSE)
     if s is not None and (s.get("paneArea") or 0.0) >= MIN_AREA_M2:
         return _pane_and_frame_u(entry, s, rsi, rse)
     layers, materials = entry.get("layers"), entry["materials"]
@@ -665,13 +673,15 @@ def _chosen(zones: list[dict], wanted: list[str]) -> list[dict]:
 
 
 def named_zones(zones: list[dict], wanted: list[str], at: str) -> list[str]:
-    """The refs of the rooms an input names (by ref or GlobalId); one the model does not hold is refused."""
-    refs = []
+    """The refs of the rooms an input names (by ref or GlobalId), each once however often it is named;
+    one the model does not hold is refused."""
+    refs: list[str] = []
     for i, ref in enumerate(wanted):
         found = next((z["ref"] for z in zones if ref in (z["ref"], z["globalId"])), None)
         if found is None:
             raise SimError(f"{at}[{i}]", f"the model has no room '{ref}'; its rooms are: {', '.join(z['ref'] for z in zones[:20])}")
-        refs.append(found)
+        if found not in refs:
+            refs.append(found)
     return refs
 
 
@@ -733,7 +743,9 @@ def unheated_temperatures(zones: list[dict], unheated: list[str], inputs: dict) 
                 rhs[i] += through * {"zone": inside, "ground": ground}.get(s["to"], outside)
     if len(unheated) and np.linalg.matrix_rank(matrix) < len(unheated):
         alone = next((i for i in range(len(unheated)) if matrix[i, i] <= 0.0), 0)   # what joins a room is never negative
-        raise SimError(f"inputs.unheated[{alone}]", f"nothing joins {unheated[alone]} to anything: no surface of it has a U-value "
+        names = {zone["ref"]: (zone["ref"], zone.get("globalId")) for zone in zones}
+        said = next((n for n, ref in enumerate(inputs.get("unheated", [])) if ref in names[unheated[alone]]), alone)
+        raise SimError(f"inputs.unheated[{said}]", f"nothing joins {unheated[alone]} to anything: no surface of it has a U-value "
                                                     "and its air does not change, so its temperature cannot be worked out")
     solved = np.linalg.solve(matrix, rhs) if len(unheated) else np.zeros(0)
     return {ref: float(solved[i]) for ref, i in index.items()}
@@ -825,7 +837,8 @@ def unheated_room(zone: dict, inputs: dict, cold: dict) -> dict:
     for s in zone["surfaces"]:
         other = cold.get(s["toZone"], inside) if s["to"] == "zone" else other_side_c(s, own, outside, ground)
         if s["uWPerM2K"] is None:
-            per_surface.append(None if s["to"] != "zone" else 0.0)
+            # Not known, towards a room as well: what a wall with no U-value passes is never shown as nothing.
+            per_surface.append(0.0 if s["to"] == "unheated" else None)
             if s["to"] != "unheated":
                 missing.append(s)
             continue

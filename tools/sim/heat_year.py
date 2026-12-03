@@ -28,7 +28,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 
-from tools.sim.heat import AIR_WH_M3K, MAX_ROOMS, RSE, RSI, _chosen, named_zones
+from tools.sim.heat import AIR_WH_M3K, MAX_ROOMS, RSE, RSI, _chosen, far_rsi, named_zones
 from tools.sim.records import SimError, input_file, model_storeys, npy_bytes, write_json
 
 HOURS = 8760
@@ -180,7 +180,7 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
             if capacity is None:
                 capacity = MEDIUM_J_M2K
                 no_store.append(s["ref"])
-            rse = 0.0 if s["to"] == "ground" else rsi if passes else RSE
+            rse = 0.0 if s["to"] == "ground" else far_rsi(s["kind"]) if passes else RSE
             own = 0.0 if inside_only else 1.0 / u - rsi - rse
             if passes:                            # the whole wall's flow, and the half of its store that is this room's
                 own = max(own, THIN_M2K_W)
