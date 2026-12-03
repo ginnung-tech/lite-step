@@ -327,18 +327,22 @@ def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
     portal = _frame_project(tmp_path / "portal", portal=True)
     runner.add_adapter("pynite.frame", portal)
     inputs = {"cases": [{"id": "own", "title": "Own weight", "self_weight": True},
-                        {"id": "snow", "title": "Snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]}],
+                        {"id": "snow", "title": "Snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]},
+                        {"id": "wind", "title": "Wind", "line_loads": [{"member": "column:west", "n_per_m": 900, "direction": [1, 0.2, 0]}],
+                         "point_loads": [{"member": "beam:lintel", "at_m": [1.3, 0.0, 3.3], "n": 2500},
+                                         {"member": "column:east", "at_m": [4.0, 0.0, 1.7], "n": 800, "direction": [0, 1, 0]}]}],
               "combinations": [{"id": "uls", "title": "1.35 own + 1.5 snow", "factors": [{"case": "own", "factor": 1.35}, {"case": "snow", "factor": 1.5}]}]}
     ours = run_frame(portal, tmp_path, "cases", inputs)
     theirs = runner.run_scenario(scenario(tmp_path, "cases", inputs, solver="pynite.frame"), ifc=portal / "model" / "output.ifc", project=portal)
-    assert theirs["solver"] == "pynite.frame 0.1.0" and theirs["frames"] == ours["frames"] == 33 and theirs["items"] == ours["items"]
+    assert theirs["solver"] == "pynite.frame 0.2.0" and theirs["frames"] == ours["frames"] == 44 and theirs["items"] == ours["items"]
     for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
         a, b = _all_frames(ours, item), _all_frames(theirs, item)
         assert a.shape == b.shape, item
         assert np.abs(a - b).max() <= 1e-5 * np.abs(a).max() + 1e-9, f"{item}: {np.abs(a - b).max()} of {np.abs(a).max()}"
     assert np.abs(_all_frames(ours, "bend")[..., :3]).max() > 1e-4, "and the frame does move"
-    ours_events = [e["text"] for e in ours["events"] if e["kind"] in ("deflection", "reaction")]
-    assert [e["text"] for e in theirs["events"] if e["kind"] in ("deflection", "reaction")] == ours_events
+    ours_events = [e["text"] for e in ours["events"] if e["kind"] in ("deflection", "reaction", "assumed")]
+    assert [e["text"] for e in theirs["events"] if e["kind"] in ("deflection", "reaction", "assumed")] == ours_events
+    assert "Wind: the supports hold 3.0 kN sideways" in ours_events and any("17 stations" in text for text in ours_events)
 
 
 FRAME_OF = '''

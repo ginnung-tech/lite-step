@@ -1,0 +1,60 @@
+{
+  "result": "1.0",
+  "runId": "run-bea000000002",
+  "title": "A beam sagging, with its moment",
+  "sim": {
+    "solver": "acme.frame",
+    "version": "0.1.0",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000a",
+    "level": "experimental",
+    "method": "A made-up sag and moment: a diagram on a member that bends",
+    "scenario": "bent-beam-moment",
+    "scenarioSha256": "000000000000000000000000000000000000000000000000000000000000000b",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000f",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 1.0,
+    "frames": 3,
+    "complete": true
+  },
+  "compression": "none",
+  "grid": null,
+  "items": [
+    {
+      "id": "bend",
+      "kind": "displacement",
+      "elements": "bend/elements.json",
+      "stations": 5,
+      "unit": "m",
+      "range": [
+        0.0,
+        0.02
+      ]
+    },
+    {
+      "id": "forces",
+      "kind": "diagram",
+      "elements": "forces/elements.json",
+      "stations": 9,
+      "values": [
+        {
+          "id": "my",
+          "quantity": "moment",
+          "unit": "kNm",
+          "along": "z",
+          "side": -1,
+          "range": [
+            0.0,
+            8.0
+          ]
+        }
+      ]
+    }
+  ]
+}
