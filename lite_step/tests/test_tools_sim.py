@@ -1641,6 +1641,19 @@ def test_a_room_with_no_heater_finds_its_own_temperature_and_the_room_beside_it_
     assert unknown.value.path == "inputs.unheated[0]" and "space:attic" in unknown.value.reason
 
 
+def test_a_room_with_no_heater_that_nothing_joins_to_anything_is_refused_by_name():
+    still = {"inside_c": 20, "outside_c": -12, "ground_c": 10, "air_changes_per_h": 0}
+    wall = {"kind": "wall", "ref": "wall:a", "areaM2": 10.0, "to": "outside", "toZone": None, "uWPerM2K": None}
+    zones = [{"ref": "space:shed", "volumeM3": 30.0, "surfaces": [wall]},
+             {"ref": "space:store", "volumeM3": 30.0, "surfaces": [{**wall, "uWPerM2K": 0.5}]}]
+    with pytest.raises(SimError) as sealed:
+        heat.unheated_temperatures(zones, ["space:store", "space:shed"], still)
+    assert sealed.value.path == "inputs.unheated[1]", "the room that nothing joins, not the first one named"
+    assert "space:shed" in sealed.value.reason
+    assert heat.unheated_temperatures(zones, ["space:store"], still) == pytest.approx({"space:store": -12.0}),         "a room joined to the outside alone is as cold as the outside"
+    assert heat.unheated_temperatures(zones, ["space:shed"], {**still, "air_changes_per_h": 0.5}) == pytest.approx({"space:shed": -12.0}),         "the air alone joins it to the outside"
+
+
 def test_over_a_year_a_room_with_no_heater_settles_where_the_steady_figure_says(two_rooms, tmp_path):
     """A weather file of -12 °C and no sun all year: the bedroom with no heater ends at the temperature the
     steady balance gives it, and the living room's heater gives what the steady loss says, the wall

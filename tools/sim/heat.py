@@ -730,9 +730,9 @@ def unheated_temperatures(zones: list[dict], unheated: list[str], inputs: dict) 
             if s["to"] == "zone" and s["toZone"] in index:
                 matrix[i, index[s["toZone"]]] -= through
             else:
-                rhs[i] += through * (inside if s["to"] == "zone" else ground if s["to"] == "ground" else outside)
+                rhs[i] += through * {"zone": inside, "ground": ground}.get(s["to"], outside)
     if len(unheated) and np.linalg.matrix_rank(matrix) < len(unheated):
-        alone = next((i for i in range(len(unheated)) if matrix[i, i] == 0.0), 0)
+        alone = next((i for i in range(len(unheated)) if matrix[i, i] <= 0.0), 0)   # what joins a room is never negative
         raise SimError(f"inputs.unheated[{alone}]", f"nothing joins {unheated[alone]} to anything: no surface of it has a U-value "
                                                     "and its air does not change, so its temperature cannot be worked out")
     solved = np.linalg.solve(matrix, rhs) if len(unheated) else np.zeros(0)
