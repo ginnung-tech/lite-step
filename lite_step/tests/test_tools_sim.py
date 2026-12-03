@@ -847,8 +847,8 @@ def test_wind_on_a_portal_is_held_sideways_and_tips_it_onto_one_column(tmp_path)
                       {"id": "snow", "title": "Snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]}]}
     s = run_frame(project, tmp_path, "wind", wind)
     said = [e["text"] for e in s["events"] if e["kind"] == "reaction"]
-    assert said[:2] == ["Wind from the west: the supports carry 0.0 kN in all", "Wind from the west: the supports hold 7.7 kN sideways"] \
-        or said[:2] == ["Wind from the west: the supports carry -0.0 kN in all", "Wind from the west: the supports hold 7.7 kN sideways"]
+    assert said[:2] == ["Wind from the west: the supports carry 0.0 kN in all", "Wind from the west: the supports hold 7.7 kN sideways"]
+    assert not any("-0.0" in text for text in said), "nothing is written as less than nothing"
     assert not any("sideways" in text for text in said if text.startswith("Snow")), "snow pushes nothing sideways"
     carried = read_npy(Path(s["folder"]) / "reactions" / "00010.npy").astype(np.float64)
     assert carried[0] == pytest.approx(-carried[1], rel=1e-5) and carried[1] > 1.0, "the east column is pressed down, the west one lifted"
