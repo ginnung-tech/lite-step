@@ -609,6 +609,23 @@ def test_a_frame_under_its_own_weight_alone_weighs_what_its_elements_do(tmp_path
     assert last.tolist() == pytest.approx([column_n + lintel_n / 2] * 2, rel=1e-5)
 
 
+def test_a_column_shortens_under_its_own_weight_as_the_formula_says():
+    """Checked by hand: a standing column of length L under its own weight q per metre is shorter by
+    q (L x - x^2 / 2) / (E A) at height x: three eighths of q L^2 / (E A) half way up, half of it at the top."""
+    from tools.sim import frame
+
+    length, area, e, rho = 3.0, 0.01, 11.0e9, 420.0
+    column = {"ref": "column:post", "globalId": "c", "ifcClass": "IfcColumn", "parts": ["c"], "axis": [[0, 0, 0], [0, 0, length]],
+              "nodes": [0, 1], "x": [0, 0, 1], "y": [1, 0, 0], "z": [0, 1, 0], "areaM2": area, "iyM4": 8.0e-6, "izM4": 8.0e-6,
+              "jM4": 1.0e-5, "densityKgPerM3": rho, "eNPerM2": e, "gNPerM2": e / 16}
+    solved = frame.analyse({"nodes": [[0, 0, 0], [0, 0, length]], "members": [column], "supports": [{"node": 0, "fixed": True}]}, {}, True)
+    q = rho * area * 9.81
+    down = -solved["stations"]["column:post"][:, 2]
+    assert down[8] == pytest.approx(q * length ** 2 / (2 * e * area), rel=1e-9), "the top"
+    assert down[4] == pytest.approx(3 * q * length ** 2 / (8 * e * area), rel=1e-9), "half way up: more than half of the top's"
+    assert solved["forces"]["column:post"][0, 0] == pytest.approx(-q * length, rel=1e-9), "and its foot carries all of it"
+
+
 def test_a_frame_with_more_members_than_the_solver_takes_is_refused(tmp_path, monkeypatch):
     """The solver states how many members it takes (``budget.maxMembers``). Three members where it
     takes two is refused before anything is solved, with both numbers; three where it takes three runs."""

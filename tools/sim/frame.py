@@ -415,7 +415,7 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
             k_all[np.ix_(dofs, dofs)] += t.T @ k @ t
             f_all[dofs] += t.T @ _fixed_end(q_local, length)
             pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs, "k": k,
-                           "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"]})
+                           "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"], "ea": m["eNPerM2"] * m["areaM2"]})
     held = {s["node"] * 6 + i for s in frame["supports"] for i in range(6)}
     free = [i for i in range(size) if i not in held]
     u = np.zeros(size)
@@ -451,7 +451,9 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
             w = n1 * ul[2] - n2 * ul[4] + n3 * ul[8] - n4 * ul[10] + q[2] * sag / piece["eiy"]
             rz = d1 * ul[1] + d2 * ul[5] + d3 * ul[7] + d4 * ul[11] + q[1] * dsag / piece["eiz"]
             ry = -(d1 * ul[2] - d2 * ul[4] + d3 * ul[8] - d4 * ul[10] + q[2] * dsag / piece["eiy"])
-            local = np.array([(1 - xi) * ul[0] + xi * ul[6], v, w, (1 - xi) * ul[3] + xi * ul[9], ry, rz])
+            # Along the member too an even load bows it between its ends: a column under its own weight.
+            along = (1 - xi) * ul[0] + xi * ul[6] + q[0] * x * (length - x) / (2.0 * piece["ea"])
+            local = np.array([along, v, w, (1 - xi) * ul[3] + xi * ul[9], ry, rz])
             stations[s, :3] = piece["rot"].T @ local[:3]
             stations[s, 3:] = piece["rot"].T @ local[3:]
         out[m["ref"]] = stations
