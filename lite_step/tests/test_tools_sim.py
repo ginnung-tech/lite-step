@@ -483,6 +483,48 @@ result = generate_project()
 if __name__ == "__main__":
     compile_main()
 '''
+FRAME_OF = '''
+from lite_step import compile_main
+from lite_step.models import Project, Column, Beam, Box, Point, Material
+
+TIMBER = Material(key="Timber_C24")
+
+
+def column(name, x, y):
+    c = Column(name=name)
+    c.add(Box(name="body", start=Point(x=x - 100, y=y - 100, z=0), end=Point(x=x + 100, y=y + 100, z=3000), material=TIMBER))
+    return c
+
+
+def beam(name, start, end):
+    b = Beam(name=name)
+    b.add(Box(name="body", start=Point(x=start[0], y=start[1], z=3000), end=Point(x=end[0], y=end[1], z=3300), material=TIMBER))
+    return b
+
+
+def generate_project():
+    proj = Project(name="Frame")
+    proj.add({parts})
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+'''
+
+
+def frame_of(root: Path, parts: str) -> Path:
+    """A project whose model is the columns and beams named in ``parts`` (FRAME_OF), compiled."""
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(FRAME_OF.replace("{parts}", parts), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
 BEAM_B, BEAM_H, BEAM_L, E_C24, RHO_C24 = 0.2, 0.3, 4.2, 11.0e9, 420.0
 
 
@@ -528,6 +570,51 @@ def test_a_beam_held_at_both_ends_sags_as_the_formula_says(tmp_path):
     assert np.allclose(moved[0, [0, 8]], 0.0, atol=1e-9), "the ends neither move nor turn"
     assert any(e["kind"] == "assumed" and "lowest" in e["text"] for e in s["events"]), "what was assumed is in the result"
     assert s["unresolvedRefs"] == [], "the result names the solid that carries the beam's geometry"
+
+
+def test_a_load_beside_a_columns_axis_bends_the_column_as_the_formula_says(tmp_path):
+    """Checked by hand: a 2 m beam balanced on one column, lying 40 mm to one side of the column's axis,
+    with 5,000 N/m on it and no weight counted. The column carries P = 10,000 N at e = 0.04 m beside its
+    axis: a moment P e all the way down, which moves a point at height z sideways by P e z^2 / (2 E I)."""
+    project = frame_of(tmp_path / "beside", 'column("post", 0, 0), beam("cap", (-1000, -60), (1000, 140))')
+    s = run_frame(project, tmp_path, "beside", {"self_weight": False, "line_loads": [{"member": "beam:cap", "n_per_m": 5000}]})
+    frame = json.loads((Path(s["folder"]).parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    post = next(m for m in frame["members"] if m["ref"] == "column:post")
+    joint = frame["nodes"][post["nodes"][-1]]
+    assert joint == pytest.approx([0.0, 0.04, 3.15], abs=1e-6), "the column is joined to the beam's axis, 40 mm beside its own"
+    elements, moved = _bend(s)
+    row = next(i for i, e in enumerate(elements) if e["axis"] == post["axis"])
+    load, beside, stiff = 10000.0, 0.04, E_C24 * 0.2 ** 4 / 12
+    for station, z in ((8, 3.0), (4, 1.5)):
+        by_hand = load * beside * z ** 2 / (2 * stiff)
+        assert moved[row, station, 1] == pytest.approx(by_hand, rel=1e-4), f"at {z} m: {moved[row, station, 1] * 1000:.4f} mm; by hand {by_hand * 1000:.4f} mm"
+    assert abs(moved[row, 8, 0]) < 1e-9, "and it does not move the other way"
+    forces = read_npy(Path(s["folder"]) / "forces" / "mz" / f"{s['frames'] - 1:05d}.npy")
+    members = json.loads((Path(s["folder"]) / "forces" / "elements.json").read_text(encoding="utf-8"))
+    at = next(i for i, e in enumerate(members) if e["globalId"] == post["globalId"])
+    both = np.abs(np.stack([forces[at], read_npy(Path(s["folder"]) / "forces" / "my" / f"{s['frames'] - 1:05d}.npy")[at]]))
+    assert both.max(axis=0) == pytest.approx(np.full(17, load * beside / 1000.0), rel=1e-4), "the moment is P e = 0.4 kNm from top to foot"
+    assert any(e["kind"] == "assumed" and "rigid arm" in e["text"] for e in s["events"])
+
+
+def test_two_joints_at_one_place_of_a_member_move_as_one_body():
+    """A cantilever 2 m long, held at one end, with two joints at its tip: one on its axis and one 200 mm
+    under it. Nothing of the member lies between them, so they are tied. A load on the lower one bends
+    the beam as a load at its tip does, P L^3 / (3 E I), and the lower joint swings with the tip's turn."""
+    from tools.sim import frame as frames
+    e, g, b, h, length, load = 11.0e9, 0.69e9, 0.2, 0.3, 2.0, 1000.0
+    beam = {"ref": "beam:arm", "axis": [[0.0, 0.0, 1.0], [length, 0.0, 1.0]], "nodes": [0, 1, 2],
+            "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0],
+            "areaM2": b * h, "iyM4": b * h ** 3 / 12, "izM4": h * b ** 3 / 12, "jM4": 1.0e-4,
+            "densityKgPerM3": 420.0, "eNPerM2": e, "gNPerM2": g}
+    made = {"nodes": [[0.0, 0.0, 1.0], [length, 0.0, 1.0], [length, 0.0, 0.8]], "members": [beam], "supports": [{"node": 0, "fixed": True}]}
+    solved = frames.analyse(made, {}, self_weight=False, node_loads={2: [0.0, 0.0, -load]})
+    tip, under = solved["nodes"][1], solved["nodes"][2]
+    by_hand, turn = load * length ** 3 / (3 * e * beam["iyM4"]), load * length ** 2 / (2 * e * beam["iyM4"])
+    assert -tip[2] == pytest.approx(by_hand, rel=1e-5) and tip[4] == pytest.approx(turn, rel=1e-5), "the tip sags and turns as the formula says"
+    assert under[2] == pytest.approx(tip[2], rel=1e-5) and under[3:] == pytest.approx(tip[3:], rel=1e-5, abs=1e-12), "the joint under it goes with it"
+    assert under[0] == pytest.approx(tip[0] - turn * 0.2, abs=1e-9), "and swings back by the turn times its 200 mm"
+    assert solved["reactionsN"][0][2] == pytest.approx(load, rel=1e-6)
 
 
 def test_a_portal_frame_lies_between_built_in_and_simply_supported(tmp_path):

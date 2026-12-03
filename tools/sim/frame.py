@@ -52,6 +52,10 @@ _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 JOIN_M = 0.05
 #: Nodes closer than this are one node.
 MERGE_M = 0.02
+#: A node nearer than this to a member's axis is on it (metres).
+ON_AXIS_M = 1.0e-4
+#: Two joints at one place of a member are held together this many times stiffer than the member is along its length.
+RIGID = 1.0e6
 #: A point load acts on the member's axis at the point nearest to where it was said. Farther off than
 #: this it is refused: it was meant for something else.
 POINT_REACH_M = 0.5
@@ -280,7 +284,7 @@ def build(members: list[dict]) -> dict:
     assumptions: list[str] = []
     ends, stops = _joined(members)
     if any(stops):
-        assumptions.append("a member whose end lies on another is joined to it there, rigidly; the short reach between the two axes is ignored")
+        assumptions.append("a member whose end lies on another is joined to it there, rigidly; where the two axes do not meet, the reach between them is a rigid arm")
     nodes, chains = _chains(members, ends, stops)
     lowest = min(float(n[2]) for n in nodes)
     supports = [n for n, p in enumerate(nodes) if p[2] <= lowest + 0.05]
@@ -380,12 +384,30 @@ def _inner_forces(piece: dict, u: np.ndarray, x: float) -> np.ndarray:
                      -end[5] + x * end[1] + q[1] * x * x / 2.0])
 
 
-def _piece_beyond(own: list[dict], nodes: np.ndarray, at: np.ndarray) -> tuple[dict, float]:
+def feet(member: dict, nodes: np.ndarray) -> list[np.ndarray]:
+    """Where each node of a member's chain acts on the member: the foot of the perpendicular from the
+    node to the member's own axis line. A member is analysed on its own axis, never on a line that
+    leans from it; a node off the axis (a column under a beam that lies to one side of it) is tied to
+    its foot by a rigid arm."""
+    start, along = np.array(member["axis"][0], dtype=float), np.array(member["x"], dtype=float)
+    on_axis = [start + float((nodes[n] - start) @ along) * along for n in member["nodes"]]
+    # A node this near the axis is on it: frame.json holds six decimals, not the axis itself.
+    return [nodes[n] if np.linalg.norm(foot - nodes[n]) < ON_AXIS_M else foot for n, foot in zip(member["nodes"], on_axis)]
+
+
+def _arm(reach: np.ndarray) -> np.ndarray:
+    """What a point rigidly tied to a node does when the node moves: the point lies ``reach`` from it."""
+    tie = np.eye(6)
+    tie[:3, 3:] = -np.cross(np.eye(3), reach)      # u_point = u_node + turn x reach
+    return tie
+
+
+def _piece_beyond(own: list[dict], at: np.ndarray) -> tuple[dict, float]:
     """The piece of a member a station lies on and how far along it (0 to 1). A station on a joint
     belongs to the piece beyond it: a shear jumps there, and the value just beyond is the one held."""
     best = None
     for k, piece in enumerate(own):
-        on, xi = _on_segment(at, nodes[piece["a"]], nodes[piece["b"]])
+        on, xi = _on_segment(at, piece["pa"], piece["pb"])
         key = (round(float(np.linalg.norm(on - at)), 6), xi >= 1.0 - 1e-9 and k < len(own) - 1)
         if best is None or key < best[0]:
             best = (key, piece, xi)
@@ -408,21 +430,38 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
         # it carries), so both are spread along that line: the sum is the element's weight and the
         # load on its own length, whatever the joints did to its ends.
         real = float(np.linalg.norm(np.array(m["axis"][1], dtype=float) - np.array(m["axis"][0], dtype=float)))
-        run = sum(float(np.linalg.norm(nodes[b] - nodes[a])) for a, b in zip(m["nodes"][:-1], m["nodes"][1:]))
+        on_axis = feet(m, nodes)
+        run = sum(float(np.linalg.norm(q - p)) for p, q in zip(on_axis[:-1], on_axis[1:]))
+        if run < MERGE_M:
+            raise SimError("frame", f"{m['ref']} has no length along its own axis between its joints")
         own = m["densityKgPerM3"] * m["areaM2"] * G_M_S2 if self_weight else 0.0
         said = line_loads.get(m["ref"], 0.0)
         pushed = np.array(said, dtype=float) if np.ndim(said) else np.array([0.0, 0.0, -float(said)])
         q_local = rot @ ((pushed + np.array([0.0, 0.0, -own])) * real / run)
-        for a, b in zip(m["nodes"][:-1], m["nodes"][1:]):
-            length = float(np.linalg.norm(nodes[b] - nodes[a]))
-            t = np.zeros((12, 12))
-            for blk in range(4):
-                t[blk * 3:blk * 3 + 3, blk * 3:blk * 3 + 3] = rot
-            k = _local_stiffness(m["eNPerM2"], m["gNPerM2"], m["areaM2"], m["iyM4"], m["izM4"], m["jM4"], length)
+        turn = np.zeros((12, 12))
+        for blk in range(4):
+            turn[blk * 3:blk * 3 + 3, blk * 3:blk * 3 + 3] = rot
+        stiffest = m["eNPerM2"] * m["areaM2"] / run
+        for (a, pa), (b, pb) in zip(zip(m["nodes"][:-1], on_axis[:-1]), zip(m["nodes"][1:], on_axis[1:])):
+            length = float((pb - pa) @ rot[0])
             dofs = [a * 6 + i for i in range(6)] + [b * 6 + i for i in range(6)]
+            arms = np.zeros((12, 12))
+            arms[:6, :6], arms[6:, 6:] = _arm(pa - nodes[a]), _arm(pb - nodes[b])
+            if abs(length) < 1e-6:
+                # Two joints at one place of the member (a beam's end on a column's top, and the column's
+                # end on the beam's axis): nothing of the member lies between them, so they are held
+                # together as one stiff body, both tied to that place.
+                tie = np.hstack([arms[:6, :6], -arms[6:, 6:]])
+                k_all[np.ix_(dofs, dofs)] += RIGID * stiffest * tie.T @ tie
+                continue
+            if length < 0:
+                raise SimError("frame", f"{m['ref']}: its joints do not follow one another along its axis")
+            t = turn @ arms
+            k = _local_stiffness(m["eNPerM2"], m["gNPerM2"], m["areaM2"], m["iyM4"], m["izM4"], m["jM4"], length)
             k_all[np.ix_(dofs, dofs)] += t.T @ k @ t
             f_all[dofs] += t.T @ _fixed_end(q_local, length)
-            pieces.append({"member": m["ref"], "a": a, "b": b, "length": length, "t": t, "rot": rot, "q": q_local, "dofs": dofs, "k": k,
+            pieces.append({"member": m["ref"], "a": a, "b": b, "pa": pa, "pb": pb, "length": length, "t": t, "rot": rot, "q": q_local,
+                           "dofs": dofs, "k": k,
                            "eiy": m["eNPerM2"] * m["iyM4"], "eiz": m["eNPerM2"] * m["izM4"], "ea": m["eNPerM2"] * m["areaM2"]})
     for node, force in (node_loads or {}).items():
         f_all[node * 6:node * 6 + 3] += np.asarray(force, dtype=float)
@@ -442,13 +481,13 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
         own = [p for p in pieces if p["member"] == m["ref"]]
         inner[m["ref"]] = np.zeros((FORCE_STATIONS, 5))
         for s in range(FORCE_STATIONS):
-            piece, xi = _piece_beyond(own, nodes, a + (b - a) * s / (FORCE_STATIONS - 1))
+            piece, xi = _piece_beyond(own, a + (b - a) * s / (FORCE_STATIONS - 1))
             inner[m["ref"]][s] = _inner_forces(piece, u, xi * piece["length"])
         stations = np.zeros((STATIONS, 6))
         for s in range(STATIONS):
             at = a + (b - a) * s / (STATIONS - 1)
-            piece = min(own, key=lambda p, at=at: float(np.linalg.norm(_on_segment(at, nodes[p["a"]], nodes[p["b"]])[0] - at)))
-            _q, xi = _on_segment(at, nodes[piece["a"]], nodes[piece["b"]])
+            piece = min(own, key=lambda p, at=at: float(np.linalg.norm(_on_segment(at, p["pa"], p["pb"])[0] - at)))
+            _q, xi = _on_segment(at, piece["pa"], piece["pb"])
             length, ul, q = piece["length"], piece["t"] @ u[piece["dofs"]], piece["q"]
             x = xi * length
             n1, n3 = 1 - 3 * xi ** 2 + 2 * xi ** 3, 3 * xi ** 2 - 2 * xi ** 3

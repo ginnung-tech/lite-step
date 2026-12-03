@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from lite_step.tests.test_tools_sim import (REPO, WARM, _bend, _frame_project, own_solver, project, run_frame, runs,  # noqa: F401  (fixtures)
+from lite_step.tests.test_tools_sim import (REPO, WARM, _bend, _frame_project, frame_of, own_solver, project, run_frame, runs,  # noqa: F401  (fixtures)
                                               scenario)
 from tools.sim import cli, envs, runner  # noqa: E402
 from tools.sim.records import SimError, check_solver, read_npy, version_fits  # noqa: E402
@@ -334,7 +334,7 @@ def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
               "combinations": [{"id": "uls", "title": "1.35 own + 1.5 snow", "factors": [{"case": "own", "factor": 1.35}, {"case": "snow", "factor": 1.5}]}]}
     ours = run_frame(portal, tmp_path, "cases", inputs)
     theirs = runner.run_scenario(scenario(tmp_path, "cases", inputs, solver="pynite.frame"), ifc=portal / "model" / "output.ifc", project=portal)
-    assert theirs["solver"] == "pynite.frame 0.2.0" and theirs["frames"] == ours["frames"] == 44 and theirs["items"] == ours["items"]
+    assert theirs["solver"] == "pynite.frame 0.3.0" and theirs["frames"] == ours["frames"] == 44 and theirs["items"] == ours["items"]
     for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
         a, b = _all_frames(ours, item), _all_frames(theirs, item)
         assert a.shape == b.shape, item
@@ -345,50 +345,18 @@ def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
     assert "Wind: the supports hold 3.0 kN sideways" in ours_events and any("17 stations" in text for text in ours_events)
 
 
-FRAME_OF = '''
-from lite_step import compile_main
-from lite_step.models import Project, Column, Beam, Box, Point, Material
-
-TIMBER = Material(key="Timber_C24")
-
-
-def column(name, x, y):
-    c = Column(name=name)
-    c.add(Box(name="body", start=Point(x=x - 100, y=y - 100, z=0), end=Point(x=x + 100, y=y + 100, z=3000), material=TIMBER))
-    return c
-
-
-def beam(name, start, end):
-    b = Beam(name=name)
-    b.add(Box(name="body", start=Point(x=start[0], y=start[1], z=3000), end=Point(x=end[0], y=end[1], z=3300), material=TIMBER))
-    return b
-
-
-def generate_project():
-    proj = Project(name="Frame")
-    proj.add({parts})
-    return proj
-
-
-result = generate_project()
-
-if __name__ == "__main__":
-    compile_main()
-'''
 #: A beam balanced on one column, and a second beam on two columns of its own that crosses the first
 #: at the very point where the column meets it. Nothing joins the second beam to that point.
 #: (Neither beam is cut at its middle by the other: a member's section is measured there.)
 CROSSING = 'column("mid", 0, 0), column("north", 0, 2500), column("south", 0, -1500), beam("balanced", (-1500, -100), (2500, 100)), beam("across", (-100, -1600), (100, 2600))'
+#: A beam that ends over the middle of each column: its ends rest on the columns' tops, 150 mm under its axis.
+ON_TOP = 'column("west", 0, 0), column("east", 4000, 0), beam("lintel", (0, -100), (4000, 100))'
 #: The portal frame with its beam lying 40 mm to one side of the columns under it.
 OFF_AXIS = 'column("west", 0, 0), column("east", 4000, 0), beam("lintel", (-100, -60), (4100, 140))'
 
 
 def _built(root: Path, parts: str) -> Path:
-    (root / "model").mkdir(parents=True)
-    (root / "model" / "output.py").write_text(FRAME_OF.replace("{parts}", parts), encoding="utf-8")
-    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
-                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    frame_of(root, parts)
     runner.add_adapter("pynite.frame", root)
     return root
 
@@ -425,24 +393,27 @@ def test_pynite_joins_only_what_the_frame_joins(tmp_path):
 
 @needs_uv
 @pytest.mark.skipif(not os.environ.get("LITE_STEP_TEST_NETWORK"), reason="installs PyNite from the package index (set LITE_STEP_TEST_NETWORK=1)")
-def test_pynite_solves_a_frame_whose_joints_lie_off_a_members_axis(tmp_path):
-    """A beam lying to one side of its columns moves their tops sideways when it is joined. PyNite runs
-    a member from joint to joint; the result says so, and stays close to the built-in solver's."""
+def test_pynite_and_the_built_in_solver_agree_where_joints_lie_off_a_members_axis(tmp_path):
+    """A beam lying to one side of its columns, and a beam whose end rests on a column's top: in both
+    a joint lies off a member's axis. Each solver keeps the member on its axis and ties the joint to
+    it by a rigid arm, so they agree, and the load's offset bends the columns sideways in both."""
     ours, theirs, frame = _both(_built(tmp_path / "off-axis", OFF_AXIS), tmp_path,
                                 {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]})
     west = next(m for m in frame["members"] if m["ref"] == "column:west")
-    nodes = np.array(frame["nodes"])
-    line = nodes[west["nodes"][-1]] - nodes[west["nodes"][0]]
-    lean = float(np.degrees(np.arccos(abs(line @ np.array(west["x"])) / np.linalg.norm(line))))
-    assert 0.5 < lean < 1.0, f"the column's joints put it {lean:.2f} degrees off its own axis"
-    told = [e["text"] for e in theirs["events"] if e["kind"] == "assumed" and "leans" in e["text"]]
-    assert len(told) == 1 and told[0].startswith("2 members are analysed along the line between their joints") and f"{lean:.2f} degrees" in told[0], told
-    assert not any("leans" in e["text"] for e in ours["events"])
-    assert np.allclose(_all_frames(ours, "reactions"), _all_frames(theirs, "reactions"), rtol=1e-4), "the supports carry the same"
-    x, y = _all_frames(ours, "bend")[-1], _all_frames(theirs, "bend")[-1]
-    sag = float(np.abs(x[..., 2]).max())
-    for k, way in ((0, "along the beam"), (2, "down")):
-        assert np.abs(x[..., k] - y[..., k]).max() <= 0.01 * sag, f"{way}: {np.abs(x[..., k] - y[..., k]).max()} of {sag}"
-    # A leaning column pressed from above bends to the side. The built-in solver keeps the column upright; PyNite does not.
-    aside = float(np.abs(y[..., 1]).max())
-    assert np.abs(x[..., 1]).max() == 0.0 and 0.1 * sag < aside < sag, f"sideways {aside * 1000:.2f} mm beside a sag of {sag * 1000:.2f} mm"
+    top = np.array(frame["nodes"])[west["nodes"][-1]]
+    assert abs(top[1] - 0.04) < 1e-6 and west["axis"][1][1] == 0.0, "the column's top joint lies 40 mm beside its axis"
+    for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
+        x, y = _all_frames(ours, item), _all_frames(theirs, item)
+        assert np.abs(x - y).max() <= 2e-5 * np.abs(x).max() + 1e-9, f"{item}: {np.abs(x - y).max()} of {np.abs(x).max()}"
+    aside = float(np.abs(_all_frames(ours, "bend")[-1][..., 1]).max())
+    assert aside > 1e-4, f"the columns bend sideways under a load beside their axis ({aside * 1000:.2f} mm)"
+    assert not any("leans" in e["text"] for e in theirs["events"]), "no member is analysed on a leaning line any more"
+
+    ours, theirs, frame = _both(_built(tmp_path / "on-top", ON_TOP), tmp_path,
+                                {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]})
+    lintel = next(m for m in frame["members"] if m["ref"] == "beam:lintel")
+    end = np.array(frame["nodes"])[lintel["nodes"][0]]
+    assert end[2] == pytest.approx(3.0) and lintel["axis"][0][2] == pytest.approx(3.15), "the beam's end joint lies 150 mm under its axis"
+    for item in ("bend", "reactions", "forces/vz", "forces/my"):
+        x, y = _all_frames(ours, item), _all_frames(theirs, item)
+        assert np.abs(x - y).max() <= 2e-5 * np.abs(x).max() + 1e-9, f"{item}: {np.abs(x - y).max()} of {np.abs(x).max()}"
