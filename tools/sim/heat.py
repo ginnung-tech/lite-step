@@ -59,6 +59,14 @@ GROUND_BAND_M = 0.5
 #: EN ISO 6946 surface resistances (m2K/W): inside by the direction the heat goes, and outside.
 RSI = {"wall": 0.13, "window": 0.13, "door": 0.13, "roof": 0.10, "floor": 0.17}
 RSE = 0.04
+#: what a surface between two rooms is on its far side: a ceiling here is a floor there
+FAR_KIND = {"roof": "floor", "floor": "roof"}
+
+
+def far_rsi(kind: str) -> float:
+    """The surface resistance on the far side of a surface between two rooms: that of the kind the
+    other room sees, so both rooms count the same construction with the same U-value."""
+    return RSI[FAR_KIND.get(kind, kind)]
 PLACE_M = 1.0            # a surface is given places on a grid of this step (at least one), for results drawn in the room
 PLACE_INSIDE_M = 0.02    # a place lies this far into the room from its surface
 MAX_PLACES = 64          # per part of a surface on one face of a room
@@ -116,12 +124,36 @@ NO_STORE = {"densityKgPerM3": None, "specificHeatJPerKgK": None}
 
 def _stated_g(owner: Any, element: Any) -> Optional[float]:
     """A window's stated share of the sun's heat that comes through its glass (0 to 1)."""
-    if not owner.is_a("IfcWindow"):
+    if not any(owner.is_a(cls) for cls in OPENINGS):
         return None
-    value = element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance")
+    # 0 is a statement too: glass that lets none of the sun's heat through
+    return _share(element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance"))
+
+
+def _share(value: Any) -> Optional[float]:
+    """A stated number from 0 to 1, or None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
         return None
-    return float(value)   # 0 is a statement too: glass that lets none of the sun's heat through
+    return float(value)
+
+
+def _stated_glazing(owner: Any, element: Any) -> dict:
+    """What IFC states of a window's or a door's glass apart from its parts: the U-value of the
+    glazing itself, and the share of the whole that is glass."""
+    if not any(owner.is_a(cls) for cls in OPENINGS):
+        return {"paneUStated": None, "glazedStated": None}
+    psets = element.get_psets(owner)
+    common = psets.get(ENVELOPE["IfcWindow" if owner.is_a("IfcWindow") else "IfcDoor"], {})
+    return {"paneUStated": _number(psets.get("Pset_DoorWindowGlazingType", {}).get("ThermalTransmittanceWinter")),
+            "glazedStated": _share(common.get("GlazingAreaFraction"))}
+
+
+def _is_glass(ifc: Any, material: Any) -> bool:
+    """A part is glass when its material says so: ``IfcMaterial.Category`` is ``glass``, in any case."""
+    if material is None:
+        return False
+    ones = [material] if material.is_a("IfcMaterial") else [m for m in ifc.traverse(material) if m.is_a("IfcMaterial")]
+    return bool(ones) and all(str(getattr(one, "Category", None) or "").strip().lower() == "glass" for one in ones)
 
 
 def true_north(ifc: Any) -> Optional[list[float]]:
@@ -177,11 +209,20 @@ def envelope(ifc: Any, element: Any, meshes: dict, not_solid: set[int], scale: f
             entries[owner.id()] = {"ref": ref_of(owner), "globalId": owner.GlobalId,
                                    "ifcClass": next(cls for cls in ENVELOPE if owner.is_a(cls)),
                                    "meshIds": [], "uStated": stated, "uStatedFrom": stated_from,
-                                   "gStated": _stated_g(owner, element)}
+                                   "gStated": _stated_g(owner, element), "paneIds": [],
+                                   **_stated_glazing(owner, element)}
             materials[owner.id()] = []
         entries[owner.id()]["meshIds"].append(pid)
-        materials[owner.id()].append(element.get_material(part) or element.get_material(owner))
+        material = element.get_material(part) or element.get_material(owner)
+        materials[owner.id()].append(material)
+        if entries[owner.id()]["ifcClass"] in OPENINGS and _is_glass(ifc, material):
+            entries[owner.id()]["paneIds"].append(pid)
     for key, entry in entries.items():
+        panes = set(entry["paneIds"])
+        of_pane = [m for pid, m in zip(entry["meshIds"], materials[key]) if pid in panes]
+        of_frame = [m for pid, m in zip(entry["meshIds"], materials[key]) if pid not in panes]
+        entry["paneMaterials"] = _plain_materials(ifc, of_pane, element)
+        entry["frameMaterials"] = _plain_materials(ifc, of_frame, element)
         entry["layers"] = next((layers for layers in (_layers(m, element, scale) for m in materials[key]) if layers), None)
         entry["materials"] = _plain_materials(ifc, materials[key], element)
     return list(entries.values())
@@ -250,18 +291,20 @@ def _faces(tris: np.ndarray) -> tuple[list[dict], float]:
 
 def _soup(entries: list[dict], meshes: dict) -> dict:
     """Every triangle of every bounding element, with whose it is, its outward normal and its middle."""
-    tris, normals, owners = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], []
+    tris, normals, owners, pane = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], [], []
     for i, entry in enumerate(entries):
+        panes = set(entry.get("paneIds") or [])
         for pid in entry["meshIds"]:
             _cls, verts, faces = meshes[pid]
             kept, out, _volume = _outward(verts[faces])
             tris.append(kept)
             normals.append(out)
             owners += [i] * len(kept)
+            pane += [pid in panes] * len(kept)
     all_tris = np.concatenate(tris)
     reach = np.array([REVEAL_M if entries[i]["ifcClass"] in OPENINGS else GAP_M for i in owners], dtype=float)
     return {"tris": all_tris, "normals": np.concatenate(normals), "owner": np.array(owners, dtype=np.int64),
-            "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
+            "pane": np.array(pane, dtype=bool), "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
 
 
 def _near(soup: dict, tris: np.ndarray) -> dict:
@@ -313,7 +356,26 @@ def _on_face(face: dict, near: dict) -> dict[int, dict]:
         if region.area < MIN_AREA_M2:
             continue
         found[owner] = {"region": region, "thicknessM": _thickness(region, near, mine, along, depth, facing & mine, face)}
+        glass = mine & near["pane"]
+        if glass.any():
+            found[owner].update(_pane_and_frame(region, near, glass, mine & ~near["pane"], along, depth, facing, face))
     return found
+
+
+def _pane_and_frame(region: Any, near: dict, glass: np.ndarray, frame: np.ndarray, along: np.ndarray, depth: np.ndarray,
+                    facing: np.ndarray, face: dict) -> dict:
+    """Of a window or a door with a pane: where the room sees glass (the pane, less what the frame
+    covers), how thick the pane is there, and how deep the frame is where it is seen."""
+    from shapely.geometry import Polygon
+
+    covered = _region(near["tris"][facing & frame], face).intersection(region) if (facing & frame).any() else Polygon()
+    seen = _region(near["tris"][facing & glass], face).intersection(region).difference(covered) if (facing & glass).any() else Polygon()
+    out = {"pane": seen, "paneThicknessM": None, "frameThicknessM": None}
+    if seen.area >= MIN_AREA_M2:
+        out["paneThicknessM"] = _thickness(seen, near, glass, along, depth, facing & glass, face)
+    if covered.area >= MIN_AREA_M2:
+        out["frameThicknessM"] = _thickness(covered, near, frame, along, depth, facing & frame, face)
+    return out
 
 
 def _places(shape: Any, face: dict) -> list[list[float]]:
@@ -369,17 +431,26 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
     for owner, hit in found.items():
         kind = _kind(entries[owner]["ifcClass"], float(face["n"][2]))
         left = hit["region"] if entries[owner]["ifcClass"] in OPENINGS else hit["region"].difference(holes)
+        glazing = {"paneThicknessM": hit.get("paneThicknessM"), "frameThicknessM": hit.get("frameThicknessM")}
         for other, shape in behind:
             shared = left.intersection(shape)
             parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
-                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"]})
+                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"], **glazing})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
-                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"]})
+                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"], **glazing})
+        if "pane" in hit:
+            for p in parts:
+                if p["owner"] == owner:
+                    p["paneArea"] = hit["pane"].intersection(p["shape"]).area
     kept = [p for p in parts if p["area"] >= MIN_AREA_M2]
     for p in kept:
         p["places"] = _places(p.pop("shape"), face)
     return kept
+
+
+#: What is measured on the geometry part by part, and kept for a surface as the mean by area.
+MEASURED = ("thicknessM", "paneThicknessM", "frameThicknessM")
 
 
 def _gathered(parts: list[dict]) -> list[dict]:
@@ -391,27 +462,81 @@ def _gathered(parts: list[dict]) -> list[dict]:
         # reach both alike. Everything else is one surface per element, whichever way its parts face.
         looks = tuple(np.round(np.asarray(p["n"], dtype=np.float64), 2).tolist()) if p["kind"] == "window" else None
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
-                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": [], "n": np.zeros(3)})
+                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None,
+                                 **{key: [0.0, 0.0] for key in MEASURED}})
         s["area"] += p["area"]
         s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)
         s["places"] = s["places"] + p["places"]
-        if p["thicknessM"] is not None:
-            s["measured"] += p["area"]
-            s["thicknessM"] += p["area"] * p["thicknessM"]
+        if p.get("paneArea") is not None:
+            s["paneArea"] = (s["paneArea"] or 0.0) + p["paneArea"]
+        for key in MEASURED:
+            if p.get(key) is not None:
+                s[key][0] += p["area"]
+                s[key][1] += p["area"] * p[key]
     for s in surfaces.values():
-        s["thicknessM"] = s["thicknessM"] / s["measured"] if s["measured"] > 0 else None
+        for key in MEASURED:
+            over, weighted = s[key]
+            s[key] = weighted / over if over > 0 else None
     return list(surfaces.values())
 
 
 # ------------------------------------------------------------------------------------ the U-value
 
-def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float]) -> tuple[Optional[float], Optional[str], Optional[str]]:
+def glazed_share(entry: dict, s: dict) -> Optional[float]:
+    """The share of a window's or a door's surface where the room sees glass: measured where a
+    part says it is glass, else as IFC states it for the whole (``GlazingAreaFraction``), else None."""
+    if s["kind"] not in ("window", "door"):
+        return None
+    if s.get("paneArea") is not None and s["area"] > 0:
+        return round(min(1.0, s["paneArea"] / s["area"]), 4)
+    return entry.get("glazedStated")
+
+
+def _sheet(materials: list[dict], thickness_m: Optional[float], rsi: float, rse: float) -> tuple[Optional[float], str]:
+    """The U-value of one material at a measured thickness, and its description; None when the
+    parts are of more than one material, or it states no conductivity, or no thickness was found."""
+    if not thickness_m or len(materials) != 1 or not materials[0]["conductivity"]:
+        return None, ""
+    one = materials[0]
+    return (1.0 / (rsi + thickness_m / one["conductivity"] + rse),
+            f"{thickness_m * 1000:.0f} mm {one['name']} ({one['conductivity']:g} W/mK)")
+
+
+def _pane_and_frame_u(entry: dict, s: dict, rsi: float, rse: float) -> tuple[Optional[float], Optional[str], Optional[str]]:
+    """A window or a door with a pane and no stated U-value for the whole: pane and frame by
+    area (EN ISO 10077-1, without the loss along the edge of the glass)."""
+    share = glazed_share(entry, s)
+    if entry.get("paneUStated") is not None:
+        pane_u, pane = entry["paneUStated"], f"glass at U {entry['paneUStated']:g} (Pset_DoorWindowGlazingType.ThermalTransmittanceWinter)"
+        solid = ""
+    else:
+        pane_u, what = _sheet(entry.get("paneMaterials") or [], s.get("paneThicknessM"), rsi, rse)
+        pane = f"glass as one solid sheet of {what} at U {pane_u:.3g}" if pane_u is not None else ""
+        solid = "; a single pane is counted, so an insulating unit must state its ThermalTransmittanceWinter"
+    if pane_u is None:
+        return None, None, None
+    frame_u, frame = 0.0, ""
+    if share < 0.9995:
+        frame_u, what = _sheet(entry.get("frameMaterials") or [], s.get("frameThicknessM"), rsi, rse)
+        if frame_u is None:
+            return None, None, None
+        frame = f" and a frame of {what} at U {frame_u:.3g}"
+    u = float(f"{share * pane_u + (1.0 - share) * frame_u:.6g}")
+    what = f"{share * 100:.0f} % {pane}{frame}"
+    return u, f"pane and frame: {what}", (f"a {s['kind']} of {what}: U {u:.3g} W/m2K by area (EN ISO 10077-1), with surface resistances "
+                                          f"{rsi:g} inside and {rse:g} on the other side; the loss along the edge of the glass "
+                                          f"is not counted{solid}")
+
+
+def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float], s: Optional[dict] = None) -> tuple[Optional[float], Optional[str], Optional[str]]:
     """A surface's U-value (W/m2K), where it came from, and the assumption made (None when IFC stated it).
     ``(None, None, None)`` when IFC neither states it nor says enough to derive it."""
     if entry["uStated"] is not None:
         return entry["uStated"], entry["uStatedFrom"], None
     rsi = RSI[kind]
-    rse = {"ground": 0.0, "zone": rsi, "unheated": rsi}.get(to, RSE)
+    rse = {"ground": 0.0, "zone": far_rsi(kind), "unheated": far_rsi(kind)}.get(to, RSE)
+    if s is not None and (s.get("paneArea") or 0.0) >= MIN_AREA_M2:
+        return _pane_and_frame_u(entry, s, rsi, rse)
     layers, materials = entry.get("layers"), entry["materials"]
     if layers and all(layer["conductivity"] and layer["thicknessM"] > 0 for layer in layers):
         resistance = sum(layer["thicknessM"] / layer["conductivity"] for layer in layers)
@@ -464,14 +589,16 @@ def looks_towards(normal: Any, north: Optional[list[float]]) -> tuple[Optional[f
 
 def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
     entry = entries[s["owner"]]
-    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"])
+    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"], s)
+    glazed = glazed_share(entry, s)
     stored, stored_from = capacity(entry, s["kind"], s["thicknessM"])
     azimuth, tilt = looks_towards(s["n"], north)
     return ({"kind": s["kind"], "ref": entry["ref"], "globalId": entry["globalId"], "areaM2": round(s["area"], 4),
              "to": s["to"], "toZone": refs[s["toZone"]] if s["toZone"] is not None else None,
              "uWPerM2K": u, "uFrom": u_from, "places": s["places"], "azimuthDeg": azimuth, "tiltDeg": tilt,
              "capacityJPerM2K": stored, "capacityFrom": stored_from,
-             "gValue": entry.get("gStated") if s["kind"] == "window" else None}, assumed)
+             "gValue": entry.get("gStated") if s["kind"] == "window" or (s["kind"] == "door" and glazed) else None,
+             "glazedShare": glazed}, assumed)
 
 
 # ------------------------------------------------------------------------------------- the export
@@ -527,10 +654,10 @@ def export(model: Any) -> dict:
         "a room's volume is that of its IfcSpace solid",
         f"another room within {ADJACENT_M:g} m behind a surface is on its other side; the floor of a room on the lowest floor "
         "level lies on the ground; every other surface faces outside",
-        "no unheated space is told apart: IFC has no plain statement of one",
+        "which rooms have a heater is not read from the model: IFC has no plain statement of it, so a scenario names the rooms with none",
         "north is as the IFC states it (TrueNorth)" if model.north else "north is along the model's +Y: the IFC states no TrueNorth",
         *sorted(derived)]
-    return {"thermal": "1.1", "units": "m", "zones": zones, "assumptions": assumptions}
+    return {"thermal": "1.2", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver
@@ -545,41 +672,107 @@ def _chosen(zones: list[dict], wanted: list[str]) -> list[dict]:
     return [z for z in zones if not wanted or z["ref"] in wanted or z["globalId"] in wanted]
 
 
-def surface_loss(surface: dict, inside: float, outside: float, ground: float) -> Optional[float]:
-    """What one surface lets out (W). Nothing to a room or an unheated space: it is taken to be as warm
-    as the room. None when the surface has no U-value and the other side is colder: not computed, not guessed."""
-    if surface["to"] in ("zone", "unheated"):
+def named_zones(zones: list[dict], wanted: list[str], at: str) -> list[str]:
+    """The refs of the rooms an input names (by ref or GlobalId), each once however often it is named;
+    one the model does not hold is refused."""
+    refs: list[str] = []
+    for i, ref in enumerate(wanted):
+        found = next((z["ref"] for z in zones if ref in (z["ref"], z["globalId"])), None)
+        if found is None:
+            raise SimError(f"{at}[{i}]", f"the model has no room '{ref}'; its rooms are: {', '.join(z['ref'] for z in zones[:20])}")
+        if found not in refs:
+            refs.append(found)
+    return refs
+
+
+def other_side_c(surface: dict, own: float, outside: float, ground: float, beside: Optional[dict] = None) -> float:
+    """How warm it is on a surface's other side. Another room is as warm as this one unless
+    ``beside`` holds its temperature: that of a room with no heater, or of the heated room beside one."""
+    if surface["to"] == "zone":
+        return (beside or {}).get(surface["toZone"], own)
+    if surface["to"] == "unheated":
+        return own
+    return ground if surface["to"] == "ground" else outside
+
+
+def surface_loss(surface: dict, inside: float, outside: float, ground: float, beside: Optional[dict] = None) -> Optional[float]:
+    """What one surface lets out (W). Nothing to a room that is as warm. None when the surface has
+    no U-value and the other side is not as warm: not computed, not guessed."""
+    other = other_side_c(surface, inside, outside, ground, beside)
+    if other == inside and surface["to"] in ("zone", "unheated"):
         return 0.0
     if surface["uWPerM2K"] is None:
         return None
-    return surface["uWPerM2K"] * surface["areaM2"] * (inside - (ground if surface["to"] == "ground" else outside))
+    return surface["uWPerM2K"] * surface["areaM2"] * (inside - other)
 
 
-def inside_surface_c(surface: dict, inside: float, outside: float, ground: float) -> Optional[float]:
+def inside_surface_c(surface: dict, inside: float, outside: float, ground: float, beside: Optional[dict] = None) -> Optional[float]:
     """How warm a surface is on the room's side: the room's air less the drop across the inside surface
-    resistance, ``inside - U x Rsi x (inside - other side)``. As warm as the room towards another room. None
-    with no U-value: not computed, not guessed."""
-    if surface["to"] in ("zone", "unheated"):
+    resistance, ``inside - U x Rsi x (inside - other side)``. As warm as the room towards a room that is as
+    warm. None with no U-value: not computed, not guessed."""
+    other = other_side_c(surface, inside, outside, ground, beside)
+    if other == inside and surface["to"] in ("zone", "unheated"):
         return inside
     if surface["uWPerM2K"] is None:
         return None
-    return inside - surface["uWPerM2K"] * RSI[surface["kind"]] * (inside - (ground if surface["to"] == "ground" else outside))
+    return inside - surface["uWPerM2K"] * RSI[surface["kind"]] * (inside - other)
 
 
-def _surface_samples(zones: list[dict], inside: float, outside: float, ground: float) -> tuple[list[dict], np.ndarray, np.ndarray, Optional[dict]]:
+def unheated_temperatures(zones: list[dict], unheated: list[str], inputs: dict) -> dict[str, float]:
+    """The temperature of every room with no heater: the one at which what comes in through its
+    surfaces and with the air equals what goes out. Rooms with no heater that adjoin are solved
+    together; every other room is at ``inside_c``. A surface with no U-value is left out."""
+    inside, outside, ground = float(inputs["inside_c"]), float(inputs["outside_c"]), float(inputs["ground_c"])
+    index = {ref: i for i, ref in enumerate(unheated)}
+    matrix, rhs = np.zeros((len(unheated), len(unheated))), np.zeros(len(unheated))
+    for zone in zones:
+        i = index.get(zone["ref"])
+        if i is None:
+            continue
+        air = AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"]
+        matrix[i, i] += air
+        rhs[i] += air * outside
+        for s in zone["surfaces"]:
+            if s["uWPerM2K"] is None or s["to"] == "unheated":
+                continue
+            through = s["uWPerM2K"] * s["areaM2"]
+            matrix[i, i] += through
+            if s["to"] == "zone" and s["toZone"] in index:
+                matrix[i, index[s["toZone"]]] -= through
+            else:
+                rhs[i] += through * {"zone": inside, "ground": ground}.get(s["to"], outside)
+    if len(unheated) and np.linalg.matrix_rank(matrix) < len(unheated):
+        alone = next((i for i in range(len(unheated)) if matrix[i, i] <= 0.0), 0)   # what joins a room is never negative
+        names = {zone["ref"]: (zone["ref"], zone.get("globalId")) for zone in zones}
+        said = next((n for n, ref in enumerate(inputs.get("unheated", [])) if ref in names[unheated[alone]]), alone)
+        raise SimError(f"inputs.unheated[{said}]", f"nothing joins {unheated[alone]} to anything: no surface of it has a U-value "
+                                                    "and its air does not change, so its temperature cannot be worked out")
+    solved = np.linalg.solve(matrix, rhs) if len(unheated) else np.zeros(0)
+    return {ref: float(solved[i]) for ref, i in index.items()}
+
+
+def _surface_samples(zones: list[dict], inside: float, outside: float, ground: float,
+                     cold: Optional[dict] = None) -> tuple[list[dict], np.ndarray, np.ndarray, Optional[dict]]:
     """Every place of every surface whose temperature is known, room by room: the owners (each room's box),
-    the places as fractions of their room's box, their temperatures, and the coldest surface."""
+    the places as fractions of their room's box, their temperatures, and the coldest surface of a heated
+    room. ``cold`` holds the temperature of every room with no heater."""
     owners, points, temps = [], [], []
     coldest: Optional[dict] = None
+    cold = cold or {}
     for zone in zones:
+        own = cold.get(zone["ref"], inside)
+        # Beside a room with no heater, every room that has one is at ``inside``.
+        beside = cold if zone["ref"] not in cold else {s["toZone"]: cold.get(s["toZone"], inside)
+                                                       for s in zone["surfaces"] if s["to"] == "zone"}
         low, high = np.array(zone["boxM"]["min"], dtype=float), np.array(zone["boxM"]["max"], dtype=float)
         size = np.maximum(high - low, 1e-6)
         first = len(points)
         for surface in zone["surfaces"]:
-            warm = inside_surface_c(surface, inside, outside, ground)
+            warm = inside_surface_c(surface, own, outside, ground, beside)
             if warm is None:
                 continue
-            if surface["to"] not in ("zone", "unheated") and (coldest is None or warm < coldest["c"]):
+            as_warm = surface["to"] in ("zone", "unheated") and other_side_c(surface, own, outside, ground, beside) == own
+            if zone["ref"] not in cold and not as_warm and (coldest is None or warm < coldest["c"]):
                 coldest = {"c": warm, "ref": surface["ref"], "room": zone["ref"], "at": surface["places"][0] if surface["places"] else None}
             for place in surface["places"]:
                 points.append(np.clip((np.array(place, dtype=float) - low) / size, 0.0, 1.0))
@@ -613,18 +806,47 @@ def _one_bound(bounds: set[str]) -> str:
     return next(iter(bounds)) if len(bounds) == 1 else "open"
 
 
-def zone_loss(zone: dict, inputs: dict) -> dict:
-    """One room: what each surface lets out, the sums by kind, the air's share and the total."""
+#: What a heated room loses to rooms with no heater, in ``byKind`` beside the kinds of surface.
+TO_UNHEATED = "unheated"
+
+
+def zone_loss(zone: dict, inputs: dict, cold: Optional[dict] = None) -> dict:
+    """One heated room: what each surface lets out, the sums by kind (what goes to rooms with no
+    heater apart), the air's share and the total. ``cold`` holds the temperature of every room with no heater."""
     inside, outside, ground = float(inputs["inside_c"]), float(inputs["outside_c"]), float(inputs["ground_c"])
-    per_surface = [surface_loss(s, inside, outside, ground) for s in zone["surfaces"]]
+    per_surface = [surface_loss(s, inside, outside, ground, cold) for s in zone["surfaces"]]
     missing = [s for s, q in zip(zone["surfaces"], per_surface) if q is None]
     by_kind: dict[str, float] = {}
     for s, q in zip(zone["surfaces"], per_surface):
         if q is not None:
-            by_kind[s["kind"]] = by_kind.get(s["kind"], 0.0) + q
+            kind = TO_UNHEATED if s["to"] == "zone" and s["toZone"] in (cold or {}) else s["kind"]
+            by_kind[kind] = by_kind.get(kind, 0.0) + q
     air = AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"] * (inside - outside)
     return {"perSurface": per_surface, "byKind": by_kind, "air": air, "total": sum(by_kind.values()) + air, "missing": missing,
-            "bound": _bound([inside - (ground if s["to"] == "ground" else outside) for s in missing])}
+            "bound": _bound([inside - other_side_c(s, inside, outside, ground, cold) for s in missing])}
+
+
+def unheated_room(zone: dict, inputs: dict, cold: dict) -> dict:
+    """One room with no heater: what its surfaces to the outside and the ground let out at its own
+    temperature (what passes between rooms is counted from the heated side, once), what comes in
+    from the rooms beside it, and its surfaces that could not be counted."""
+    inside, outside, ground = float(inputs["inside_c"]), float(inputs["outside_c"]), float(inputs["ground_c"])
+    own = cold[zone["ref"]]
+    per_surface: list[Optional[float]] = []
+    missing, from_beside = [], 0.0
+    for s in zone["surfaces"]:
+        other = cold.get(s["toZone"], inside) if s["to"] == "zone" else other_side_c(s, own, outside, ground)
+        if s["uWPerM2K"] is None:
+            # Not known, towards a room as well: what a wall with no U-value passes is never shown as nothing.
+            per_surface.append(0.0 if s["to"] == "unheated" else None)
+            if s["to"] != "unheated":
+                missing.append(s)
+            continue
+        through = s["uWPerM2K"] * s["areaM2"] * (own - other)
+        per_surface.append(0.0 if s["to"] in ("zone", "unheated") else through)
+        if s["to"] == "zone":
+            from_beside -= through
+    return {"perSurface": per_surface, "missing": missing, "fromBeside": from_beside, "c": own}
 
 
 def _series_ids(refs: list[str]) -> list[str]:
@@ -643,12 +865,27 @@ def _series_ids(refs: list[str]) -> list[str]:
 
 def _room_events(zone: dict, lost: dict, outside: float) -> list[dict]:
     before, after = WORDED[lost["bound"]]
-    shares = [f"{PLURAL[k]} {lost['byKind'][k]:,.0f}" for k in KINDS if k in lost["byKind"]] + [f"air {lost['air']:,.0f}"]
+    shares = [f"{PLURAL[k]} {lost['byKind'][k]:,.0f}" for k in KINDS if k in lost["byKind"]]
+    shares += [f"to unheated rooms {lost['byKind'][TO_UNHEATED]:,.0f}"] if TO_UNHEATED in lost["byKind"] else []
+    shares += [f"air {lost['air']:,.0f}"]
     events = [{"t": 0.0, "kind": "room", "ref": zone["ref"],
                "text": f"{zone['ref']} loses {before}{lost['total']:,.0f} W at {outside:g} °C outside: {', '.join(shares)}{after}"}]
     events += [{"t": 0.0, "kind": "missing", "ref": s["ref"],
                 "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zone['ref']} to {s['to']}) has no U-value: IFC states none "
                         "and its thickness and material do not give one; what it loses is not counted"} for s in lost["missing"]]
+    return events
+
+
+def _unheated_events(zone: dict, room: dict, outside: float) -> list[dict]:
+    box = zone["boxM"]
+    without = (f"; worked out without {len(room['missing'])} surface(s) that have no U-value" if room["missing"] else "")
+    events = [{"t": 0.0, "kind": "unheated", "ref": zone["ref"], "at": [round((lo + hi) / 2, 3) for lo, hi in zip(box["min"], box["max"])],
+               "text": f"{zone['ref']} is not heated: {room['c']:.1f} °C with {outside:g} °C outside, with {room['fromBeside']:,.0f} W "
+                       f"from the rooms beside it{without}"}]
+    events += [{"t": 0.0, "kind": "missing", "ref": s["ref"],
+                "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zone['ref']} to {s['to']}) has no U-value: IFC states none "
+                        "and its thickness and material do not give one; the room's temperature is worked out without it"}
+               for s in room["missing"]]
     return events
 
 
@@ -670,16 +907,23 @@ def solve(run: Path) -> dict:
     info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
     thermal = json.loads((run / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
     inputs = scenario["inputs"]
-    zones = _chosen(thermal["zones"], list(inputs.get("rooms", [])))
-    if len(zones) > MAX_ROOMS:
-        raise SimError("inputs.rooms", f"{len(zones)} rooms is over this solver's budget of {MAX_ROOMS}: name the rooms to count")
+    no_heater = named_zones(thermal["zones"], list(inputs.get("unheated", [])), "inputs.unheated")
+    chosen = {z["ref"] for z in _chosen(thermal["zones"], list(inputs.get("rooms", [])))}
+    every = [z for z in thermal["zones"] if z["ref"] in chosen or z["ref"] in no_heater]   # a room with no heater is always part of the run
+    if len(every) > MAX_ROOMS:
+        raise SimError("inputs.rooms", f"{len(every)} rooms is over this solver's budget of {MAX_ROOMS}: name the rooms to count")
     inside, outside = float(inputs["inside_c"]), float(inputs["outside_c"])
-    losses = [zone_loss(zone, inputs) for zone in zones]
-    elements, values = _per_element(zones, losses)
+    cold = unheated_temperatures(thermal["zones"], no_heater, inputs)
+    zones = [z for z in every if z["ref"] not in cold]
+    losses = [zone_loss(zone, inputs, cold) for zone in zones]
+    aside = [z for z in every if z["ref"] in cold]
+    floating = [unheated_room(zone, inputs, cold) for zone in aside]
+    elements, values = _per_element(zones + aside, losses + floating)
     if not elements:
         raise SimError("thermal", "nothing bounds the rooms: no wall, slab, roof, window or door lies on a room's boundary")
 
     events = [e for zone, lost in zip(zones, losses) for e in _room_events(zone, lost, outside)]
+    events += [e for zone, room in zip(aside, floating) for e in _unheated_events(zone, room, outside)]
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in thermal["assumptions"]]
     total, air = sum(lost["total"] for lost in losses), sum(lost["air"] for lost in losses)
     bounds = {lost["bound"] for lost in losses} - {"exact"}
@@ -688,7 +932,7 @@ def solve(run: Path) -> dict:
                    "text": f"{len(zones)} room(s) lose {before}{total:,.0f} W in all at {outside:g} °C outside and {inside:g} °C inside: "
                            f"{total - air:,.0f} through what bounds them, {air:,.0f} with the air{after}"})
 
-    owners, places, temps, coldest = _surface_samples(zones, inside, outside, float(inputs["ground_c"]))
+    owners, places, temps, coldest = _surface_samples(every, inside, outside, float(inputs["ground_c"]), cold)
     if coldest is not None:
         events.append({"t": 0.0, "kind": "coldest", **({"at": coldest["at"]} if coldest["at"] else {}),
                        "text": f"the coldest surface on the inside is {coldest['ref']} in {coldest['room']}: about {coldest['c']:.1f} °C "
