@@ -1390,27 +1390,32 @@ def generate_ifc(
                         products.append(ifc_elem)
                         stats["sweeps"] += 1
 
-                # --- Semantic element classes (architecture sketching) ---
+                # --- Semantic element classes ---
+                # Their bodies, and the bodies of their aggregated parts, are
+                # filed under Body / MODEL_VIEW like every other element's
+                # (lite-step#13): under Sketch / SKETCH_VIEW a tool that reads
+                # the model view dropped them. Only ``type="sketch"`` solids
+                # and sweeps (above) and spaces go to the Sketch subcontext.
                 elif isinstance(elem, Column):
-                    ifc_elem = _create_column(model, sketch_context, elem, cache)
+                    ifc_elem = _create_column(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["columns"] += 1
 
                 elif isinstance(elem, Beam):
-                    ifc_elem = _create_beam(model, sketch_context, elem, cache)
+                    ifc_elem = _create_beam(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["beams"] += 1
 
                 elif isinstance(elem, Slab):
-                    ifc_elem = _create_slab(model, sketch_context, elem, cache)
+                    ifc_elem = _create_slab(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["slabs"] += 1
 
                 elif isinstance(elem, Roof):
-                    ifc_elem = _create_roof(model, sketch_context, elem, cache)
+                    ifc_elem = _create_roof(model, body_context, elem, cache)
                     if ifc_elem:
                         products.append(ifc_elem)
                         stats["roofs"] += 1
