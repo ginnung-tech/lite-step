@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,7 @@ def test_a_program_is_found_by_its_variable_and_its_version_read(monkeypatch):
     assert found["version"] == ".".join(str(n) for n in sys.version_info[:3]), "the first dotted number of what it prints"
     assert envs.find_program({"program": "py-here"}, 0)["version"] is None, "no version is read when none is asked"
 
+
     with pytest.raises(SimError) as old:
         envs.find_program({**HERE, "version": ">=99.1"}, 2)
     assert old.value.path == "requires[2]" and ">=99.1" in old.value.reason and found["version"] in old.value.reason
@@ -118,7 +120,7 @@ def test_a_solver_is_started_with_the_program_it_requires_and_names_its_version_
 
     # Another version of the program is another run, not the kept one.
     real = envs.find_programs
-    monkeypatch.setattr(envs, "find_programs", lambda requires: [{**p, "version": "99.0"} for p in real(requires)])
+    monkeypatch.setattr(envs, "find_programs", lambda requires: [{**p, "version": "99.0", "identity": "99.0"} for p in real(requires)])
     other = runner.run_scenario(scenario(tmp_path, "radiator", WARM, solver="acme.warm-air"), ifc=project / "model" / "output.ifc", project=project)
     assert other["folder"] != s["folder"] and not other["cached"]
     monkeypatch.setattr(envs, "find_programs", real)
@@ -136,6 +138,29 @@ def _uv_solver(root: Path, requirements: str = "# nothing beside Python itself\n
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "requirements.txt").write_text(requirements, encoding="utf-8")
     return folder
+
+
+def test_a_program_with_no_version_asked_is_kept_by_the_file_that_was_found(tmp_path, monkeypatch):
+    program = tmp_path / "tool.bin"
+    program.write_bytes(b"one")
+    monkeypatch.setenv(VARIABLE, str(program))
+    first = envs.find_program({"program": "py-here"}, 0)
+    assert first["version"] is None and first["identity"].startswith("file:3:"), "it is not started to be told apart"
+    assert envs.find_program({"program": "py-here"}, 0)["identity"] == first["identity"], "the same file is the same program"
+    program.write_bytes(b"another build")
+    os.utime(program, ns=(1_800_000_000_000_000_000, 1_800_000_000_000_000_000))
+    assert envs.find_program({"program": "py-here"}, 0)["identity"] not in (first["identity"], None), "a replaced program is another one"
+    monkeypatch.setenv(VARIABLE, sys.executable)
+    asked = envs.find_program(HERE, 0)
+    assert asked["identity"] == asked["version"], "with a version asked, the version is what tells it apart"
+
+
+def test_a_program_asked_for_its_version_sees_no_more_than_a_solver_does(monkeypatch):
+    monkeypatch.setenv(VARIABLE, sys.executable)
+    monkeypatch.setenv("LITE_STEP_TEST_TOKEN", "a-secret-of-the-caller")
+    with pytest.raises(SimError) as said:
+        envs.find_program({**HERE, "versionArgv": ["-c", "import os; print(os.environ.get('LITE_STEP_TEST_TOKEN', 'not passed on'))"]}, 0)
+    assert "not passed on" in said.value.reason and "a-secret-of-the-caller" not in said.value.reason
 
 
 def test_a_uv_solver_with_nothing_that_says_its_packages_is_refused(tmp_path):
@@ -179,6 +204,45 @@ def test_a_solvers_environment_is_made_once_and_python_in_argv_is_its_own(tmp_pa
     assert envs.ensure_env(folder, tmp_path / "envs", runner.ENV_PASSED) == env
     (folder / "requirements.txt").write_text("# something else\n", encoding="utf-8")
     assert envs.env_key(folder) != env.name, "other packages are another environment"
+
+
+@needs_uv
+def test_an_environment_is_made_where_it_stays_also_from_a_relative_folder_and_after_a_killed_run(tmp_path, monkeypatch):
+    folder = _uv_solver(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    key = envs.env_key(folder)
+    # A run that was killed long ago left its mark and half an environment.
+    (tmp_path / "envs" / f".making-{key}").mkdir(parents=True)
+    long_ago = time.time() - envs.INSTALL_TIMEOUT_S - 600
+    os.utime(tmp_path / "envs" / f".making-{key}", (long_ago, long_ago))
+    (tmp_path / "envs" / key).mkdir()
+    (tmp_path / "envs" / key / "leftover.txt").write_text("half-made", encoding="utf-8")
+    env = envs.ensure_env(folder, Path("envs"), runner.ENV_PASSED)
+    assert env == (tmp_path / "envs" / key).resolve(), "a relative folder is this process's, not uv's"
+    assert not (env / "leftover.txt").exists() and (env / ".ready").is_file() and not list((tmp_path / "envs").glob(".making-*"))
+    # Its Python says where it lives: the place it was made in, which is the place it is kept in.
+    said = subprocess.run([str(envs.python_of(env)), "-c", "import sys; print(sys.prefix)"], capture_output=True, text=True, timeout=60)
+    assert said.returncode == 0 and Path(said.stdout.strip()).resolve() == env, said.stdout + said.stderr
+    cfg = (env / "pyvenv.cfg").read_text(encoding="utf-8")
+    assert ".making-" not in cfg, "nothing in it names a folder that is gone"
+
+
+def test_a_run_waits_for_the_one_that_is_making_the_environment(tmp_path, monkeypatch):
+    folder = _uv_solver(tmp_path)
+    key = envs.env_key(folder)
+    monkeypatch.setattr(envs, "find_uv", lambda: Path("uv"))
+    (tmp_path / "envs" / f".making-{key}").mkdir(parents=True)
+    env = tmp_path / "envs" / key
+
+    def other_run_finishes(_seconds):
+        envs.python_of(env).parent.mkdir(parents=True, exist_ok=True)
+        envs.python_of(env).write_bytes(b"")
+        (env / ".ready").write_text(key, encoding="utf-8")
+
+    monkeypatch.setattr(envs.time, "sleep", other_run_finishes)
+    monkeypatch.setattr(envs, "_uv", lambda *_a, **_k: pytest.fail("a second install was started beside the first"))
+    assert envs.ensure_env(folder, tmp_path / "envs", runner.ENV_PASSED) == env.resolve()
+    assert (tmp_path / "envs" / f".making-{key}").is_dir(), "the other run's mark is its own to take away"
 
 
 @needs_uv

@@ -40,9 +40,7 @@ BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.
-ENV_PASSED = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
-              "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "NUMBER_OF_PROCESSORS",
-              "PROCESSOR_ARCHITECTURE", "CUDA_VISIBLE_DEVICES")
+ENV_PASSED = envs.ENV_PASSED
 ZERO_COMMIT = "0" * 40
 KEEP_WARN_BYTES = 50 * 1024 * 1024
 
@@ -243,7 +241,7 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         inputs_sha = _hash_files([(name, staging / "in" / "model" / name) for name in written]
                                  + [(f"files/{name}", staging / "in" / "files" / name) for name in copied])
         # Another version of an outside program is another run.
-        with_programs = "".join(f"{p['program']}={p['version'] or ''}" for p in programs)
+        with_programs = "".join(f"{p['program']}={p.get('identity') or p['version'] or ''}" for p in programs)
         run_id = "run-" + hashlib.sha256(f"{scenario_sha}{inputs_sha}{solver.sha256}{with_programs}".encode("utf-8")).hexdigest()[:12]
         folder = Path(run_dir) if run_dir else runs_dir() / run_id
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():

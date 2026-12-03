@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -26,6 +27,11 @@ UV_GET = "https://docs.astral.sh/uv/getting-started/installation/"
 #: its cache and its Pythons, and how it reaches the package index
 UV_PASSED = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "XDG_CACHE_HOME",
              "XDG_DATA_HOME", "PROGRAMDATA")
+#: What a started solver, and a program asked for its version, inherit from this process's
+#: environment. Nothing else: no token reaches them.
+ENV_PASSED = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
+              "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "NUMBER_OF_PROCESSORS",
+              "PROCESSOR_ARCHITECTURE", "CUDA_VISIBLE_DEVICES")
 INSTALL_TIMEOUT_S = 1800
 VERSION_TIMEOUT_S = 20
 _DOTTED = re.compile(r"\d+(?:\.\d+)+")
@@ -83,41 +89,65 @@ def _uv(uv: Path, args: list[str], cwd: Path, env: dict[str, str]) -> None:
 
 def ensure_env(solver_folder: Path, envs_dir: Path, passed: tuple[str, ...]) -> Path:
     """The environment of a ``run.env: "uv"`` solver: made the first time, found again after."""
+    # uv runs in the solver's folder: a relative path would mean one place to it and another here.
+    envs_dir = envs_dir.resolve()
     key = env_key(solver_folder)
     if key is None:
         raise SimError("run.env", "a uv solver keeps a pyproject.toml or a requirements.txt in its folder: neither is there")
     env = envs_dir / key
-    if (env / ".ready").is_file() and python_of(env).is_file():
+
+    def made() -> bool:
+        return (env / ".ready").is_file() and python_of(env).is_file()
+
+    if made():
         return env
     uv = find_uv()
     envs_dir.mkdir(parents=True, exist_ok=True)
-    making = envs_dir / f".making-{key}-{os.getpid()}"
-    shutil.rmtree(making, ignore_errors=True)
+    # An environment is made where it stays: the commands its packages install name their Python by
+    # its full path, and would not start from a folder that was renamed. So one run makes it at a
+    # time (a folder is the lock), and it counts only once `.ready` is written.
+    lock = envs_dir / f".making-{key}"
+    waited_from = time.monotonic()
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if made():
+                return env
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                continue                      # it was let go just now
+            if age > INSTALL_TIMEOUT_S + 60:  # left by a run that was killed
+                shutil.rmtree(lock, ignore_errors=True)
+                continue
+            if time.monotonic() - waited_from > INSTALL_TIMEOUT_S:
+                raise SimError("run.env", f"another run is making this solver's environment and has not finished in {INSTALL_TIMEOUT_S} s") from None
+            time.sleep(0.5)
     base = _uv_env(passed)
     try:
-        if (solver_folder / "pyproject.toml").is_file() and (solver_folder / "uv.lock").is_file():
-            # What the lock says and nothing else; the solver's own folder is not installed.
-            _uv(uv, ["sync", "--frozen", "--no-install-project", "--no-dev", "--project", str(solver_folder)], solver_folder,
-                {**base, "UV_PROJECT_ENVIRONMENT": str(making)})
-        else:
-            _uv(uv, ["venv", str(making)], solver_folder, base)
-            listed = "pyproject.toml" if (solver_folder / "pyproject.toml").is_file() else "requirements.txt"
-            _uv(uv, ["pip", "install", "--python", str(python_of(making)), "-r", str(solver_folder / listed)], solver_folder, base)
-        if not python_of(making).is_file():
-            raise SimError("run.env", "uv made an environment with no Python in it")
-        (making / ".ready").write_text(key + "\n", encoding="utf-8")
-        if env.exists():                      # half-made before, or made by another run meanwhile
-            if (env / ".ready").is_file() and python_of(env).is_file():
-                return env
-            shutil.rmtree(env, ignore_errors=True)
+        if made():                            # another run finished it while this one waited
+            return env
+        shutil.rmtree(env, ignore_errors=True)    # half-made before
         try:
-            making.rename(env)
-        except OSError:
-            if not ((env / ".ready").is_file() and python_of(env).is_file()):
-                raise
+            if (solver_folder / "pyproject.toml").is_file() and (solver_folder / "uv.lock").is_file():
+                # What the lock says and nothing else; the solver's own folder is not installed.
+                _uv(uv, ["sync", "--frozen", "--no-install-project", "--no-dev", "--project", str(solver_folder)], solver_folder,
+                    {**base, "UV_PROJECT_ENVIRONMENT": str(env)})
+            else:
+                _uv(uv, ["venv", str(env)], solver_folder, base)
+                listed = "pyproject.toml" if (solver_folder / "pyproject.toml").is_file() else "requirements.txt"
+                _uv(uv, ["pip", "install", "--python", str(python_of(env)), "-r", str(solver_folder / listed)], solver_folder, base)
+            if not python_of(env).is_file():
+                raise SimError("run.env", "uv made an environment with no Python in it")
+            (env / ".ready").write_text(key + "\n", encoding="utf-8")
+        except BaseException:
+            shutil.rmtree(env, ignore_errors=True)
+            raise
         return env
     finally:
-        shutil.rmtree(making, ignore_errors=True)
+        shutil.rmtree(lock, ignore_errors=True)
 
 
 def in_env(env: Path, argv: list[str], environ: dict[str, str]) -> tuple[list[str], dict[str, str]]:
@@ -140,8 +170,10 @@ def _where(entry: dict) -> str:
 
 
 def find_program(entry: dict, index: int) -> dict:
-    """One entry of ``requires``, found on this computer: ``{"program", "path", "version"}``.
-    Refused at ``requires[index]`` when it is not there or its version does not fit."""
+    """One entry of ``requires``, found on this computer: ``{"program", "path", "version", "identity"}``.
+    Refused at ``requires[index]`` when it is not there or its version does not fit. ``identity`` is
+    what a run is kept by: the version when one is asked for, else the file that was found (its size
+    and when it was written), so a program that was replaced is never answered with an old result."""
     name, at = entry["program"], f"requires[{index}]"
     named = os.environ.get(program_variable(name))
     if named:
@@ -158,7 +190,8 @@ def find_program(entry: dict, index: int) -> dict:
         said = entry.get("versionArgv", ["--version"])
         try:
             done = subprocess.run([found, *said], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
-                                  timeout=VERSION_TIMEOUT_S)
+                                  timeout=VERSION_TIMEOUT_S, check=False,
+                                  env={k: v for k, v in os.environ.items() if k.upper() in ENV_PASSED})
         except subprocess.TimeoutExpired:
             raise SimError(at, f"'{name} {' '.join(said)}' did not answer in {VERSION_TIMEOUT_S} s") from None
         except OSError as exc:
@@ -170,7 +203,15 @@ def find_program(entry: dict, index: int) -> dict:
         version = seen.group(0)
         if "version" in entry and not version_fits(version, entry["version"]):
             raise SimError(at, f"this solver needs '{name}' {entry['version']}; version {version} is installed{_where(entry)}")
-    return {"program": name, "path": found, "version": version}
+    if version is None:
+        try:
+            held = os.stat(found)
+        except OSError as exc:
+            raise SimError(at, f"could not read '{name}' ({exc})") from exc
+        identity = f"file:{held.st_size}:{held.st_mtime_ns}"
+    else:
+        identity = version
+    return {"program": name, "path": found, "version": version, "identity": identity}
 
 
 def find_programs(requires: list[dict]) -> list[dict]:
