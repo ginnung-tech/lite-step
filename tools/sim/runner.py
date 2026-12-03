@@ -131,6 +131,18 @@ def _model_commit(project: Optional[Path]) -> str:
     return sha if done.returncode == 0 and len(sha) == 40 else ZERO_COMMIT
 
 
+def _restamp(folder: Path, head: str) -> None:
+    """A kept run answers for the model as it is now: its inputs are the same bytes. So it names
+    the commit it is asked at, and a reader does not take it for a result of an older model."""
+    for path in (folder / "in" / "run.json", folder / "out" / "result.json"):
+        text = path.read_text(encoding="utf-8")
+        stamped = re.sub(r'("modelCommit"\s*:\s*")[0-9a-f]{40}(")', lambda m: m.group(1) + head + m.group(2), text, count=1)
+        if stamped != text:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(stamped, encoding="utf-8", newline="")
+            tmp.replace(path)
+
+
 def runs_dir() -> Path:
     base = os.environ.get("LITE_STEP_SIM_RUNS")
     if base:
@@ -207,7 +219,9 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
     if "maxMembers" in budget and len(model.structural) > budget["maxMembers"]:
         raise SimError("frame", f"{len(model.structural)} members is over this solver's budget of {int(budget['maxMembers'])}")
     floor = None
-    if any(n["export"] == "walkable" for n in solver.record["needs"]):
+    several = any(n["export"] == "walkable" and n.get("floors") == "all" for n in solver.record["needs"]) \
+        and len(sim_model.floor_levels(model)) > 1
+    if not several and any(n["export"] == "walkable" for n in solver.record["needs"]):
         named = [o["space"] for o in inputs.get("occupants", []) if isinstance(o, dict) and isinstance(o.get("space"), str)] \
             if isinstance(inputs.get("occupants"), list) else []
         floor = sim_model.floor_of(model, named)
@@ -228,6 +242,12 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():
             try:
                 if json.loads((folder / "in" / "run.json").read_text(encoding="utf-8")).get("runId") == run_id:
+                    head = _model_commit(project)
+                    if head != ZERO_COMMIT:      # asked outside a repository: the commit it was made at stays
+                        try:
+                            _restamp(folder, head)
+                        except OSError as exc:   # the kept result is still the answer; only its stamp is old
+                            print(f"warning: {run_id} is kept but could not be stamped with {head[:12]}: {exc}", file=sys.stderr)
                     return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True)
             except ValueError:
                 pass
