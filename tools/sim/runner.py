@@ -103,6 +103,10 @@ def add_adapter(adapter_id: str, project: Optional[Path]) -> Path:
     target = Path(project) / "simulations" / "solvers" / found.id
     if target.exists():
         raise SimError("adapter", f"{target} is already there: the project has this solver, and it is left as it is")
+    # A solver is known by the id it states, not by its folder: one of the project's may hold this id already.
+    holder = next((s for s in solvers(project)[0] if s.id == found.id), None)
+    if holder is not None:
+        raise SimError("adapter", f"the project already has a solver that calls itself '{found.id}' ({holder.folder}): nothing was added")
     shutil.copytree(found.folder, target, ignore=shutil.ignore_patterns("__pycache__", ".*"))
     return target
 

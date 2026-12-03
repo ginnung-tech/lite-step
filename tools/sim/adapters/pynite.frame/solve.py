@@ -22,6 +22,8 @@ FORCES = (("n", "force", "kN", "z", 1), ("vy", "force", "kN", "y", 1), ("vz", "f
           ("my", "moment", "kNm", "z", -1), ("mz", "moment", "kNm", "y", -1))
 CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 COMBO = "c"
+#: A member whose joints put it further than this off its own axis is named in the result (degrees).
+LEAN_SAID_DEG = 0.01
 
 
 def refuse(path: str, reason: str) -> None:
@@ -101,10 +103,28 @@ def load_cases(frame: dict, inputs: dict) -> tuple:
 
 # ----------------------------------------------------------------------------------- PyNite
 
+def keep_its_joints(piece) -> None:
+    """PyNite joins a member to every node that lies on its line, also one the frame does not join
+    it to (two beams that cross where a column carries one of them). The frame says what is joined:
+    while PyNite divides this piece it sees the piece's own two nodes and no other."""
+    divide = piece.descritize
+
+    def between_its_own_nodes() -> None:
+        model, every = piece.model, piece.model.nodes
+        model.nodes = {piece.i_node.name: piece.i_node, piece.j_node.name: piece.j_node}
+        try:
+            divide()
+        finally:
+            model.nodes = every
+
+    piece.descritize = between_its_own_nodes
+
+
 def analyse(frame: dict, loads: dict, self_weight: bool) -> dict:
     """One load case, solved by PyNite. Per member ``stations`` (STATIONS, 6): translation and rotation
     in the model's axes, and ``forces`` (FORCE_STATIONS, 5): n, vy, vz (N), my, mz (Nm) in the member's
-    own axes; and what every support carries (N, the model's axes)."""
+    own axes; what every support carries (N, the model's axes); and ``leanDeg``, by member, where the
+    line between a member's joints is not its own axis."""
     nodes = np.array(frame["nodes"], dtype=float)
     model = FEModel3D()
     for i, p in enumerate(nodes):
@@ -112,6 +132,7 @@ def analyse(frame: dict, loads: dict, self_weight: bool) -> dict:
     for s in frame["supports"]:
         model.def_support(f"n{s['node']}", True, True, True, True, True, True)
     pieces: dict = {}
+    lean: dict = {}
     for k, m in enumerate(frame["members"]):
         poisson = m["eNPerM2"] / (2.0 * m["gNPerM2"]) - 1.0
         model.add_material(f"mat{k}", m["eNPerM2"], m["gNPerM2"], poisson, m["densityKgPerM3"])
@@ -126,12 +147,20 @@ def analyse(frame: dict, loads: dict, self_weight: bool) -> dict:
             name = f"m{k}_{p}"
             model.add_member(name, f"n{a}", f"n{b}", f"mat{k}", f"sec{k}")
             piece = model.members[name]
-            # PyNite's own cross axes, turned about the member until they are the model's.
+            keep_its_joints(piece)
+            # PyNite's own cross axes, turned about the member until they are the model's. PyNite runs
+            # a member from node to node. Where a joint moved an end sideways (a column under a beam
+            # that lies off its axis) that line leans from the member's own, and the cross axes are
+            # then the nearest to the model's that stand square to it.
             own = np.array(piece.T())[:3, :3]
-            piece.rotation = float(np.degrees(np.arctan2(np.dot(m["y"], own[2]), np.dot(m["y"], own[1]))))
+            across = (float(np.dot(m["y"], own[1])), float(np.dot(m["y"], own[2])))
+            if np.hypot(*across) < 1e-6:
+                refuse("frame", f"{m['ref']}: the line between its joints runs along its own cross axis, so its section cannot be placed on it")
+            piece.rotation = float(np.degrees(np.arctan2(across[1], across[0])))
             turned = np.array(piece.T())[:3, :3]
-            if not (np.allclose(turned[1], m["y"], atol=1e-6) and np.allclose(turned[2], m["z"], atol=1e-6)):
-                refuse("frame", f"{m['ref']}: its cross axes could not be given to PyNite as the model states them")
+            off = float(np.degrees(np.arccos(np.clip(abs(float(np.dot(turned[0], m["x"]))), 0.0, 1.0))))
+            if off > LEAN_SAID_DEG:
+                lean[m["ref"]] = max(off, lean.get(m["ref"], 0.0))
             if load:
                 model.add_member_dist_load(name, "FZ", -load, -load, case=COMBO)
             pieces.setdefault(m["ref"], []).append({"piece": piece, "a": nodes[a], "b": nodes[b], "axes": turned,
@@ -184,7 +213,7 @@ def analyse(frame: dict, loads: dict, self_weight: bool) -> dict:
         stations[m["ref"]] = moved
     reactions = {s["node"]: [float(getattr(model.nodes[f"n{s['node']}"], key)[COMBO]) for key in ("RxnFX", "RxnFY", "RxnFZ")]
                  for s in frame["supports"]}
-    return {"stations": stations, "forces": forces, "reactionsN": reactions}
+    return {"stations": stations, "forces": forces, "reactionsN": reactions, "leanDeg": lean}
 
 
 def combine(solved: list) -> dict:
@@ -261,6 +290,12 @@ def main() -> None:
         events.append({"t": 0.0, "kind": "assumed",
                        "text": "a support that several members stand on is shared out evenly between them in the reactions"})
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
+    lean = own[0]["leanDeg"]
+    if lean:
+        worst = max(lean, key=lean.get)
+        events.append({"t": 0.0, "kind": "assumed",
+                       "text": f"{len(lean)} member{'s are' if len(lean) > 1 else ' is'} analysed along the line between {'their' if len(lean) > 1 else 'its'} joints, "
+                               f"which leans from the member's own axis (most for {worst}: {lean[worst]:.2f} degrees): a load along such a member also bends it, and forces are given in the axes of that line"})
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     write_json(out / "summary.json", {"series": [
         {"id": "largest_deflection", "quantity": "displacement", "unit": "m", "v": deflection}]})

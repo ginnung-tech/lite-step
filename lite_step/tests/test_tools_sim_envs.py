@@ -293,6 +293,19 @@ def test_an_adapter_is_added_to_a_project_as_its_own_solver_once(tmp_path, capsy
         runner.add_adapter("calculix.solid", project_dir)
 
 
+def test_an_adapter_is_not_added_beside_a_solver_that_holds_its_id(tmp_path):
+    """A solver is known by the id it states. Added beside one that states the same, the copy would be refused at the next look."""
+    project_dir = tmp_path / "house"
+    theirs = project_dir / "simulations" / "solvers" / "acme.frame"
+    shutil.copytree(REPO / "tools" / "sim" / "adapters" / "pynite.frame", theirs)
+    assert [s.id for s in runner.solvers(project_dir)[0] if s.record["source"] == "project"] == ["pynite.frame"]
+    with pytest.raises(SimError, match="already has a solver that calls itself 'pynite.frame'"):
+        runner.add_adapter("pynite.frame", project_dir)
+    assert not (project_dir / "simulations" / "solvers" / "pynite.frame").exists(), "nothing was copied"
+    found, refused = runner.solvers(project_dir)
+    assert refused == [] and [s.folder.name for s in found if s.id == "pynite.frame"] == ["acme.frame"], "and the project's solvers are as they were"
+
+
 def test_the_pynite_adapter_takes_the_scenarios_of_the_built_in_frame_solver():
     ours = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.frame" / "solver.json").read_text(encoding="utf-8"))
     theirs = check_solver(json.loads((REPO / "tools" / "sim" / "adapters" / "pynite.frame" / "solver.json").read_text(encoding="utf-8")))
@@ -326,3 +339,106 @@ def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
     assert np.abs(_all_frames(ours, "bend")[..., :3]).max() > 1e-4, "and the frame does move"
     ours_events = [e["text"] for e in ours["events"] if e["kind"] in ("deflection", "reaction")]
     assert [e["text"] for e in theirs["events"] if e["kind"] in ("deflection", "reaction")] == ours_events
+
+
+FRAME_OF = '''
+from lite_step import compile_main
+from lite_step.models import Project, Column, Beam, Box, Point, Material
+
+TIMBER = Material(key="Timber_C24")
+
+
+def column(name, x, y):
+    c = Column(name=name)
+    c.add(Box(name="body", start=Point(x=x - 100, y=y - 100, z=0), end=Point(x=x + 100, y=y + 100, z=3000), material=TIMBER))
+    return c
+
+
+def beam(name, start, end):
+    b = Beam(name=name)
+    b.add(Box(name="body", start=Point(x=start[0], y=start[1], z=3000), end=Point(x=end[0], y=end[1], z=3300), material=TIMBER))
+    return b
+
+
+def generate_project():
+    proj = Project(name="Frame")
+    proj.add({parts})
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+'''
+#: A beam balanced on one column, and a second beam on two columns of its own that crosses the first
+#: at the very point where the column meets it. Nothing joins the second beam to that point.
+#: (Neither beam is cut at its middle by the other: a member's section is measured there.)
+CROSSING = 'column("mid", 0, 0), column("north", 0, 2500), column("south", 0, -1500), beam("balanced", (-1500, -100), (2500, 100)), beam("across", (-100, -1600), (100, 2600))'
+#: The portal frame with its beam lying 40 mm to one side of the columns under it.
+OFF_AXIS = 'column("west", 0, 0), column("east", 4000, 0), beam("lintel", (-100, -60), (4100, 140))'
+
+
+def _built(root: Path, parts: str) -> Path:
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(FRAME_OF.replace("{parts}", parts), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    runner.add_adapter("pynite.frame", root)
+    return root
+
+
+def _both(project_dir: Path, tmp_path: Path, inputs: dict) -> tuple[dict, dict, dict]:
+    ours = run_frame(project_dir, tmp_path, "both", inputs)
+    theirs = runner.run_scenario(scenario(tmp_path, "both", inputs, solver="pynite.frame"), ifc=project_dir / "model" / "output.ifc", project=project_dir)
+    frame = json.loads((Path(theirs["folder"]).parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    return ours, theirs, frame
+
+
+@needs_uv
+@pytest.mark.skipif(not os.environ.get("LITE_STEP_TEST_NETWORK"), reason="installs PyNite from the package index (set LITE_STEP_TEST_NETWORK=1)")
+def test_pynite_joins_only_what_the_frame_joins(tmp_path):
+    """Two beams cross where a column carries one of them. PyNite, left to itself, joins every member
+    to a node on its line; the frame joins the column to one beam, and both solvers must read it so."""
+    ours, theirs, frame = _both(_built(tmp_path / "crossing", CROSSING), tmp_path,
+                                {"line_loads": [{"member": "beam:balanced", "n_per_m": 5000}]})
+    by_ref = {m["ref"]: m for m in frame["members"]}
+    nodes = np.array(frame["nodes"])
+    top = by_ref["column:mid"]["nodes"][-1]
+    across = by_ref["beam:across"]
+    assert top in by_ref["beam:balanced"]["nodes"] and top not in across["nodes"], "the frame joins the column to the beam it carries only"
+    a, b = nodes[across["nodes"][0]], nodes[across["nodes"][-1]]
+    t = float((nodes[top] - a) @ (b - a) / ((b - a) @ (b - a)))
+    assert 0.1 < t < 0.9 and np.linalg.norm(a + t * (b - a) - nodes[top]) < 1e-9, "though that joint lies on the other beam's line: this test can fail"
+    for item in ("bend", "reactions", "forces/vz", "forces/my"):
+        x, y = _all_frames(ours, item), _all_frames(theirs, item)
+        assert np.abs(x - y).max() <= 1e-5 * np.abs(x).max() + 1e-9, f"{item}: {np.abs(x - y).max()} of {np.abs(x).max()}"
+    said = {e["ref"]: e["text"] for e in theirs["events"] if e["kind"] == "reaction" and "ref" in e}
+    assert said == {e["ref"]: e["text"] for e in ours["events"] if e["kind"] == "reaction" and "ref" in e}
+    assert "column:mid carries 2" in said["column:mid"], f"the loaded beam stands on its own column alone ({said['column:mid']})"
+
+
+@needs_uv
+@pytest.mark.skipif(not os.environ.get("LITE_STEP_TEST_NETWORK"), reason="installs PyNite from the package index (set LITE_STEP_TEST_NETWORK=1)")
+def test_pynite_solves_a_frame_whose_joints_lie_off_a_members_axis(tmp_path):
+    """A beam lying to one side of its columns moves their tops sideways when it is joined. PyNite runs
+    a member from joint to joint; the result says so, and stays close to the built-in solver's."""
+    ours, theirs, frame = _both(_built(tmp_path / "off-axis", OFF_AXIS), tmp_path,
+                                {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000}]})
+    west = next(m for m in frame["members"] if m["ref"] == "column:west")
+    nodes = np.array(frame["nodes"])
+    line = nodes[west["nodes"][-1]] - nodes[west["nodes"][0]]
+    lean = float(np.degrees(np.arccos(abs(line @ np.array(west["x"])) / np.linalg.norm(line))))
+    assert 0.5 < lean < 1.0, f"the column's joints put it {lean:.2f} degrees off its own axis"
+    told = [e["text"] for e in theirs["events"] if e["kind"] == "assumed" and "leans" in e["text"]]
+    assert len(told) == 1 and told[0].startswith("2 members are analysed along the line between their joints") and f"{lean:.2f} degrees" in told[0], told
+    assert not any("leans" in e["text"] for e in ours["events"])
+    assert np.allclose(_all_frames(ours, "reactions"), _all_frames(theirs, "reactions"), rtol=1e-4), "the supports carry the same"
+    x, y = _all_frames(ours, "bend")[-1], _all_frames(theirs, "bend")[-1]
+    sag = float(np.abs(x[..., 2]).max())
+    for k, way in ((0, "along the beam"), (2, "down")):
+        assert np.abs(x[..., k] - y[..., k]).max() <= 0.01 * sag, f"{way}: {np.abs(x[..., k] - y[..., k]).max()} of {sag}"
+    # A leaning column pressed from above bends to the side. The built-in solver keeps the column upright; PyNite does not.
+    aside = float(np.abs(y[..., 1]).max())
+    assert np.abs(x[..., 1]).max() == 0.0 and 0.1 * sag < aside < sag, f"sideways {aside * 1000:.2f} mm beside a sag of {sag * 1000:.2f} mm"
