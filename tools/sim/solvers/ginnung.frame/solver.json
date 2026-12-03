@@ -18,7 +18,8 @@
   },
   "level": "experimental",
   "needs": [
-    { "export": "frame" }
+    { "export": "frame" },
+    { "export": "spaces" }
   ],
   "inputs": {
     "type": "object",

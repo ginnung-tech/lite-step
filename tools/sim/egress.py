@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from tools.sim.records import SimError, gz, npy_bytes, write_json
+from tools.sim.records import SimError, gz, model_storeys, npy_bytes, write_json
 
 BODY_M = 0.2             # a body's half width: solid cells are widened by this much
 SPACING_M = 0.4          # people keep this far apart
@@ -541,7 +541,7 @@ def _write(run: Path, scenario: dict, info: dict, crowd: Crowd, wall_s: float) -
                 "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(wall_s, 2)},
-        "frame": "z-up", "units": "m",
+        "frame": "z-up", "units": "m", "storeys": model_storeys(run),
         "time": {"t0": 0.0, "dt": FRAME_S, "frames": frames, "complete": True},
         "compression": "gzip", "grid": None,
         "items": [{"id": "people", "kind": "paths", "agents": "people/agents.json", "means": MEANS, "chunkFrames": CHUNK_FRAMES},

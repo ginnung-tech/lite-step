@@ -34,7 +34,7 @@ from typing import Any, Iterable, Optional
 
 import numpy as np
 
-from tools.sim.records import SimError, npy_bytes, write_json
+from tools.sim.records import SimError, model_storeys, npy_bytes, write_json
 
 #: The IFC classes that bound a room for heat, with the property set that may state a U-value.
 #: Windows and doors come first: a door aggregated under its wall is a door.
@@ -639,7 +639,7 @@ def solve(run: Path) -> dict:
                 "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
-        "frame": "z-up", "units": "m",
+        "frame": "z-up", "units": "m", "storeys": model_storeys(run),
         "time": {"t0": 0.0, "dt": 1.0, "frames": 1, "complete": True},
         "compression": "none", "grid": None,
         "items": [{"id": "loss", "kind": "field", "on": "element", "quantity": "heat_flow", "unit": "W", "dtype": "<f4",

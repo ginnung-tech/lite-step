@@ -31,7 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.sim.records import SimError, npy_bytes, write_json
+from tools.sim.records import SimError, model_storeys, npy_bytes, write_json
 
 DISCHARGE = 0.61            # a sharp-edged opening
 AIR_KG_M3 = 1.2
@@ -290,7 +290,7 @@ def solve(run: Path) -> dict:
                 "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
-        "frame": "z-up", "units": "m",
+        "frame": "z-up", "units": "m", "storeys": model_storeys(run),
         "time": {"t0": 0.0, "dt": 1.0, "frames": 1, "complete": True},
         "compression": "none", "grid": None,
         "items": [{"id": "leaks", "kind": "samples", "in": "space", "owners": "leaks/owners.json", "count": len(holes),
