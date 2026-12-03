@@ -178,6 +178,8 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
               file=sys.stderr)
 
     model = sim_model.load(Path(ifc), cache_dir=runs_dir() / "models")
+    if "maxMembers" in budget and len(model.structural) > budget["maxMembers"]:
+        raise SimError("frame", f"{len(model.structural)} members is over this solver's budget of {int(budget['maxMembers'])}")
     floor = None
     if any(n["export"] == "walkable" for n in solver.record["needs"]):
         named = [o["space"] for o in inputs.get("occupants", []) if isinstance(o, dict) and isinstance(o.get("space"), str)] \
