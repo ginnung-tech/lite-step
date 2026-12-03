@@ -510,11 +510,11 @@ def member_reactions(frame: dict, reactions_n: dict[int, list[float]]) -> tuple[
 def _reaction_events(carried: list[dict], total_n: float, at_t: float, said: str, sideways_n: float = 0.0) -> list[dict]:
     """What the supports carry in one case, in words: the total, what they hold sideways when the case
     pushes that way, then each supported member's own support."""
-    events = [{"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {total_n / 1000:.1f} kN in all"}]
+    events = [{"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {round(total_n / 1000, 1) + 0.0:.1f} kN in all"}]
     if sideways_n >= SIDEWAYS_SAID_N:
         events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {sideways_n / 1000:.1f} kN sideways"})
     for c in carried:
-        ref, kn = c["member"]["ref"], c["n"] / 1000.0
+        ref, kn = c["member"]["ref"], round(c["n"] / 1000.0, 1) + 0.0      # as it is written: -0.04 is 0.0, and carried
         text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
         events.append({"t": at_t, "kind": "reaction", "ref": ref, "at": c["at"], "text": said + text})
     return events

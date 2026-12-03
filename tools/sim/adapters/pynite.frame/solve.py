@@ -361,12 +361,12 @@ def main() -> None:
         on_supports, shared = member_reactions(frame, answer["reactionsN"])
         carried.append(on_supports)
         held = np.array(list(answer["reactionsN"].values()), dtype=float).sum(axis=0)
-        events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {held[2] / 1000:.1f} kN in all"})
+        events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {round(held[2] / 1000, 1) + 0.0:.1f} kN in all"})
         sideways = math.hypot(float(held[0]), float(held[1]))
         if sideways >= SIDEWAYS_SAID_N:
             events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {sideways / 1000:.1f} kN sideways"})
         for c in on_supports:
-            ref, kn = c["member"]["ref"], c["n"] / 1000.0
+            ref, kn = c["member"]["ref"], round(c["n"] / 1000.0, 1) + 0.0      # as it is written: -0.04 is 0.0, and carried
             text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
             events.append({"t": at_t, "kind": "reaction", "ref": ref, "at": c["at"], "text": said + text})
     if shared:
