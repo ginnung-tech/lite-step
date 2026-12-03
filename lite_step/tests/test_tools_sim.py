@@ -8,6 +8,7 @@ result is refused where it is wrong, and that somebody else's solver runs withou
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -86,6 +87,7 @@ def runs(tmp_path, monkeypatch) -> Path:
 
 def scenario(folder: Path, name: str, inputs: dict, solver: str = "ginnung.egress") -> Path:
     path = folder / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"scenario": "1.0", "name": name, "title": name.replace("-", " "), "solver": solver,
                                 "inputs": inputs}), encoding="utf-8")
     return path
@@ -369,6 +371,11 @@ def test_the_contracts_valid_fixtures_are_read():
     bent = check_result(CONTRACT / "bent-beam", known_refs=set())
     assert bent["record"]["items"][0]["kind"] == "displacement"
     assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"
+    cases = check_result(CONTRACT / "cantilever-cases", known_refs=set())
+    assert [c["id"] for c in cases["record"]["cases"]] == ["dead", "snow"]
+    assert cases["record"]["items"][0]["kind"] == "diagram"
+    assert cases["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a diagram stands on are refs like any other"
+    assert read_npy(CONTRACT / "cantilever-cases" / "forces" / "my" / "00001.npy")[0, 0] == pytest.approx(-9.0), "the contract's own hand check"
     leaky = check_result(CONTRACT / "leaky-box")
     assert leaky["record"]["items"][0]["kind"] == "samples"
     assert leaky["record"]["items"][0]["count"] == 2
@@ -635,9 +642,11 @@ def test_a_member_on_two_supports_gets_both_and_a_shared_support_is_shared_out()
     assert [(c["member"]["ref"], c["n"]) for c in carried] == [("beam:sill", pytest.approx(3000.0)), ("column:post", pytest.approx(-1000.0))], \
         "both ends and half of the shared support; half of it for the post; nothing for a member on no support"
     assert sum(c["n"] for c in carried) == pytest.approx(2000.0), "shared out, the values still add up to the whole"
-    texts = [e["text"] for e in _reaction_events(carried, 2000.0, shared)]
-    assert texts[:3] == ["the supports carry 2.0 kN in all", "beam:sill carries 3.0 kN", "column:post is held down with 1.0 kN: its support pulls"]
-    assert "shared out evenly" in texts[3], "what was assumed is said"
+    said = _reaction_events(carried, 2000.0, 10.0, "")
+    assert [e["text"] for e in said] == ["the supports carry 2.0 kN in all", "beam:sill carries 3.0 kN", "column:post is held down with 1.0 kN: its support pulls"]
+    assert all(e["t"] == pytest.approx(10.0) for e in said)
+    named = _reaction_events(carried, 2000.0, 21.0, "Snow: ")
+    assert named[1]["text"] == "Snow: beam:sill carries 3.0 kN" and named[1]["t"] == pytest.approx(21.0), "a case is named, at its own last frame"
 
 
 def test_a_frame_says_what_it_cannot_take(tmp_path, project):
@@ -650,6 +659,154 @@ def test_a_frame_says_what_it_cannot_take(tmp_path, project):
         run_frame(frame_project, tmp_path, "wrong-member", {"line_loads": [{"member": "beam:nope", "n_per_m": 1.0}]})
     assert refused.value.path == "inputs.line_loads[0].member"
     assert "beam:lintel" in refused.value.reason, "the refusal names the members there are, so the next try can be right"
+
+
+def _turned_prism(b: float, h: float, length: float, degrees: float) -> np.ndarray:
+    """A bar along x, b wide and h tall, turned about its own axis: its twelve triangles."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    pts = np.array([(x, c * y - s * z, s * y + c * z) for x in (0.0, length)
+                    for y, z in ((-b / 2, -h / 2), (b / 2, -h / 2), (b / 2, h / 2), (-b / 2, h / 2))])
+    quads = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+    return np.array([[pts[q[0]], pts[q[i]], pts[q[i + 1]]] for q in quads for i in (1, 2)])
+
+
+@pytest.mark.parametrize("b,h,degrees", [(0.1, 0.3, 20), (0.3, 0.1, 20), (0.3, 0.1, 0), (0.1, 0.3, -70), (0.3, 0.1, 80), (0.1, 0.3, 0)])
+def test_a_section_turned_about_its_axis_keeps_its_stiff_and_its_weak_side(b, h, degrees):
+    """A rafter's section is turned about its axis. Its second moments are those of the bar, about the
+    axes the member says it has, whichever way it lies; and z is the axis nearer to up."""
+    from tools.sim.frame import member_of
+    m = member_of({"ref": "beam:rafter"}, _turned_prism(b, h, 4.0, degrees))
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    wide, tall = np.array([0.0, c, s]), np.array([0.0, -s, c])                     # the bar's own two cross axes
+    about_wide, about_tall = b * h ** 3 / 12, h * b ** 3 / 12
+    for axis, stated in ((m["y"], m["iyM4"]), (m["z"], m["izM4"])):
+        assert stated == pytest.approx(about_wide * (axis @ wide) ** 2 + about_tall * (axis @ tall) ** 2, rel=1e-6),             f"turned {degrees}: the second moment about {np.round(axis, 3)}"
+    assert m["z"][2] >= math.cos(math.radians(45.0)) - 1e-9, "z is the cross axis nearer to up"
+
+
+def _one_member(y, z, axis=((0.0, 0.0, 3.0), (3.0, 0.0, 3.0))) -> dict:
+    """A frame of one member held at its start: 100 x 200 mm of anything, the numbers do not matter to its forces."""
+    a, b = np.array(axis[0]), np.array(axis[1])
+    return {"nodes": [list(axis[0]), list(axis[1])], "supports": [{"node": 0, "fixed": True}],
+            "members": [{"ref": "beam:arm", "globalId": "arm", "parts": ["arm"], "axis": [list(axis[0]), list(axis[1])], "nodes": [0, 1],
+                         "x": ((b - a) / np.linalg.norm(b - a)).tolist(), "y": list(y), "z": list(z),
+                         "areaM2": 0.02, "iyM4": 6.6667e-5, "izM4": 1.6667e-5, "jM4": 4.0e-5,
+                         "densityKgPerM3": 420.0, "eNPerM2": 11.0e9, "gNPerM2": 0.69e9}]}
+
+
+def test_a_cantilever_holds_the_shear_and_the_moment_the_formulas_say():
+    """Checked by hand: a cantilever of 3 m under 2,000 N/m and no weight of its own. Beyond a point at x
+    lies a load of 2,000 (3 - x) N, which the part before x holds up: that is the shear. The moment is 2,000 (3 - x)^2 / 2:
+    6,000 N and 9,000 Nm at the root, 2,250 Nm half-way, nothing at the tip. The load stretches the top:
+    the side the diagram's axis points to, so the moment is negative; the shear is its slope."""
+    from tools.sim.frame import FORCE_STATIONS, analyse
+    upright = analyse(_one_member(y=(0, 1, 0), z=(0, 0, 1)), {"beam:arm": 2000.0}, self_weight=False)["forces"]["beam:arm"]
+    assert upright.shape == (FORCE_STATIONS, 5)
+    n, vy, vz, my, mz = upright.T
+    assert vz[0] == pytest.approx(6000.0, rel=1e-9) and my[0] == pytest.approx(-9000.0, rel=1e-9)
+    assert my[8] == pytest.approx(-2250.0, rel=1e-9), "half-way"
+    assert abs(vz[-1]) < 1e-6 and abs(my[-1]) < 1e-6, "nothing lies beyond the tip"
+    assert np.abs(np.concatenate([n, vy, mz])).max() < 1e-6, "a load straight down neither pulls the arm nor bends it sideways"
+    x = np.linspace(0.0, 3.0, FORCE_STATIONS)
+    assert np.allclose(my, -2000.0 * (3.0 - x) ** 2 / 2.0, rtol=1e-9, atol=1e-6), "a parabola, as the formula says, at every station"
+    assert np.allclose(np.gradient(my, x)[1:-1], vz[1:-1], rtol=1e-9, atol=1e-6), "the shear is the slope of the moment"
+
+    # The same arm lying on its side: its y axis points up, so the same load bends it about z.
+    on_its_side = analyse(_one_member(y=(0, 0, 1), z=(0, -1, 0)), {"beam:arm": 2000.0}, self_weight=False)["forces"]["beam:arm"]
+    assert on_its_side[0, 1] == pytest.approx(6000.0, rel=1e-9) and on_its_side[0, 4] == pytest.approx(-9000.0, rel=1e-9), \
+        "vy and mz hold what vz and my held: the moment negative again, for the top is stretched and y points to it"
+    assert np.abs(on_its_side[:, [0, 2, 3]]).max() < 1e-6
+
+    # Stood up as a post, the load runs along it: the foot is pressed with all of it, the top with nothing.
+    post = analyse(_one_member(y=(1, 0, 0), z=(0, 1, 0), axis=((0.0, 0.0, 0.0), (0.0, 0.0, 3.0))), {"beam:arm": 2000.0}, self_weight=False)["forces"]["beam:arm"]
+    assert post[0, 0] == pytest.approx(-6000.0, rel=1e-9) and abs(post[-1, 0]) < 1e-6, "pressed: an axial force is positive in tension"
+    assert np.abs(post[:, 1:]).max() < 1e-6
+
+
+def _forces(summary: dict, value: str, frame: int) -> np.ndarray:
+    return read_npy(Path(summary["folder"]) / "forces" / value / f"{frame:05d}.npy").astype(np.float64)
+
+
+def test_a_beam_held_at_both_ends_has_the_moments_of_the_formula_in_its_diagram(tmp_path):
+    """Checked by hand: a beam built in at both ends under an even load q has q L / 2 of shear at each end,
+    a moment of q L^2 / 12 stretching its top there and q L^2 / 24 stretching its underside in the middle.
+    With 4,000 N/m and its own 247.212 N/m over 4.2 m: 8.919 kN, 6.243 kNm and 3.122 kNm."""
+    project = _frame_project(tmp_path / "beam", portal=False)
+    s = run_frame(project, tmp_path, "one-beam", {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]})
+    folder = Path(s["folder"])
+    record = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    item = next(i for i in record["items"] if i["id"] == "forces")
+    assert (item["kind"], item["stations"]) == ("diagram", 17)
+    assert [(v["id"], v["quantity"], v["unit"], v["along"], v["side"]) for v in item["values"]] == [
+        ("n", "force", "kN", "z", 1), ("vy", "force", "kN", "y", 1), ("vz", "force", "kN", "z", 1),
+        ("my", "moment", "kNm", "z", -1), ("mz", "moment", "kNm", "y", -1)]
+    elements = json.loads((folder / "forces" / "elements.json").read_text(encoding="utf-8"))
+    assert len(elements) == 1 and elements[0]["z"] == [0.0, 0.0, 1.0], "one row per member, with the axes its values are drawn along"
+    assert record["cases"] == [{"id": "load", "title": "Load", "frames": [0, 10]}], "a plain scenario is one case"
+
+    q = (4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81) / 1000.0
+    assert q * BEAM_L / 2 == pytest.approx(8.919, abs=1e-3) and q * BEAM_L ** 2 / 12 == pytest.approx(6.243, abs=1e-3), "the arithmetic of the docstring"
+    vz, my = _forces(s, "vz", 10)[0], _forces(s, "my", 10)[0]
+    assert vz[0] == pytest.approx(q * BEAM_L / 2, rel=1e-5) and vz[-1] == pytest.approx(-q * BEAM_L / 2, rel=1e-5)
+    assert my[0] == pytest.approx(-q * BEAM_L ** 2 / 12, rel=1e-5) and my[-1] == pytest.approx(-q * BEAM_L ** 2 / 12, rel=1e-5)
+    assert my[8] == pytest.approx(q * BEAM_L ** 2 / 24, rel=1e-5), "sagging in the middle is positive"
+    assert _forces(s, "my", 5)[0, 8] == pytest.approx(q * BEAM_L ** 2 / 48, rel=1e-5), "half the load, half the moment"
+    assert np.abs(_forces(s, "my", 0)).max() < 1e-9
+    my_range = next(v for v in item["values"] if v["id"] == "my")["range"]
+    assert my_range == pytest.approx([-q * BEAM_L ** 2 / 12, q * BEAM_L ** 2 / 24], rel=1e-5), "the range spans zero and is the data's own"
+
+
+def test_load_cases_are_solved_one_by_one_and_a_combination_is_their_sum(tmp_path):
+    project = _frame_project(tmp_path / "portal", portal=True)
+    snow = [{"member": "beam:lintel", "n_per_m": 4000.0}]
+    s = run_frame(project, tmp_path, "cases", {
+        "cases": [{"id": "dead", "title": "Own weight", "self_weight": True},
+                  {"id": "snow", "title": "Snow", "line_loads": snow}],
+        "combinations": [{"id": "uls", "title": "1.35 G + 1.5 S", "factors": [{"case": "dead", "factor": 1.35}, {"case": "snow", "factor": 1.5}]}]})
+    folder = Path(s["folder"])
+    record = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    assert record["cases"] == [{"id": "dead", "title": "Own weight", "frames": [0, 10]}, {"id": "snow", "title": "Snow", "frames": [11, 21]},
+                               {"id": "uls", "title": "1.35 G + 1.5 S", "frames": [22, 32]}]
+    assert s["frames"] == 33
+
+    def last(folder_name: str, case: int) -> np.ndarray:
+        return read_npy(folder / folder_name / f"{case * 11 + 10:05d}.npy").astype(np.float64)
+
+    column_n, lintel_n = RHO_C24 * 0.04 * 9.81 * 3.0, RHO_C24 * BEAM_B * BEAM_H * BEAM_L * 9.81
+    assert last("reactions", 0).tolist() == pytest.approx([(column_n + lintel_n / 2) / 1000] * 2, rel=1e-5), "the weight alone"
+    assert last("reactions", 1).tolist() == pytest.approx([4000.0 * BEAM_L / 2 / 1000] * 2, rel=1e-5), "the snow alone, with no weight in it"
+    for name in ("reactions", "bend", "forces/my", "forces/n"):
+        assert np.allclose(last(name, 2), 1.35 * last(name, 0) + 1.5 * last(name, 1), rtol=1e-5, atol=1e-7), f"{name}: the combination is the sum"
+    for case in range(3):
+        assert np.abs(read_npy(folder / "bend" / f"{case * 11:05d}.npy")).max() < 1e-12, "every case starts from no load"
+    deflection = json.loads((folder / "summary.json").read_text(encoding="utf-8"))["series"][0]["v"]
+    assert len(deflection) == 33 and deflection[11] == 0.0 and deflection[32] > deflection[21] > deflection[10] > 0.0
+
+    said = [e for e in s["events"] if e["kind"] in ("reaction", "deflection")]
+    assert [e["text"] for e in said if "in all" in e["text"]] == [
+        "Own weight: the supports carry 2.0 kN in all", "Snow: the supports carry 16.8 kN in all", "1.35 G + 1.5 S: the supports carry 27.9 kN in all"]
+    assert sorted({e["t"] for e in said}) == [10.0, 21.0, 32.0], "each case speaks at its own last frame"
+    assert s["unresolvedRefs"] == []
+
+
+@pytest.mark.parametrize("inputs,at,says", [
+    ({"cases": [{"id": "snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 1.0}]}], "self_weight": True}, "inputs.self_weight", "in its case"),
+    ({"cases": [{"id": "snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 1.0}]}], "line_loads": []}, "inputs.line_loads", "in its case"),
+    ({"cases": [{"id": "nothing"}]}, "inputs.cases[0]", "holds no load"),
+    ({"cases": [{"id": "Snow", "self_weight": True}]}, "inputs.cases[0].id", "a-z"),
+    ({"cases": [{"id": "g", "self_weight": True}, {"id": "g", "self_weight": True}]}, "inputs.cases[1].id", "twice"),
+    ({"cases": [{"id": "g", "self_weight": True}], "combinations": [{"id": "g", "factors": [{"case": "g", "factor": 1.0}]}]}, "inputs.combinations[0].id", "twice"),
+    ({"cases": [{"id": "g", "self_weight": True}], "combinations": [{"id": "u", "factors": [{"case": "s", "factor": 1.0}]}]}, "inputs.combinations[0].factors[0].case", "the cases are: g"),
+    ({"cases": [{"id": "g", "self_weight": True}], "combinations": [{"id": "u", "factors": [{"case": "g", "factor": 1.0}, {"case": "g", "factor": 2.0}]}]}, "inputs.combinations[0].factors[1].case", "twice"),
+    ({"cases": [{"id": "g", "self_weight": True}], "combinations": [{"id": "u", "factors": [{"case": "g", "factor": 11}]}]}, "inputs.combinations[0].factors[0].factor", "at most 10"),
+    ({"combinations": [{"id": "u", "factors": [{"case": "g", "factor": 1.0}]}]}, "inputs.combinations", "names none"),
+    ({"cases": [{"id": "g", "line_loads": [{"member": "beam:nope", "n_per_m": 1.0}]}]}, "inputs.cases[0].line_loads[0].member", "beam:lintel"),
+])
+def test_load_cases_that_are_wrong_are_refused_where_they_are_wrong(tmp_path, inputs, at, says):
+    project = _frame_project(tmp_path / "beam", portal=False)
+    with pytest.raises(SimError) as refused:
+        run_frame(project, tmp_path, "refused", inputs)
+    assert refused.value.path == at and says in refused.value.reason, str(refused.value)
 
 
 def test_a_long_list_of_members_says_it_is_cut_short():
