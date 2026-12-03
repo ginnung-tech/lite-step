@@ -370,21 +370,26 @@ lite-step sim export --ifc model/output.ifc --out inputs/ --needs spaces opening
 
 ### The built-in solver: `ginnung.egress`
 
-People leaving one floor. Its method, as every result and every picture of it says:
+People leaving a building, over its floors and stairs. Its method, as every result and every picture of it says:
 
 - The floor is a 0.1 m grid. A cell is blocked where anything solid stands between 0.3 m and 1.8 m above the floor, widened by 0.2 m for a body. Doors stand open; a door named in `closed` is shut.
 - *Outside* is what the edge of the grid reaches without passing a door. Everyone walks the shortest way there and keeps 0.4 m from the person ahead.
 - A door lets through at most **1.3 persons per metre of width per second**.
 - A window is a way out only when the scenario names it in `windows`; it is climbed at 0.3 m/s.
-- Everyone starts at once and knows the way. One floor per run. No stairs, no smoke, no behaviour. Level `experimental`.
+- **Stairs.** When the model's rooms stand on more than one level, every floor is a grid of its own and every `IfcStair` and `IfcRamp` is walked on its own surface: the faces of the stair that look up, railings left out. A stair joins a floor where its surface comes within 0.25 m of the floor's level. Going down a person moves at most **0.77 m/s**, going up **0.57 m/s**, measured in plan (Fruin), and a stair lets on at most **1.0 person per metre of its width per second**. A stair named in `closed` is out of use. Above the lowest floor a cell with nothing solid under it is no floor, so the air outside an upper door is no way out; ground at that level is.
+- Everyone starts at once and knows the way. No lifts, no refuge, nobody who cannot use a stair, no smoke, no behaviour; everyone on a stair goes the same way. A stair that folds over itself in plan (a spiral of more than one turn) is not walked, and the result says so. Level `experimental`.
 
 Inputs: `occupants` (`[{space, count}]`, where `space` is a room or a whole storey, by name or GlobalId), `duration_s`, and optionally `closed`, `windows`, `walking_speed_m_s` (1.2).
 
-It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events. **People who cannot reach a way out are reported, by room**, and stay where they are: a stair with too little headroom or a gap narrower than a person shows up here.
+It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`, and on a stair `stairs_down` or `stairs_up`, at the height of the stair under them), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events: each way's use, each stair's, and when each upper floor was empty. **People who cannot reach a way out are reported, by room**, and stay where they are: a stair with too little headroom or a gap narrower than a person shows up here.
 
 #### Checked by hand
 
 Twenty people in a 6 m × 4 m room with one 0.9 m door: the door alone takes 20 / (1.3 × 0.9) = 17.1 s; the run clears in 18.0 s, the rest being the walk to the door. `lite_step/tests/test_tools_sim.py` holds this, and that no door ever passes more than its width allows.
+
+Ten people on the upper floor of a two-storey house, one straight stair 1 m wide and 4 m long in plan, 3 m up: the stair's head lets one on per second, so the floor is empty after about 10 s; each is 4 / 0.77 = 5.2 s on the stair. Walked up instead (the lower door shut, a door to ground at the upper level), each is 4 / 0.57 = 7.0 s on it. The tests hold both, and that a closed stair leaves the upper floor reported as trapped.
+
+In the model, add the stair after the rooms: a room's `Space` carves what was added before it, treads included.
 
 ### The built-in solver: `ginnung.frame`
 
@@ -515,7 +520,7 @@ A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, wit
 
 - **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
 - **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
-- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`), `thermal` (the rooms and what bounds them: each surface's area, what is on its other side, its U-value, which way it faces, the heat it stores and, for a window, the share of the sun's heat its glass lets through; see `ginnung.heat-loss` and `ginnung.heat-year`). A solver's input may name a file the person keeps beside the scenario (`"x-file": {"extensions": ["epw"]}` on a string; the file lies under `inputs/` and is copied to `<run>/in/files/`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid; asked with `"floors": "all"`, every floor the rooms stand on and the stairs between them as grids of heights), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`), `thermal` (the rooms and what bounds them: each surface's area, what is on its other side, its U-value, which way it faces, the heat it stores and, for a window, the share of the sun's heat its glass lets through; see `ginnung.heat-loss` and `ginnung.heat-year`). A solver's input may name a file the person keeps beside the scenario (`"x-file": {"extensions": ["epw"]}` on a string; the file lies under `inputs/` and is copied to `<run>/in/files/`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
 - **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. `storeys` (the `storeys` of `spaces.json`, lowest first) is optional in your own result, and checked when it is there. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).

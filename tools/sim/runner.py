@@ -207,7 +207,9 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
     if "maxMembers" in budget and len(model.structural) > budget["maxMembers"]:
         raise SimError("frame", f"{len(model.structural)} members is over this solver's budget of {int(budget['maxMembers'])}")
     floor = None
-    if any(n["export"] == "walkable" for n in solver.record["needs"]):
+    several = any(n["export"] == "walkable" and n.get("floors") == "all" for n in solver.record["needs"]) \
+        and len(sim_model.floor_levels(model)) > 1
+    if not several and any(n["export"] == "walkable" for n in solver.record["needs"]):
         named = [o["space"] for o in inputs.get("occupants", []) if isinstance(o, dict) and isinstance(o.get("space"), str)] \
             if isinstance(inputs.get("occupants"), list) else []
         floor = sim_model.floor_of(model, named)
