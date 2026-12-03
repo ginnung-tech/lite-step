@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -36,7 +37,7 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "6"
+CACHE_VERSION = "7"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
@@ -99,6 +100,8 @@ class Model:
     thermal: list[dict] = field(default_factory=list)
     #: where north is in the model's plan ([x, y], a unit vector) when the IFC states it, else None
     north: Optional[list[float]] = None
+    #: stairs and ramps, each with its flights and landings as one: {ref, globalId, ifcClass, meshIds}
+    stairs: list[dict] = field(default_factory=list)
 
     def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
         """Every solid triangle as (n, 3, 3)."""
@@ -150,6 +153,7 @@ def _pack(model: Model, target: Path) -> None:
     facts = {"classes": [model.meshes[i][0] for i in ids], "notSolid": sorted(model.not_solid),
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
              "refs": sorted(model.refs), "structural": model.structural, "thermal": model.thermal, "north": model.north,
+             "stairs": model.stairs,
              "named": {str(k): list(v) for k, v in model.named.items()},
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
@@ -179,6 +183,7 @@ def _unpack(source: Path) -> Model:
     model.structural = facts["structural"]
     model.thermal = facts["thermal"]
     model.north = facts["north"]
+    model.stairs = facts["stairs"]
     model.named = {int(k): (v[0], v[1]) for k, v in facts["named"].items()}
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
@@ -306,6 +311,8 @@ def _load(path: Path) -> Model:
     model.thermal = sim_heat.envelope(ifc, element, model.meshes, model.not_solid, scale, lambda p: _ref(p, names))
     model.north = sim_heat.true_north(ifc)
 
+    model.stairs = _stairs(ifc, element, model, lambda p: _ref(p, names))
+
     for storey in ifc.by_type("IfcBuildingStorey"):
         model.storeys.append({"ref": _ref(storey, names), "globalId": storey.GlobalId,
                               "elevationM": round(float(storey.Elevation or 0.0) * scale, 4)})
@@ -325,6 +332,36 @@ def _load(path: Path) -> Model:
             "floorM": round(float(mesh[1][:, 2].min()), 4), "heightM": round(float(np.ptp(mesh[1][:, 2])), 4),
             "areaM2": round(area, 3), "outline": outline, "holes": holes})
     return model
+
+
+#: What people climb: a stair or a ramp is one thing with its flights and landings; a flight that
+#: stands alone is one too.
+CLIMBED = ("IfcStair", "IfcRamp")
+FLIGHTS = ("IfcStairFlight", "IfcRampFlight")
+
+
+def _stairs(ifc: Any, element: Any, model: Model, ref_of: Any) -> list[dict]:
+    """Every stair and ramp with the pieces of geometry that are its own. A railing is not walked on."""
+    found: dict[int, dict] = {}
+    for pid in sorted(model.meshes):
+        if pid in model.not_solid or not len(model.meshes[pid][2]):
+            continue
+        part = ifc.by_id(pid)
+        if part.is_a("IfcRailing"):
+            continue
+        owner, at = None, part
+        while at is not None:
+            if any(at.is_a(cls) for cls in CLIMBED):
+                owner = at            # the outermost: a stair of two flights is one stair
+            at = element.get_aggregate(at)
+        if owner is None and any(part.is_a(cls) for cls in FLIGHTS):
+            owner = part
+        if owner is None:
+            continue
+        entry = found.setdefault(owner.id(), {"ref": ref_of(owner), "globalId": owner.GlobalId,
+                                              "ifcClass": next(cls for cls in (*CLIMBED, *FLIGHTS) if owner.is_a(cls)), "meshIds": []})
+        entry["meshIds"].append(pid)
+    return list(found.values())
 
 
 def _uncut_fillings(ifc: Any, element: Any, model: Model) -> None:
@@ -393,14 +430,8 @@ def _surface_points(tris: np.ndarray, spacing: float) -> Iterable[np.ndarray]:
             yield np.einsum("pk,nkd->npd", weights, group[start:start + per]).reshape(-1, 3)
 
 
-def walkable(model: Model, floor_m: float, *, cell_m: float = 0.1, margin_m: float = 2.0) -> tuple[dict, np.ndarray]:
-    """One floor as a grid: 1 where a person can stand, 0 where something solid is in the way.
-
-    Doors stand open (they and their parts are left out); windows are obstacles. Nothing is
-    widened for a person's body: a solver does that as its method says.
-    """
-    lo, hi = floor_m + BAND_M[0], floor_m + BAND_M[1]
-    tris = model.solid_triangles()
+def _between(tris: np.ndarray, lo: float, hi: float, cell_m: float) -> np.ndarray:
+    """Where the triangles have surface between two heights, in plan: points no further apart than half a cell."""
     if len(tris):
         z = tris[:, :, 2]
         tris = tris[(z.min(axis=1) < hi) & (z.max(axis=1) > lo)]
@@ -409,9 +440,189 @@ def walkable(model: Model, floor_m: float, *, cell_m: float = 0.1, margin_m: flo
         pts = pts[(pts[:, 2] > lo) & (pts[:, 2] < hi)]
         if len(pts):
             hits.append(pts[:, :2])
-    if not hits:
+    return np.concatenate(hits) if hits else np.zeros((0, 2))
+
+
+def floor_levels(model: Model) -> list[float]:
+    """Every level a room stands on, lowest first; levels within 0.5 m of each other are one."""
+    levels: list[float] = []
+    for z in sorted(space["floorM"] for space in model.spaces):
+        if not levels or z - levels[-1] > SAME_FLOOR_M:
+            levels.append(float(z))
+    return levels
+
+
+#: Rooms whose floors are this close in height stand on one floor (metres).
+SAME_FLOOR_M = 0.5
+#: Above the lowest floor a cell has a floor when something solid lies in this band about the level.
+SUPPORT_M = (-0.3, 0.05)
+#: A stair's surface this close to a floor's level meets that floor (a riser).
+STEP_M = 0.25
+#: Faces that look up at least this much are walked on (a stair's treads, a ramp's slope).
+LOOKS_UP = 0.5
+#: Two heights of one stair in one cell this far apart mean it folds over itself.
+FOLD_M = 1.0
+
+
+def _looking_up(meshes: dict, ids: Iterable[int]) -> np.ndarray:
+    """The faces of these solids that look up, whichever way the file wound them."""
+    from tools.sim.heat import _outward
+
+    out = [np.zeros((0, 3, 3))]
+    for pid in ids:
+        tris, normals, _volume = _outward(meshes[pid][1][meshes[pid][2]])
+        out.append(tris[normals[:, 2] > LOOKS_UP])
+    return np.concatenate(out)
+
+
+def _stair_heights(treads: np.ndarray, lo: float, hi: float, origin: np.ndarray, shape: tuple[int, int], cell_m: float) -> tuple[np.ndarray, bool]:
+    """A stair's walking surface between two floors as a grid of heights (NaN where it has none):
+    the lowest of its faces that look up (``treads``), per cell. And whether it folds over itself there."""
+    low = np.full(shape, np.inf)
+    high = np.full(shape, -np.inf)
+    # Drawn a hair into the solid, so a tread that ends on a cell's edge does not count in the next cell.
+    for pts in _surface_points(_sunk(treads, cell_m * 1e-3), cell_m / 2):
+        pts = pts[(pts[:, 2] > lo - 0.05) & (pts[:, 2] <= hi + 0.05)]
+        idx = np.floor((pts[:, :2] - origin) / cell_m).astype(np.int64)
+        keep = (idx[:, 0] >= 0) & (idx[:, 1] >= 0) & (idx[:, 0] < shape[0]) & (idx[:, 1] < shape[1])
+        idx, z = idx[keep], pts[keep, 2]
+        np.minimum.at(low, (idx[:, 0], idx[:, 1]), z)
+        np.maximum.at(high, (idx[:, 0], idx[:, 1]), z)
+    has = np.isfinite(low)
+    folds = bool((has & (high - low > FOLD_M)).any())
+    return np.where(has, low, np.nan), folds
+
+
+def _over_stair(heights: np.ndarray, start: np.ndarray, cell_m: float) -> np.ndarray:
+    """How far every cell of a stair is from ``start`` in plan, walking over it: cells are joined
+    when they are neighbours and no more than a riser apart."""
+    import heapq
+
+    has = np.isfinite(heights)
+    dist = np.full(heights.shape, np.inf)
+    heap = [(0.0, int(i), int(j)) for i, j in zip(*np.nonzero(start))]
+    for _d, i, j in heap:
+        dist[i, j] = 0.0
+    heapq.heapify(heap)
+    while heap:
+        d, i, j = heapq.heappop(heap)
+        if d > dist[i, j]:
+            continue
+        for di, dj, step in ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+                             (1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (-1, -1, math.sqrt(2))):
+            a, b = i + di, j + dj
+            if not (0 <= a < heights.shape[0] and 0 <= b < heights.shape[1]) or not has[a, b]:
+                continue
+            if abs(heights[a, b] - heights[i, j]) > STEP_M:
+                continue
+            nd = d + step * cell_m
+            if nd < dist[a, b] - 1e-12:
+                dist[a, b] = nd
+                heapq.heappush(heap, (nd, a, b))
+    return dist
+
+
+def _stair_run(heights: np.ndarray, lo: float, hi: float, cell_m: float) -> tuple[Optional[float], int]:
+    """How long a stair is in plan from end to end, walking over it, and how many cells that way
+    can reach. None when its surface does not lead from the lower floor to the upper one."""
+    has = np.isfinite(heights)
+    foot = has & (heights <= lo + STEP_M)
+    head = has & (heights >= hi - STEP_M)
+    if not foot.any() or not head.any():
+        return None, 0
+    up, down = _over_stair(heights, foot, cell_m), _over_stair(heights, head, cell_m)
+    if not np.isfinite(up[head]).any():
+        return None, 0
+    reached = np.isfinite(up) & np.isfinite(down)
+    # From where it meets one floor to where it meets the other, and the two ends themselves.
+    between = float(up[head].min())
+    return float(up[reached].max() + down[reached].max() - between), int(reached.sum())
+
+
+def walkable_floors(model: Model, levels: list[float], *, cell_m: float = 0.1, margin_m: float = 2.0) -> tuple[dict, dict[str, np.ndarray]]:
+    """Several floors as grids of one frame, with the stairs that join them (``walkable`` 1.1).
+
+    Above the lowest floor a cell with nothing solid just under the level has no floor (code 2):
+    the air beside a balcony, a stairwell. A stair is not floor: it is given as its own grid of heights.
+    """
+    stair_ids = {pid for stair in model.stairs for pid in stair["meshIds"]}
+    solid = model.solid_triangles()
+    floor_only = [v[t] for pid, (_cls, v, t) in model.meshes.items()
+                  if pid not in model.not_solid and pid not in model.door_parts and pid not in stair_ids and len(t)]
+    under = np.concatenate(floor_only) if floor_only else np.zeros((0, 3, 3))
+    hits = [_between(solid, z + BAND_M[0], z + BAND_M[1], cell_m) for z in levels]
+    if not any(len(xy) for xy in hits):
+        raise SimError("walkable", "nothing solid stands on any floor of the model")
+    every = np.concatenate([xy for xy in hits if len(xy)])
+    origin = np.floor((every.min(axis=0) - margin_m) / cell_m) * cell_m
+    shape = tuple(int(v) for v in np.ceil((every.max(axis=0) + margin_m - origin) / cell_m).astype(np.int64) + 1)
+    if shape[0] * shape[1] > MAX_CELLS:
+        raise SimError("walkable", f"a floor needs {shape[0]} x {shape[1]} cells of {cell_m} m: more than {MAX_CELLS}; use a larger cell")
+
+    def cells(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        idx = np.floor((xy - origin) / cell_m).astype(np.int64)
+        keep = (idx[:, 0] >= 0) & (idx[:, 1] >= 0) & (idx[:, 0] < shape[0]) & (idx[:, 1] < shape[1])
+        return idx[keep, 0], idx[keep, 1]
+
+    files: dict[str, np.ndarray] = {}
+    floors = []
+    for n, (z, xy) in enumerate(zip(levels, hits)):
+        grid = np.ones(shape, dtype=np.uint8)
+        if n > 0:
+            held = np.zeros(shape, dtype=bool)
+            held[cells(_between(under, z + SUPPORT_M[0], z + SUPPORT_M[1], cell_m))] = True
+            grid[~held] = 2
+        grid[cells(xy)] = 0
+        near = min(model.storeys, key=lambda s: abs(s["elevationM"] - z), default=None)
+        name = f"walkable-{n}.npy"
+        files[name] = grid
+        floors.append({"floorM": round(z, 4), "file": name,
+                       "storey": near["ref"] if near is not None and abs(near["elevationM"] - z) <= SAME_FLOOR_M else None})
+
+    stairs, skipped = [], []
+    for stair in model.stairs:
+        tris = _looking_up(model.meshes, stair["meshIds"])
+        joined = False
+        for lo, hi in zip(levels, levels[1:]):
+            if not len(tris) or tris[:, :, 2].max() < hi - STEP_M or tris[:, :, 2].min() > lo + STEP_M:
+                continue          # it does not span these two floors
+            heights, folds = _stair_heights(tris, lo, hi, origin, shape, cell_m)
+            if folds:
+                skipped.append({"ref": stair["ref"], "why": f"it folds over itself between {lo:.2f} m and {hi:.2f} m"})
+                joined = True
+                continue
+            run, reached = _stair_run(heights, lo, hi, cell_m)
+            if run is None:
+                continue
+            joined = True
+            has = np.isfinite(heights)
+            i0, j0 = (int(v.min()) for v in np.nonzero(has))
+            i1, j1 = (int(v.max()) + 1 for v in np.nonzero(has))
+            name = f"walkable-stair-{len(stairs)}.npy"
+            files[name] = heights[i0:i1, j0:j1].astype("<f4")
+            run = max(run, cell_m)
+            stairs.append({"ref": stair["ref"], "globalId": stair["globalId"], "ifcClass": stair["ifcClass"],
+                           "lowerM": round(lo, 4), "upperM": round(hi, 4), "widthM": round(reached * cell_m * cell_m / run, 2),
+                           "lengthM": round(run, 2), "at": [i0, j0], "shape": [i1 - i0, j1 - j0], "file": name})
+        if not joined:
+            skipped.append({"ref": stair["ref"], "why": "its walking surface does not lead from one floor to the next"})
+    record = {"walkable": "1.1", "origin": _r(origin), "cellM": cell_m, "shape": [shape[0], shape[1]],
+              "floorM": floors[0]["floorM"], "bandM": list(BAND_M), "file": floors[0]["file"],
+              "codes": {"0": "blocked", "1": "free", "2": "no floor"},
+              "floors": floors, "stairs": stairs, "skipped": skipped}
+    return record, files
+
+
+def walkable(model: Model, floor_m: float, *, cell_m: float = 0.1, margin_m: float = 2.0) -> tuple[dict, np.ndarray]:
+    """One floor as a grid: 1 where a person can stand, 0 where something solid is in the way.
+
+    Doors stand open (they and their parts are left out); windows are obstacles. Nothing is
+    widened for a person's body: a solver does that as its method says.
+    """
+    lo, hi = floor_m + BAND_M[0], floor_m + BAND_M[1]
+    xy = _between(model.solid_triangles(), lo, hi, cell_m)
+    if not len(xy):
         raise SimError("walkable", f"nothing solid stands between {lo:.2f} m and {hi:.2f} m: no floor at {floor_m:.2f} m?")
-    xy = np.concatenate(hits)
     origin = np.floor((xy.min(axis=0) - margin_m) / cell_m) * cell_m
     shape = np.ceil((xy.max(axis=0) + margin_m - origin) / cell_m).astype(np.int64) + 1
     if int(shape[0]) * int(shape[1]) > MAX_CELLS:
@@ -525,6 +736,14 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
             write_json(out_dir / "thermal.json", sim_heat.export(model))
             written.append("thermal.json")
         elif kind == "walkable":
+            levels = floor_levels(model) if need.get("floors") == "all" else []
+            if len(levels) > 1:
+                record, files = walkable_floors(model, levels, cell_m=float(need.get("cellM", 0.1)))
+                write_json(out_dir / "walkable.json", record)
+                for name, grid in files.items():
+                    (out_dir / name).write_bytes(npy_bytes(grid, "<f4" if grid.dtype.kind == "f" else "|u1"))
+                written += ["walkable.json", *files]
+                continue
             level = floor_m if floor_m is not None else floor_of(model, [])
             record, grid = walkable(model, level, cell_m=float(need.get("cellM", 0.1)))
             write_json(out_dir / "walkable.json", record)

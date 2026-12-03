@@ -1,4 +1,4 @@
-"""``ginnung.egress``: people leaving one floor of a building.
+"""``ginnung.egress``: people leaving a building, over its floors and stairs.
 
 A solver like any other: it reads the run folder's ``in/`` and writes its ``out/`` (contract
 ``sim-solver``). It never sees the IFC, the project or a token.
@@ -13,7 +13,15 @@ The method, as ``solver.json`` states it:
 - People keep 0.4 m apart: someone whose next step is taken by a person ahead waits (``queue``).
 - A door lets through at most 1.3 persons per metre of width per second (the handbook figure
   for a level doorway), counted where people enter it.
-- Everyone starts at once and knows the way. No stairs, no smoke, no behaviour.
+- Several floors: every floor is a grid of its own and every stair a layer of its own, holding
+  the stair's cells at their heights. A stair cell and a floor cell that are neighbours in plan
+  are joined where the stair's surface is within a riser of the floor's level. On a stair a
+  person moves at most 0.77 m/s down and 0.57 m/s up in plan, and a stair lets on at most
+  1.0 person per metre of width per second.
+- Everyone starts at once and knows the way. No smoke, no behaviour.
+
+The layers lie side by side in one grid (a blocked column between them), so one search finds
+the way out over all of them; a person's place is kept in that grid and written in the model's.
 
 Deterministic: the same ``in/`` gives the same ``out/``, byte for byte, in every implementation
 (placement uses a spelled-out shuffle; distances are plain square roots, never ``hypot``).
@@ -43,7 +51,11 @@ LOOKAHEAD = 4            # cells ahead a person aims for, so paths are not stair
 CHUNK_FRAMES = 120
 NEAR_DOOR_M = 1.0        # a door stands open while someone is this near it
 MEANS = ["walk", "queue", "wait", "door", "window", "out"]
-_CODE = {name: i + 1 for i, name in enumerate(MEANS)}
+STAIR_MEANS = ["stairs_down", "stairs_up"]     # listed only by a run that has stairs
+_CODE = {name: i + 1 for i, name in enumerate(MEANS + STAIR_MEANS)}
+STAIR_DOWN, STAIR_UP = 0.77, 0.57   # m/s in plan, free flow (Fruin)
+STAIR_FLOW = 1.0         # persons per metre of a stair's width per second
+STEP_M = 0.25            # a stair's surface this close to a floor's level meets that floor
 _NEIGHBOURS = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
                (1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (-1, -1, math.sqrt(2))]
 
@@ -91,24 +103,41 @@ class Floor:
         self.cell = float(record["cellM"])
         self.origin = np.array(record["origin"][:2], dtype=np.float64)
         self.floor_z = float(record["floorM"])
-        free = _npy(run / "in" / "model" / record["file"]) == 1
-        self.shape = free.shape
-        blocked = _widen(~free, int(round(BODY_M / self.cell)))
+        floors = record.get("floors") or [{"floorM": record["floorM"], "file": record["file"]}]
+        stairs = record.get("stairs", [])
+        self.levels = [float(f["floorM"]) for f in floors]
+        body = int(round(BODY_M / self.cell))
+        grids = [_npy(run / "in" / "model" / f["file"]) for f in floors]
+        rx, ny = grids[0].shape
+        #: the layers lie side by side along x, a blocked column after each when there is more than one
+        self.slot = rx if len(floors) + len(stairs) == 1 else rx + 1
+        self.layers = len(floors) + len(stairs)
+        self.shape = (self.slot * self.layers, ny)
+        self.notes: list[dict] = [{"t": 0.0, "kind": "stair", "ref": s["ref"], "text": f"{s['ref']} is not walked: {s['why']}"}
+                                  for s in record.get("skipped", [])]
+        blocked = np.ones(self.shape, dtype=bool)
+        #: how high a person stands in each cell: the floor's level, or a stair's surface
+        self.height = np.full(self.shape, np.nan)
+        for n, grid in enumerate(grids):
+            # What is solid is widened for a body; where there is no floor, a person stands up to its edge.
+            blocked[n * self.slot:n * self.slot + rx] = _widen(grid == 0, body) | (grid == 2)
+            self.height[n * self.slot:n * self.slot + rx] = self.levels[n]
 
-        nx, ny = self.shape
+        nx = self.shape[0]
         cx = self.origin[0] + (np.arange(nx) + 0.5) * self.cell
         cy = self.origin[1] + (np.arange(ny) + 0.5) * self.cell
         self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
 
         openings = _read(run / "in" / "model" / "openings.json")["items"]
         by_ref = {k: o for o in openings for k in (o["ref"], o["globalId"])}
+        climbed = {k for s in [*stairs, *record.get("skipped", [])] for k in (s["ref"], s.get("globalId"))}
         for i, ref in enumerate(closed):
-            if ref not in by_ref:
+            if ref not in by_ref and ref not in climbed:
                 raise SimError(f"inputs.closed[{i}]", f"'{ref}' is not a door or a window of this model")
         for i, ref in enumerate(windows):
             if ref not in by_ref or by_ref[ref]["ifcClass"] != "IfcWindow":
                 raise SimError(f"inputs.windows[{i}]", f"'{ref}' is not a window of this model")
-        shut = {by_ref[r]["globalId"] for r in closed}
+        shut = {by_ref[r]["globalId"] for r in closed if r in by_ref}
         usable = {by_ref[r]["globalId"] for r in windows}
 
         #: 0 none, else 1 + the index into self.ways
@@ -116,10 +145,11 @@ class Floor:
         self.ways: list[dict] = []
         for o in openings:
             is_door = o["ifcClass"] == "IfcDoor"
-            # Only what stands on this floor: a door of the floor above is no way out of here.
-            if abs(o["sillM"] - self.floor_z) > (0.5 if is_door else 1.5):
+            # Only what stands on a floor of the run: a door of the floor above is no way out of here.
+            on = min(range(len(self.levels)), key=lambda n: (abs(o["sillM"] - self.levels[n]), n))
+            if abs(o["sillM"] - self.levels[on]) > (0.5 if is_door else 1.5):
                 continue
-            corners = np.array(o["footprint"], dtype=np.float64)
+            corners = np.array(o["footprint"], dtype=np.float64) + self.shift(on)
             cells = self._cells(corners)
             if o["globalId"] in shut:
                 blocked |= cells
@@ -136,23 +166,27 @@ class Floor:
             blocked &= ~cells
             self.way[cells] = len(self.ways) + 1
             self.ways.append({"ref": o["ref"], "door": is_door, "width": float(o["widthM"]),
-                              "centre": np.array(o["origin"][:2], dtype=np.float64)})
+                              "kind": "door" if is_door else "window", "flow": DOOR_FLOW if is_door else 0.0,
+                              "centre": np.array(o["origin"][:2], dtype=np.float64) + self.shift(on)})
         self.free = ~blocked
+        self._lay_stairs(run, stairs, len(floors), rx, set(closed), body)
 
-        # Outside: what the edge of the grid reaches without passing a door or a window.
+        # Outside: what the edge of a floor's grid reaches without passing a door or a window.
         self.outside = np.zeros(self.shape, dtype=bool)
         todo: deque[tuple[int, int]] = deque()
         passable = self.free & (self.way == 0)
-        for i in range(nx):
-            for j in (0, ny - 1):
-                if passable[i, j] and not self.outside[i, j]:
-                    self.outside[i, j] = True
-                    todo.append((i, j))
-        for j in range(ny):
-            for i in (0, nx - 1):
-                if passable[i, j] and not self.outside[i, j]:
-                    self.outside[i, j] = True
-                    todo.append((i, j))
+        for n in range(len(floors)):
+            first, last = n * self.slot, n * self.slot + rx - 1
+            for i in range(first, last + 1):
+                for j in (0, ny - 1):
+                    if passable[i, j] and not self.outside[i, j]:
+                        self.outside[i, j] = True
+                        todo.append((i, j))
+            for j in range(ny):
+                for i in (first, last):
+                    if passable[i, j] and not self.outside[i, j]:
+                        self.outside[i, j] = True
+                        todo.append((i, j))
         while todo:
             i, j = todo.popleft()
             for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -161,11 +195,88 @@ class Floor:
                     self.outside[a, b] = True
                     todo.append((a, b))
 
-        # The way out from every cell: seconds at 1 m/s (a window's cells cost more).
+        self._ways_out()
+        # A stair is timed going down until the way out shows that it is climbed: then once more.
+        climbed_up = False
+        for k, way in enumerate(self.ways):
+            if way["kind"] != "stair":
+                continue
+            cells = self.way == k + 1
+            foot = self.dist[cells & (self.height <= way["lower"] + STEP_M)]
+            head = self.dist[cells & (self.height >= way["upper"] - STEP_M)]
+            if len(foot) and len(head) and head.min() < foot.min():
+                way["rate"], way["means"] = STAIR_UP, "stairs_up"
+                climbed_up = True
+        if climbed_up:
+            self._ways_out()
+
+    def shift(self, layer: int) -> np.ndarray:
+        """What is added to a place in the model to stand on ``layer`` of the grid."""
+        return np.array([layer * self.slot * self.cell, 0.0])
+
+    def layer_of(self, i: int) -> int:
+        return i // self.slot
+
+    def _lay_stairs(self, run: Path, stairs: list[dict], first: int, rx: int, closed: set[str], body: int) -> None:
+        """Each stair as a layer of its own: its cells at their heights, its sides widened for a
+        body, its two ends not. And what joins it to the floors and stairs it meets."""
+        ny = self.shape[1]
+        for n, stair in enumerate(stairs):
+            if stair["ref"] in closed or stair["globalId"] in closed:
+                self.notes.append({"t": 0.0, "kind": "stair", "ref": stair["ref"], "text": f"{stair['ref']} is closed: nobody walks it"})
+                continue
+            at, size = stair["at"], stair["shape"]
+            heights = np.full((rx, ny), np.nan)
+            heights[at[0]:at[0] + size[0], at[1]:at[1] + size[1]] = _npy(run / "in" / "model" / stair["file"])
+            has = np.isfinite(heights)
+            core = has & ~_widen(~has, body)
+            ends = has & ((heights <= stair["lowerM"] + STEP_M) | (heights >= stair["upperM"] - STEP_M))
+            walked = core | (ends & _widen(core, body))
+            if not core.any():
+                self.notes.append({"t": 0.0, "kind": "stair", "ref": stair["ref"],
+                                   "text": f"{stair['ref']} is not walked: it is too narrow for a person"})
+                continue
+            layer = first + n
+            lo = layer * self.slot
+            self.free[lo:lo + rx] = walked
+            self.height[lo:lo + rx] = np.where(walked, heights, np.nan)
+            self.way[lo:lo + rx][walked] = len(self.ways) + 1
+            ii, jj = np.nonzero(walked)
+            self.ways.append({"ref": stair["ref"], "door": False, "kind": "stair", "flow": STAIR_FLOW,
+                              "width": float(stair["widthM"]), "rate": STAIR_DOWN, "means": "stairs_down",
+                              "lower": float(stair["lowerM"]), "upper": float(stair["upperM"]),
+                              "centre": np.array([self.origin[0] + (lo + ii.mean() + 0.5) * self.cell,
+                                                  self.origin[1] + (jj.mean() + 0.5) * self.cell])})
+        # Where layers meet: the same cell or a neighbour in plan, no more than a riser apart in
+        # height, and one of the two a stair.
+        self.portals: dict[tuple[int, int], list[tuple[int, int, float]]] = {}
+        for a in range(first, self.layers):
+            for b in range(self.layers):
+                if b == a or (b >= first and b < a):
+                    continue          # two stairs are joined once, from the later one
+                fa, ha = self.free[a * self.slot:a * self.slot + rx], self.height[a * self.slot:a * self.slot + rx]
+                fb, hb = self.free[b * self.slot:b * self.slot + rx], self.height[b * self.slot:b * self.slot + rx]
+                for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                    src = (slice(max(0, -di), rx - max(0, di)), slice(max(0, -dj), ny - max(0, dj)))
+                    dst = (slice(max(0, di), rx - max(0, -di)), slice(max(0, dj), ny - max(0, -dj)))
+                    with np.errstate(invalid="ignore"):
+                        meet = fa[src] & fb[dst] & (np.abs(ha[src] - hb[dst]) <= STEP_M)
+                    for i, j in zip(*np.nonzero(meet)):
+                        here = (int(i) + src[0].start + a * self.slot, int(j) + src[1].start)
+                        there = (int(i) + dst[0].start + b * self.slot, int(j) + dst[1].start)
+                        length = 1.0 if di or dj else 0.0
+                        self.portals.setdefault(here, []).append((there[0], there[1], length))
+                        self.portals.setdefault(there, []).append((here[0], here[1], length))
+
+    def _ways_out(self) -> None:
+        """The way out from every cell: seconds at 1 m/s (a window's cells and a stair's cost more)."""
+        nx, ny = self.shape
         slow = np.ones(self.shape)
         for k, way in enumerate(self.ways):
-            if not way["door"]:
+            if way["kind"] == "window":
                 slow[self.way == k + 1] = 1.0 / WINDOW_SPEED
+            elif way["kind"] == "stair":
+                slow[self.way == k + 1] = 1.0 / way["rate"]
         self.dist = np.full(self.shape, np.inf)
         self.next = np.full(self.shape + (2,), -1, dtype=np.int32)
         heap: list[tuple[float, int, int]] = []
@@ -195,7 +306,24 @@ class Floor:
                     self.dist[a, b] = nd
                     self.next[a, b] = (i, j)
                     heapq.heappush(heap, (nd, a, b))
+            for a, b, length in self.portals.get((i, j), ()):
+                if not walk[a, b]:
+                    continue
+                nd = d + length * self.cell * (slow[a, b] + slow[i, j]) / 2
+                if nd < self.dist[a, b] - 1e-12:
+                    self.dist[a, b] = nd
+                    self.next[a, b] = (i, j)
+                    heapq.heappush(heap, (nd, a, b))
         self.inside = walk & np.isfinite(self.dist)
+
+    def floor_at(self, level: float, path: str, ref: str) -> int:
+        """Which floor of the run stands at ``level``. With one floor it is that floor, as it always was."""
+        if len(self.levels) == 1:
+            return 0
+        on = min(range(len(self.levels)), key=lambda n: (abs(level - self.levels[n]), n))
+        if abs(level - self.levels[on]) > 0.5:
+            raise SimError(path, f"'{ref}' stands at {level:.2f} m, which is no floor of this run")
+        return on
 
     def _open(self, i: int, j: int) -> bool:
         return 0 <= i < self.shape[0] and 0 <= j < self.shape[1] and bool(self.free[i, j])
@@ -240,11 +368,14 @@ def _place(floor: Floor, spaces: dict, occupants: list[dict]) -> tuple[list[tupl
     for n, entry in enumerate(occupants):
         ref, count = entry["space"], int(entry["count"])
         if ref in by_ref:
-            room = _inside(np.array(by_ref[ref]["outline"], dtype=np.float64), floor.cx, floor.cy)
+            on = floor.floor_at(by_ref[ref]["floorM"], f"inputs.occupants[{n}].space", ref)
+            room = _inside(np.array(by_ref[ref]["outline"], dtype=np.float64) + floor.shift(on), floor.cx, floor.cy)
             for hole in by_ref[ref].get("holes", []):
-                room &= ~_inside(np.array(hole, dtype=np.float64), floor.cx, floor.cy)
+                room &= ~_inside(np.array(hole, dtype=np.float64) + floor.shift(on), floor.cx, floor.cy)
         elif ref in storeys:
-            room = np.ones(floor.shape, dtype=bool)
+            on = floor.floor_at(storeys[ref]["elevationM"], f"inputs.occupants[{n}].space", ref)
+            room = np.zeros(floor.shape, dtype=bool)
+            room[on * floor.slot:(on + 1) * floor.slot] = True
         else:
             raise SimError(f"inputs.occupants[{n}].space", f"'{ref}' is neither a space nor a storey of this model")
         # Where a way out can be reached, when the room has such a place: nobody stands in a gap
@@ -286,6 +417,11 @@ class Crowd:
         self.moved = np.zeros(n)
         self.in_way = np.zeros(n, dtype=np.int32)
         self.out_at = [math.nan] * n
+        self.names = MEANS + (STAIR_MEANS if any(w["kind"] == "stair" for w in floor.ways) else [])
+        #: per floor above the lowest: when someone last stood on it
+        self.last_on = [math.nan] * len(floor.levels)
+        #: per floor: how many stand on it in the newest frame
+        self.standing = [0] * len(floor.levels)
         self.tokens = [1.0] * len(floor.ways)
         self.passed = [0] * len(floor.ways)
         self.first_pass = [math.nan] * len(floor.ways)
@@ -308,7 +444,19 @@ class Crowd:
         """Writes down the frame at ``t``: where everyone is, by what means, and which doors stand open."""
         row = np.full((self.n, 3), np.nan, dtype=np.float32)
         shown = self.present | self.leaving
-        row[shown, 0], row[shown, 1], row[shown, 2] = self.pos[shown, 0], self.pos[shown, 1], self.floor.floor_z
+        if self.floor.layers == 1:
+            row[shown, 0], row[shown, 1], row[shown, 2] = self.pos[shown, 0], self.pos[shown, 1], self.floor.floor_z
+        else:
+            self.standing = [0] * len(self.last_on)
+            for a in np.nonzero(shown)[0]:
+                i, j = self.floor.cell_of(self.pos[a, 0], self.pos[a, 1])
+                layer = self.floor.layer_of(i)
+                high = self.floor.height[i, j]
+                row[a] = (self.pos[a, 0] - self.floor.shift(layer)[0], self.pos[a, 1],
+                          high if math.isfinite(high) else self.floor.floor_z)
+                if self.present[a] and layer < len(self.last_on):
+                    self.last_on[layer] = t
+                    self.standing[layer] += 1
         code = np.where(self.leaving, _CODE["out"], np.where(self.present, self.means, 0)).astype(np.uint8)
         self.leaving[:] = False
         self.frames_pos.append(row)
@@ -352,8 +500,8 @@ class Crowd:
         self.in_way[:] = 0
         for _ in range(int(round(FRAME_S / STEP_S))):
             for k, way in enumerate(floor.ways):
-                if way["door"]:
-                    flow = DOOR_FLOW * way["width"]
+                if way["flow"]:
+                    flow = way["flow"] * way["width"]
                     self.tokens[k] = min(max(1.0, flow * FRAME_S), self.tokens[k] + flow * STEP_S)
             active = [a for a in range(self.n) if self.present[a] and not self.trapped[a]]
             active.sort(key=lambda a: (floor.dist[floor.cell_of(self.pos[a, 0], self.pos[a, 1])], a))
@@ -371,7 +519,7 @@ class Crowd:
                 continue
             w = int(floor.way[floor.cell_of(self.pos[a, 0], self.pos[a, 1])])
             if w:
-                self.means[a] = _CODE["door" if floor.ways[w - 1]["door"] else "window"]
+                self.means[a] = _CODE[floor.ways[w - 1].get("means", floor.ways[w - 1]["kind"])]
             else:
                 self.means[a] = _CODE["walk"] if self.moved[a] > 0.25 * self.speed * FRAME_S else _CODE["queue"]
 
@@ -385,8 +533,8 @@ class Crowd:
         ti, tj = i, j
         for _ in range(LOOKAHEAD):
             ni, nj = floor.next[ti, tj]
-            if ni < 0:
-                break
+            if ni < 0 or floor.layer_of(int(ni)) != floor.layer_of(i):
+                break             # a person aims no further than where the way changes floor or stair
             ti, tj = int(ni), int(nj)
         goals = [floor.centre(ti, tj)]
         if floor.next[i, j][0] >= 0:
@@ -409,7 +557,7 @@ class Crowd:
 
     def _admit(self, a: int, from_way: int, entering: int, t_next: float) -> bool:
         """Lets person ``a`` into way ``entering`` (1-based; 0 is none) if its flow allows. A window has no limit."""
-        if not entering or entering == self.in_way[a] or from_way == entering or not self.floor.ways[entering - 1]["door"]:
+        if not entering or entering == self.in_way[a] or from_way == entering or not self.floor.ways[entering - 1]["flow"]:
             return True
         if self.tokens[entering - 1] < 1.0:
             return False  # the doorway is full for now
@@ -426,7 +574,11 @@ class Crowd:
         i, j = floor.cell_of(x, y)
         here = floor.dist[i, j]
         from_way = int(floor.way[i, j])
-        rate = WINDOW_SPEED if from_way and not floor.ways[from_way - 1]["door"] else self.speed
+        kind = floor.ways[from_way - 1]["kind"] if from_way else ""
+        rate = WINDOW_SPEED if kind == "window" else min(self.speed, floor.ways[from_way - 1]["rate"]) if kind == "stair" else self.speed
+        ahead = floor.next[i, j]
+        if ahead[0] >= 0 and floor.layer_of(int(ahead[0])) != floor.layer_of(i):
+            return self._change_layer(a, (i, j), (int(ahead[0]), int(ahead[1])), rate, buckets, t_next)
         for gx, gy in self._goals(i, j):
             length = math.sqrt((gx - x) * (gx - x) + (gy - y) * (gy - y))
             if length < 1e-9:
@@ -449,6 +601,38 @@ class Crowd:
             buckets.setdefault(self._bucket(nx, ny), []).append(a)
             return True
         return False
+
+
+    def _change_layer(self, a: int, at: tuple[int, int], to: tuple[int, int], rate: float, buckets: dict, t_next: float) -> bool:
+        """One time step for a person whose way goes on to another floor or stair: they walk to
+        the cell where the two meet and stand on the other from there on. True when they moved."""
+        floor = self.floor
+        x, y = self.pos[a]
+        across = float(floor.shift(floor.layer_of(to[0]))[0] - floor.shift(floor.layer_of(at[0]))[0])
+        gx, gy = floor.centre(to[0], to[1])
+        gx -= across                                   # where that cell is, seen from the layer the person is on
+        length = math.sqrt((gx - x) * (gx - x) + (gy - y) * (gy - y))
+        same_cell = (at[0] % floor.slot, at[1]) == (to[0] % floor.slot, to[1])
+        f = 0.0 if same_cell or length < 1e-9 else min(1.0, rate * STEP_S / length)
+        nx, ny = x + (gx - x) * f, y + (gy - y) * f
+        ci, cj = floor.cell_of(nx, ny)
+        arrived = same_cell or (ci % floor.slot, cj) == (to[0] % floor.slot, to[1])
+        if arrived:
+            nx, (ci, cj) = nx + across, to
+        elif (ci, cj) != at and (not floor.free[ci, cj] or floor.dist[ci, cj] > floor.dist[at] + 1e-9):
+            return False
+        if self._crowded(a, nx, ny, floor.dist[at], buckets):
+            return False
+        from_way, entering = int(floor.way[at]), int(floor.way[ci, cj])
+        if not self._admit(a, from_way, entering, t_next):
+            return False
+        if entering:
+            self.in_way[a] = entering
+        buckets[self._bucket(x, y)].remove(a)
+        self.moved[a] += length * f
+        self.pos[a] = (nx, ny)
+        buckets.setdefault(self._bucket(nx, ny), []).append(a)
+        return True
 
 
 def solve(run: Path) -> dict:
@@ -494,8 +678,13 @@ def _events(crowd: Crowd, agents: list[dict], last_t: float) -> list[dict]:
     for k, way in enumerate(crowd.floor.ways):
         if crowd.passed[k]:
             who = "1 person" if crowd.passed[k] == 1 else f"{crowd.passed[k]} people"
-            events.append({"t": crowd.first_pass[k], "kind": "used", "ref": way["ref"],
+            events.append({"t": crowd.first_pass[k], "kind": "stair" if way["kind"] == "stair" else "used", "ref": way["ref"],
                            "text": f"{way['ref']} is used, by {who} in all"})
+    events += crowd.floor.notes
+    for layer, t in enumerate(crowd.last_on):
+        if layer and not math.isnan(t) and not crowd.standing[layer]:
+            events.append({"t": t + FRAME_S, "kind": "floor",
+                           "text": f"the floor at {crowd.floor.levels[layer]:g} m is empty after {t + FRAME_S:g} s"})
     still = n - len(left) - int(crowd.trapped.sum())
     if not math.isnan(crowd.cleared_at):
         events.append({"t": crowd.cleared_at, "kind": "cleared",
@@ -510,6 +699,8 @@ def _door_states(crowd: Crowd) -> list[dict]:
     """Each way's open value over time, as samples at its changes. A way nobody came near is left out."""
     states = []
     for k, way in enumerate(crowd.floor.ways):
+        if way["kind"] == "stair":
+            continue          # a stair does not open or close
         values = crowd.door_open[k]
         samples = [[0.0, values[0]]] + [[f * FRAME_S, values[f]] for f in range(1, len(values)) if values[f] != values[f - 1]]
         if len(samples) > 1 or samples[0][1]:
@@ -544,7 +735,7 @@ def _write(run: Path, scenario: dict, info: dict, crowd: Crowd, wall_s: float) -
         "frame": "z-up", "units": "m", "storeys": model_storeys(run),
         "time": {"t0": 0.0, "dt": FRAME_S, "frames": frames, "complete": True},
         "compression": "gzip", "grid": None,
-        "items": [{"id": "people", "kind": "paths", "agents": "people/agents.json", "means": MEANS, "chunkFrames": CHUNK_FRAMES},
+        "items": [{"id": "people", "kind": "paths", "agents": "people/agents.json", "means": crowd.names, "chunkFrames": CHUNK_FRAMES},
                   {"id": "doors", "kind": "states", "file": "doors.json"},
                   {"id": "counts", "kind": "series", "file": "counts.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}

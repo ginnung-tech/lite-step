@@ -241,8 +241,10 @@ def check_solver(doc: Any) -> dict:
         if not isinstance(need, dict) or "export" not in need:
             raise SimError(f"needs[{i}].export", "missing")
         kind = _one_of(need["export"], EXPORTS, f"needs[{i}].export")
-        extra = {"voxels": ("cellM", "owners"), "walkable": ("cellM",), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
+        extra = {"voxels": ("cellM", "owners"), "walkable": ("cellM", "floors"), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
         _keys(need, ("export",), extra, f"needs[{i}]")
+        if "floors" in need and need["floors"] != "all":
+            raise SimError(f"needs[{i}].floors", "must be \"all\" when given")
         if "cellM" in need and not isinstance(need["cellM"], dict):
             if _num(need["cellM"], f"needs[{i}].cellM") <= 0:
                 raise SimError(f"needs[{i}].cellM", MUST_BE_ABOVE_0)

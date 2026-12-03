@@ -1029,6 +1029,70 @@ U_PANE, U_RAIL = 1 / (0.13 + 0.02 / 1.0 + 0.04), 1 / (0.13 + 0.08 / 0.12 + 0.04)
 U_WINDOW = GLAZED * U_PANE + (1 - GLAZED) * U_RAIL
 
 
+TWO_FLOORS = """
+from lite_step import compile_main
+from lite_step.models import Project, Wall, Door, Slab, Space, Element, Box, Point, Material
+
+T, H = 200, 5700
+CONCRETE = Material(key="Concrete_C25-30")
+RISE, GOING, STEPS = 3000 / 17, 250, 16      # 17 risers of 176 mm; the last one lands on the upper floor
+
+
+def box(name, x0, y0, z0, x1, y1, z1):
+    return Box(name=name, start=Point(x=x0, y=y0, z=z0), end=Point(x=x1, y=y1, z=z1), material=CONCRETE)
+
+
+def wall(name, x0, y0, x1, y1):
+    w = Wall(name=name)
+    w.add(box("body", x0, y0, 0, x1, y1, H))
+    return w
+
+
+def generate_project():
+    proj = Project(name="Two floors")
+    south = wall("south", -T, -T, 6200, 0)
+    south.anchor(Door(name="out", width=1000, height=2100), along=1500)
+    south.anchor(Door(name="gallery", width=1000, height=2100), along=4500, up=3000)   # out from the upper floor
+    ground = Slab(name="ground")
+    ground.add(box("body", -T, -T, -200, 6200, 4200, 0))
+    mid = Slab(name="mid")                    # the upper floor, open over the stair
+    mid.add(box("front", -T, -T, 2800, 6200, 2900, 3000), box("back", -T, 3900, 2800, 6200, 4200, 3000),
+            box("left", -T, 2900, 2800, 500, 3900, 3000), box("right", 4500, 2900, 2800, 6200, 3900, 3000))
+    lid = Slab(name="lid")
+    lid.add(box("body", -T, -T, H, 6200, 4200, H + 200))
+    bank = Slab(name="bank")                  # ground at the upper floor's level, outside its door
+    bank.add(box("body", 3500, -3000, 2800, 6200, -T, 3000))
+    stair = Element(ifc_class="IfcStair", name="up")
+    for k in range(1, STEPS + 1):             # open treads, 1 m wide, climbing along +x
+        stair.add(box(f"tread_{k}", 500 + (k - 1) * GOING, 2900, round(k * RISE) - 50, 500 + k * GOING, 3900, round(k * RISE)))
+    rooms = []
+    for name, z in (("hall", 0), ("loft", 3000)):
+        room = Space(name=name)
+        room.add(Box(start=Point(x=0, y=0, z=z), end=Point(x=6000, y=4000, z=z + 2500)))
+        rooms.append(room)
+    proj.add(south, wall("north", -T, 4000, 6200, 4200), wall("west", -T, 0, 0, 4000), wall("east", 6000, 0, 6200, 4000),
+             ground, mid, lid, bank, *rooms, stair)          # the stair after the rooms: what is added later keeps its place
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+"""
+
+
+@pytest.fixture(scope="module")
+def two_floors(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("egress") / "two-floors"
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(TWO_FLOORS, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
 def run_heat(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
     return runner.run_scenario(scenario(tmp_path, name, inputs, solver="ginnung.heat-loss"), ifc=project / "model" / "output.ifc", project=project)
 
@@ -1816,3 +1880,129 @@ def test_a_weather_file_that_is_wrong_is_refused_where_it_is_wrong(heat_box, tmp
     with pytest.raises(SimError) as gap:
         run_year(heat_box, tmp_path / "gap", "a-gap", {})
     assert "line 4009 has no dry-bulb temperature" in str(gap.value)
+
+
+# --- more than one floor: the stair between them (sim-solver 1.6)
+
+OUT, GALLERY, STAIR, HALL, LOFT = "door:out:wall:south", "door:gallery:wall:south", "stair:up", "space:hall", "space:loft"
+STAIR_LENGTH_M, STAIR_WIDTH_M, UPPER_M = 4.0, 1.0, 3.0          # 16 goings of 0.25 m, 1 m wide, 17 risers to 3 m
+STAIR_DOWN, STAIR_UP, STAIR_FLOW = 0.77, 0.57, 1.0
+
+
+def _walked(summary: dict) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """A run's people: the names of the means, where everyone is per frame, and by what means."""
+    folder = Path(summary["folder"])
+    names = json.loads((folder / "result.json").read_text(encoding="utf-8"))["items"][0]["means"]
+    pos = np.concatenate([read_npy(f) for f in sorted((folder / "people").glob("pos-*.npy.gz"))])
+    means = np.concatenate([read_npy(f) for f in sorted((folder / "people").glob("means-*.npy.gz"))])
+    return names, pos, means
+
+
+def _event(summary: dict, kind: str, has: str = "") -> dict:
+    return next(e for e in summary["events"] if e["kind"] == kind and has in e["text"])
+
+
+def test_two_floors_are_given_as_two_grids_and_the_stair_as_its_heights(two_floors, tmp_path):
+    s = run(two_floors, tmp_path, "export", {"occupants": [{"space": LOFT, "count": 1}], "duration_s": 60})
+    folder = Path(s["folder"]).parent / "in" / "model"
+    record = json.loads((folder / "walkable.json").read_text(encoding="utf-8"))
+    assert record["walkable"] == "1.1" and [f["floorM"] for f in record["floors"]] == [0.0, UPPER_M]
+    assert record["floorM"] == 0.0 and record["file"] == record["floors"][0]["file"], "the lowest floor is still where 1.0 had it"
+    ground, upper = (np.load(folder / f["file"]) for f in record["floors"])
+    assert ground.shape == upper.shape == tuple(record["shape"]) and 2 not in ground, "the lowest floor is not tested for a floor"
+
+    def cell(x: float, y: float) -> tuple[int, int]:
+        return tuple(int((v - o) // record["cellM"]) for v, o in zip((x, y), record["origin"]))
+
+    assert upper[cell(3.0, 1.5)] == 1, "the upper floor's slab is walked on"
+    assert upper[cell(2.5, 3.4)] == 2, "the hole over the stair is no floor"
+    assert upper[cell(1.0, -1.5)] == 2 and upper[cell(5.0, -1.5)] == 1, "open air is no floor; the bank outside the upper door is"
+    assert upper[cell(3.0, -0.1)] == 0 and ground[cell(3.0, -0.1)] == 0, "the wall stands on both floors"
+
+    assert record["skipped"] == [] and len(record["stairs"]) == 1
+    stair = record["stairs"][0]
+    assert stair["ref"] == STAIR and stair["ifcClass"] == "IfcStair" and (stair["lowerM"], stair["upperM"]) == (0.0, UPPER_M)
+    assert stair["lengthM"] == pytest.approx(STAIR_LENGTH_M, abs=0.11) and stair["widthM"] == pytest.approx(STAIR_WIDTH_M, abs=0.06)
+    heights = np.load(folder / stair["file"])
+    assert heights.dtype == np.dtype("<f4") and heights.shape == tuple(stair["shape"])
+    i, j = cell(0.5 + 0.125, 3.4)
+    assert heights[i - stair["at"][0], j - stair["at"][1]] == pytest.approx(3.0 / 17, abs=1e-3), "the first tread, one riser up"
+    i, j = cell(4.5 - 0.125, 3.4)
+    assert heights[i - stair["at"][0], j - stair["at"][1]] == pytest.approx(16 * 3.0 / 17, abs=1e-3), "the last tread, one riser under the floor"
+    along = np.nanmax(heights, axis=1)
+    assert (np.diff(along[np.isfinite(along)]) >= 0).all(), "it climbs along +x and never comes down"
+
+
+def test_people_upstairs_come_down_the_stair_one_a_second_and_leave_by_the_door(two_floors, tmp_path):
+    people = 10
+    s = run(two_floors, tmp_path, "down", {"occupants": [{"space": LOFT, "count": people}], "closed": [GALLERY], "duration_s": 300})
+    names, pos, means = _walked(s)
+    assert series(s, "people_out")[-1] == people
+    assert _event(s, "stair")["ref"] == STAIR and f"by {people} people" in _event(s, "stair")["text"]
+    assert f"by {people} people" in _event(s, "used", OUT)["text"]
+    assert names[-2:] == ["stairs_down", "stairs_up"] and names.index("stairs_up") + 1 not in means
+
+    down = means == names.index("stairs_down") + 1
+    assert down.any(axis=0).all(), "everyone is shown on the stair"
+    z = pos[:, :, 2]
+    assert z[0].tolist() == [UPPER_M] * people and np.nanmin(z) == 0.0 and np.nanmax(z) == UPPER_M
+    assert ((z[down] > 0.0) & (z[down] < UPPER_M)).all(), "on the stair a person stands between the floors"
+    for a in range(people):
+        own = z[:, a][np.isfinite(z[:, a])]
+        assert (np.diff(own) <= 1e-6).all(), "nobody goes up again on the way down"
+    on_stair = down.sum(axis=0) * 0.5
+    by_hand = STAIR_LENGTH_M / STAIR_DOWN                      # 5.2 s
+    assert by_hand - 1.0 <= on_stair.min() and on_stair.max() <= by_hand + 2.0, f"{on_stair.tolist()} s on a stair of {by_hand:.1f} s"
+    x, y = pos[:, :, 0][down], pos[:, :, 1][down]
+    assert x.min() >= 0.4 and x.max() <= 4.6 and y.min() >= 2.9 and y.max() <= 3.9, "they are drawn where the stair stands in the model"
+
+    empty = _event(s, "floor")
+    by_flow = people / (STAIR_FLOW * STAIR_WIDTH_M)            # 10 s: the stair's head alone
+    assert "3 m is empty" in empty["text"] and by_flow - 1.5 <= empty["t"] <= by_flow + 4.0, f"empty after {empty['t']} s"
+    assert _event(s, "cleared")["t"] >= empty["t"] + by_hand
+
+
+def test_a_stair_is_climbed_more_slowly_than_it_is_walked_down(two_floors, tmp_path):
+    s = run(two_floors, tmp_path, "up", {"occupants": [{"space": HALL, "count": 4}], "closed": [OUT], "duration_s": 300})
+    names, pos, means = _walked(s)
+    assert series(s, "people_out")[-1] == 4 and "by 4 people" in _event(s, "used", GALLERY)["text"]
+    up = means == names.index("stairs_up") + 1
+    assert up.any(axis=0).all() and names.index("stairs_down") + 1 not in means
+    on_stair = up.sum(axis=0) * 0.5
+    by_hand = STAIR_LENGTH_M / STAIR_UP                        # 7.0 s
+    assert by_hand - 1.0 <= on_stair.min() and on_stair.max() <= by_hand + 2.0, f"{on_stair.tolist()} s on a stair of {by_hand:.1f} s"
+    for a in range(4):
+        own = pos[:, a, 2][np.isfinite(pos[:, a, 2])]
+        assert own[0] == 0.0 and own[-1] == UPPER_M and (np.diff(own) >= -1e-6).all()
+
+
+def test_each_floor_leaves_by_its_own_door_when_it_has_one(two_floors, tmp_path):
+    s = run(two_floors, tmp_path, "own", {"occupants": [{"space": LOFT, "count": 4}, {"space": HALL, "count": 4}], "duration_s": 300})
+    names, pos, means = _walked(s)
+    assert series(s, "people_out")[-1] == 8 and not [e for e in s["events"] if e["kind"] == "stair"]
+    assert "by 4 people" in _event(s, "used", OUT)["text"] and "by 4 people" in _event(s, "used", GALLERY)["text"]
+    z = pos[:, :, 2]
+    assert sorted(set(z[np.isfinite(z)].tolist())) == [0.0, UPPER_M], "nobody is between the floors"
+
+
+def test_a_closed_stair_leaves_the_upper_floor_with_no_way_out(two_floors, tmp_path):
+    s = run(two_floors, tmp_path, "shut-stair", {"occupants": [{"space": LOFT, "count": 3}, {"space": HALL, "count": 2}],
+                                                 "closed": [GALLERY, STAIR], "duration_s": 120})
+    assert series(s, "people_out")[-1] == 2, "the hall still leaves by its door"
+    trapped = _event(s, "trapped")
+    assert "3 of 5" in trapped["text"] and LOFT in trapped["text"] and HALL not in trapped["text"]
+    assert _event(s, "stair")["text"] == f"{STAIR} is closed: nobody walks it"
+    assert not [e for e in s["events"] if e["kind"] == "floor"], "a floor people are still on is not called empty"
+    with pytest.raises(SimError) as unknown:
+        run(two_floors, tmp_path, "no-such", {"occupants": [{"space": LOFT, "count": 1}], "closed": ["stair:down"], "duration_s": 60})
+    assert unknown.value.path == "inputs.closed[0]"
+
+
+def test_one_floor_is_still_given_as_it_always_was(project, tmp_path):
+    s = run(project, tmp_path, "one-floor", {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60})
+    folder = Path(s["folder"]).parent / "in" / "model"
+    record = json.loads((folder / "walkable.json").read_text(encoding="utf-8"))
+    assert record["walkable"] == "1.0" and set(record) == {"walkable", "origin", "cellM", "shape", "floorM", "bandM", "file", "codes"}
+    assert sorted(p.name for p in folder.glob("walkable*")) == ["walkable.json", "walkable.npy"]
+    names, _pos, _means = _walked(s)
+    assert names == ["walk", "queue", "wait", "door", "window", "out"], "no stair, no stair means"
