@@ -381,7 +381,7 @@ People leaving a building, over its floors and stairs. Its method, as every resu
 
 Inputs: `occupants` (`[{space, count}]`, where `space` is a room or a whole storey, by name or GlobalId), `duration_s`, and optionally `closed`, `windows`, `walking_speed_m_s` (1.2).
 
-It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`, and on a stair `stairs_down` or `stairs_up`, at the height of the stair under them), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events: each way's use, each stair's, and when each upper floor was empty. **People who cannot reach a way out are reported, by room**, and stay where they are: a stair with too little headroom or a gap narrower than a person shows up here.
+It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`, and on a stair `stairs_down` or `stairs_up`, at the height of the stair under them), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events: each way's use, each stair's, and when each upper floor was empty. **People who cannot reach a way out are reported, by room**, and stay where they are: a gap narrower than a person shows up here. Headroom over a stair is not checked.
 
 #### Checked by hand
 

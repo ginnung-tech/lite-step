@@ -242,7 +242,12 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():
             try:
                 if json.loads((folder / "in" / "run.json").read_text(encoding="utf-8")).get("runId") == run_id:
-                    _restamp(folder, _model_commit(project))
+                    head = _model_commit(project)
+                    if head != ZERO_COMMIT:      # asked outside a repository: the commit it was made at stays
+                        try:
+                            _restamp(folder, head)
+                        except OSError as exc:   # the kept result is still the answer; only its stamp is old
+                            print(f"warning: {run_id} is kept but could not be stamped with {head[:12]}: {exc}", file=sys.stderr)
                     return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True)
             except ValueError:
                 pass

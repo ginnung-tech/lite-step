@@ -1896,6 +1896,26 @@ def test_a_kept_run_names_the_commit_it_is_asked_at(project, tmp_path, monkeypat
     stated = json.loads((Path(again["folder"]).parent / "in" / "run.json").read_text(encoding="utf-8"))
     assert result["sim"]["modelCommit"] == stated["modelCommit"] == "b" * 40
     assert (Path(again["folder"]) / "people" / "pos-00000.npy.gz").read_bytes() == paths, "nothing else is touched"
+    # Asked where no commit is known, the run keeps the commit it has: forty zeros are not a newer answer.
+    monkeypatch.setattr(runner, "_model_commit", lambda _project: runner.ZERO_COMMIT)
+    assert run(project, tmp_path, "kept", inputs)["cached"]
+    assert json.loads((Path(first["folder"]) / "result.json").read_text(encoding="utf-8"))["sim"]["modelCommit"] == "b" * 40
+
+
+def test_a_kept_run_that_cannot_be_stamped_is_still_the_answer(project, tmp_path, monkeypatch, capsys):
+    inputs = {"occupants": [{"space": SPACE, "count": 4}], "duration_s": 60}
+    monkeypatch.setattr(runner, "_model_commit", lambda _project: "a" * 40)
+    first = run(project, tmp_path, "held", inputs)
+    monkeypatch.setattr(runner, "_model_commit", lambda _project: "c" * 40)
+
+    def refuse(_folder, _head):
+        raise PermissionError("the file is open elsewhere")
+
+    monkeypatch.setattr(runner, "_restamp", refuse)
+    again = run(project, tmp_path, "held", inputs)
+    assert again["cached"] and again["folder"] == first["folder"], "the result is not thrown away for its stamp"
+    said = capsys.readouterr().err
+    assert "could not be stamped with cccccccccccc" in said and "open elsewhere" in said, "and it is said, not swallowed"
 
 
 # --- more than one floor: the stair between them (sim-solver 1.6)
@@ -2012,6 +2032,30 @@ def test_a_closed_stair_leaves_the_upper_floor_with_no_way_out(two_floors, tmp_p
     with pytest.raises(SimError) as unknown:
         run(two_floors, tmp_path, "no-such", {"occupants": [{"space": LOFT, "count": 1}], "closed": ["stair:down"], "duration_s": 60})
     assert unknown.value.path == "inputs.closed[0]"
+
+
+def test_a_stair_that_is_not_walked_is_named_both_ways_and_may_be_closed_by_either(two_floors, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner.sim_model, "_stair_run", lambda *_a, **_k: (None, 0))
+    s = run(two_floors, tmp_path, "no-stair", {"occupants": [{"space": LOFT, "count": 1}], "closed": [GALLERY], "duration_s": 60})
+    record = json.loads((Path(s["folder"]).parent / "in" / "model" / "walkable.json").read_text(encoding="utf-8"))
+    assert record["stairs"] == [] and [k["ref"] for k in record["skipped"]] == [STAIR]
+    gid = record["skipped"][0]["globalId"]
+    assert len(gid) == 22, "a stair left out is named by its GlobalId as a walked one is"
+    assert f"{STAIR} is not walked" in _event(s, "stair")["text"]
+    for name in (STAIR, gid):
+        run(two_floors, tmp_path, f"shut-{len(name)}", {"occupants": [{"space": LOFT, "count": 1}], "closed": [GALLERY, name], "duration_s": 60})
+
+
+def test_the_cell_limit_is_on_every_floor_and_stair_together():
+    limit = runner.sim_model.MAX_CELLS
+    runner.sim_model._check_layers((4000, 4000), 1, 0, 0.1)          # one floor at the limit, as before
+    runner.sim_model._check_layers((1999, 2000), 3, 1, 0.1)          # four layers of 2000 x 2000 with their blocked columns
+    assert 2000 * 2000 * 4 == limit
+    with pytest.raises(SimError) as over:
+        runner.sim_model._check_layers((2000, 2000), 3, 1, 0.1)
+    assert over.value.path == "walkable" and "3 floors and 1 stairs" in over.value.reason and "use a larger cell" in over.value.reason
+    with pytest.raises(SimError):
+        runner.sim_model._check_layers((4000, 4001), 1, 0, 0.1)
 
 
 def test_one_floor_is_still_given_as_it_always_was(project, tmp_path):

@@ -475,6 +475,16 @@ def _looking_up(meshes: dict, ids: Iterable[int]) -> np.ndarray:
     return np.concatenate(out)
 
 
+def _check_layers(shape: tuple[int, ...], floors: int, stairs: int, cell_m: float) -> None:
+    """A solver lays every floor and every stair side by side, each as a whole grid with a blocked
+    column after it: the limit is on all of them together, not on one floor."""
+    layers = floors + stairs
+    cells = shape[0] * shape[1] if layers == 1 else (shape[0] + 1) * shape[1] * layers
+    if cells > MAX_CELLS:
+        what = f"{floors} floors" + (f" and {stairs} stairs" if stairs else "")
+        raise SimError("walkable", f"{what} of {shape[0]} x {shape[1]} cells of {cell_m} m need {cells} cells: more than {MAX_CELLS}; use a larger cell")
+
+
 def _stair_heights(treads: np.ndarray, lo: float, hi: float, origin: np.ndarray, shape: tuple[int, int], cell_m: float) -> tuple[np.ndarray, bool]:
     """A stair's walking surface between two floors as a grid of heights (NaN where it has none):
     the lowest of its faces that look up (``treads``), per cell. And whether it folds over itself there."""
@@ -556,8 +566,7 @@ def walkable_floors(model: Model, levels: list[float], *, cell_m: float = 0.1, m
     every = np.concatenate([xy for xy in hits if len(xy)])
     origin = np.floor((every.min(axis=0) - margin_m) / cell_m) * cell_m
     shape = tuple(int(v) for v in np.ceil((every.max(axis=0) + margin_m - origin) / cell_m).astype(np.int64) + 1)
-    if shape[0] * shape[1] > MAX_CELLS:
-        raise SimError("walkable", f"a floor needs {shape[0]} x {shape[1]} cells of {cell_m} m: more than {MAX_CELLS}; use a larger cell")
+    _check_layers(shape, len(levels), 0, cell_m)
 
     def cells(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         idx = np.floor((xy - origin) / cell_m).astype(np.int64)
@@ -588,7 +597,7 @@ def walkable_floors(model: Model, levels: list[float], *, cell_m: float = 0.1, m
                 continue          # it does not span these two floors
             heights, folds = _stair_heights(tris, lo, hi, origin, shape, cell_m)
             if folds:
-                skipped.append({"ref": stair["ref"], "why": f"it folds over itself between {lo:.2f} m and {hi:.2f} m"})
+                skipped.append({"ref": stair["ref"], "globalId": stair["globalId"], "why": f"it folds over itself between {lo:.2f} m and {hi:.2f} m"})
                 joined = True
                 continue
             run, reached = _stair_run(heights, lo, hi, cell_m)
@@ -605,7 +614,8 @@ def walkable_floors(model: Model, levels: list[float], *, cell_m: float = 0.1, m
                            "lowerM": round(lo, 4), "upperM": round(hi, 4), "widthM": round(reached * cell_m * cell_m / run, 2),
                            "lengthM": round(run, 2), "at": [i0, j0], "shape": [i1 - i0, j1 - j0], "file": name})
         if not joined:
-            skipped.append({"ref": stair["ref"], "why": "its walking surface does not lead from one floor to the next"})
+            skipped.append({"ref": stair["ref"], "globalId": stair["globalId"], "why": "its walking surface does not lead from one floor to the next"})
+    _check_layers(shape, len(floors), len(stairs), cell_m)
     record = {"walkable": "1.1", "origin": _r(origin), "cellM": cell_m, "shape": [shape[0], shape[1]],
               "floorM": floors[0]["floorM"], "bandM": list(BAND_M), "file": floors[0]["file"],
               "codes": {"0": "blocked", "1": "free", "2": "no floor"},
