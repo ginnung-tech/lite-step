@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from tools.sim import envs
 from tools.sim import model as sim_model
 from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result, check_scenario, check_solver,
                                INPUT_FILES, file_inputs, with_defaults, write_json)
@@ -160,6 +161,8 @@ class Run:
     refs: set[str]
     cached: bool = False
     wall_s: float = 0.0
+    #: the outside programs the solver requires, as found here: ``{"program", "path", "version"}``
+    programs: tuple = ()
 
 
 def _copy_files(named: list[tuple[str, str, str]], beside: Path, into: Path) -> list[str]:
@@ -211,6 +214,8 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
             raise SimError("inputs.occupants", f"{people} people is over this solver's budget of {int(budget['maxPeople'])}")
     if "maxSimulatedS" in budget and isinstance(inputs.get("duration_s"), (int, float)) and inputs["duration_s"] > budget["maxSimulatedS"]:
         raise SimError("inputs.duration_s", f"{inputs['duration_s']} s is over this solver's budget of {budget['maxSimulatedS']} s")
+    # What the solver needs from this computer, before anything is exported.
+    programs = envs.find_programs(solver.record.get("requires", []))
     if solver.record["level"] != solver.level:
         print(f"warning: {solver.id} claims level '{solver.record['level']}'; it is not granted for this build, so it runs as '{solver.level}'",
               file=sys.stderr)
@@ -237,7 +242,9 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         copied = _copy_files(file_inputs(solver.record["inputs"], inputs), scenario_path.parent, staging / "in" / "files")
         inputs_sha = _hash_files([(name, staging / "in" / "model" / name) for name in written]
                                  + [(f"files/{name}", staging / "in" / "files" / name) for name in copied])
-        run_id = "run-" + hashlib.sha256(f"{scenario_sha}{inputs_sha}{solver.sha256}".encode("ascii")).hexdigest()[:12]
+        # Another version of an outside program is another run.
+        with_programs = "".join(f"{p['program']}={p['version'] or ''}" for p in programs)
+        run_id = "run-" + hashlib.sha256(f"{scenario_sha}{inputs_sha}{solver.sha256}{with_programs}".encode("utf-8")).hexdigest()[:12]
         folder = Path(run_dir) if run_dir else runs_dir() / run_id
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():
             try:
@@ -248,7 +255,8 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
                             _restamp(folder, head)
                         except OSError as exc:   # the kept result is still the answer; only its stamp is old
                             print(f"warning: {run_id} is kept but could not be stamped with {head[:12]}: {exc}", file=sys.stderr)
-                    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True)
+                    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True,
+                               programs=tuple(programs))
             except ValueError:
                 pass
         if folder.exists():
@@ -263,9 +271,11 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         "timeoutS": solver.record["run"]["timeoutS"],
         "solver": {"id": solver.id, "version": solver.record["version"], "sha256": solver.sha256,
                    "method": solver.record["method"]["summary"]},
-        "scenarioSha256": scenario_sha, "inputsSha256": inputs_sha})
+        "scenarioSha256": scenario_sha, "inputsSha256": inputs_sha,
+        # The versions, never the paths: those name the person's own folders.
+        **({"programs": [{"program": p["program"], "version": p["version"]} for p in programs]} if programs else {})})
     (folder / "out").mkdir()
-    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs)
+    return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, programs=tuple(programs))
 
 
 def _clear_run(folder: Path) -> None:
@@ -315,8 +325,12 @@ def execute(run: Run) -> None:
         for arg in spec["argv"]:
             if "{bin}" in arg or "{dll}" in arg:
                 raise SimError("run.argv", "building a solver ({bin}, {dll}) is not built yet: name the program to start")
+            for found in run.programs:
+                arg = arg.replace("{program:%s}" % found["program"], found["path"])
             argv.append(arg.replace("{run}", str(run.folder)).replace("{solver}", str(run.solver.folder)))
         env = {k: v for k, v in os.environ.items() if k.upper() in ENV_PASSED}
+        if spec["env"] == "uv":
+            argv, env = envs.in_env(envs.ensure_env(run.solver.folder, runs_dir() / "envs", ENV_PASSED), argv, env)
         flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         with log.open("wb") as sink:
             try:

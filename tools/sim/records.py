@@ -41,6 +41,10 @@ _ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 _RUN_ID = re.compile(r"run-[0-9a-f]{12}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+_PROGRAM = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_ONE_BOUND = r"\s*(>=|<=|==|>|<)\s*(\d+(?:\.\d+)*)\s*"
+_VERSION_SPEC = re.compile(rf"{_ONE_BOUND}(?:,{_ONE_BOUND})*")
+_PROGRAM_IN_ARGV = re.compile(r"\{program:([^}]*)\}")
 _FILE_PART = re.compile(r"[A-Za-z0-9._-]+")
 _EXTENSION = re.compile(r"[a-z0-9]{1,12}")
 _CALENDAR = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
@@ -219,7 +223,7 @@ def check_schema(schema: Any, path: str = "inputs", in_list: bool = False) -> No
 
 def check_solver(doc: Any) -> dict:
     d = _keys(doc, ("simSolver", "id", "version", "title", "author", "licence", "source", "method", "level", "needs",
-                    "inputs", "outputs", "budget", "run"), (), "")
+                    "inputs", "outputs", "budget", "run"), ("requires",), "")
     if d["simSolver"] != VERSION:
         raise SimError("simSolver", f"must be \"{VERSION}\"")
     _match(d["id"], _SOLVER_ID, "id", "<vendor>.<name>, each part of a-z, 0-9 and -")
@@ -277,10 +281,17 @@ def check_solver(doc: Any) -> dict:
             raise SimError("run.env", "only a built-in solver runs as builtin")
         if d["budget"] is None:
             raise SimError("budget", "a built-in solver states its budget")
+        if "requires" in d:
+            raise SimError("requires", "a built-in solver requires no outside program")
     else:
         argv = run.get("argv")
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
             raise SimError("run.argv", "must be a non-empty list of strings")
+        programs = check_requires(d.get("requires", []))
+        for i, arg in enumerate(argv):
+            for name in _PROGRAM_IN_ARGV.findall(arg):
+                if name not in programs:
+                    raise SimError(f"run.argv[{i}]", f"names the program '{name}', which requires does not list")
     if d["budget"] is not None:
         if not isinstance(d["budget"], dict) or not d["budget"]:
             raise SimError("budget", "must be an object or null")
@@ -288,6 +299,43 @@ def check_solver(doc: Any) -> dict:
             if _num(v, f"budget.{key}") <= 0:
                 raise SimError(f"budget.{key}", MUST_BE_ABOVE_0)
     return d
+
+
+def check_requires(requires: Any) -> list[str]:
+    """The outside programs a solver says it needs (1.7). Returns their names."""
+    if not isinstance(requires, list):
+        raise SimError("requires", "must be a list")
+    names: list[str] = []
+    for i, item in enumerate(requires):
+        r = _keys(item, ("program",), ("version", "versionArgv", "get"), f"requires[{i}]")
+        _match(r["program"], _PROGRAM, f"requires[{i}].program", "a program's name in a-z, 0-9, '.', '_' and '-'")
+        if r["program"] in names:
+            raise SimError(f"requires[{i}].program", USED_TWICE)
+        names.append(r["program"])
+        if "version" in r:
+            _match(r["version"], _VERSION_SPEC, f"requires[{i}].version", "bounds like \">=23.1\" or \">=3.0, <4\"")
+        if "versionArgv" in r:
+            said = r["versionArgv"]
+            if not isinstance(said, list) or len(said) > 8 or not all(isinstance(a, str) and a for a in said):
+                raise SimError(f"requires[{i}].versionArgv", "must be a list of at most 8 non-empty strings")
+        if "get" in r and not (isinstance(r["get"], str) and r["get"].startswith("https://") and len(r["get"]) <= 300
+                               and not any(c.isspace() for c in r["get"])):
+            raise SimError(f"requires[{i}].get", "must be an https:// address")
+    return names
+
+
+def version_fits(found: str, spec: str) -> bool:
+    """Whether the dotted number ``found`` meets every bound of ``spec`` (already checked)."""
+    def parts(text: str, width: int) -> tuple[int, ...]:
+        numbers = [int(n) for n in text.split(".")]
+        return tuple(numbers + [0] * (width - len(numbers)))
+
+    for op, bound in re.findall(r"(>=|<=|==|>|<)\s*(\d+(?:\.\d+)*)", spec):
+        width = max(found.count("."), bound.count(".")) + 1
+        a, b = parts(found, width), parts(bound, width)
+        if not {">=": a >= b, "<=": a <= b, "==": a == b, ">": a > b, "<": a < b}[op]:
+            return False
+    return True
 
 
 # ------------------------------------------------------------------------ scenario
