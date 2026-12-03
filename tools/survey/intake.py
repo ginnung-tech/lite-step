@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -50,6 +51,17 @@ SKY_SHARE = 0.05
 MODEL_IN_SKY_GATE = 0.08
 #: or if the model apex protrudes more than this many pixels into clear sky above structure
 APEX_SKY_GAP_PX = 12.0
+
+#: a candidate camera farther from the model's bounding box than this many box diagonals is refused: at ten
+#: diagonals the whole model spans about 6 degrees of view, too small for control points to have been marked on it
+FAR_POSE_DIAGONALS = 10.0
+#: ... and never less than this many metres, so a small model (a carport) keeps ordinary standoff distances
+FAR_POSE_FLOOR_M = 30.0
+#: a camera's reason and its align question start with this when every candidate pose was refused as too far
+#: away: nothing plausible was found, which is not the same as nothing matching
+NO_PLAUSIBLE_POSE = "no plausible pose"
+
+logger = logging.getLogger(__name__)
 
 PICTURE_KINDS = ("elevation", "plan", "section", "detail_plane", "perspective", "photo", "viewer_screenshot",
                  "screenshot", "sketch")
@@ -626,10 +638,31 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
         entry["agreement"] = agree
     if sky_info is not None:
         entry["skyOverlap"] = sky_info
+    options: list[dict] = []
+    refused: list[dict] = []
+    if not passed:
+        options = candidate_poses(wd, source_id, img, points, trials, scene, camera_version=version + 1,
+                                  refused=refused)
+    nothing_plausible = not passed and not options and bool(refused)
+    if nothing_plausible:
+        # first in the reason, so the 500-character cut cannot drop it
+        entry["reason"] = (f"{NO_PLAUSIBLE_POSE}: all {len(refused)} candidate camera poses stand farther than "
+                           f"{refused[0]['marginM']:.0f} m from the model (the nearest at "
+                           f"{min(r['distanceM'] for r in refused):.0f} m), so none was rendered or offered. "
+                           f"{entry['reason']}")[:500]
     _record(wd, entry)
     if not passed:
-        options = candidate_poses(wd, source_id, img, points, trials, scene, camera_version=version + 1)
-        if len(options) >= 2:
+        if nothing_plausible:
+            doubt_words = ""
+            if doubt is not None and doubt["index"] is not None:
+                x, y = (int(round(v)) for v in doubt["px"])
+                doubt_words = f" I am least sure of the point I marked at ({x}, {y})."
+            n_points = 2 if doubt_words else 4
+            ask_align(wd, source_id, now=now, points=n_points, topic=topic, question=(
+                f"I found {NO_PLAUSIBLE_POSE} for your picture: every camera position my points allow stands far "
+                f"outside the model.{doubt_words} Please click {n_points} points on the picture, then the same "
+                "points on the model."))
+        elif len(options) >= 2:
             doubt_words = ""
             if doubt is not None and doubt["index"] is not None:
                 x, y = (int(round(v)) for v in doubt["px"])
@@ -665,6 +698,41 @@ def pose_warnings(camera: dict) -> list[str]:
     return warnings
 
 
+def scene_box(scene) -> tuple[np.ndarray, np.ndarray] | None:
+    """The scene's axis-aligned bounding box (lo, hi), or None when it has no geometry."""
+    verts = getattr(scene, "vertices", None)
+    if verts is None or not len(verts):
+        return None
+    v = np.asarray(verts, dtype=np.float64)
+    return v.min(axis=0), v.max(axis=0)
+
+
+def far_pose_margin(box: tuple[np.ndarray, np.ndarray]) -> float:
+    """How far from the box a candidate camera may stand, in metres."""
+    return max(FAR_POSE_DIAGONALS * float(np.linalg.norm(box[1] - box[0])), FAR_POSE_FLOOR_M)
+
+
+def distance_to_box(position: Iterable[float], box: tuple[np.ndarray, np.ndarray]) -> float:
+    """From a point to the box, in metres: 0 inside it. Not to its centre: a camera inside a long model is
+    far from the centre and still in the scene."""
+    p = np.asarray(list(position), dtype=np.float64)
+    return float(np.linalg.norm(np.maximum(np.maximum(box[0] - p, p - box[1]), 0.0)))
+
+
+def _refuse_far(cam, box: tuple[np.ndarray, np.ndarray] | None, refused: list[dict], what: str) -> bool:
+    """True when the candidate stands beyond the margin: it is logged and listed in `refused`, once. Call it
+    before rendering the candidate."""
+    if box is None:
+        return False
+    d, margin = distance_to_box(cam.position, box), far_pose_margin(box)
+    if d <= margin:
+        return False
+    logger.warning("[survey.intake] candidate pose refused (%s): %.1f m from the model's box, over the %.1f m "
+                   "margin", what, d, margin)
+    refused.append({"distanceM": d, "marginM": margin, "what": what})
+    return True
+
+
 def pose_label(camera: dict) -> str:
     """A candidate in words: where the camera stands, pitch, vFoV, and Z seen from the model's origin."""
     x, y, z = (float(v) for v in camera.get("viewPoint", [0.0, 0.0, 0.0]))
@@ -689,8 +757,9 @@ def _rotate_xy_world(world: np.ndarray, deg: int, center_xy: tuple[float, float]
 
 
 def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_h: int,
-                         scene, img: np.ndarray) -> list[dict]:
-    """Test 90/180/270 deg XY rotations around the model XY center to recover face-swapped fits."""
+                         scene, img: np.ndarray, *, refused: list[dict] | None = None) -> list[dict]:
+    """Test 90/180/270 deg XY rotations around the model XY center to recover face-swapped fits. A rotation
+    whose camera stands too far from the model (`far_pose_margin`) is not rendered; it is appended to `refused`."""
     from .drone import Drone
     from .overlay import outline_agreement
 
@@ -702,6 +771,8 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
         if verts is not None and len(verts) else None
     )
     out = []
+    box = scene_box(scene)
+    refused = [] if refused is None else refused
     for deg in (90, 180, 270):
         w_rot = _rotate_xy_world(world, deg, center_xy=center_xy)
         try:
@@ -709,6 +780,8 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
         except ValueError:
             continue
         cam = fit.camera
+        if _refuse_far(cam, box, refused, f"rotated {deg} deg"):
+            continue
         hit = Drone(scene).render(cam).hit
         outline = outline_agreement(structure, hit, TOL_PX)
         in_sky, _ = sky_overlap(img, hit)
@@ -720,10 +793,17 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
 
 
 def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list[dict],
-                    trials: list[tuple[float, float, int]], scene, *, camera_version: int) -> list[dict]:
+                    trials: list[tuple[float, float, int]], scene, *, camera_version: int,
+                    refused: list[dict] | None = None) -> list[dict]:
     """The distinct poses the points allow: all of them, each leave-one-out fit, and (when a scene is
     supplied) face rotations around Z; ranked by outline agreement minus sky overlap, each with its overlay
-    (`sources/{id}.cand-{k}.png`). These are what the person is shown to pick from."""
+    (`sources/{id}.cand-{k}.png`). These are what the person is shown to pick from.
+
+    With a scene, a pose standing too far from the model (`far_pose_margin`) is neither rendered nor offered;
+    each is appended to `refused` (`distanceM`, `marginM`). No options with a non-empty `refused` means
+    nothing plausible was found, which the caller says as such."""
+    refused = [] if refused is None else refused
+    box = scene_box(scene) if scene is not None else None
     h, w = img.shape[:2]
     world = np.array([p["world"] for p in points], dtype=np.float64)
     px = np.array([p["px"] for p in points], dtype=np.float64)
@@ -745,6 +825,10 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
         fwd = np.asarray(cam.direction) / np.linalg.norm(cam.direction)
         if _is_dup(cam, fwd):
             continue
+        left_out = sorted(set(range(len(points))) - set(keep))
+        what = f"without point {left_out[0] + 1}" if left_out else "all points"
+        if _refuse_far(cam, box, refused, what):
+            continue
         outline = None
         sky = 0.0
         hit = None
@@ -759,7 +843,7 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
                       "outline": outline, "sky": sky, "hit": hit, "rotDeg": 0})
     if scene is not None and len(points) >= 4:
         base_score = (found[0]["outline"] or 0.0) - 0.5 * found[0]["sky"] if found else -1.0
-        for rc in check_face_rotations(world, px, w, h, scene, img):
+        for rc in check_face_rotations(world, px, w, h, scene, img, refused=refused):
             if rc["outline"] - 0.5 * rc["sky"] > base_score + 0.05 and not _is_dup(rc["cam"], rc["fwd"]):
                 found.append(rc)
     found.sort(key=lambda c: (-((c["outline"] or 0.0) - 0.5 * c["sky"]), c["residual"]))
@@ -928,7 +1012,8 @@ def write_index(workdir: str | Path, *, now: str) -> dict:
     return idx
 
 
-__all__ = ["IntakeError", "add_partials", "answer_align", "candidate_poses", "check_face_rotations", "pose_label",
-           "pose_warnings", "sky_overlap", "add_source", "ask_align", "camera_from_bcfv", "camera_to_bcf",
+__all__ = ["FAR_POSE_DIAGONALS", "FAR_POSE_FLOOR_M", "NO_PLAUSIBLE_POSE", "IntakeError", "add_partials",
+           "answer_align", "candidate_poses", "check_face_rotations", "distance_to_box", "far_pose_margin",
+           "pose_label", "pose_warnings", "scene_box", "sky_overlap", "add_source", "ask_align", "camera_from_bcfv", "camera_to_bcf",
            "check_points", "fit_points", "fit_viewer", "no_fit", "structure_mask", "survey_dir", "write_index",
            "write_photo_ink"]
