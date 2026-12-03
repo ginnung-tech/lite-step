@@ -372,6 +372,9 @@ def test_the_contracts_valid_fixtures_are_read():
     bent = check_result(CONTRACT / "bent-beam", known_refs=set())
     assert bent["record"]["items"][0]["kind"] == "displacement"
     assert bent["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a displacement names are refs like any other"
+    both = check_result(CONTRACT / "bent-beam-moment", known_refs=set())
+    assert [(i["id"], i["kind"], i["stations"]) for i in both["record"]["items"]] == [("bend", "displacement", 5), ("forces", "diagram", 9)],         "a member that bends, with its moment: the two items need not hold the same number of stations"
+    assert read_npy(CONTRACT / "bent-beam-moment" / "forces" / "my" / "00002.npy")[0, 4] == pytest.approx(8.0)
     cases = check_result(CONTRACT / "cantilever-cases", known_refs=set())
     assert [c["id"] for c in cases["record"]["cases"]] == ["dead", "snow"]
     rooms = check_result(CONTRACT / "warm-rooms", known_refs={"space:living"})
