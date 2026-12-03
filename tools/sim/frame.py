@@ -354,7 +354,13 @@ def analyse(frame: dict, line_loads: dict[str, float], self_weight: bool = True)
     pieces: list[dict] = []
     for m in frame["members"]:
         rot = np.array([m["x"], m["y"], m["z"]], dtype=float)        # rows: the member's axes in the model's
-        load = (m["densityKgPerM3"] * m["areaM2"] * G_M_S2 if self_weight else 0.0) + float(line_loads.get(m["ref"], 0.0))
+        # A member weighs what its own geometry does. The line it is analysed as may be longer or
+        # shorter (a column runs on to the axis of the beam it carries), so its weight is spread
+        # along that line: the sum is the element's weight, whatever the joints did to its ends.
+        real = float(np.linalg.norm(np.array(m["axis"][1], dtype=float) - np.array(m["axis"][0], dtype=float)))
+        run = sum(float(np.linalg.norm(nodes[b] - nodes[a])) for a, b in zip(m["nodes"][:-1], m["nodes"][1:]))
+        own = m["densityKgPerM3"] * m["areaM2"] * G_M_S2 * real / run if self_weight else 0.0
+        load = own + float(line_loads.get(m["ref"], 0.0))
         q_local = rot @ np.array([0.0, 0.0, -load])
         for a, b in zip(m["nodes"][:-1], m["nodes"][1:]):
             length = float(np.linalg.norm(nodes[b] - nodes[a]))

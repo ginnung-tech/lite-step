@@ -529,7 +529,7 @@ def test_a_portal_frame_lies_between_built_in_and_simply_supported(tmp_path):
     assert moved[columns[0], 4, 0] == pytest.approx(-moved[columns[1], 4, 0], rel=1e-4), "the columns bow alike"
     assert abs(moved[columns[0], 4, 0]) > 1e-5, "and they do bow"
     carried = float(next(e["text"] for e in s["events"] if e["kind"] == "reaction").split("carry ")[1].split(" kN")[0])
-    weight = (q * BEAM_L + 2 * RHO_C24 * 0.04 * 9.81 * 3.15) / 1000
+    weight = (q * BEAM_L + 2 * RHO_C24 * 0.04 * 9.81 * 3.0) / 1000
     assert carried == pytest.approx(weight, abs=0.06), "what the supports carry is what was put on"
 
 
@@ -540,8 +540,9 @@ def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path
 
     - the beam weighs 420 kg/m3 x 0.2 m x 0.3 m x 9.81 = 247.212 N/m, so it bears 4,247.212 N/m;
     - over 4.2 m that is 17,838.290 N, half of it 8,919.145 N;
-    - a column is a line of 3.15 m (up to the beam's axis): 420 x 0.04 m2 x 9.81 x 3.15 = 519.145 N;
-    - each support carries 8,919.145 + 519.145 = 9,438.290 N = 9.4383 kN, the two 18.8766 kN.
+    - a column is 3.0 m tall and weighs that, though the line it is analysed as runs 3.15 m, up to
+      the beam's axis: 420 x 0.04 m2 x 9.81 x 3.0 = 494.424 N;
+    - each support carries 8,919.145 + 494.424 = 9,413.569 N = 9.4136 kN, the two 18.8271 kN.
     """
     project = _frame_project(tmp_path / "portal", portal=True)
     s = run_frame(project, tmp_path, "reactions", {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]})
@@ -557,9 +558,9 @@ def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path
     assert s["unresolvedRefs"] == [], "and the model has them"
 
     beam_n = (4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81) * BEAM_L
-    column_n = RHO_C24 * 0.04 * 9.81 * 3.15
+    column_n = RHO_C24 * 0.04 * 9.81 * 3.0
     by_hand_kn = (beam_n / 2 + column_n) / 1000
-    assert by_hand_kn == pytest.approx(9.4383, abs=5e-5), "the arithmetic of the docstring"
+    assert by_hand_kn == pytest.approx(9.4136, abs=5e-5), "the arithmetic of the docstring"
     assert s["frames"] == 11
     last = read_npy(folder / "reactions" / "00010.npy")
     assert last.dtype == np.dtype("<f4")
@@ -571,10 +572,56 @@ def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path
     assert item["range"] == pytest.approx([0.0, by_hand_kn], rel=1e-5, abs=1e-12)
 
     said = [e for e in s["events"] if e["kind"] == "reaction"]
-    assert said[0]["text"] == "the supports carry 18.9 kN in all", "the total is still said, first"
+    assert said[0]["text"] == "the supports carry 18.8 kN in all", "the total is still said, first"
     assert "ref" not in said[0]
     assert {e["ref"]: e["text"] for e in said[1:]} == {"column:west": "column:west carries 9.4 kN", "column:east": "column:east carries 9.4 kN"}
     assert all(e["t"] == pytest.approx(10.0) and e["at"][2] == pytest.approx(0.0, abs=1e-6) for e in said[1:]), "at the last step, at the foot"
+
+
+def test_a_frame_under_its_own_weight_alone_weighs_what_its_elements_do(tmp_path):
+    """Checked by hand: two columns of 200 x 200 mm, 3.0 m tall, and a lintel of 200 x 300 mm, 4.2 m
+    long, all of C24 at 420 kg/m3. A column is joined to the lintel at the lintel's axis, 150 mm above
+    its own top, and that reach is no timber:
+
+    - a column weighs 420 x 0.2 x 0.2 x 3.0 x 9.81 = 494.424 N;
+    - the lintel weighs 420 x 0.2 x 0.3 x 4.2 x 9.81 = 1,038.290 N;
+    - the supports carry 2 x 494.424 + 1,038.290 = 2,027.138 N, and each of the two half of it.
+    """
+    project = _frame_project(tmp_path / "portal", portal=True)
+    s = run_frame(project, tmp_path, "own-weight", {})
+    column_n = RHO_C24 * 0.2 * 0.2 * 3.0 * 9.81
+    lintel_n = RHO_C24 * BEAM_B * BEAM_H * BEAM_L * 9.81
+    assert 2 * column_n + lintel_n == pytest.approx(2027.138, abs=1e-3), "the arithmetic of the docstring"
+    last = read_npy(Path(s["folder"]) / "reactions" / "00010.npy").astype(np.float64) * 1000.0
+    assert last.shape == (2,)
+    assert float(last.sum()) == pytest.approx(2 * column_n + lintel_n, rel=1e-5), "the supports carry the weight of what is built, no more"
+    assert last.tolist() == pytest.approx([column_n + lintel_n / 2] * 2, rel=1e-5)
+
+
+def test_a_frame_with_more_members_than_the_solver_takes_is_refused(tmp_path, monkeypatch):
+    """The solver states how many members it takes (``budget.maxMembers``). Three members where it
+    takes two is refused before anything is solved, with both numbers; three where it takes three runs."""
+    stated = json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.frame" / "solver.json").read_text(encoding="utf-8"))
+    assert stated["budget"] == {"maxMembers": 2000}
+    project = _frame_project(tmp_path / "portal", portal=True)
+    real_solvers = runner.solvers
+
+    def taking(most: int):
+        def solvers(*args, **kw):
+            found, refused = real_solvers(*args, **kw)
+            for solver in found:
+                if solver.id == "ginnung.frame":
+                    solver.record["budget"] = {"maxMembers": most}
+            return found, refused
+        return solvers
+
+    monkeypatch.setattr(runner, "solvers", taking(2))
+    with pytest.raises(SimError) as refused:
+        run_frame(project, tmp_path, "too-many", {})
+    assert refused.value.path == "frame"
+    assert "3 members" in refused.value.reason and "budget of 2" in refused.value.reason, str(refused.value)
+    monkeypatch.setattr(runner, "solvers", taking(3))
+    assert run_frame(project, tmp_path, "just-enough", {})["frames"] == 11, "as many members as the budget is within it"
 
 
 def test_a_member_on_two_supports_gets_both_and_a_shared_support_is_shared_out():
