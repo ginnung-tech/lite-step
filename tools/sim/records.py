@@ -27,7 +27,7 @@ MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "w
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area", "heat_flow")
+              "air_flow", "area", "heat_flow", "force")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
@@ -79,6 +79,18 @@ def write_json(path: Path, doc: Any) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+
+
+def model_storeys(run: Path) -> list[dict]:
+    """The model's storeys for a result's ``storeys``: ``[{ref, globalId, elevationM}]``, lowest first,
+    as the run's ``spaces`` input states them. A model with no storey gives an empty list; nothing is
+    made up from rooms or geometry. A run that was not given ``spaces`` is refused, not read as "none"."""
+    source = Path(run) / "in" / "model" / "spaces.json"
+    if not source.is_file():
+        raise SimError("needs", "the solver writes the model's storeys and so needs the export 'spaces' (in/model/spaces.json is missing)")
+    stated = json.loads(source.read_text(encoding="utf-8")).get("storeys", [])
+    return sorted(({"ref": s["ref"], "globalId": s["globalId"], "elevationM": float(s["elevationM"])} for s in stated),
+                  key=lambda s: s["elevationM"])
 
 
 def canonical_sha256(doc: Any) -> str:
@@ -341,7 +353,7 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
     if not (root / RESULT_FILE).is_file():
         raise SimError(RESULT_FILE, "missing")
     d = _keys(_json_file(root / "result.json", "result.json"),
-              ("result", "runId", "title", "sim", "frame", "units", "time", "compression", "grid", "items"), (), "")
+              ("result", "runId", "title", "sim", "frame", "units", "time", "compression", "grid", "items"), ("storeys",), "")
     if d["result"] != VERSION:
         raise SimError("result", f"must be \"{VERSION}\"")
     _match(d["runId"], _RUN_ID, "runId", "run- and 12 lower-case hex characters")
@@ -382,6 +394,7 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
         raise SimError("items", MUST_BE_FULL_LIST)
 
     ctx = _Reading(root=root, frames=frames, suffix=suffix, grid_shape=grid_shape)
+    ctx.refs += _check_storeys(d.get("storeys", []))
     seen: dict[str, str] = {}
     for i, item in enumerate(d["items"]):
         p = f"items[{i}]"
@@ -414,6 +427,24 @@ class _Reading:
     grid_shape: Optional[tuple[int, ...]]
     refs: list[str] = field(default_factory=list)
     people: int = 0
+
+
+def _check_storeys(storeys: Any) -> list[str]:
+    """Where the floors are: the model's storeys, lowest first; an empty list for a model with none.
+    Returns their GlobalIds, which are refs like any other."""
+    if not isinstance(storeys, list):
+        raise SimError("storeys", MUST_BE_LIST)
+    below = -math.inf
+    for i, storey in enumerate(storeys):
+        at = f"storeys[{i}]"
+        st = _keys(storey, ("ref", "globalId", "elevationM"), (), at)
+        _text(st["ref"], f"{at}.ref")
+        _text(st["globalId"], f"{at}.globalId")
+        level = _num(st["elevationM"], f"{at}.elevationM")
+        if level < below:
+            raise SimError(f"{at}.elevationM", "storeys are listed lowest first")
+        below = level
+    return [s["globalId"] for s in storeys]
 
 
 def _check_grid(grid: Any) -> tuple[int, ...]:

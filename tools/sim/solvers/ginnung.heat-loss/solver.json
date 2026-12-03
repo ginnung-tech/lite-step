@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-loss",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "title": "Heat loss",
   "author": "Ginnung",
   "licence": "MIT",
@@ -18,7 +18,8 @@
   },
   "level": "experimental",
   "needs": [
-    { "export": "thermal" }
+    { "export": "thermal" },
+    { "export": "spaces" }
   ],
   "inputs": {
     "type": "object",

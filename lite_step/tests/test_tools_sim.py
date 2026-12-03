@@ -533,6 +533,66 @@ def test_a_portal_frame_lies_between_built_in_and_simply_supported(tmp_path):
     assert carried == pytest.approx(weight, abs=0.06), "what the supports carry is what was put on"
 
 
+def test_each_column_carries_half_of_what_lies_on_it_and_its_own_weight(tmp_path):
+    """Checked by hand: a 200 x 300 mm C24 beam, 4.2 m long, lies on two 200 x 200 mm columns under
+    4,000 N/m and its own weight. The frame is alike on both sides, so each column takes half of
+    what lies on it, whatever the joints are, and its own weight on top:
+
+    - the beam weighs 420 kg/m3 x 0.2 m x 0.3 m x 9.81 = 247.212 N/m, so it bears 4,247.212 N/m;
+    - over 4.2 m that is 17,838.290 N, half of it 8,919.145 N;
+    - a column is a line of 3.15 m (up to the beam's axis): 420 x 0.04 m2 x 9.81 x 3.15 = 519.145 N;
+    - each support carries 8,919.145 + 519.145 = 9,438.290 N = 9.4383 kN, the two 18.8766 kN.
+    """
+    project = _frame_project(tmp_path / "portal", portal=True)
+    s = run_frame(project, tmp_path, "reactions", {"line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]})
+    folder = Path(s["folder"])
+    record = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    item = next(i for i in record["items"] if i["id"] == "reactions")
+    assert (item["kind"], item["on"], item["quantity"], item["unit"]) == ("field", "element", "force", "kN")
+
+    frame = json.loads((folder.parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    names = {m["globalId"]: m["ref"] for m in frame["members"]}
+    ids = json.loads((folder / "reactions" / "elements.json").read_text(encoding="utf-8"))
+    assert sorted(names[i] for i in ids) == ["column:east", "column:west"], "the members that stand on a support, by GlobalId"
+    assert s["unresolvedRefs"] == [], "and the model has them"
+
+    beam_n = (4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81) * BEAM_L
+    column_n = RHO_C24 * 0.04 * 9.81 * 3.15
+    by_hand_kn = (beam_n / 2 + column_n) / 1000
+    assert by_hand_kn == pytest.approx(9.4383, abs=5e-5), "the arithmetic of the docstring"
+    assert s["frames"] == 11
+    last = read_npy(folder / "reactions" / "00010.npy")
+    assert last.dtype == np.dtype("<f4")
+    assert last.shape == (2,)
+    assert last.tolist() == pytest.approx([by_hand_kn, by_hand_kn], rel=1e-5), "positive: the support pushes up"
+    assert float(last.astype(np.float64).sum()) == pytest.approx((beam_n + 2 * column_n) / 1000, rel=1e-5), "they add up to all that was put on"
+    assert np.abs(read_npy(folder / "reactions" / "00000.npy")).max() < 1e-9, "no load, nothing to carry"
+    assert read_npy(folder / "reactions" / "00005.npy").tolist() == pytest.approx([by_hand_kn / 2] * 2, rel=1e-5), "half the load, half the reaction"
+    assert item["range"] == pytest.approx([0.0, by_hand_kn], rel=1e-5, abs=1e-12)
+
+    said = [e for e in s["events"] if e["kind"] == "reaction"]
+    assert said[0]["text"] == "the supports carry 18.9 kN in all", "the total is still said, first"
+    assert "ref" not in said[0]
+    assert {e["ref"]: e["text"] for e in said[1:]} == {"column:west": "column:west carries 9.4 kN", "column:east": "column:east carries 9.4 kN"}
+    assert all(e["t"] == pytest.approx(10.0) and e["at"][2] == pytest.approx(0.0, abs=1e-6) for e in said[1:]), "at the last step, at the foot"
+
+
+def test_a_member_on_two_supports_gets_both_and_a_shared_support_is_shared_out():
+    from tools.sim.frame import _reaction_events, member_reactions
+    frame = {"nodes": [[0, 0, 0], [4, 0, 0], [2, 0, 0], [2, 0, 3]],
+             "members": [{"ref": "beam:sill", "globalId": "a", "nodes": [0, 2, 1]},
+                         {"ref": "column:post", "globalId": "b", "nodes": [2, 3]},
+                         {"ref": "beam:top", "globalId": "c", "nodes": [3]}]}
+    carried, shared = member_reactions(frame, {0: [0.0, 0.0, 1000.0], 1: [0.0, 0.0, 3000.0], 2: [5.0, 0.0, -2000.0]})
+    assert shared, "the sill and the post stand on one support"
+    assert [(c["member"]["ref"], c["n"]) for c in carried] == [("beam:sill", pytest.approx(3000.0)), ("column:post", pytest.approx(-1000.0))], \
+        "both ends and half of the shared support; half of it for the post; nothing for a member on no support"
+    assert sum(c["n"] for c in carried) == pytest.approx(2000.0), "shared out, the values still add up to the whole"
+    texts = [e["text"] for e in _reaction_events(carried, 2000.0, shared)]
+    assert texts[:3] == ["the supports carry 2.0 kN in all", "beam:sill carries 3.0 kN", "column:post is held down with 1.0 kN: its support pulls"]
+    assert "shared out evenly" in texts[3], "what was assumed is said"
+
+
 def test_a_frame_says_what_it_cannot_take(tmp_path, project):
     with pytest.raises(SimError) as refused:
         run_frame(project, tmp_path, "no-frame", {})
@@ -974,3 +1034,126 @@ def test_a_surface_with_no_u_value_has_no_temperature_and_one_to_a_room_is_as_wa
     assert [o["ref"] for o in owners] == ["space:living", "space:bed"] or {o["ref"] for o in owners} == {"space:living", "space:bed"}
     temps = read_npy(folder / "surfaces" / "temperature" / "00000.npy")
     assert sum(o["count"] for o in owners) == len(temps) and float(temps.max()) == pytest.approx(20.0), "the wall between the rooms"
+
+
+# ----------------------------------------------------------------------------- where the floors are
+
+TWO_STOREYS = """
+from lite_step import compile_main
+from lite_step.models import Project, Storey, Wall, Slab, Space, Column, Beam, Box, Point, Material
+
+T, H, LX, LY = 200, 2500, 6000, 4000
+CONCRETE, TIMBER = Material(key="Concrete_C25-30"), Material(key="Timber_C24")
+
+
+def wall(name, x0, y0, x1, y1):
+    w = Wall(name=name)
+    w.add(Box(name="body", start=Point(x=x0, y=y0, z=0), end=Point(x=x1, y=y1, z=H), material=CONCRETE))
+    return w
+
+
+def slab(name, z):
+    s = Slab(name=name)
+    s.add(Box(name="body", start=Point(x=-T, y=-T, z=z), end=Point(x=LX + T, y=LY + T, z=z + 200), material=CONCRETE))
+    return s
+
+
+def generate_project():
+    proj = Project(name="Two storeys")
+    ground, upper = Storey(name="ground", elevation=0), Storey(name="upper", elevation=H + 200)
+    proj.add_storey(upper)                                  # the upper one first: the order is by level, not as written
+    proj.add_storey(ground)
+    room = Space(name="room")
+    room.add(Box(start=Point(x=0, y=0, z=0), end=Point(x=LX, y=LY, z=H)))
+    post = Column(name="post")                              # a frame beside the room, for the frame solver
+    post.add(Box(name="body", start=Point(x=9900, y=-100, z=0), end=Point(x=10100, y=100, z=3000), material=TIMBER))
+    arm = Beam(name="arm")
+    arm.add(Box(name="body", start=Point(x=9900, y=-100, z=3000), end=Point(x=12100, y=100, z=3300), material=TIMBER))
+    ground.add(wall("south", -T, -T, LX + T, 0), wall("north", -T, LY, LX + T, LY + T), wall("west", -T, 0, 0, LY),
+               wall("east", LX, 0, LX + T, LY), slab("floor", -200), room, post, arm)
+    upper.add(slab("deck", H))
+    return proj
+
+
+result = generate_project()
+
+if __name__ == "__main__":
+    compile_main()
+"""
+EVERY_SOLVER = [("ginnung.egress", {"occupants": [{"space": "space:room:storey:ground", "count": 2}], "duration_s": 10}),
+                ("ginnung.frame", {}), ("ginnung.leak", {}), ("ginnung.heat-loss", {})]
+
+
+@pytest.fixture(scope="module")
+def two_storeys(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("storeys") / "two"
+    (root / "model").mkdir(parents=True)
+    (root / "model" / "output.py").write_text(TWO_STOREYS, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
+def _storeys(summary: dict) -> list:
+    return json.loads((Path(summary["folder"]) / "result.json").read_text(encoding="utf-8"))["storeys"]
+
+
+@pytest.mark.parametrize("solver, inputs", EVERY_SOLVER, ids=[s for s, _ in EVERY_SOLVER])
+def test_every_built_in_result_says_where_the_floors_are(two_storeys, tmp_path, solver, inputs):
+    s = runner.run_scenario(scenario(tmp_path, "floors", inputs, solver=solver), ifc=two_storeys / "model" / "output.ifc", project=two_storeys)
+    storeys = _storeys(s)
+    assert [(st["ref"], st["elevationM"]) for st in storeys] == [("storey:ground", pytest.approx(0.0, abs=1e-9)), ("storey:upper", pytest.approx(2.7))], \
+        "both storeys, in metres, lowest first"
+    stated = json.loads((Path(s["folder"]).parent / "in" / "model" / "spaces.json").read_text(encoding="utf-8"))["storeys"]
+    assert storeys == stated, "as the model input states them: nothing is measured again"
+    assert s["unresolvedRefs"] == [], "a storey is named by a GlobalId the model has"
+
+
+def test_a_model_with_no_storey_gives_an_empty_list_and_never_a_guess(two_storeys, tmp_path):
+    import ifcopenshell
+    import ifcopenshell.api
+    ifc = ifcopenshell.open(str(two_storeys / "model" / "output.ifc"))
+    for storey in ifc.by_type("IfcBuildingStorey"):
+        ifcopenshell.api.run("root.remove_product", ifc, product=storey)
+    bare = tmp_path / "bare.ifc"
+    ifc.write(str(bare))
+    assert len(ifcopenshell.open(str(bare)).by_type("IfcBuildingStorey")) == 0, "the model has no storey left"
+    s = runner.run_scenario(scenario(tmp_path, "no-floors", {}, solver="ginnung.frame"), ifc=bare)
+    assert _storeys(s) == [], "the room and the column still stand at 0 m; no level is made up from them"
+    assert any(e["kind"] == "reaction" and e.get("ref") for e in s["events"]), "and the frame is solved all the same"
+
+
+def test_a_results_storeys_are_checked_and_a_result_without_them_is_still_read(tmp_path):
+    from tools.sim.records import model_storeys
+
+    def refused_at(storeys) -> str:
+        shutil.copytree(CONTRACT / "frame-load", tmp_path / "r", dirs_exist_ok=True)
+        doc = json.loads((CONTRACT / "frame-load" / "result.json").read_text(encoding="utf-8"))
+        assert "storeys" not in doc, "the contract's fixture is a result from before the key"
+        doc["storeys"] = storeys
+        (tmp_path / "r" / "result.json").write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(SimError) as refused:
+            check_result(tmp_path / "r")
+        return refused.value.path
+
+    ground, upper = ({"ref": "storey:ground", "globalId": "g", "elevationM": 0.0}, {"ref": "storey:upper", "globalId": "u", "elevationM": 2.7})
+    assert refused_at([upper, ground]) == "storeys[1].elevationM", "lowest first"
+    assert refused_at([{**ground, "heightM": 2.7}]) == "storeys[0].heightM", "an unknown key is refused here as anywhere"
+    assert refused_at([{"ref": "storey:ground", "elevationM": 0.0}]) == "storeys[0].globalId"
+    assert refused_at([{**ground, "elevationM": "0"}]) == "storeys[0].elevationM"
+    assert refused_at({"ground": 0.0}) == "storeys"
+    doc = json.loads((tmp_path / "r" / "result.json").read_text(encoding="utf-8"))
+    (tmp_path / "r" / "result.json").write_text(json.dumps({**doc, "storeys": [ground, upper]}), encoding="utf-8")
+    unresolved = check_result(tmp_path / "r", known_refs={"g"})["unresolvedRefs"]
+    assert "u" in unresolved, "a storey the model does not have is listed"
+    assert "g" not in unresolved
+
+    (tmp_path / "run" / "in" / "model").mkdir(parents=True)
+    with pytest.raises(SimError) as missing:
+        model_storeys(tmp_path / "run")
+    assert missing.value.path == "needs", "a run with no spaces input is not read as a model with no storeys"
+    assert "spaces" in missing.value.reason
+    (tmp_path / "run" / "in" / "model" / "spaces.json").write_text(json.dumps({"storeys": [upper, ground], "items": []}), encoding="utf-8")
+    assert [s["ref"] for s in model_storeys(tmp_path / "run")] == ["storey:ground", "storey:upper"]
+
