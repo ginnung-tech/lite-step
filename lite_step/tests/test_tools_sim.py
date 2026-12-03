@@ -973,7 +973,7 @@ def room(name, x0, x1):
 def generate_project():
     proj = Project(name="Two rooms")
     south = wall("south", -T, -T, 16400, 0)
-    win = Window(name="view", width=1200, height=1200)     # a frame and a pane: two materials, and no U-value stated
+    win = Window(name="view", width=1200, height=1200)     # a frame and a pane, and no U-value stated for the whole
     win.add(Box(name="frame", start=Point(x=0, y=60, z=0), end=Point(x=1200, y=140, z=50), material=Material(key="Timber_C24")))
     win.add(Box(name="glass", start=Point(x=0, y=90, z=50), end=Point(x=1200, y=110, z=1200), material=Material(key="Glass_Monolithic")))
     south.opening(win, along_center=2000 + T, up=900)
@@ -1005,6 +1005,28 @@ def two_rooms(tmp_path_factory) -> Path:
                           env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     return root
+
+
+@pytest.fixture(scope="module")
+def two_rooms_unsaid(tmp_path_factory) -> Path:
+    """The two rooms with a window whose pane is of a material that says nothing: not that it is
+    glass, and no conductivity."""
+    root = tmp_path_factory.mktemp("heat") / "two-rooms-unsaid"
+    (root / "model").mkdir(parents=True)
+    source = TWO_ROOMS.replace('material=Material(key="Glass_Monolithic")', 'material="acrylic"')
+    assert source != TWO_ROOMS
+    (root / "model" / "output.py").write_text(source, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "lite_step", str(root / "model" / "output.py")], cwd=str(REPO),
+                          env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return root
+
+
+#: The window of TWO_ROOMS by hand: 1.2 x 1.2 m, of which the room sees 1.2 x 1.15 m of glass over a
+#: rail of 1.2 x 0.05 m. The pane is 20 mm of glass at 1.0 W/mK, the rail 80 mm of timber at 0.12 W/mK.
+GLAZED = 1.15 / 1.2
+U_PANE, U_RAIL = 1 / (0.13 + 0.02 / 1.0 + 0.04), 1 / (0.13 + 0.08 / 0.12 + 0.04)
+U_WINDOW = GLAZED * U_PANE + (1 - GLAZED) * U_RAIL
 
 
 def run_heat(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
@@ -1074,10 +1096,11 @@ def test_a_closed_box_loses_what_the_hand_calculation_says(heat_box, tmp_path):
     assert _room_totals(warmer)["space_room"] == pytest.approx(mild, rel=1e-5), "the ground stays at its own temperature"
 
 
-def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms, tmp_path):
+def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms_unsaid, tmp_path):
+    two_rooms = two_rooms_unsaid
     """Checked by hand. Two rooms 2.5 m high, a living room of 4 x 3 m and a long bedroom of 12 x 3 m, with
     200 mm of concrete all round and between them; the living room's south wall holds a window of
-    1.2 x 1.2 m made of a timber frame and a pane, which states no U-value.
+    1.2 x 1.2 m made of a timber rail and a sheet of a material that says nothing, which states no U-value.
 
         living  walls to outside (10 - 1.44) + 10 + 7.5 = 26.06 m2   26.06 x 3.704 x 32 = 3,088.6 W
                 the wall to the bedroom, 7.5 m2: nothing, the bedroom is as warm
@@ -1160,7 +1183,8 @@ def test_a_u_value_ifc_states_is_used_as_it_is(two_rooms, tmp_path):
     thermal = json.loads((tmp_path / "walled" / "thermal.json").read_text(encoding="utf-8"))
     by = {s["ref"]: s for s in next(z for z in thermal["zones"] if z["ref"] == "space:living")["surfaces"]}
     assert by["wall:south"]["uWPerM2K"] == pytest.approx(0.3)
-    assert by["window:view:wall:south"]["uWPerM2K"] is None, "the window is aggregated under the wall, and is still its own surface"
+    assert by["window:view:wall:south"]["uWPerM2K"] == pytest.approx(U_WINDOW, rel=1e-4), \
+        "the window is aggregated under the wall, and is still its own surface: it does not take the wall's 0.3"
 
 
 def test_a_room_the_model_does_not_have_is_refused_by_name(two_rooms, tmp_path):
@@ -1229,8 +1253,8 @@ def test_the_cold_surfaces_of_a_room_are_shown_where_they_are(heat_box, tmp_path
     assert len(coldest["at"]) == 3
 
 
-def test_a_surface_with_no_u_value_has_no_temperature_and_one_to_a_room_is_as_warm_as_the_room(two_rooms, tmp_path):
-    s = run_heat(two_rooms, tmp_path, "two-cold", {})
+def test_a_surface_with_no_u_value_has_no_temperature_and_one_to_a_room_is_as_warm_as_the_room(two_rooms_unsaid, tmp_path):
+    s = run_heat(two_rooms_unsaid, tmp_path, "two-cold", {})
     zones = _zones(s)
     window = zones["space:living"]["by"]["window:view:wall:south"]
     assert window["uWPerM2K"] is None and window["places"], "the window is placed, and has no U-value"
@@ -1475,6 +1499,100 @@ def test_the_sun_stands_where_it_should_and_a_south_window_sees_more_of_it():
     flat = heat_year.on_plane(weather, sun, None, 0.0)[354 * 24 + 11]
     assert flat == pytest.approx(100 + 800 * float(sun[354 * 24 + 11, 2]), rel=1e-6), "a flat roof sees the whole sky and no ground"
     assert heat_year.on_plane(weather, sun, 180.0, 90.0)[2] == pytest.approx(north), "at night only what the file calls diffuse is left"
+
+
+def _restated(project: Path, into: Path, psets: dict) -> Path:
+    """The project with property sets added to its one window."""
+    import ifcopenshell
+    import ifcopenshell.api
+
+    (into / "model").mkdir(parents=True)
+    ifc = ifcopenshell.open(str(project / "model" / "output.ifc"))
+    for name, properties in psets.items():
+        pset = ifcopenshell.api.run("pset.add_pset", ifc, product=ifc.by_type("IfcWindow")[0], name=name)
+        ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties=properties)
+    ifc.write(str(into / "model" / "output.ifc"))
+    return into
+
+
+def test_a_window_with_no_stated_u_value_is_its_pane_and_its_frame_by_area(two_rooms, tmp_path):
+    """Checked by hand (EN ISO 10077-1 without the edge term). The room sees 1.2 x 1.15 m of glass
+    and 1.2 x 0.05 m of rail: 95.83 % glass.
+
+        pane   20 mm of glass at 1.0 W/mK     U = 1 / (0.13 + 0.020 + 0.04) = 5.263
+        rail   80 mm of timber at 0.12 W/mK   U = 1 / (0.13 + 0.667 + 0.04) = 1.195
+        window 0.9583 x 5.263 + 0.0417 x 1.195 = 5.094 W/m2K        1.44 x 5.094 x 32 = 234.7 W
+    """
+    s = run_heat(two_rooms, tmp_path, "glazed", {"rooms": ["space:living"]})
+    window = _zones(s)["space:living"]["by"]["window:view:wall:south"]
+    assert window["glazedShare"] == pytest.approx(GLAZED, abs=1e-3)
+    assert window["uWPerM2K"] == pytest.approx(U_WINDOW, rel=1e-4) and window["uWPerM2K"] == pytest.approx(5.094, abs=2e-3)
+    assert window["uFrom"].startswith("pane and frame: 96 % glass as one solid sheet of 20 mm Glass_Monolithic")
+    by_hand = 26.06 * U_WALL * 32 + 1.44 * U_WINDOW * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+    assert _room_totals(s) == pytest.approx({"space_living": by_hand}, rel=1e-4)
+    assert not any(e["kind"] == "missing" for e in s["events"]), "a window that says what it is made of is counted"
+    said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "EN ISO 10077-1" in e["text"])
+    assert "the loss along the edge of the glass is not counted" in said
+    assert "an insulating unit must state its ThermalTransmittanceWinter" in said, "a solid sheet is not what a double pane is"
+    wall = _zones(s)["space:living"]["by"]["wall:south"]
+    assert wall["glazedShare"] is None and wall["gValue"] is None, "a wall has no glass"
+
+
+def test_the_glass_s_own_stated_u_value_is_weighed_with_the_frame(two_rooms, tmp_path):
+    """A double pane says what it is: glass at 1.1 W/m2K. 0.9583 x 1.1 + 0.0417 x 1.195 = 1.104."""
+    double = _restated(two_rooms, tmp_path / "double", {"Pset_DoorWindowGlazingType": {"ThermalTransmittanceWinter": 1.1}})
+    s = run_heat(double, tmp_path, "double", {"rooms": ["space:living"]})
+    window = _zones(s)["space:living"]["by"]["window:view:wall:south"]
+    assert window["uWPerM2K"] == pytest.approx(GLAZED * 1.1 + (1 - GLAZED) * U_RAIL, rel=1e-4)
+    assert "Pset_DoorWindowGlazingType.ThermalTransmittanceWinter" in window["uFrom"]
+    said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "EN ISO 10077-1" in e["text"])
+    assert "insulating unit" not in said, "nothing is taken as a single pane"
+    whole = _restated(two_rooms, tmp_path / "whole", {"Pset_WindowCommon": {"ThermalTransmittance": 0.8},
+                                                       "Pset_DoorWindowGlazingType": {"ThermalTransmittanceWinter": 1.1}})
+    window = _zones(run_heat(whole, tmp_path, "whole", {"rooms": ["space:living"]}))["space:living"]["by"]["window:view:wall:south"]
+    assert window["uWPerM2K"] == pytest.approx(0.8) and window["uFrom"] == "Pset_WindowCommon.ThermalTransmittance", \
+        "what IFC states for the whole window is used as it is"
+    assert window["glazedShare"] == pytest.approx(GLAZED, abs=1e-3), "and the glass is still measured, for the sun"
+
+
+def test_the_sun_comes_in_through_the_glass_that_is_there(two_rooms, two_rooms_unsaid, tmp_path):
+    midday = lambda h: 600.0 if 10 <= h % 24 < 14 else 0.0   # noqa: E731
+    _epw(tmp_path / "inputs" / "weather.epw", outside=lambda h: 5.0, direct=midday, diffuse=lambda h: midday(h) / 6)
+    stated = {"Pset_WindowCommon": {"ThermalTransmittance": 1.1}}
+    measured = run_year(_restated(two_rooms, tmp_path / "measured", stated), tmp_path, "measured", {})
+    unsaid = run_year(_restated(two_rooms_unsaid, tmp_path / "unsaid", stated), tmp_path, "unsaid", {})
+    half = run_year(_restated(two_rooms_unsaid, tmp_path / "half", {"Pset_WindowCommon": {"ThermalTransmittance": 1.1, "GlazingAreaFraction": 0.5}}),
+                    tmp_path, "half", {})
+    by = lambda s: _zones(s)["space:living"]["by"]["window:view:wall:south"]   # noqa: E731
+    assert by(unsaid)["glazedShare"] is None and by(half)["glazedShare"] == pytest.approx(0.5)
+    assumed = lambda s: [e["text"] for e in s["events"] if e["kind"] == "assumed"]   # noqa: E731
+    assert any("do not say how much of them is glass" in t and "75 %" in t and "window:view:wall:south" in t for t in assumed(unsaid))
+    assert not any("do not say how much of them is glass" in t for t in assumed(measured) + assumed(half))
+    refs, most = _rooms_over_the_year(measured, "heating")
+    _refs, default = _rooms_over_the_year(unsaid, "heating")
+    _refs, least = _rooms_over_the_year(half, "heating")
+    living = refs.index("space:living")
+    assert most[:, living].sum() < default[:, living].sum() < least[:, living].sum(), \
+        "the same window and weather: 96 % glass spares the heater more than the default 75 %, and that more than a stated 50 %"
+
+
+def test_a_door_with_a_pane_lets_the_sun_in_and_a_plain_door_does_not(tmp_path):
+    from tools.sim import heat_year
+
+    weather = heat_year.read_epw(_epw(tmp_path / "weather.epw", direct=lambda h: 500.0 if 10 <= h % 24 < 14 else 0.0))
+    inputs = {"air_changes_per_h": 0.5, "gains_w_per_m2": 0.0, "window_g": 0.5, "window_frame_share": 0.25}
+
+    def room(**door) -> dict:
+        return {"ref": "space:hall", "areaM2": 10.0, "volumeM3": 25.0,
+                "surfaces": [{"kind": "door", "ref": "door:front", "areaM2": 2.0, "to": "outside", "uWPerM2K": 1.5,
+                              "azimuthDeg": 180.0, "tiltDeg": 90.0, "gValue": None, "glazedShare": None, **door}]}
+
+    plain = heat_year.network([room()], inputs, weather)
+    glazed = heat_year.network([room(glazedShare=0.4, gValue=0.6)], inputs, weather)
+    unsaid = heat_year.network([room(glazedShare=0.4)], inputs, weather)
+    assert float(plain["sunIn"].sum()) == 0.0 and plain["noShare"] == [], "a door that states no glass is not given a window's default"
+    assert float(glazed["sunIn"].sum()) > 0.0 and glazed["noG"] == []
+    assert float(unsaid["sunIn"].sum()) == pytest.approx(float(glazed["sunIn"].sum()) * 0.5 / 0.6, rel=1e-9) and unsaid["noG"] == ["door:front"]
 
 
 def _with_a_stated_window(two_rooms: Path, into: Path, g: Optional[float] = None) -> Path:

@@ -116,12 +116,36 @@ NO_STORE = {"densityKgPerM3": None, "specificHeatJPerKgK": None}
 
 def _stated_g(owner: Any, element: Any) -> Optional[float]:
     """A window's stated share of the sun's heat that comes through its glass (0 to 1)."""
-    if not owner.is_a("IfcWindow"):
+    if not any(owner.is_a(cls) for cls in OPENINGS):
         return None
-    value = element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance")
+    # 0 is a statement too: glass that lets none of the sun's heat through
+    return _share(element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance"))
+
+
+def _share(value: Any) -> Optional[float]:
+    """A stated number from 0 to 1, or None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
         return None
-    return float(value)   # 0 is a statement too: glass that lets none of the sun's heat through
+    return float(value)
+
+
+def _stated_glazing(owner: Any, element: Any) -> dict:
+    """What IFC states of a window's or a door's glass apart from its parts: the U-value of the
+    glazing itself, and the share of the whole that is glass."""
+    if not any(owner.is_a(cls) for cls in OPENINGS):
+        return {"paneUStated": None, "glazedStated": None}
+    psets = element.get_psets(owner)
+    common = psets.get(ENVELOPE["IfcWindow" if owner.is_a("IfcWindow") else "IfcDoor"], {})
+    return {"paneUStated": _number(psets.get("Pset_DoorWindowGlazingType", {}).get("ThermalTransmittanceWinter")),
+            "glazedStated": _share(common.get("GlazingAreaFraction"))}
+
+
+def _is_glass(ifc: Any, material: Any) -> bool:
+    """A part is glass when its material says so: ``IfcMaterial.Category`` is ``glass``, in any case."""
+    if material is None:
+        return False
+    ones = [material] if material.is_a("IfcMaterial") else [m for m in ifc.traverse(material) if m.is_a("IfcMaterial")]
+    return bool(ones) and all(str(getattr(one, "Category", None) or "").strip().lower() == "glass" for one in ones)
 
 
 def true_north(ifc: Any) -> Optional[list[float]]:
@@ -177,11 +201,20 @@ def envelope(ifc: Any, element: Any, meshes: dict, not_solid: set[int], scale: f
             entries[owner.id()] = {"ref": ref_of(owner), "globalId": owner.GlobalId,
                                    "ifcClass": next(cls for cls in ENVELOPE if owner.is_a(cls)),
                                    "meshIds": [], "uStated": stated, "uStatedFrom": stated_from,
-                                   "gStated": _stated_g(owner, element)}
+                                   "gStated": _stated_g(owner, element), "paneIds": [],
+                                   **_stated_glazing(owner, element)}
             materials[owner.id()] = []
         entries[owner.id()]["meshIds"].append(pid)
-        materials[owner.id()].append(element.get_material(part) or element.get_material(owner))
+        material = element.get_material(part) or element.get_material(owner)
+        materials[owner.id()].append(material)
+        if entries[owner.id()]["ifcClass"] in OPENINGS and _is_glass(ifc, material):
+            entries[owner.id()]["paneIds"].append(pid)
     for key, entry in entries.items():
+        panes = set(entry["paneIds"])
+        of_pane = [m for pid, m in zip(entry["meshIds"], materials[key]) if pid in panes]
+        of_frame = [m for pid, m in zip(entry["meshIds"], materials[key]) if pid not in panes]
+        entry["paneMaterials"] = _plain_materials(ifc, of_pane, element)
+        entry["frameMaterials"] = _plain_materials(ifc, of_frame, element)
         entry["layers"] = next((layers for layers in (_layers(m, element, scale) for m in materials[key]) if layers), None)
         entry["materials"] = _plain_materials(ifc, materials[key], element)
     return list(entries.values())
@@ -250,18 +283,20 @@ def _faces(tris: np.ndarray) -> tuple[list[dict], float]:
 
 def _soup(entries: list[dict], meshes: dict) -> dict:
     """Every triangle of every bounding element, with whose it is, its outward normal and its middle."""
-    tris, normals, owners = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], []
+    tris, normals, owners, pane = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], [], []
     for i, entry in enumerate(entries):
+        panes = set(entry.get("paneIds") or [])
         for pid in entry["meshIds"]:
             _cls, verts, faces = meshes[pid]
             kept, out, _volume = _outward(verts[faces])
             tris.append(kept)
             normals.append(out)
             owners += [i] * len(kept)
+            pane += [pid in panes] * len(kept)
     all_tris = np.concatenate(tris)
     reach = np.array([REVEAL_M if entries[i]["ifcClass"] in OPENINGS else GAP_M for i in owners], dtype=float)
     return {"tris": all_tris, "normals": np.concatenate(normals), "owner": np.array(owners, dtype=np.int64),
-            "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
+            "pane": np.array(pane, dtype=bool), "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
 
 
 def _near(soup: dict, tris: np.ndarray) -> dict:
@@ -313,7 +348,26 @@ def _on_face(face: dict, near: dict) -> dict[int, dict]:
         if region.area < MIN_AREA_M2:
             continue
         found[owner] = {"region": region, "thicknessM": _thickness(region, near, mine, along, depth, facing & mine, face)}
+        glass = mine & near["pane"]
+        if glass.any():
+            found[owner].update(_pane_and_frame(region, near, glass, mine & ~near["pane"], along, depth, facing, face))
     return found
+
+
+def _pane_and_frame(region: Any, near: dict, glass: np.ndarray, frame: np.ndarray, along: np.ndarray, depth: np.ndarray,
+                    facing: np.ndarray, face: dict) -> dict:
+    """Of a window or a door with a pane: where the room sees glass (the pane, less what the frame
+    covers), how thick the pane is there, and how deep the frame is where it is seen."""
+    from shapely.geometry import Polygon
+
+    covered = _region(near["tris"][facing & frame], face).intersection(region) if (facing & frame).any() else Polygon()
+    seen = _region(near["tris"][facing & glass], face).intersection(region).difference(covered) if (facing & glass).any() else Polygon()
+    out = {"pane": seen, "paneThicknessM": None, "frameThicknessM": None}
+    if seen.area >= MIN_AREA_M2:
+        out["paneThicknessM"] = _thickness(seen, near, glass, along, depth, facing & glass, face)
+    if covered.area >= MIN_AREA_M2:
+        out["frameThicknessM"] = _thickness(covered, near, frame, along, depth, facing & frame, face)
+    return out
 
 
 def _places(shape: Any, face: dict) -> list[list[float]]:
@@ -369,17 +423,26 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
     for owner, hit in found.items():
         kind = _kind(entries[owner]["ifcClass"], float(face["n"][2]))
         left = hit["region"] if entries[owner]["ifcClass"] in OPENINGS else hit["region"].difference(holes)
+        glazing = {"paneThicknessM": hit.get("paneThicknessM"), "frameThicknessM": hit.get("frameThicknessM")}
         for other, shape in behind:
             shared = left.intersection(shape)
             parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
-                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"]})
+                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"], **glazing})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
-                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"]})
+                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"], **glazing})
+        if "pane" in hit:
+            for p in parts:
+                if p["owner"] == owner:
+                    p["paneArea"] = hit["pane"].intersection(p["shape"]).area
     kept = [p for p in parts if p["area"] >= MIN_AREA_M2]
     for p in kept:
         p["places"] = _places(p.pop("shape"), face)
     return kept
+
+
+#: What is measured on the geometry part by part, and kept for a surface as the mean by area.
+MEASURED = ("thicknessM", "paneThicknessM", "frameThicknessM")
 
 
 def _gathered(parts: list[dict]) -> list[dict]:
@@ -391,27 +454,81 @@ def _gathered(parts: list[dict]) -> list[dict]:
         # reach both alike. Everything else is one surface per element, whichever way its parts face.
         looks = tuple(np.round(np.asarray(p["n"], dtype=np.float64), 2).tolist()) if p["kind"] == "window" else None
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
-                                {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": [], "n": np.zeros(3)})
+                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None,
+                                 **{key: [0.0, 0.0] for key in MEASURED}})
         s["area"] += p["area"]
         s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)
         s["places"] = s["places"] + p["places"]
-        if p["thicknessM"] is not None:
-            s["measured"] += p["area"]
-            s["thicknessM"] += p["area"] * p["thicknessM"]
+        if p.get("paneArea") is not None:
+            s["paneArea"] = (s["paneArea"] or 0.0) + p["paneArea"]
+        for key in MEASURED:
+            if p.get(key) is not None:
+                s[key][0] += p["area"]
+                s[key][1] += p["area"] * p[key]
     for s in surfaces.values():
-        s["thicknessM"] = s["thicknessM"] / s["measured"] if s["measured"] > 0 else None
+        for key in MEASURED:
+            over, weighted = s[key]
+            s[key] = weighted / over if over > 0 else None
     return list(surfaces.values())
 
 
 # ------------------------------------------------------------------------------------ the U-value
 
-def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float]) -> tuple[Optional[float], Optional[str], Optional[str]]:
+def glazed_share(entry: dict, s: dict) -> Optional[float]:
+    """The share of a window's or a door's surface where the room sees glass: measured where a
+    part says it is glass, else as IFC states it for the whole (``GlazingAreaFraction``), else None."""
+    if s["kind"] not in ("window", "door"):
+        return None
+    if s.get("paneArea") is not None and s["area"] > 0:
+        return round(min(1.0, s["paneArea"] / s["area"]), 4)
+    return entry.get("glazedStated")
+
+
+def _sheet(materials: list[dict], thickness_m: Optional[float], rsi: float, rse: float) -> tuple[Optional[float], str]:
+    """The U-value of one material at a measured thickness, and its description; None when the
+    parts are of more than one material, or it states no conductivity, or no thickness was found."""
+    if not thickness_m or len(materials) != 1 or not materials[0]["conductivity"]:
+        return None, ""
+    one = materials[0]
+    return (1.0 / (rsi + thickness_m / one["conductivity"] + rse),
+            f"{thickness_m * 1000:.0f} mm {one['name']} ({one['conductivity']:g} W/mK)")
+
+
+def _pane_and_frame_u(entry: dict, s: dict, rsi: float, rse: float) -> tuple[Optional[float], Optional[str], Optional[str]]:
+    """A window or a door with a pane and no stated U-value for the whole: pane and frame by
+    area (EN ISO 10077-1, without the loss along the edge of the glass)."""
+    share = glazed_share(entry, s)
+    if entry.get("paneUStated") is not None:
+        pane_u, pane = entry["paneUStated"], f"glass at U {entry['paneUStated']:g} (Pset_DoorWindowGlazingType.ThermalTransmittanceWinter)"
+        solid = ""
+    else:
+        pane_u, what = _sheet(entry.get("paneMaterials") or [], s.get("paneThicknessM"), rsi, rse)
+        pane = f"glass as one solid sheet of {what} at U {pane_u:.3g}" if pane_u is not None else ""
+        solid = "; a single pane is counted, so an insulating unit must state its ThermalTransmittanceWinter"
+    if pane_u is None:
+        return None, None, None
+    frame_u, frame = 0.0, ""
+    if share < 0.9995:
+        frame_u, what = _sheet(entry.get("frameMaterials") or [], s.get("frameThicknessM"), rsi, rse)
+        if frame_u is None:
+            return None, None, None
+        frame = f" and a frame of {what} at U {frame_u:.3g}"
+    u = float(f"{share * pane_u + (1.0 - share) * frame_u:.6g}")
+    what = f"{share * 100:.0f} % {pane}{frame}"
+    return u, f"pane and frame: {what}", (f"a {s['kind']} of {what}: U {u:.3g} W/m2K by area (EN ISO 10077-1), with surface resistances "
+                                          f"{rsi:g} inside and {rse:g} on the other side; the loss along the edge of the glass "
+                                          f"is not counted{solid}")
+
+
+def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float], s: Optional[dict] = None) -> tuple[Optional[float], Optional[str], Optional[str]]:
     """A surface's U-value (W/m2K), where it came from, and the assumption made (None when IFC stated it).
     ``(None, None, None)`` when IFC neither states it nor says enough to derive it."""
     if entry["uStated"] is not None:
         return entry["uStated"], entry["uStatedFrom"], None
     rsi = RSI[kind]
     rse = {"ground": 0.0, "zone": rsi, "unheated": rsi}.get(to, RSE)
+    if s is not None and (s.get("paneArea") or 0.0) >= MIN_AREA_M2:
+        return _pane_and_frame_u(entry, s, rsi, rse)
     layers, materials = entry.get("layers"), entry["materials"]
     if layers and all(layer["conductivity"] and layer["thicknessM"] > 0 for layer in layers):
         resistance = sum(layer["thicknessM"] / layer["conductivity"] for layer in layers)
@@ -464,14 +581,16 @@ def looks_towards(normal: Any, north: Optional[list[float]]) -> tuple[Optional[f
 
 def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
     entry = entries[s["owner"]]
-    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"])
+    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"], s)
+    glazed = glazed_share(entry, s)
     stored, stored_from = capacity(entry, s["kind"], s["thicknessM"])
     azimuth, tilt = looks_towards(s["n"], north)
     return ({"kind": s["kind"], "ref": entry["ref"], "globalId": entry["globalId"], "areaM2": round(s["area"], 4),
              "to": s["to"], "toZone": refs[s["toZone"]] if s["toZone"] is not None else None,
              "uWPerM2K": u, "uFrom": u_from, "places": s["places"], "azimuthDeg": azimuth, "tiltDeg": tilt,
              "capacityJPerM2K": stored, "capacityFrom": stored_from,
-             "gValue": entry.get("gStated") if s["kind"] == "window" else None}, assumed)
+             "gValue": entry.get("gStated") if s["kind"] == "window" or (s["kind"] == "door" and glazed) else None,
+             "glazedShare": glazed}, assumed)
 
 
 # ------------------------------------------------------------------------------------- the export
@@ -530,7 +649,7 @@ def export(model: Any) -> dict:
         "no unheated space is told apart: IFC has no plain statement of one",
         "north is as the IFC states it (TrueNorth)" if model.north else "north is along the model's +Y: the IFC states no TrueNorth",
         *sorted(derived)]
-    return {"thermal": "1.1", "units": "m", "zones": zones, "assumptions": assumptions}
+    return {"thermal": "1.2", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver

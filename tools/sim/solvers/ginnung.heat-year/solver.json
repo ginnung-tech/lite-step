@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-year",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Heat over a year",
   "author": "Ginnung",
   "licence": "MIT",

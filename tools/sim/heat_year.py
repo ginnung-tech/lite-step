@@ -141,6 +141,7 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
     missing: list[tuple[int, dict]] = []
     no_store: list[str] = []
     no_g: list[str] = []
+    no_share: list[str] = []
     for z, zone in enumerate(zones):
         to_outside[z] += AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"]
         for s in zone["surfaces"]:
@@ -150,12 +151,16 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
             if u is None and not inside_only:
                 missing.append((z, s))
                 continue
-            if s["kind"] == "window" and not inside_only:
+            glazed = s.get("glazedShare")
+            if not inside_only and (s["kind"] == "window" or (s["kind"] == "door" and glazed)):
                 g = s.get("gValue")
                 if g is None:
                     g = float(inputs["window_g"])
                     no_g.append(s["ref"])
-                sun_in[:, z] += a * (1 - float(inputs["window_frame_share"])) * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"])
+                if glazed is None:
+                    glazed = 1 - float(inputs["window_frame_share"])
+                    no_share.append(s["ref"])
+                sun_in[:, z] += a * glazed * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"])
             if light:
                 to_outside[z] += 0.0 if inside_only else u * a
                 continue
@@ -183,7 +188,8 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
             "share": areas / per_room[room_of] if len(room_of) else areas,
             "hasStore": per_room > 0, "airStored": AIR_J_M2K * np.array([zone["areaM2"] for zone in zones]),
             "gains": float(inputs["gains_w_per_m2"]) * np.array([zone["areaM2"] for zone in zones]),
-            "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g))}
+            "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g)),
+            "noShare": sorted(set(no_share))}
 
 
 def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, start: Optional[tuple] = None) -> tuple:
@@ -270,7 +276,10 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             f"from {file_name}; the year is run twice and the second is kept",
             f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "
             f"people and equipment give {float(inputs['gains_w_per_m2']):g} W per m2 of floor every hour",
-            f"a window lets the sun in through {(1 - float(inputs['window_frame_share'])) * 100:.0f} % of its area; nothing shades"]
+            "the sun comes in through the glass of windows and doors; nothing shades"]
+    if net["noShare"]:
+        said.append(f"{len(net['noShare'])} window(s) do not say how much of them is glass and let the sun in through "
+                    f"{(1 - float(inputs['window_frame_share'])) * 100:.0f} % of their area: {_named(net['noShare'])}")
     if net["noG"]:
         said.append(f"{len(net['noG'])} window(s) state no share of the sun's heat that comes through (SolarHeatGainTransmittance) "
                     f"and are counted at {float(inputs['window_g']):g}: {_named(net['noG'])}")
