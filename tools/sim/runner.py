@@ -131,6 +131,18 @@ def _model_commit(project: Optional[Path]) -> str:
     return sha if done.returncode == 0 and len(sha) == 40 else ZERO_COMMIT
 
 
+def _restamp(folder: Path, head: str) -> None:
+    """A kept run answers for the model as it is now: its inputs are the same bytes. So it names
+    the commit it is asked at, and a reader does not take it for a result of an older model."""
+    for path in (folder / "in" / "run.json", folder / "out" / "result.json"):
+        text = path.read_text(encoding="utf-8")
+        stamped = re.sub(r'("modelCommit"\s*:\s*")[0-9a-f]{40}(")', lambda m: m.group(1) + head + m.group(2), text, count=1)
+        if stamped != text:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(stamped, encoding="utf-8", newline="")
+            tmp.replace(path)
+
+
 def runs_dir() -> Path:
     base = os.environ.get("LITE_STEP_SIM_RUNS")
     if base:
@@ -230,6 +242,7 @@ def prepare(scenario_path: Path, *, ifc: Path, project: Optional[Path] = None, r
         if not fresh and (folder / "out" / "result.json").is_file() and (folder / "in" / "run.json").is_file():
             try:
                 if json.loads((folder / "in" / "run.json").read_text(encoding="utf-8")).get("runId") == run_id:
+                    _restamp(folder, _model_commit(project))
                     return Run(folder=folder, solver=solver, scenario=scenario, level=solver.level, refs=model.refs, cached=True)
             except ValueError:
                 pass

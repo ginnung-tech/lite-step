@@ -1882,6 +1882,22 @@ def test_a_weather_file_that_is_wrong_is_refused_where_it_is_wrong(heat_box, tmp
     assert "line 4009 has no dry-bulb temperature" in str(gap.value)
 
 
+def test_a_kept_run_names_the_commit_it_is_asked_at(project, tmp_path, monkeypatch):
+    inputs = {"occupants": [{"space": SPACE, "count": 4}], "duration_s": 60}
+    monkeypatch.setattr(runner, "_model_commit", lambda _project: "a" * 40)
+    first = run(project, tmp_path, "kept", inputs)
+    paths = (Path(first["folder"]) / "people" / "pos-00000.npy.gz").read_bytes()
+    assert json.loads((Path(first["folder"]) / "result.json").read_text(encoding="utf-8"))["sim"]["modelCommit"] == "a" * 40
+    # The model's next commit changes nothing this run reads: the same run, and it is this commit's.
+    monkeypatch.setattr(runner, "_model_commit", lambda _project: "b" * 40)
+    again = run(project, tmp_path, "kept", inputs)
+    assert again["cached"] and again["folder"] == first["folder"]
+    result = json.loads((Path(again["folder"]) / "result.json").read_text(encoding="utf-8"))
+    stated = json.loads((Path(again["folder"]).parent / "in" / "run.json").read_text(encoding="utf-8"))
+    assert result["sim"]["modelCommit"] == stated["modelCommit"] == "b" * 40
+    assert (Path(again["folder"]) / "people" / "pos-00000.npy.gz").read_bytes() == paths, "nothing else is touched"
+
+
 # --- more than one floor: the stair between them (sim-solver 1.6)
 
 OUT, GALLERY, STAIR, HALL, LOFT = "door:out:wall:south", "door:gallery:wall:south", "stair:up", "space:hall", "space:loft"
