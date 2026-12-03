@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "pynite.frame",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "Frame under load (PyNite)",
   "author": "Ginnung (adapter); PyNite by D. Craig Brinck",
   "licence": "MIT",
