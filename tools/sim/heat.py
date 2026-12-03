@@ -118,8 +118,10 @@ def _stated_g(owner: Any, element: Any) -> Optional[float]:
     """A window's stated share of the sun's heat that comes through its glass (0 to 1)."""
     if not owner.is_a("IfcWindow"):
         return None
-    value = _number(element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance"))
-    return value if value is not None and value <= 1.0 else None
+    value = element.get_psets(owner).get("Pset_DoorWindowGlazingType", {}).get("SolarHeatGainTransmittance")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        return None
+    return float(value)   # 0 is a statement too: glass that lets none of the sun's heat through
 
 
 def true_north(ifc: Any) -> Optional[list[float]]:
@@ -385,7 +387,10 @@ def _gathered(parts: list[dict]) -> list[dict]:
     their mean by area where it could be measured."""
     surfaces: dict[tuple, dict] = {}
     for p in parts:
-        s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"]),
+        # A window on two faces of a room (a bay, a corner) is one surface per face: the sun does not
+        # reach both alike. Everything else is one surface per element, whichever way its parts face.
+        looks = tuple(np.round(np.asarray(p["n"], dtype=np.float64), 2).tolist()) if p["kind"] == "window" else None
+        s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
                                 {**p, "area": 0.0, "measured": 0.0, "thicknessM": 0.0, "places": [], "n": np.zeros(3)})
         s["area"] += p["area"]
         s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)

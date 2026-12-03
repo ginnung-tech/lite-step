@@ -1442,7 +1442,7 @@ def test_a_room_left_alone_cools_as_one_store_does():
     from tools.sim import heat_year
 
     none = np.zeros(0)
-    net = {"count": 1, "toOutside": np.array([100.0]), "sunIn": np.zeros((8760, 1)), "roomOf": np.zeros(0, dtype=np.int64),
+    net = {"count": 1, "toOutside": np.array([100.0]), "toGround": np.array([0.0]), "sunIn": np.zeros((8760, 1)), "roomOf": np.zeros(0, dtype=np.int64),
            "stored": none, "toAir": none, "toOther": none, "onGround": np.zeros(0, dtype=bool), "share": none,
            "hasStore": np.array([False]), "airStored": np.array([240_000.0]), "gains": np.array([0.0])}
     temps, power, _state = heat_year.run_year(net, np.zeros(8760), -50.0, 10.0, (np.array([20.0]), none))
@@ -1500,7 +1500,8 @@ def test_the_sun_through_a_window_warms_the_room_and_spares_the_heater(two_rooms
     for name in ("bright", "tinted"):
         _epw(tmp_path / name / "inputs" / "weather.epw", outside=lambda h: 5.0, direct=midday, diffuse=lambda h: midday(h) / 6)
     plain = _with_a_stated_window(two_rooms, tmp_path / "plain-model")
-    dark, bright = run_year(plain, tmp_path / "dark", "dark", {}), run_year(plain, tmp_path / "bright", "bright", {})
+    # The same scenario, word for word, beside two weather files: only the file's bytes tell the runs apart.
+    dark, bright = run_year(plain, tmp_path / "dark", "sun", {}), run_year(plain, tmp_path / "bright", "sun", {})
     tinted = run_year(_with_a_stated_window(two_rooms, tmp_path / "tinted-model", g=0.25), tmp_path / "tinted", "tinted", {})
     assert dark["runId"] != bright["runId"], "another weather file is another run: the file is part of what went in"
     refs, without = _rooms_over_the_year(dark, "heating")
@@ -1514,8 +1515,36 @@ def test_the_sun_through_a_window_warms_the_room_and_spares_the_heater(two_rooms
     assumed = lambda s: [e["text"] for e in s["events"] if e["kind"] == "assumed"]   # noqa: E731
     assert any("state no share of the sun's heat" in t and "window:view:wall:south" in t for t in assumed(bright)),         "a window that says nothing of its glass is counted at the stated default, and said"
     assert not any("state no share of the sun's heat" in t for t in assumed(tinted))
+    shut = run_year(_with_a_stated_window(two_rooms, tmp_path / "shut-model", g=0.0), tmp_path / "bright", "shut", {})
+    assert _zones(shut)["space:living"]["by"]["window:view:wall:south"]["gValue"] == 0.0, "glass that states it lets nothing through is not glass that says nothing"
+    _refs, behind_shutters = _rooms_over_the_year(shut, "heating")
+    assert behind_shutters[:, living].sum() == pytest.approx(without[:, living].sum(), rel=1e-6)
     rooms = [e for e in bright["events"] if e["kind"] == "room"]
     assert len(rooms) == len(refs) and all(" kWh over the year and at most " in e["text"] and e["at"] for e in rooms)
+
+
+def test_a_floor_with_no_room_for_a_store_still_loses_to_the_ground_and_a_leap_year_gets_plain_dates(heat_box, tmp_path):
+    """Checked by hand. The floor states U = 8 W/m2K, more than its surface resistance alone allows
+    (1 / 0.17 = 5.9), so it has no heat store and is a plain U x A, to the ground at 10 °C and not to
+    the -12 °C air: 24 x 8 x 10 = 1,920 W where the derived floor lost 888.9 W."""
+    import ifcopenshell
+    import ifcopenshell.api
+
+    stated = tmp_path / "stated"
+    (stated / "model").mkdir(parents=True)
+    ifc = ifcopenshell.open(str(heat_box / "model" / "output.ifc"))
+    floor = next(s for s in ifc.by_type("IfcSlab") if s.Name == "slab:floor")
+    pset = ifcopenshell.api.run("pset.add_pset", ifc, product=floor, name="Pset_SlabCommon")
+    ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties={"ThermalTransmittance": 8.0})
+    ifc.write(str(stated / "model" / "output.ifc"))
+    path = _epw(tmp_path / "inputs" / "weather.epw")
+    path.write_text(path.read_text(encoding="utf-8").replace("\n2021,", "\n2020,"), encoding="utf-8")   # a leap year's number on 8,760 hours
+    s = run_year(stated, tmp_path, "thin-floor", {})
+    _refs, power = _rooms_over_the_year(s, "heating")
+    by_hand = 50 * U_WALL * 32 + 24 * U_ROOF * 32 + 24 * 8.0 * 10 + 0.34 * 0.5 * 60 * 32
+    assert float(power[-1, 0]) == pytest.approx(by_hand, abs=0.1)
+    record = json.loads((Path(s["folder"]) / "result.json").read_text(encoding="utf-8"))
+    assert record["time"]["calendar"] == {"start": "2001-01-01T00:00"}, "8,760 hours have no 29 February: the dates are a plain year's"
 
 
 def test_a_weather_file_that_is_wrong_is_refused_where_it_is_wrong(heat_box, tmp_path):
@@ -1530,6 +1559,16 @@ def test_a_weather_file_that_is_wrong_is_refused_where_it_is_wrong(heat_box, tmp
         runner.run_scenario(scenario(tmp_path, "not-weather", {"weather": "inputs/weather.csv"}, solver="ginnung.heat-year"),
                             ifc=heat_box / "model" / "output.ifc", project=heat_box)
     assert "must end in .epw" in other.value.reason
+    elsewhere = _epw(tmp_path / "elsewhere" / "weather.epw")
+    (tmp_path / "linked" / "inputs").mkdir(parents=True)
+    try:
+        os.symlink(elsewhere, tmp_path / "linked" / "inputs" / "weather.epw")
+    except OSError:
+        pass   # this machine does not let a test make a link (Windows without the right): the rest still holds
+    else:
+        with pytest.raises(SimError) as linked:
+            run_year(heat_box, tmp_path / "linked", "a-link", {})
+        assert "leads out of inputs/" in linked.value.reason, "a link under inputs/ to a file elsewhere is not followed"
     _epw(tmp_path / "short" / "inputs" / "weather.epw", hours=8000)
     with pytest.raises(SimError) as short:
         run_year(heat_box, tmp_path / "short", "short-year", {})

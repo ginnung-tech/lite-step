@@ -550,7 +550,7 @@ def _check_space_field(ctx: _Reading, item: dict, p: str) -> None:
     _one_of(item["quantity"], QUANTITIES, f"{p}.quantity")
     _text(item["unit"], f"{p}.unit")
     _one_of(item["dtype"], ("<f4",), f"{p}.dtype")
-    if _num(item["scale"], f"{p}.scale") != 1.0 or _num(item["offset"], f"{p}.offset") != 0.0:
+    if (_num(item["scale"], f"{p}.scale"), _num(item["offset"], f"{p}.offset")) != (1, 0):
         raise SimError(f"{p}.scale", "a field on rooms is stored as it is: scale 1 and offset 0")
     if not isinstance(item["range"], list) or len(item["range"]) != 2:
         raise SimError(f"{p}.range", "must be [min, max]")

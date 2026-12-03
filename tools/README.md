@@ -485,7 +485,7 @@ A year of hours from a weather file: what each room's air temperature is and wha
   "inputs": { "weather": "inputs/copenhagen.epw", "inside_c": 20, "gains_w_per_m2": 3 } }
 ```
 
-- **The weather file** is an EnergyPlus weather file (`.epw`) of 8,760 hours, kept beside the scenario under `inputs/` (`model/simulations/inputs/copenhagen.epw`). The runner copies it into the run; another file is another run. A file with a gap, a leap year or a year that does not start on 1 January is refused with the line.
+- **The weather file** is an EnergyPlus weather file (`.epw`) of 8,760 hours, kept beside the scenario under `inputs/` (`model/simulations/inputs/copenhagen.epw`). The runner copies it into the run; another file is another run. A file with a gap, a leap year's 8,784 hours or a year that does not start on 1 January is refused with the line, and so is a link under `inputs/` that leads to a file elsewhere. The dates of the result are those of the file's first year, or of 2001 when that is a leap year.
 - **Inputs:** `weather` (required), `inside_c` (20: the heater keeps the air at least this warm; nothing cools), `ground_c` (10), `air_changes_per_h` (0.5), `gains_w_per_m2` (0: people and equipment, every hour), `window_g` (0.5: for a window that states no `SolarHeatGainTransmittance`), `window_frame_share` (0.25), `rooms`.
 - **Method**, per room, one step per hour (backward Euler):
   - the air is one temperature and holds 10,000 J/K per m2 of floor (air and furniture);
@@ -497,7 +497,7 @@ A year of hours from a weather file: what each room's air temperature is and wha
 - **Result:** 8,760 frames an hour apart, with `time.calendar` saying which hour the first one is.
   - `air` and `heating`: a number per room and hour (`field` `on: "space"`, °C and W), each in one array for the whole year;
   - `weather`: the outside temperature, the sun on the ground and the heating of all rooms together, as series;
-  - events: per room what it needs over the year and at its hardest hour, its warmest hour and its hours over 26 °C; the hardest hour of all; the year's total and per m2 of floor; what was left out (`missing`) and everything assumed.
+  - events: per room what it needs over the year and at its hardest hour, its warmest hour and its hours over 26 °C; the hardest hour of all; the year's total and per m2 of floor; what was left out (`missing`: a surface with no U-value is not counted, and the totals say how many) and everything assumed.
 - **Level** `experimental`. **Not:** shading, sun on walls and roofs, heat between rooms, cooling, schedules, thermal bridges, moisture, a ground that follows the season. It is not an energy-frame calculation.
 
 #### Checked by hand (heat over a year)

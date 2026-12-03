@@ -91,8 +91,11 @@ def read_epw(path: Path, at: str = "inputs.weather") -> dict:
         year = int(rows[0][1][0])
     except ValueError:
         raise SimError(at, "line 9 does not start with a year") from None
+    # The file holds no 29 February, so its dates are those of a year that has none: its own when
+    # that is one, else 2001. One year, for the calendar and for every date an event says.
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     return {"city": head[1].strip() or "a place with no name", "latitude": latitude, "longitude": longitude, "zone": zone,
-            "year": year if 1 <= year <= 9999 else 2001,
+            "year": year if 1 <= year <= 9999 and not leap else 2001,
             "outside": out[:, 0], "global": out[:, 1], "direct": out[:, 2], "diffuse": out[:, 3]}
 
 
@@ -132,6 +135,7 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
     sun = sun_vectors(weather["latitude"], weather["longitude"], weather["zone"])
     count = len(zones)
     to_outside = np.zeros(count)                 # W/K between the air and the outside air, with no store
+    to_ground = np.zeros(count)                  # W/K between the air and the ground, with no store
     sun_in = np.zeros((HOURS, count))            # W through the windows
     room, stored, to_air, to_other, on_ground, area = [], [], [], [], [], []
     missing: list[tuple[int, dict]] = []
@@ -162,7 +166,7 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
             rse = 0.0 if s["to"] == "ground" else RSE
             own = 0.0 if inside_only else 1.0 / u - rsi - rse
             if not inside_only and own <= 0:      # a stated U-value with no room for a store between the surfaces
-                to_outside[z] += u * a
+                (to_ground if s["to"] == "ground" else to_outside)[z] += u * a
                 continue
             room.append(z)
             area.append(a)
@@ -173,7 +177,7 @@ def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
     room_of = np.array(room, dtype=np.int64)
     areas = np.array(area)
     per_room = np.bincount(room_of, weights=areas, minlength=count) if len(room_of) else np.zeros(count)
-    return {"count": count, "toOutside": to_outside, "sunIn": sun_in, "roomOf": room_of,
+    return {"count": count, "toOutside": to_outside, "toGround": to_ground, "sunIn": sun_in, "roomOf": room_of,
             "stored": np.array(stored), "toAir": np.array(to_air), "toOther": np.array(to_other),
             "onGround": np.array(on_ground, dtype=bool),
             "share": areas / per_room[room_of] if len(room_of) else areas,
@@ -196,7 +200,7 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
         return np.bincount(room_of, weights=values, minlength=count) if len(room_of) else np.zeros(count)
 
     joined = per_room(net["toAir"])
-    whole = air_held + net["toOutside"] + joined
+    whole = air_held + net["toOutside"] + net["toGround"] + joined
     reduced = whole - per_room(net["toAir"] ** 2 / own)
     sun_on_air = np.where(net["hasStore"], 0.0, 1.0)
     temps = np.empty((HOURS, count), dtype=np.float32)
@@ -205,7 +209,7 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
         other = np.where(net["onGround"], ground_c, outside[h])
         sun = net["sunIn"][h]
         rhs = held * store + net["toOther"] * other + (net["share"] * sun[room_of] if len(room_of) else 0.0)
-        free_in = air_held * air + net["toOutside"] * outside[h] + net["gains"] + sun * sun_on_air
+        free_in = air_held * air + net["toOutside"] * outside[h] + net["toGround"] * ground_c + net["gains"] + sun * sun_on_air
         floating = (free_in + per_room(net["toAir"] * rhs / own)) / reduced
         heated = floating < inside_c
         now = np.where(heated, inside_c, floating)
@@ -221,7 +225,7 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
 
 def when(year: int, hour: int) -> str:
     """An hour of the year as a person says it: "14 Jan at 07:00"."""
-    at = datetime(year if year % 4 or (year % 100 == 0 and year % 400) else year + 1, 1, 1) + timedelta(hours=int(hour))
+    at = datetime(year, 1, 1) + timedelta(hours=int(hour))
     return f"{at.day} {MONTHS[at.month - 1]} at {at.hour:02d}:00"
 
 
@@ -249,18 +253,19 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
     for z, s in net["missing"]:
         events.append({"t": 0.0, "kind": "missing", "ref": s["ref"],
                        "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zones[z]['ref']}) has no U-value: it is left out, "
-                               "so the room needs more than is said"})
+                               "and the room's figures do not count what passes through it"})
     together = power.sum(axis=1, dtype=np.float64)
     worst = int(together.argmax())
     floor = sum(zone["areaM2"] for zone in zones)
-    at_least = "at least " if net["missing"] else ""
+    # Not "at least": in warm weather what was left out would have let heat in.
+    left_out = f", not counting {len(net['missing'])} surface(s) with no U-value" if net["missing"] else ""
     if together.max() > 0:
         events.append({"t": worst * HOUR_S, "kind": "worst",
-                       "text": f"the hardest hour is {when(year, worst)}: {len(zones)} room(s) need {at_least}{together[worst]:,.0f} W "
-                               f"together with {outside[worst]:.1f} °C outside"})
+                       "text": f"the hardest hour is {when(year, worst)}: {len(zones)} room(s) need {together[worst]:,.0f} W "
+                               f"together with {outside[worst]:.1f} °C outside{left_out}"})
     events.append({"t": 0.0, "kind": "total",
-                   "text": f"{len(zones)} room(s) need {at_least}{together.sum() / 1000:,.0f} kWh of heating over the year, "
-                           f"{together.sum() / 1000 / floor:,.1f} kWh per m2 of floor, kept at {float(inputs['inside_c']):g} °C or warmer"})
+                   "text": f"{len(zones)} room(s) need {together.sum() / 1000:,.0f} kWh of heating over the year, "
+                           f"{together.sum() / 1000 / floor:,.1f} kWh per m2 of floor, kept at {float(inputs['inside_c']):g} °C or warmer{left_out}"})
     said = [f"the weather is {weather['city']} ({weather['latitude']:.2f}°, {weather['longitude']:.2f}°, UTC{weather['zone']:+g}), "
             f"from {file_name}; the year is run twice and the second is kept",
             f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "

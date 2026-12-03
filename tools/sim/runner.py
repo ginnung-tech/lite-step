@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 from tools.sim import model as sim_model
 from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result, check_scenario, check_solver,
-                               file_inputs, with_defaults, write_json)
+                               INPUT_FILES, file_inputs, with_defaults, write_json)
 
 #: A file a scenario names (``x-file``) is at most this large.
 MAX_INPUT_FILE_BYTES = 64_000_000
@@ -157,6 +157,12 @@ def _copy_files(named: list[tuple[str, str, str]], beside: Path, into: Path) -> 
         source = beside / value
         if not source.is_file():
             raise SimError(path, f"no file {value} beside the scenario ({source})")
+        # The name was checked as text; a link under inputs/ may still point elsewhere. What is copied
+        # is the file the name resolves to, and it must lie under the scenario's own inputs/ folder.
+        real, home = source.resolve(), (beside / INPUT_FILES).resolve()
+        if not real.is_relative_to(home):
+            raise SimError(path, f"{value} leads out of {INPUT_FILES}/ beside the scenario: a link to a file elsewhere is not followed")
+        source = real
         if source.stat().st_size > MAX_INPUT_FILE_BYTES:
             raise SimError(path, f"{value} is {source.stat().st_size / 1e6:.0f} MB; a file a scenario names is at most "
                                  f"{MAX_INPUT_FILE_BYTES // 1_000_000} MB")
