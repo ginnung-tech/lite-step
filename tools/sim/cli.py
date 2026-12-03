@@ -24,6 +24,7 @@ _REPO = str(Path(__file__).resolve().parents[2])
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
+from tools.sim import envs  # noqa: E402
 from tools.sim import model as sim_model  # noqa: E402
 from tools.sim import runner  # noqa: E402
 from tools.sim.records import SimError, check_result  # noqa: E402
@@ -64,12 +65,17 @@ def _cmd_solvers(a: argparse.Namespace) -> int:
     if a.json:
         print(json.dumps({"solvers": [{"id": s.id, "version": s.record["version"], "title": s.record["title"],
                                        "source": s.record["source"], "level": s.level, "sha256": s.sha256,
-                                       "method": s.record["method"], "folder": str(s.folder)} for s in found],
+                                       "method": s.record["method"], "folder": str(s.folder),
+                                       "requires": s.record.get("requires", []), "env": s.record["run"]["env"],
+                                       "cannotRun": envs.ready(s.record, s.folder)} for s in found],
                           "refused": refused}, indent=2))
     else:
         for s in found:
             print(f"{s.id} {s.record['version']} [{s.level}] ({s.record['source']}): {s.record['method']['summary']}")
             print(f"  valid for: {s.record['method']['validFor']}")
+            missing = envs.ready(s.record, s.folder)
+            if missing:
+                print(f"  cannot run here: {missing}")
         for r in refused:
             print(f"refused {r['file']} at {r['at']}: {r['reason']}", file=sys.stderr)
     return 0
