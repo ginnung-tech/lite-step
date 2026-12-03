@@ -696,24 +696,25 @@ def _one_member(y, z, axis=((0.0, 0.0, 3.0), (3.0, 0.0, 3.0))) -> dict:
 
 def test_a_cantilever_holds_the_shear_and_the_moment_the_formulas_say():
     """Checked by hand: a cantilever of 3 m under 2,000 N/m and no weight of its own. Beyond a point at x
-    lies a load of 2,000 (3 - x) N, so the shear there is that, downward, and the moment 2,000 (3 - x)^2 / 2:
+    lies a load of 2,000 (3 - x) N, which the part before x holds up: that is the shear. The moment is 2,000 (3 - x)^2 / 2:
     6,000 N and 9,000 Nm at the root, 2,250 Nm half-way, nothing at the tip. The load stretches the top:
-    the side the diagram's axis points to, so the moment is negative."""
+    the side the diagram's axis points to, so the moment is negative; the shear is its slope."""
     from tools.sim.frame import FORCE_STATIONS, analyse
     upright = analyse(_one_member(y=(0, 1, 0), z=(0, 0, 1)), {"beam:arm": 2000.0}, self_weight=False)["forces"]["beam:arm"]
     assert upright.shape == (FORCE_STATIONS, 5)
     n, vy, vz, my, mz = upright.T
-    assert vz[0] == pytest.approx(-6000.0, rel=1e-9) and my[0] == pytest.approx(-9000.0, rel=1e-9)
+    assert vz[0] == pytest.approx(6000.0, rel=1e-9) and my[0] == pytest.approx(-9000.0, rel=1e-9)
     assert my[8] == pytest.approx(-2250.0, rel=1e-9), "half-way"
     assert abs(vz[-1]) < 1e-6 and abs(my[-1]) < 1e-6, "nothing lies beyond the tip"
     assert np.abs(np.concatenate([n, vy, mz])).max() < 1e-6, "a load straight down neither pulls the arm nor bends it sideways"
     x = np.linspace(0.0, 3.0, FORCE_STATIONS)
     assert np.allclose(my, -2000.0 * (3.0 - x) ** 2 / 2.0, rtol=1e-9, atol=1e-6), "a parabola, as the formula says, at every station"
+    assert np.allclose(np.gradient(my, x)[1:-1], vz[1:-1], rtol=1e-9, atol=1e-6), "the shear is the slope of the moment"
 
     # The same arm lying on its side: its y axis points up, so the same load bends it about z.
     on_its_side = analyse(_one_member(y=(0, 0, 1), z=(0, -1, 0)), {"beam:arm": 2000.0}, self_weight=False)["forces"]["beam:arm"]
-    assert on_its_side[0, 1] == pytest.approx(-6000.0, rel=1e-9) and on_its_side[0, 4] == pytest.approx(-9000.0, rel=1e-9), \
-        "vy and mz hold what vz and my held: negative again, for the top is stretched and y points to it"
+    assert on_its_side[0, 1] == pytest.approx(6000.0, rel=1e-9) and on_its_side[0, 4] == pytest.approx(-9000.0, rel=1e-9), \
+        "vy and mz hold what vz and my held: the moment negative again, for the top is stretched and y points to it"
     assert np.abs(on_its_side[:, [0, 2, 3]]).max() < 1e-6
 
     # Stood up as a post, the load runs along it: the foot is pressed with all of it, the top with nothing.
@@ -746,7 +747,7 @@ def test_a_beam_held_at_both_ends_has_the_moments_of_the_formula_in_its_diagram(
     q = (4000.0 + RHO_C24 * BEAM_B * BEAM_H * 9.81) / 1000.0
     assert q * BEAM_L / 2 == pytest.approx(8.919, abs=1e-3) and q * BEAM_L ** 2 / 12 == pytest.approx(6.243, abs=1e-3), "the arithmetic of the docstring"
     vz, my = _forces(s, "vz", 10)[0], _forces(s, "my", 10)[0]
-    assert vz[0] == pytest.approx(-q * BEAM_L / 2, rel=1e-5) and vz[-1] == pytest.approx(q * BEAM_L / 2, rel=1e-5)
+    assert vz[0] == pytest.approx(q * BEAM_L / 2, rel=1e-5) and vz[-1] == pytest.approx(-q * BEAM_L / 2, rel=1e-5)
     assert my[0] == pytest.approx(-q * BEAM_L ** 2 / 12, rel=1e-5) and my[-1] == pytest.approx(-q * BEAM_L ** 2 / 12, rel=1e-5)
     assert my[8] == pytest.approx(q * BEAM_L ** 2 / 24, rel=1e-5), "sagging in the middle is positive"
     assert _forces(s, "my", 5)[0, 8] == pytest.approx(q * BEAM_L ** 2 / 48, rel=1e-5), "half the load, half the moment"

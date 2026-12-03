@@ -360,15 +360,17 @@ def _fixed_end(q: np.ndarray, length: float) -> np.ndarray:
 
 
 def _inner_forces(piece: dict, u: np.ndarray, x: float) -> np.ndarray:
-    """What the part of a member beyond ``x`` (metres from the piece's start) puts on the part before
-    it, in the member's own axes: n, vy, vz in newtons, my, mz in newton metres.
+    """The forces inside a member at ``x`` (metres from the piece's start), in the member's own axes:
+    n, vy, vz in newtons, my, mz in newton metres.
 
-    The part before ``x`` is in balance under what its start node puts on it, the even load on it and
-    these. ``my`` is positive when it stretches the member's -z side and ``mz`` its -y side."""
+    They follow from the balance of the part before ``x`` under what its start node puts on it and the
+    even load on it. ``n`` is positive in tension. ``my`` is positive when it stretches the member's -z
+    side and ``mz`` its -y side. A shear is what the part before ``x`` puts on the part beyond it, which
+    makes it the slope of its moment: ``vz`` of ``my``, ``vy`` of ``mz``."""
     ul = piece["t"] @ u[piece["dofs"]]
     end = piece["k"] @ ul - _fixed_end(piece["q"], piece["length"])     # what the two nodes put on the piece
     q = piece["q"]
-    return np.array([-(end[0] + q[0] * x), -(end[1] + q[1] * x), -(end[2] + q[2] * x),
+    return np.array([-(end[0] + q[0] * x), end[1] + q[1] * x, end[2] + q[2] * x,
                      end[4] + x * end[2] + q[2] * x * x / 2.0,
                      -end[5] + x * end[1] + q[1] * x * x / 2.0])
 
