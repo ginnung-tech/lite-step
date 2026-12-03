@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.frame",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "title": "Frame under load",
   "author": "Ginnung",
   "licence": "MIT",
@@ -36,7 +36,7 @@
       },
       "line_loads": {
         "type": "array",
-        "title": "Loads along members, downward",
+        "title": "Loads along members (downward unless they say which way)",
         "items": {
           "type": "object",
           "additionalProperties": false,
@@ -61,6 +61,73 @@
               "minimum": 0,
               "maximum": 10000000,
               "title": "Newtons per metre of its length"
+            },
+            "direction": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+            }
+          }
+        }
+      },
+      "point_loads": {
+        "type": "array",
+        "maxItems": 500,
+        "title": "Loads at one point of a member",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "at_m",
+            "n"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "at_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+            },
+            "n": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000,
+              "title": "Newtons"
+            },
+            "direction": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
             }
           }
         }
@@ -92,7 +159,7 @@
             },
             "line_loads": {
               "type": "array",
-              "title": "Loads along members, downward",
+              "title": "Loads along members (downward unless they say which way)",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -117,6 +184,73 @@
                     "minimum": 0,
                     "maximum": 10000000,
                     "title": "Newtons per metre of its length"
+                  },
+                  "direction": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+                  }
+                }
+              }
+            },
+            "point_loads": {
+              "type": "array",
+              "maxItems": 500,
+              "title": "Loads at one point of a member",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "at_m",
+                  "n"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "at_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+                  },
+                  "n": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000000000,
+                    "title": "Newtons"
+                  },
+                  "direction": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
                   }
                 }
               }

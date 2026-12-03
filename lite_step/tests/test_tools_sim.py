@@ -777,6 +777,103 @@ def test_a_beam_held_at_both_ends_has_the_moments_of_the_formula_in_its_diagram(
     assert my_range == pytest.approx([-q * BEAM_L ** 2 / 12, q * BEAM_L ** 2 / 24], rel=1e-5), "the range spans zero and is the data's own"
 
 
+def test_a_cantilever_with_a_load_at_its_tip_moves_and_holds_what_the_formulas_say():
+    """Checked by hand: 3 m of 200 x 300 mm C24 with no weight of its own and 1,000 N downward at its tip.
+    The tip moves P L^3 / (3 E I) = 1000 * 27 / (3 * 11e9 * 4.5e-4) = 1.8182 mm. Every section holds the
+    1,000 N up, and the moment grows to P L = 3,000 Nm at the root, stretching the top."""
+    from tools.sim import frame as solver
+    arm = _one_member(y=(0, 1, 0), z=(0, 0, 1))
+    arm["members"][0].update(areaM2=0.06, iyM4=0.2 * 0.3 ** 3 / 12, izM4=0.3 * 0.2 ** 3 / 12)
+    cases, _combos = solver.load_cases(arm, {"self_weight": False, "point_loads": [{"member": "beam:arm", "at_m": [3.0, 0.0, 3.2], "n": 1000.0}]})
+    placed, between = solver.place_point_loads(arm, cases)
+    assert placed["nodes"] == arm["nodes"] and not between, "a load on a node the member has adds none"
+    solved = solver.analyse(placed, cases[0]["loads"], cases[0]["self_weight"], cases[0]["nodes"])
+    assert 1000.0 * 27 / (3 * 11.0e9 * 4.5e-4) == pytest.approx(1.8182e-3, rel=1e-4), "the arithmetic of the docstring"
+    assert -solved["stations"]["beam:arm"][-1, 2] == pytest.approx(1.8182e-3, rel=1e-4)
+    forces = solved["forces"]["beam:arm"]
+    assert forces[:-1, 2] == pytest.approx(1000.0, rel=1e-9), "the shear is the load, all the way"
+    assert forces[0, 3] == pytest.approx(-3000.0, rel=1e-9) and abs(forces[-1, 3]) < 1e-6
+    assert solved["reactionsN"][0] == pytest.approx([0.0, 0.0, 1000.0], abs=1e-6)
+
+    # The same load two thirds of the way out: a node is added there, the part beyond it holds nothing.
+    cases, _combos = solver.load_cases(arm, {"self_weight": False, "point_loads": [{"member": "beam:arm", "at_m": [2.0, 0.0, 3.0], "n": 1000.0}]})
+    placed, between = solver.place_point_loads(arm, cases)
+    assert placed["nodes"] == [*arm["nodes"], [2.0, 0.0, 3.0]] and placed["members"][0]["nodes"] == [0, 2, 1]
+    assert arm["members"][0]["nodes"] == [0, 1], "the frame as it was read is left as it was"
+    assert between, "2.0 m is between two of the 17 stations of a 3 m member"
+    solved = solver.analyse(placed, cases[0]["loads"], False, cases[0]["nodes"])
+    forces = solved["forces"]["beam:arm"]
+    assert forces[0, 3] == pytest.approx(-2000.0, rel=1e-9) and forces[0, 2] == pytest.approx(1000.0, rel=1e-9)
+    assert np.abs(forces[11:, 2:4]).max() < 1e-6, "beyond the load nothing is held"
+    by_hand = 1000.0 * 2.0 ** 2 * (3 * 3.0 - 2.0) / (6 * 11.0e9 * 4.5e-4)          # P a^2 (3 L - a) / (6 E I)
+    assert -solved["stations"]["beam:arm"][-1, 2] == pytest.approx(by_hand, rel=1e-9), "the free end beyond the load stays straight"
+
+
+def test_a_point_load_in_the_middle_of_a_built_in_beam(tmp_path):
+    """Checked by hand: P in the middle of a beam built in at both ends puts P / 2 on each end, a moment
+    of P L / 8 stretching the top at the ends and the underside in the middle, and sags P L^3 / (192 E I)."""
+    project = _frame_project(tmp_path / "beam", portal=False)
+    load = 6000.0
+    middle = {"member": "beam:lintel", "at_m": [2.0, 0.0, 3.3], "n": load}                     # said on its top face
+    s = run_frame(project, tmp_path, "middle", {"cases": [{"id": "post", "title": "A post", "point_loads": [middle]}]})
+    vz, my = _forces(s, "vz", 10)[0], _forces(s, "my", 10)[0]
+    assert vz[:8] == pytest.approx(load / 2000, rel=1e-5) and vz[8:] == pytest.approx(-load / 2000, rel=1e-5), \
+        "the shear jumps at the load, and the station on it holds the value beyond"
+    assert my[[0, 16]] == pytest.approx(-load * BEAM_L / 8000, rel=1e-5) and my[8] == pytest.approx(load * BEAM_L / 8000, rel=1e-5)
+    _elements, moved = _bend(s)
+    assert -moved[0, 4, 2] == pytest.approx(load * BEAM_L ** 3 / (192 * E_C24 * BEAM_B * BEAM_H ** 3 / 12), rel=1e-4)
+    assert not any("stations" in e["text"] for e in s["events"]), "the middle is a station: nothing is cut"
+    assert [e["text"] for e in s["events"] if e["kind"] == "reaction"][0] == "the supports carry 6.0 kN in all"
+
+    off = run_frame(project, tmp_path, "off", {"self_weight": False, "point_loads": [{**middle, "at_m": [1.1, 0.0, 3.15]}]})
+    assert any(e["kind"] == "assumed" and e["text"] == "a point load between two of a member's 17 stations: the moment's peak under it is not drawn"
+               for e in off["events"])
+    a, b = 1.2, BEAM_L - 1.2                                                    # the axis starts at x = -0.1
+    assert _forces(off, "my", 10)[0][[0, 16]] == pytest.approx([-load * a * b ** 2 / BEAM_L ** 2 / 1000, -load * a ** 2 * b / BEAM_L ** 2 / 1000], rel=1e-5), \
+        "P a b^2 / L^2 at the near end, P a^2 b / L^2 at the far one"
+
+
+def test_wind_on_a_portal_is_held_sideways_and_tips_it_onto_one_column(tmp_path):
+    """A portal with no weight of its own, 900 N/m of wind on the west column and 5,000 N sideways at the
+    lintel's end. A column is 3.0 m long, so the supports hold 900 * 3.0 + 5,000 = 7,700 N sideways and
+    nothing up or down in all: what one column's support carries, the other's is held down with."""
+    project = _frame_project(tmp_path / "portal", portal=True)
+    wind = {"cases": [{"id": "wind", "title": "Wind from the west",
+                       "line_loads": [{"member": "column:west", "n_per_m": 900.0, "direction": [2.0, 0.0, 0.0]}],
+                       "point_loads": [{"member": "beam:lintel", "at_m": [-0.1, 0.0, 3.15], "n": 5000.0, "direction": [1, 0, 0]}]},
+                      {"id": "snow", "title": "Snow", "line_loads": [{"member": "beam:lintel", "n_per_m": 4000.0}]}]}
+    s = run_frame(project, tmp_path, "wind", wind)
+    said = [e["text"] for e in s["events"] if e["kind"] == "reaction"]
+    assert said[:2] == ["Wind from the west: the supports carry 0.0 kN in all", "Wind from the west: the supports hold 7.7 kN sideways"] \
+        or said[:2] == ["Wind from the west: the supports carry -0.0 kN in all", "Wind from the west: the supports hold 7.7 kN sideways"]
+    assert not any("sideways" in text for text in said if text.startswith("Snow")), "snow pushes nothing sideways"
+    carried = read_npy(Path(s["folder"]) / "reactions" / "00010.npy").astype(np.float64)
+    assert carried[0] == pytest.approx(-carried[1], rel=1e-5) and carried[1] > 1.0, "the east column is pressed down, the west one lifted"
+    moved = read_npy(Path(s["folder"]) / "bend" / "00010.npy")                     # the wind's last frame
+    assert moved[..., 0].min() > -1e-9 and moved[..., 0].max() > 1e-4, "the whole frame leans east"
+    assert any(e["kind"] == "reaction" and "is held down with" in e["text"] and e["ref"] == "column:west" for e in s["events"])
+
+
+def test_a_load_that_points_nowhere_or_lies_off_its_member_is_refused(tmp_path):
+    project = _frame_project(tmp_path / "beam", portal=False)
+    line = {"member": "beam:lintel", "n_per_m": 100.0}
+    point = {"member": "beam:lintel", "at_m": [2.0, 0.0, 3.15], "n": 100.0}
+    for name, inputs, path, says in [
+            ("flat", {"line_loads": [{**line, "direction": [0, 0, 0]}]}, "inputs.line_loads[0].direction", "has no length"),
+            ("flat-point", {"point_loads": [{**point, "direction": [0.0, 0.0, 0.0]}]}, "inputs.point_loads[0].direction", "has no length"),
+            ("far", {"point_loads": [point, {**point, "at_m": [2.0, 0.0, 2.0]}]}, "inputs.point_loads[1].at_m", "is 1.15 m from the axis of beam:lintel, which runs from [-0.100, 0.000, 3.150] to [4.100, 0.000, 3.150]"),
+            ("past-the-end", {"point_loads": [{**point, "at_m": [5.0, 0.0, 3.15]}]}, "inputs.point_loads[0].at_m", "is 0.90 m from"),
+            ("whose", {"point_loads": [{**point, "member": "beam:nope"}]}, "inputs.point_loads[0].member", "beam:lintel"),
+            ("two-d", {"point_loads": [{**point, "at_m": [2.0, 0.0]}]}, "inputs.point_loads[0].at_m", "3 item"),
+            ("beside", {"cases": [{"id": "a", "self_weight": True}], "point_loads": [point]}, "inputs.point_loads", "say each load in its case"),
+            ("empty", {"cases": [{"id": "a", "point_loads": [{**point, "n": 0.0}]}]}, "inputs.cases[0]", "holds no load")]:
+        with pytest.raises(SimError) as refused:
+            run_frame(project, tmp_path, name, inputs)
+        assert refused.value.path == path and says in refused.value.reason, f"{name}: {refused.value.path}: {refused.value.reason}"
+    alone = run_frame(project, tmp_path, "alone", {"cases": [{"id": "a", "point_loads": [point]}]})
+    assert alone["frames"] == 11, "a case may hold a point load and nothing else"
+
+
 def test_load_cases_are_solved_one_by_one_and_a_combination_is_their_sum(tmp_path):
     project = _frame_project(tmp_path / "portal", portal=True)
     snow = [{"member": "beam:lintel", "n_per_m": 4000.0}]
