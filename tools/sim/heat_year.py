@@ -1,0 +1,342 @@
+"""Heat over a year: every room's air temperature and what its heater gives, hour by hour.
+
+The solver ``ginnung.heat-year``. It reads the rooms and what bounds them from ``thermal.json``
+(``tools/sim/heat.py``) and a year of weather from an EnergyPlus weather file the scenario names.
+
+**The model of a room**, one step per hour, implicit (backward Euler):
+
+- the air is one temperature, holding ``AIR_J_M2K`` per square metre of floor;
+- a wall, roof or floor to the outside or the ground is two resistances with one heat store between
+  them, at the middle of the construction's own resistance;
+- a surface to another room is a heat store behind the inside surface resistance; no heat passes
+  between rooms;
+- a window or a door stores nothing: ``U x A`` between the air and the outside;
+- the sun comes in through windows only and is laid on the room's heat stores by area;
+- a heater holds the air at the wanted temperature whenever it would be colder. Nothing cools.
+
+Every heat store is joined to its own room's air and to nothing else, so an hour is solved by
+elimination, for all rooms at once.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from tools.sim.heat import AIR_WH_M3K, MAX_ROOMS, RSE, RSI, _chosen
+from tools.sim.records import SimError, input_file, model_storeys, npy_bytes, write_json
+
+HOURS = 8760
+HOUR_S = 3600.0
+#: What the air and the furniture of a room store, per square metre of floor (J/m2K; ISO 52016-1).
+AIR_J_M2K = 10_000.0
+#: A construction that does not say what it stores is taken as this (J/m2K; "medium", ISO 52016-1).
+MEDIUM_J_M2K = 110_000.0
+#: The share of the sun on the ground that it throws back.
+GROUND_REFLECTS = 0.2
+#: An hour's air over this counts as too warm (degC).
+TOO_WARM_C = 26.0
+#: At most this many names are written out in one event.
+NAMED = 12
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+#: The columns of an EPW data row that are read (0-based).
+DRY_BULB, GLOBAL_H, DIRECT_N, DIFFUSE_H = 6, 13, 14, 15
+
+
+# ------------------------------------------------------------------------------------- the weather
+
+def read_epw(path: Path, at: str = "inputs.weather") -> dict:
+    """An EnergyPlus weather file: where it is, and per hour the air's temperature and the sun.
+
+    Refused with the line that is wrong: a year that is not 8,760 hours from 1 January, a missing
+    value (EPW writes 99.9 and 9999 for those), a place that is not on the earth."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        raise SimError(at, f"cannot be read ({exc})") from exc
+    head = lines[0].split(",") if lines else []
+    if len(head) < 10 or head[0].strip().upper() != "LOCATION":
+        raise SimError(at, "is not an EnergyPlus weather file: its first line is not LOCATION")
+    try:
+        latitude, longitude, zone = float(head[6]), float(head[7]), float(head[8])
+    except ValueError:
+        raise SimError(at, "line 1 does not state latitude, longitude and time zone as numbers") from None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180 and -12 <= zone <= 14):
+        raise SimError(at, f"line 1 states a place that is not on the earth ({latitude}, {longitude}, UTC{zone:+g})")
+    rows = [(n, line.split(",")) for n, line in enumerate(lines[8:], start=9) if line.strip()]
+    if len(rows) != HOURS:
+        raise SimError(at, f"holds {len(rows)} hours; a year of {HOURS} is needed (a leap year's file is not read)")
+    out = np.empty((HOURS, 4), dtype=np.float64)
+    expected = [(m + 1, d + 1, h + 1) for m, days in enumerate(DAYS_IN_MONTH) for d in range(days) for h in range(24)]
+    for i, (n, cells) in enumerate(rows):
+        try:
+            when = (int(cells[1]), int(cells[2]), int(cells[3]))
+            out[i] = [float(cells[k]) for k in (DRY_BULB, GLOBAL_H, DIRECT_N, DIFFUSE_H)]
+        except (ValueError, IndexError):
+            raise SimError(at, f"line {n} is not a row of weather") from None
+        if when != expected[i]:
+            raise SimError(at, f"line {n} is {when[1]} {MONTHS[when[0] - 1] if 1 <= when[0] <= 12 else when[0]} hour {when[2]}; "
+                               f"{expected[i][1]} {MONTHS[expected[i][0] - 1]} hour {expected[i][2]} was expected")
+        if not -90 < out[i, 0] < 70:
+            raise SimError(at, f"line {n} has no dry-bulb temperature ({cells[DRY_BULB]})")
+        if not all(0 <= value < 9000 for value in out[i, 1:]):
+            raise SimError(at, f"line {n} has no radiation (global, direct normal and diffuse are needed)")
+    try:
+        year = int(rows[0][1][0])
+    except ValueError:
+        raise SimError(at, "line 9 does not start with a year") from None
+    # The file holds no 29 February, so its dates are those of a year that has none: its own when
+    # that is one, else 2001. One year, for the calendar and for every date an event says.
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    return {"city": head[1].strip() or "a place with no name", "latitude": latitude, "longitude": longitude, "zone": zone,
+            "year": year if 1 <= year <= 9999 and not leap else 2001,
+            "outside": out[:, 0], "global": out[:, 1], "direct": out[:, 2], "diffuse": out[:, 3]}
+
+
+def sun_vectors(latitude: float, longitude: float, zone: float) -> np.ndarray:
+    """Where the sun is at the middle of every hour of the year, as a unit vector (east, north, up)."""
+    hours = np.arange(HOURS)
+    day = hours // 24 + 1
+    clock = hours % 24 + 0.5
+    b = 2 * np.pi * (day - 81) / 364.0
+    equation_min = 9.87 * np.sin(2 * b) - 7.53 * np.cos(b) - 1.5 * np.sin(b)
+    declination = np.radians(23.45) * np.sin(2 * np.pi * (284 + day) / 365.0)
+    solar = clock + (4.0 * (longitude - 15.0 * zone) + equation_min) / 60.0
+    angle = np.radians(15.0 * (solar - 12.0))
+    lat = math.radians(latitude)
+    return np.stack([-np.cos(declination) * np.sin(angle),
+                     math.cos(lat) * np.sin(declination) - math.sin(lat) * np.cos(declination) * np.cos(angle),
+                     math.sin(lat) * np.sin(declination) + math.cos(lat) * np.cos(declination) * np.cos(angle)], axis=1)
+
+
+def on_plane(weather: dict, sun: np.ndarray, azimuth_deg: Optional[float], tilt_deg: float) -> np.ndarray:
+    """The sun's power on a plane, per hour (W/m2): direct at its angle, the sky's diffuse light by
+    the share of sky the plane sees, and what the ground throws back."""
+    tilt = math.radians(tilt_deg)
+    turn = math.radians(azimuth_deg or 0.0)
+    normal = np.array([math.sin(turn) * math.sin(tilt), math.cos(turn) * math.sin(tilt), math.cos(tilt)])
+    direct = np.where(sun[:, 2] > 0, np.clip(sun @ normal, 0.0, None), 0.0) * weather["direct"]
+    return (direct + weather["diffuse"] * (1 + math.cos(tilt)) / 2
+            + GROUND_REFLECTS * weather["global"] * (1 - math.cos(tilt)) / 2)
+
+
+# ----------------------------------------------------------------------------------- the rooms
+
+def network(zones: list[dict], inputs: dict, weather: dict) -> dict:
+    """The rooms as one set of arrays: per room what joins its air to the outside, per heat store
+    its room and what joins it to the air and to the other side, and the sun through each room's
+    windows per hour. Also what had to be left out or assumed, by name."""
+    sun = sun_vectors(weather["latitude"], weather["longitude"], weather["zone"])
+    count = len(zones)
+    to_outside = np.zeros(count)                 # W/K between the air and the outside air, with no store
+    to_ground = np.zeros(count)                  # W/K between the air and the ground, with no store
+    sun_in = np.zeros((HOURS, count))            # W through the windows
+    room, stored, to_air, to_other, on_ground, area = [], [], [], [], [], []
+    missing: list[tuple[int, dict]] = []
+    no_store: list[str] = []
+    no_g: list[str] = []
+    for z, zone in enumerate(zones):
+        to_outside[z] += AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"]
+        for s in zone["surfaces"]:
+            a, u, rsi = s["areaM2"], s["uWPerM2K"], RSI[s["kind"]]
+            inside_only = s["to"] in ("zone", "unheated")
+            light = s["kind"] in ("window", "door")
+            if u is None and not inside_only:
+                missing.append((z, s))
+                continue
+            if s["kind"] == "window" and not inside_only:
+                g = s.get("gValue")
+                if g is None:
+                    g = float(inputs["window_g"])
+                    no_g.append(s["ref"])
+                sun_in[:, z] += a * (1 - float(inputs["window_frame_share"])) * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"])
+            if light:
+                to_outside[z] += 0.0 if inside_only else u * a
+                continue
+            capacity = s.get("capacityJPerM2K")
+            if capacity is None:
+                capacity = MEDIUM_J_M2K
+                no_store.append(s["ref"])
+            rse = 0.0 if s["to"] == "ground" else RSE
+            own = 0.0 if inside_only else 1.0 / u - rsi - rse
+            if not inside_only and own <= 0:      # a stated U-value with no room for a store between the surfaces
+                (to_ground if s["to"] == "ground" else to_outside)[z] += u * a
+                continue
+            room.append(z)
+            area.append(a)
+            stored.append(a * capacity * (0.5 if inside_only else 1.0))
+            to_air.append(a / (rsi + own / 2))
+            to_other.append(0.0 if inside_only else a / (own / 2 + rse))
+            on_ground.append(s["to"] == "ground")
+    room_of = np.array(room, dtype=np.int64)
+    areas = np.array(area)
+    per_room = np.bincount(room_of, weights=areas, minlength=count) if len(room_of) else np.zeros(count)
+    return {"count": count, "toOutside": to_outside, "toGround": to_ground, "sunIn": sun_in, "roomOf": room_of,
+            "stored": np.array(stored), "toAir": np.array(to_air), "toOther": np.array(to_other),
+            "onGround": np.array(on_ground, dtype=bool),
+            "share": areas / per_room[room_of] if len(room_of) else areas,
+            "hasStore": per_room > 0, "airStored": AIR_J_M2K * np.array([zone["areaM2"] for zone in zones]),
+            "gains": float(inputs["gains_w_per_m2"]) * np.array([zone["areaM2"] for zone in zones]),
+            "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g))}
+
+
+def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, start: Optional[tuple] = None) -> tuple:
+    """One year, hour by hour. Returns the air's temperature and the heater's power per hour and
+    room, and the state at the year's end (to start the next year from)."""
+    count, room_of = net["count"], net["roomOf"]
+    air = np.full(count, inside_c) if start is None else start[0].copy()
+    store = np.full(len(room_of), inside_c) if start is None else start[1].copy()
+    held = net["stored"] / HOUR_S
+    air_held = net["airStored"] / HOUR_S
+    own = held + net["toAir"] + net["toOther"]
+
+    def per_room(values: np.ndarray) -> np.ndarray:
+        return np.bincount(room_of, weights=values, minlength=count) if len(room_of) else np.zeros(count)
+
+    joined = per_room(net["toAir"])
+    whole = air_held + net["toOutside"] + net["toGround"] + joined
+    reduced = whole - per_room(net["toAir"] ** 2 / own)
+    sun_on_air = np.where(net["hasStore"], 0.0, 1.0)
+    temps = np.empty((HOURS, count), dtype=np.float32)
+    power = np.empty((HOURS, count), dtype=np.float32)
+    for h in range(HOURS):
+        other = np.where(net["onGround"], ground_c, outside[h])
+        sun = net["sunIn"][h]
+        rhs = held * store + net["toOther"] * other + (net["share"] * sun[room_of] if len(room_of) else 0.0)
+        free_in = air_held * air + net["toOutside"] * outside[h] + net["toGround"] * ground_c + net["gains"] + sun * sun_on_air
+        floating = (free_in + per_room(net["toAir"] * rhs / own)) / reduced
+        heated = floating < inside_c
+        now = np.where(heated, inside_c, floating)
+        store = (rhs + net["toAir"] * now[room_of]) / own if len(room_of) else store
+        need = whole * inside_c - per_room(net["toAir"] * store) - free_in
+        power[h] = np.where(heated, np.clip(need, 0.0, None), 0.0)
+        temps[h] = now
+        air = now
+    return temps, power, (air, store)
+
+
+# ------------------------------------------------------------------------------------- the result
+
+def when(year: int, hour: int) -> str:
+    """An hour of the year as a person says it: "14 Jan at 07:00"."""
+    at = datetime(year, 1, 1) + timedelta(hours=int(hour))
+    return f"{at.day} {MONTHS[at.month - 1]} at {at.hour:02d}:00"
+
+
+def _named(refs: list[str]) -> str:
+    return ", ".join(refs[:NAMED]) + (f" and {len(refs) - NAMED} more" if len(refs) > NAMED else "")
+
+
+def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, power: np.ndarray, inputs: dict,
+            assumptions: list[str], file_name: str) -> list[dict]:
+    year, outside = weather["year"], weather["outside"]
+    events = []
+    for z, zone in enumerate(zones):
+        hardest, warmest = int(power[:, z].argmax()), int(temps[:, z].argmax())
+        too_warm = int((temps[:, z] > TOO_WARM_C).sum())
+        box = zone["boxM"]
+        middle = [round((lo + hi) / 2, 3) for lo, hi in zip(box["min"], box["max"])]
+        if power[:, z].max() > 0:
+            needs = (f"needs {power[:, z].sum(dtype=np.float64) / 1000:,.0f} kWh over the year and at most {power[hardest, z]:,.0f} W, "
+                     f"on {when(year, hardest)} with {outside[hardest]:.1f} °C outside")
+        else:
+            needs = "needs no heating all year"
+        events.append({"t": hardest * HOUR_S, "kind": "room", "ref": zone["ref"], "at": middle,
+                       "text": f"{zone['ref']} {needs}; warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}; "
+                               f"{too_warm:,} hour(s) over {TOO_WARM_C:g} °C"})
+    for z, s in net["missing"]:
+        events.append({"t": 0.0, "kind": "missing", "ref": s["ref"],
+                       "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zones[z]['ref']}) has no U-value: it is left out, "
+                               "and the room's figures do not count what passes through it"})
+    together = power.sum(axis=1, dtype=np.float64)
+    worst = int(together.argmax())
+    floor = sum(zone["areaM2"] for zone in zones)
+    # Not "at least": in warm weather what was left out would have let heat in.
+    left_out = f", not counting {len(net['missing'])} surface(s) with no U-value" if net["missing"] else ""
+    if together.max() > 0:
+        events.append({"t": worst * HOUR_S, "kind": "worst",
+                       "text": f"the hardest hour is {when(year, worst)}: {len(zones)} room(s) need {together[worst]:,.0f} W "
+                               f"together with {outside[worst]:.1f} °C outside{left_out}"})
+    events.append({"t": 0.0, "kind": "total",
+                   "text": f"{len(zones)} room(s) need {together.sum() / 1000:,.0f} kWh of heating over the year, "
+                           f"{together.sum() / 1000 / floor:,.1f} kWh per m2 of floor, kept at {float(inputs['inside_c']):g} °C or warmer{left_out}"})
+    said = [f"the weather is {weather['city']} ({weather['latitude']:.2f}°, {weather['longitude']:.2f}°, UTC{weather['zone']:+g}), "
+            f"from {file_name}; the year is run twice and the second is kept",
+            f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "
+            f"people and equipment give {float(inputs['gains_w_per_m2']):g} W per m2 of floor every hour",
+            f"a window lets the sun in through {(1 - float(inputs['window_frame_share'])) * 100:.0f} % of its area; nothing shades"]
+    if net["noG"]:
+        said.append(f"{len(net['noG'])} window(s) state no share of the sun's heat that comes through (SolarHeatGainTransmittance) "
+                    f"and are counted at {float(inputs['window_g']):g}: {_named(net['noG'])}")
+    if net["noStore"]:
+        said.append(f"{len(net['noStore'])} construction(s) do not say what heat they store (density and specific heat) and are "
+                    f"counted at {MEDIUM_J_M2K / 1000:.0f} kJ/m2K: {_named(net['noStore'])}")
+    return events + [{"t": 0.0, "kind": "assumed", "text": text} for text in [*said, *assumptions]]
+
+
+def _span(values: np.ndarray, least: float) -> list[float]:
+    return [float(math.floor(min(values.min(), least))), float(math.ceil(max(values.max(), least + 1)))]
+
+
+def solve(run: Path) -> dict:
+    """Runs the scenario in ``run/in`` and writes ``run/out``. Returns the result record."""
+    started = time.perf_counter()
+    run = Path(run)
+    scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
+    info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
+    thermal = json.loads((run / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
+    inputs = scenario["inputs"]
+    zones = _chosen(thermal["zones"], list(inputs.get("rooms", [])))
+    if len(zones) > MAX_ROOMS:
+        raise SimError("inputs.rooms", f"{len(zones)} rooms is over this solver's budget of {MAX_ROOMS}: name the rooms to count")
+    file_name = input_file(inputs["weather"], ("epw",), "inputs.weather")
+    weather = read_epw(run / "in" / "files" / file_name)
+    net = network(zones, inputs, weather)
+    if not any(s["uWPerM2K"] is not None for zone in zones for s in zone["surfaces"]):
+        raise SimError("thermal", "nothing that bounds the rooms has a U-value: there is nothing to count")
+
+    inside, ground = float(inputs["inside_c"]), float(inputs["ground_c"])
+    _first, _power, state = run_year(net, weather["outside"], inside, ground)
+    temps, power, _state = run_year(net, weather["outside"], inside, ground, state)
+
+    events = _events(zones, net, weather, temps, power, inputs, thermal["assumptions"], file_name)
+    out = run / "out"
+    rooms = [{"ref": zone["ref"], "globalId": zone["globalId"], "boxM": zone["boxM"]} for zone in zones]
+    for item, values in (("air", temps), ("heating", power)):
+        (out / item).mkdir(parents=True, exist_ok=True)
+        write_json(out / item / "spaces.json", rooms)
+        (out / item / "frames.npy").write_bytes(npy_bytes(values, "<f4"))
+    together = power.sum(axis=1, dtype=np.float64)
+    write_json(out / "weather.json", {"series": [
+        {"id": "outside_c", "quantity": "air_temperature", "unit": "degC", "v": [round(float(v), 2) for v in weather["outside"]]},
+        {"id": "sun_w_per_m2", "quantity": "irradiance", "unit": "W/m2", "v": [round(float(v), 1) for v in weather["global"]]},
+        {"id": "heating_w", "quantity": "heat_flow", "unit": "W", "v": [round(float(v), 1) for v in together]}]})
+    (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    solver = info["solver"]
+
+    def on_rooms(item: str, quantity: str, unit: str, span: list[float]) -> dict:
+        return {"id": item, "kind": "field", "on": "space", "quantity": quantity, "unit": unit, "dtype": "<f4",
+                "scale": 1.0, "offset": 0.0, "range": span, "spaces": f"{item}/spaces.json"}
+
+    record = {
+        "result": "1.0", "runId": info["runId"], "title": scenario["title"],
+        "sim": {"solver": solver["id"], "version": solver["version"], "solverSha256": solver["sha256"],
+                "level": info["level"], "method": solver["method"], "scenario": scenario["name"],
+                "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
+                "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
+        "frame": "z-up", "units": "m", "storeys": model_storeys(run),
+        "time": {"t0": 0.0, "dt": HOUR_S, "frames": HOURS, "complete": True,
+                 "calendar": {"start": f"{weather['year']:04d}-01-01T00:00"}},
+        "compression": "none", "grid": None,
+        "items": [on_rooms("air", "air_temperature", "degC", _span(temps, inside - 1)),
+                  on_rooms("heating", "heat_flow", "W", [0.0, float(math.ceil(max(power.max(), 1.0)))]),
+                  {"id": "weather", "kind": "series", "file": "weather.json"},
+                  {"id": "events", "kind": "events", "file": "events.jsonl"}]}
+    write_json(out / "result.json", record)
+    return record

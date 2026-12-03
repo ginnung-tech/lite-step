@@ -476,13 +476,43 @@ What each room loses on a cold day (`tools/sim/heat.py`): steady heat loss at a 
 
 A closed room of 6 x 4 x 2.5 m inside 200 mm of concrete (2.0 W/mK), at 20 °C with -12 °C outside and 10 °C in the ground: the walls are 50 m2 at `1 / (0.13 + 0.1 + 0.04)` = 3.70 W/m2K and lose 5,926 W, the roof 24 m2 at 4.17 loses 3,200 W, the floor on the ground 24 m2 at 3.70 loses 889 W, and half an air change an hour takes `0.34 x 0.5 x 60 x 32` = 326 W: 10,341 W in all, which is what the solver gives. Of two such rooms side by side, the wall between them loses nothing, the wall that runs past both is shared out by the part that faces each, and a window of frame and pane with no stated U-value is reported as missing and the room's total as "at least" (`lite_step/tests/test_tools_sim.py`).
 
+### The built-in solver: `ginnung.heat-year`
+
+A year of hours from a weather file: what each room's air temperature is and what its heater gives, hour by hour. It is the rung between the cold-day figure of `ginnung.heat-loss` and a full energy program.
+
+```json
+{ "scenario": "1.0", "name": "a-year", "title": "A year in Copenhagen", "solver": "ginnung.heat-year",
+  "inputs": { "weather": "inputs/copenhagen.epw", "inside_c": 20, "gains_w_per_m2": 3 } }
+```
+
+- **The weather file** is an EnergyPlus weather file (`.epw`) of 8,760 hours, kept beside the scenario under `inputs/` (`model/simulations/inputs/copenhagen.epw`). The runner copies it into the run; another file is another run. A file with a gap, a leap year's 8,784 hours or a year that does not start on 1 January is refused with the line, and so is a link under `inputs/` that leads to a file elsewhere. The dates of the result are those of the file's first year, or of 2001 when that is a leap year.
+- **Inputs:** `weather` (required), `inside_c` (20: the heater keeps the air at least this warm; nothing cools), `ground_c` (10), `air_changes_per_h` (0.5), `gains_w_per_m2` (0: people and equipment, every hour), `window_g` (0.5: for a window that states no `SolarHeatGainTransmittance`), `window_frame_share` (0.25), `rooms`.
+- **Method**, per room, one step per hour (backward Euler):
+  - the air is one temperature and holds 10,000 J/K per m2 of floor (air and furniture);
+  - a wall, roof or floor to the outside or the ground is two resistances with one heat store between them, at the middle of the construction's own resistance. What it stores is thickness x density x specific heat of its layers, as IFC states them; a construction that does not say is counted at 110 kJ/m2K and named;
+  - a surface to another room is a heat store only (half the construction); no heat passes between rooms;
+  - a window or a door stores nothing: `U x A` to the outside;
+  - the sun comes in through windows only: the file's direct radiation at the sun's angle to the glass, its diffuse radiation by the share of sky the window sees, and a fifth of what falls on the ground. The sun's place is computed from the file's latitude, longitude and time zone. Nothing shades;
+  - the heater holds the air at `inside_c` whenever it would be colder. The year is run twice and the second is kept.
+- **Result:** 8,760 frames an hour apart, with `time.calendar` saying which hour the first one is.
+  - `air` and `heating`: a number per room and hour (`field` `on: "space"`, °C and W), each in one array for the whole year;
+  - `weather`: the outside temperature, the sun on the ground and the heating of all rooms together, as series;
+  - events: per room what it needs over the year and at its hardest hour, its warmest hour and its hours over 26 °C; the hardest hour of all; the year's total and per m2 of floor; what was left out (`missing`: a surface with no U-value is not counted, and the totals say how many) and everything assumed.
+- **Level** `experimental`. **Not:** shading, sun on walls and roofs, heat between rooms, cooling, schedules, thermal bridges, moisture, a ground that follows the season. It is not an energy-frame calculation.
+
+#### Checked by hand (heat over a year)
+
+- In weather that is -12 °C every hour with no sun, the closed concrete box of the heat-loss check needs 10,341.2 W every hour of the year, to 0.1 W: the steady loss, hour after hour.
+- A room whose air holds 240,000 J/K and loses 100 W/K, left alone at 20 °C in 0 °C weather, is at 8.0, 3.2 and 1.28 °C after one, two and three hours: `T x C / (C + H x 3600)` each hour. The true answer falls faster (`exp(-1.5)` an hour): an hourly step is coarse for a room that light.
+- At 55.7° N at midwinter the midday sun stands 10.85° over the horizon, in the south.
+
 ### Your own solver
 
 A solver is a folder in the project, `simulations/solvers/<vendor>.<name>/`, with a `solver.json` and a program in any language. `tools/sim/examples/acme.warm-air/` is one to copy (Python, 70 lines): it reads a voxel grid and writes a temperature field.
 
 - **`solver.json`** states the method in words (`method.summary`, `method.validFor`: shown on every playback), the inputs as a JSON Schema, the outputs, the model inputs it `needs`, and how it is started: `"run": {"env": "none", "argv": ["python", "{solver}/solve.py"], ...}`. `{solver}` is the solver's own folder; `{run}` is the run folder, for a program that wants it named.
 - **It is started in the run folder and given nothing else.** It reads `in/scenario.json`, `in/run.json` and `in/model/…`; it writes `out/result.json` and its arrays. Its environment holds no token and no secret (only `PATH`, the temp and home folders and a few system variables are passed), and it is not told where the project is.
-- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`), `thermal` (the rooms and what bounds them: each surface's area, what is on its other side and its U-value; see `ginnung.heat-loss`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
+- **Model inputs built today** (`needs`): `spaces` (rooms with outline, floor level and height; storeys), `openings` (doors and windows with position, size and footprint), `walkable` (a floor grid), `voxels` (the surfaces of everything solid as a 3D grid, at `cellM`), `frame` (beams, columns and members as lines with section and stiffness, joined and supported; see `ginnung.frame`), `thermal` (the rooms and what bounds them: each surface's area, what is on its other side, its U-value, which way it faces, the heat it stores and, for a window, the share of the sun's heat its glass lets through; see `ginnung.heat-loss` and `ginnung.heat-year`). A solver's input may name a file the person keeps beside the scenario (`"x-file": {"extensions": ["epw"]}` on a string; the file lies under `inputs/` and is copied to `<run>/in/files/`). `voxels` takes `"owners": true` to say whose surface each cell holds. `materials`, `terminals` and `surfaces` are refused by name until they are built. `lite-step sim export` writes them for you to look at.
 - **The result is checked** before it is offered: the record against the contract, every array's shape and type, the stated `range` against the data, every declared output present. `storeys` (the `storeys` of `spaces.json`, lowest first) is optional in your own result, and checked when it is there. A failed check is a failed run, with the path of the first offence. Exit code other than 0 is a failed run too, with the last 40 lines of the solver's output.
 - **A level is granted, never claimed.** A solver may say `preview` or `full`; it runs as `experimental` until its exact content is granted that level by us.
 - A program that has to be built first (`{bin}`, `{dll}`) is not handled yet: name the command that starts it (`cargo run --release --`, `dotnet run --`).

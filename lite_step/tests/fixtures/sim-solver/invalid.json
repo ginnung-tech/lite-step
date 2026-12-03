@@ -40,6 +40,17 @@
     { "base": "cantilever-cases/result.json", "why": "a case without a title", "set": { "cases[0].title": "" }, "path": "cases[0].title" },
     { "base": "replay.json", "why": "steps out of order", "set": { "steps[1].at": -1 }, "path": "steps[1].at" },
     { "base": "replay.json", "why": "unknown overlay kind", "set": { "steps[0].overlays[0].kind": "hologram" }, "path": "steps[0].overlays[0].kind" },
-    { "base": "replay.json", "why": "unknown placeholder source (checked against the result)", "set": { "steps[0].overlays[0].text": "{series:nope}" }, "path": "steps[0].overlays[0].text" }
+    { "base": "replay.json", "why": "unknown placeholder source (checked against the result)", "set": { "steps[0].overlays[0].text": "{series:nope}" }, "path": "steps[0].overlays[0].text" },
+    { "base": "warm-rooms/result.json", "why": "a field on rooms that is scaled", "set": { "items[0].scale": 2.0 }, "path": "items[0].scale" },
+    { "base": "warm-rooms/result.json", "why": "a field on rooms that is not <f4", "set": { "items[0].dtype": "<u2" }, "path": "items[0].dtype" },
+    { "base": "warm-rooms/result.json", "why": "a field on rooms without its rooms", "delete": ["items[0].spaces"], "path": "items[0].spaces" },
+    { "base": "warm-rooms/result.json", "why": "range inside the data (checked against the array)", "set": { "items[0].range": [18.0, 21.0] }, "path": "items[0].range" },
+    { "base": "warm-rooms/result.json", "why": "more frames than the array holds (checked against the array)", "set": { "time.frames": 49 }, "path": "air/frames.npy" },
+    { "base": "warm-rooms/result.json", "why": "a calendar start that is not a date", "set": { "time.calendar.start": "2021-13-01T00:00" }, "path": "time.calendar.start" },
+    { "base": "warm-rooms/result.json", "why": "a calendar start without the hour", "set": { "time.calendar.start": "2021-01-01" }, "path": "time.calendar.start" },
+    { "base": "warm-rooms/result.json", "why": "unknown key in the calendar", "set": { "time.calendar.zone": "CET" }, "path": "time.calendar.zone" },
+    { "base": "egress-solver.json", "why": "a file input on a number", "set": { "inputs.properties.duration_s.x-file": { "extensions": ["epw"] } }, "path": "inputs.properties.duration_s.x-file" },
+    { "base": "egress-solver.json", "why": "a file input's extension in upper case", "set": { "inputs.properties.weather": { "type": "string", "x-file": { "extensions": ["EPW"] } } }, "path": "inputs.properties.weather.x-file.extensions" },
+    { "base": "egress-solver.json", "why": "a file input with a default", "set": { "inputs.properties.weather": { "type": "string", "default": "inputs/a.epw", "x-file": { "extensions": ["epw"] } } }, "path": "inputs.properties.weather.x-file" }
   ]
 }
