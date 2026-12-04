@@ -1,0 +1,524 @@
+{
+  "simSolver": "1.0",
+  "id": "calculix.frame",
+  "version": "0.1.0",
+  "title": "Frame under load (CalculiX)",
+  "author": "Ginnung (adapter); CalculiX by Guido Dhondt",
+  "licence": "CalculiX: GNU GPL 2 or later, run unchanged as a program of its own; this adapter MIT. On Ginnung's machines: may run the unchanged ccx; shipping it brings the GPL's duties (its source beside it), and not a build linked to Intel MKL",
+  "source": "project",
+  "method": {
+    "summary": "Linear static analysis of beams, columns and members as 3D beam elements (CalculiX' U1, Timoshenko, with shear deformation made negligible), solved by CalculiX (version as found); axes, sections and joints are measured on the model's geometry and the lowest points are held fixed",
+    "validFor": "Small deflections of straight members that stay elastic. No slabs or walls, no buckling, no yielding, no connections softer than rigid. CalculiX' U1 beam turns about its own axis with the stiffness G (Iy + Iz), so a member is given a Poisson's ratio that makes that G J where it can (the result names every member where it cannot). Load combinations are plain sums with the factors given. Not a design check"
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "frame"
+    },
+    {
+      "export": "spaces"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "self_weight": {
+        "type": "boolean",
+        "title": "Count the members' own weight (yes, unless the scenario names load cases)"
+      },
+      "line_loads": {
+        "type": "array",
+        "title": "Loads along members (downward unless they say which way)",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "n_per_m"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "n_per_m": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000000,
+              "title": "Newtons per metre of its length (where it starts, when it changes along the member)"
+            },
+            "n_per_m_to": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000000,
+              "title": "Newtons per metre where it ends, changing evenly from n_per_m (the same as n_per_m when left out)"
+            },
+            "from_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where it starts: a point in the model's coordinates, within 0.5 m of the member's axis (the start of its axis when left out)"
+            },
+            "to_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where it ends: a point in the model's coordinates, within 0.5 m of the member's axis (the end of its axis when left out)"
+            },
+            "direction": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+            }
+          }
+        }
+      },
+      "point_loads": {
+        "type": "array",
+        "maxItems": 500,
+        "title": "Loads at one point of a member",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "at_m",
+            "n"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "at_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+            },
+            "n": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000,
+              "title": "Newtons"
+            },
+            "direction": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+            }
+          }
+        }
+      },
+      "point_moments": {
+        "type": "array",
+        "maxItems": 500,
+        "title": "Moments at one point of a member",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "at_m",
+            "nm",
+            "about"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "at_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+            },
+            "nm": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000,
+              "title": "Newton metres"
+            },
+            "about": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "The axis it turns about: [x, y, z] in the model's axes, z up, by the right-hand rule"
+            }
+          }
+        }
+      },
+      "cases": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 12,
+        "title": "Load cases, each solved on its own",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "title": "A short name: a-z, 0-9, - and _"
+            },
+            "title": {
+              "type": "string",
+              "title": "What a person calls it"
+            },
+            "self_weight": {
+              "type": "boolean",
+              "default": false,
+              "title": "Count the members' own weight in this case"
+            },
+            "line_loads": {
+              "type": "array",
+              "title": "Loads along members (downward unless they say which way)",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "n_per_m"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "n_per_m": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000000,
+                    "title": "Newtons per metre of its length (where it starts, when it changes along the member)"
+                  },
+                  "n_per_m_to": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000000,
+                    "title": "Newtons per metre where it ends, changing evenly from n_per_m (the same as n_per_m when left out)"
+                  },
+                  "from_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where it starts: a point in the model's coordinates, within 0.5 m of the member's axis (the start of its axis when left out)"
+                  },
+                  "to_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where it ends: a point in the model's coordinates, within 0.5 m of the member's axis (the end of its axis when left out)"
+                  },
+                  "direction": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+                  }
+                }
+              }
+            },
+            "point_loads": {
+              "type": "array",
+              "maxItems": 500,
+              "title": "Loads at one point of a member",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "at_m",
+                  "n"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "at_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+                  },
+                  "n": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000000000,
+                    "title": "Newtons"
+                  },
+                  "direction": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+                  }
+                }
+              }
+            },
+            "point_moments": {
+              "type": "array",
+              "maxItems": 500,
+              "title": "Moments at one point of a member",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "at_m",
+                  "nm",
+                  "about"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "at_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+                  },
+                  "nm": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000000000,
+                    "title": "Newton metres"
+                  },
+                  "about": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "The axis it turns about: [x, y, z] in the model's axes, z up, by the right-hand rule"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "combinations": {
+        "type": "array",
+        "maxItems": 12,
+        "title": "Load cases added up with factors",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "factors"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "title": "A short name: a-z, 0-9, - and _"
+            },
+            "title": {
+              "type": "string",
+              "title": "What a person calls it"
+            },
+            "factors": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "title": "The cases and their factors",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "case",
+                  "factor"
+                ],
+                "properties": {
+                  "case": {
+                    "type": "string",
+                    "title": "The case's id"
+                  },
+                  "factor": {
+                    "type": "number",
+                    "minimum": -10,
+                    "maximum": 10,
+                    "title": "Its factor"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "bend",
+      "kind": "displacement"
+    },
+    {
+      "id": "forces",
+      "kind": "diagram"
+    },
+    {
+      "id": "reactions",
+      "kind": "field"
+    },
+    {
+      "id": "summary",
+      "kind": "series"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "requires": [
+    {
+      "program": "ccx",
+      "version": ">=2.21",
+      "versionArgv": [
+        "-v"
+      ],
+      "get": "https://www.calculix.de"
+    }
+  ],
+  "budget": null,
+  "run": {
+    "env": "uv",
+    "argv": [
+      "python",
+      "{solver}/solve.py",
+      "--ccx",
+      "{program:ccx}"
+    ],
+    "gpu": "none",
+    "timeoutS": 1800
+  }
+}

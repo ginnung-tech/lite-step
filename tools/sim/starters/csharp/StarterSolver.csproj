@@ -1,0 +1,13 @@
+<!-- This solver, built by `dotnet publish` the first time it runs (lite-step builds a copy of this
+     folder where it keeps its builds: nothing is written here). It runs on .NET 8 or any later one. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AssemblyName>StarterSolver</AssemblyName>
+  </PropertyGroup>
+</Project>

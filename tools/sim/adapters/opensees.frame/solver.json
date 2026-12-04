@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "title": "Frame under load (OpenSees)",
   "author": "Ginnung (adapter); OpenSees by the Regents of the University of California, OpenSeesPy by M. Zhu",
-  "licence": "OpenSeesPy licence: free for research, education and internal use; commercial redistribution needs a licence from its author",
+  "licence": "OpenSeesPy licence: free for research, education and internal use; commercial redistribution needs a licence from its author. On Ginnung's machines: never without that licence (IDE only)",
   "source": "project",
   "method": {
     "summary": "Linear static analysis of beams, columns and members as 3D elastic beam-column elements, solved by OpenSees 3.8 (OpenSeesPy); axes, sections and joints are measured on the model's geometry and the lowest points are held fixed",

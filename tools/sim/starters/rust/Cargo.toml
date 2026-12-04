@@ -1,0 +1,12 @@
+# This solver, built by `cargo build --release` the first time it runs (lite-step builds a copy of
+# this folder where it keeps its builds: nothing is written here). The program is the package's name.
+[package]
+name = "starter-solver"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
