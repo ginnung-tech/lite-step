@@ -228,6 +228,7 @@ python -m tools.survey layer --workdir . --id site-2026-11-28 --points recon/den
     [--frames all | --frames f0113,f0120] [--source-kind video|lidar|photos|other] [--tool "colmap + openmvs"]
 python -m tools.survey scene --workdir . --id balcony-depth-r12 --spec survey/scripts/balcony.json \
     [--points recon/dense/fused.ply --align survey/scripts/align.json] [--frames f0113]
+python -m tools.survey scene --workdir . --id balcony-depth --finding survey/depth/f0113-v3.json [--index 0]     [--points recon/dense/fused.ply --align survey/scripts/align.json] [--round 12] [--source-kind video|lidar|photos]
 ```
 
 A viewer (the Ginnung native app) draws these; it prepares nothing itself. So the preparation happens here.
@@ -250,6 +251,16 @@ A viewer (the Ginnung native app) draws these; it prepares nothing itself. So th
   the ones `depth`, `shape` or `inspect` reported, and the label is shown as written.
   - Small by rule: at most 250,000 points and 4 frames. More points inside the box is refused with the count: tighten the box.
   - A scene names the model commit it was measured on (`--model-commit`, else the working directory's `HEAD`).
+  - **`--finding`** instead of `--spec` takes the spec from one finding of a `depth` or `shape` report (`--index`, default
+    0, the largest): the claim is the finding's sentence and number with the report's tolerance, `refs` its elements,
+    `from` names the tool and `<report>#<index>`; the box is the elements' bounds with the line, padded by half a metre
+    (or the error and tolerance, if larger); the measurement is one line from the model's surface to the measured one,
+    with the report's numbers. A depth finding's line runs along the camera's ray through the element's middle pixel
+    (`centrePx`, `modelMm` in the depth report), evidence and model as distances from the camera; a shape finding's
+    runs across the side it names at the middle of its height, evidence and model as the outline's width measured
+    from the model's far edge there. The frame it was measured on comes along. A finding on a drawing or a viewer
+    screenshot is refused (a scene shows video, lidar or photos), and so is a `missing`/`extra` shape finding, which
+    names no element: write those by hand.
 
 Shapes: the `layers` contract, 1.0. Tests: `test_tools_survey_layers.py` (the contract's own fixtures, which the native
 engine reads too).
