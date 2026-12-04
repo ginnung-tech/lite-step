@@ -345,5 +345,8 @@
     "@vscode/vsce": "4.1.0",
     "esbuild": "^0.28.1",
     "typescript": "^5.4.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.8"
   }
 }
