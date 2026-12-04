@@ -447,6 +447,24 @@ def test_a_fracture_is_checked_against_its_pieces_and_arrays(tmp_path):
     assert _broken(tmp_path, change_elements=lambda e: e[0]["pieces"][0].update(planes=[])) == "items[0].elements[0].pieces[0].planes"
 
 
+def test_a_translation_of_infinite_length_is_refused_not_skipped(tmp_path):
+    import numpy as np
+
+    def poisoned(fixture, frame_file, index):
+        shutil.copytree(CONTRACT / fixture, tmp_path / fixture, dirs_exist_ok=True)
+        frame = tmp_path / fixture / frame_file
+        data = read_npy(frame).copy()
+        data[index] = np.inf
+        with open(frame, "wb") as out:
+            np.save(out, data)
+        with pytest.raises(SimError) as refused:
+            check_result(tmp_path / fixture)
+        return refused.value.path
+
+    assert poisoned("broken-beam", "breaks/00001.npy", (0, 0)) == "items[0].range", "a fracture piece"
+    assert poisoned("bent-beam", "bend/00000.npy", (0, 0, 0)) == "items[0].range", "a bent element's station"
+
+
 def test_an_element_may_not_both_bend_and_break(tmp_path):
     def bend(gid):
         (tmp_path / "r" / "bend").mkdir(parents=True, exist_ok=True)

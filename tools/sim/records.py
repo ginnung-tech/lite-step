@@ -906,6 +906,9 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
         if data.shape != shape or data.dtype != np.dtype("<f4"):
             raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
         moved = np.linalg.norm(data[..., :3].astype(np.float64), axis=-1)
+        if np.isinf(moved).any():
+            raise SimError(f"{p}.range", f"frame {frame} moves a point an infinite distance")
+        # NaN is skipped, not refused: a point with no position on this frame. Infinity is refused above.
         moved = moved[np.isfinite(moved)]
         if len(moved) and moved.max() > hi + tol:
             raise SimError(f"{p}.range", f"frame {frame} moves up to {moved.max():g} m, beyond {hi:g}")
@@ -1058,6 +1061,9 @@ def _check_fracture(ctx: _Reading, item: dict, p: str) -> None:
         if data.shape != (count, 6) or data.dtype != np.dtype("<f4"):
             raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {(count, 6)}")
         moved = np.linalg.norm(data[appears <= frame, :3].astype(np.float64), axis=-1)
+        if np.isinf(moved).any():
+            raise SimError(f"{p}.range", f"frame {frame} moves a point an infinite distance")
+        # NaN is skipped, not refused: a point with no position on this frame. Infinity is refused above.
         moved = moved[np.isfinite(moved)]
         if len(moved) and moved.max() > hi + tol:
             raise SimError(f"{p}.range", f"frame {frame} moves a piece {moved.max():g} m, beyond {hi:g}")
