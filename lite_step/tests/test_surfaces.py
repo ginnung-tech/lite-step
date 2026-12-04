@@ -690,18 +690,26 @@ def _bent_log(**mesh_kw) -> Mesh:
 def test_the_log_material_shows_grain_that_runs_up_its_image():
     log = MATERIALS["Timber_Log_Pine"]
     assert log.category == "timber" and log.geometry.form == "member"
-    assert log.surface.asset == "rough_wood" and "rough_wood" in BUNDLED
-    assert log.surface.size_mm == (500, 500)        # Poly Haven's real size of one repeat
-    assert log.surface.grain == "v"                  # the picture's fibres run up its V
-    assert (TEXTURES_DIR / "rough_wood_diff_1k.jpg").is_file()
+    assert log.surface.asset == "wood_floor_worn" and "wood_floor_worn" in BUNDLED
+    assert log.surface.size_mm == (2000, 2000)      # Poly Haven's real size of one repeat
+    assert log.surface.grain == "u"                  # the picture's boards run along its U
+    assert (TEXTURES_DIR / "wood_floor_worn_diff_1k.jpg").is_file()
+
+
+def test_the_log_flat_colour_is_its_texture_mean():
+    """A model shown without textures reads as the same wood: the flat colour is the
+    picture's mean, averaged in linear light (by hand from the bundled file: #8A592F)."""
+    log = MATERIALS["Timber_Log_Pine"]
+    assert log.render.rgb == "#8A592F"
+    assert log.texture == "wood_floor_worn_diff_1k.jpg"
 
 
 def test_a_log_bent_through_90_degrees_carries_its_grain_round_the_bend(build):
     """By hand: the centreline is 1000 mm along +X, then 1000 mm along +Y. Along the
-    log the picture's grain axis (V, ``grain="v"``) counts the arc length in 500 mm
-    repeats: 0 at the start, 1 halfway down the first leg, 2 at the bend, 3 halfway
-    up the second leg, 4 at the end (2000 mm). Across the log (U) it does not move
-    as one walks along a face."""
+    log the picture's grain axis (U, ``grain="u"``) counts the arc length in 2000 mm
+    repeats: 0 at the start, 0.25 halfway down the first leg, 0.5 at the bend, 0.75
+    halfway up the second leg, 1 at the end. Across the log (V) it does not move as
+    one walks along a face."""
     out = build(_bent_log())
     entry = out.lay("mesh:bent_log:storey:ground", "Timber_Log_Pine")
     assert entry is not None, out.err
@@ -709,7 +717,8 @@ def test_a_log_bent_through_90_degrees_carries_its_grain_round_the_bend(build):
     assert entry.path == [(0, 0, _Z0), (1000, 0, _Z0), (1000, 1000, _Z0)]
     assert entry.v == pytest.approx((0.0, 0.0, 1.0))     # across both legs: up
     material = out.doc.materials["Timber_Log_Pine"]
-    assert material.size_mm == (500, 500) and material.grain == "v"
+    assert material.size_mm == (2000, 2000) and material.grain == "u"
+    r = 2000.0                                            # one repeat, mm
 
     def grain(point, normal):
         return mapping.uv(point, normal, size_mm=material.size_mm, grain=material.grain,
@@ -717,19 +726,19 @@ def test_a_log_bent_through_90_degrees_carries_its_grain_round_the_bend(build):
 
     up = (0.0, 0.0, 1.0)                                  # the log's top face
     z = _Z0 + _HALF
-    # along the first leg (u is its own and constant along it)
+    # along the first leg (the across coordinate v is its own and constant along it)
     first = [grain((x, 0.0, z), up) for x in (0.0, 500.0, 999.0)]
-    assert [v for _, v in first] == pytest.approx([0.0, 1.0, 999 / 500])
-    assert len({round(u, 9) for u, _ in first}) == 1
-    # along the second leg: the arc length goes on from 2 at the bend
+    assert [u for u, _ in first] == pytest.approx([0.0, 500 / r, 999 / r])
+    assert len({round(v, 9) for _, v in first}) == 1
+    # along the second leg: the arc length goes on from 1000 mm at the bend
     second = [grain((1000.0, y, z), up) for y in (1.0, 500.0, 1000.0)]
-    assert [v for _, v in second] == pytest.approx([1001 / 500, 3.0, 4.0])
-    assert len({round(u, 9) for u, _ in second}) == 1
+    assert [u for u, _ in second] == pytest.approx([1001 / r, 1500 / r, 2000 / r])
+    assert len({round(v, 9) for _, v in second}) == 1
     # a side face of the second leg, the same: its grain runs up the leg
     side = [grain((1000.0 + _HALF, y, _Z0), (1.0, 0.0, 0.0)) for y in (250.0, 750.0)]
-    assert [v for _, v in side] == pytest.approx([2.5, 3.5])
+    assert [u for u, _ in side] == pytest.approx([1250 / r, 1750 / r])
     # the whole length is the arc length, not the 1414 mm chord from end to end
-    assert max(v for _, v in second) - min(v for _, v in first) == pytest.approx(2000 / 500)
+    assert max(u for u, _ in second) - min(u for u, _ in first) == pytest.approx(2000 / r)
 
 
 def test_a_coloured_mesh_still_carries_its_registry_material(build):
