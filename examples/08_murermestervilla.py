@@ -1100,7 +1100,72 @@ def _floor_beam_xs(footprint_x, spacing=RAFTER_SPACING, core_thickness=WALL_CORE
             if abs(x) + FLOOR_BEAM_PROFILE[0] // 2 <= inner_x]
 
 
-def build_floor_beams(footprint_x, footprint_y, loft_level,
+def _well_rects(wells):
+    """``[(x0, x1, y0, y1)]`` of the stairwell boxes, in plan."""
+    return [(min(w.start.x, w.end.x), max(w.start.x, w.end.x),
+             min(w.start.y, w.end.y), max(w.start.y, w.end.y)) for w in wells]
+
+
+def stairwell_trimming(xs, wells, half_w):
+    """How the bjælkelag is OPENED for the stair: which beams are cut, and the headers
+    (*vekselbjælker*) and the trimmer that carry their cut ends.
+
+    The stairwell is an L — the lower flight's well and the upper flight's — and the
+    beams run across it in Y. A beam over either well is CUT, and its ends hang on a
+    header across the well's edge, one beam width outside it. Each header spans in X to
+    a beam that runs whole at that edge (a TRIMMER). The upper flight's south header
+    cannot: west of it is the lower flight's well. So it lands on a short trimmer along
+    the lower well's east side, which hangs on the lower well's south header.
+
+    Returns ``(cuts, headers, trimmers)``: ``cuts[i] = (y_lo, y_hi)`` the span of beam
+    ``i`` taken out (headers included), ``headers`` / ``trimmers`` ``[(name, x0, x1,
+    y0, y1)]`` plan rectangles. Raises if the L is not the shape this framing knows."""
+    rects = _well_rects(wells)
+    if not rects:
+        return {}, [], []
+    if len(rects) != 2:
+        raise NotImplementedError(f"stairwell framing knows the quarter-turn's two wells, got {len(rects)}")
+    (fx0, fx1, fy0, fy1), (tx0, tx1, ty0, ty1) = rects
+    if not (tx0 == fx1 and ty1 == fy1 and fy0 < ty0):
+        raise NotImplementedError(f"stairwell framing expects an L: flight {rects[0]}, turn {rects[1]}")
+    w = 2 * half_w
+
+    cuts = {}
+    for i, x in enumerate(xs):
+        lo, hi = None, None
+        for x0, x1, y0, y1 in rects:
+            if x + half_w > x0 and x - half_w < x1:
+                lo = y0 if lo is None else min(lo, y0)
+                hi = y1 if hi is None else max(hi, y1)
+        if lo is not None:
+            cuts[i] = (lo - w, hi + w)
+
+    def whole_at(y0, y1, beyond, east):
+        """The nearest beam west (or east) of ``beyond`` that runs whole over y0..y1."""
+        cands = [x for i, x in enumerate(xs)
+                 if (x - half_w >= beyond if east else x + half_w <= beyond)
+                 and (i not in cuts or cuts[i][1] <= y0 or cuts[i][0] >= y1)]
+        if not cands:
+            raise NotImplementedError("no whole beam to carry a stairwell header")
+        return min(cands) if east else max(cands)
+
+    west = whole_at(fy0 - w, fy1 + w, fx0, east=False)
+    east = whole_at(ty0 - w, fy1 + w, tx1, east=True)
+    flight_east = whole_at(fy0 - w, fy0, fx1, east=True)      # whole at the flight's south edge
+    trim_x0 = fx1                                              # short trimmer, east of the flight
+    headers = [
+        ("header_north", west + half_w, east - half_w, fy1, fy1 + w),
+        ("header_flight", west + half_w, flight_east - half_w, fy0 - w, fy0),
+        ("header_turn", trim_x0 + w, east - half_w, ty0 - w, ty0),
+    ]
+    trimmers = [("trimmer_flight", trim_x0, trim_x0 + w, fy0, ty0)]
+    for i, x in enumerate(xs):
+        if trim_x0 - half_w < x < trim_x0 + w + half_w and i not in cuts:
+            raise NotImplementedError(f"the flight's trimmer lands on floor_beam_{i}")
+    return cuts, headers, trimmers
+
+
+def build_floor_beams(footprint_x, footprint_y, loft_level, wells=(),
                       spacing=RAFTER_SPACING, core_thickness=WALL_CORE_THICKNESS,
                       inner_wall_offset=INNER_WALL_OFFSET):
     """The BJÆLKELAG that goes ACROSS the building, at the LOFT floor level.
@@ -1109,18 +1174,48 @@ def build_floor_beams(footprint_x, footprint_y, loft_level,
     the bjælkelag at ``wall_top`` because they had no loft below it. Here the loft floor
     IS the upper floor, so the beams bear on the GROUND storey's walls and the skunk wall
     sits on top of them. Each end runs ``BEAM_EMBED`` past the inner face, so — added
-    after the walls — it cuts its own bearing pocket."""
+    after the walls — it cuts its own bearing pocket.
+
+    The STAIRWELL opens the bjælkelag, not just the deck and the ceiling: a beam left
+    running across the well is 360 mm of glulam at head height over the flight (the
+    lower flight had 1.74 m under one, the upper ~0.7 m). ``stairwell_trimming`` says
+    which beams are cut and what carries their ends."""
     hy = I(footprint_y / 2)
     inner_y = hy - core_thickness
     y_end = inner_y + BEAM_EMBED
-    _bw, bd = FLOOR_BEAM_PROFILE
+    bw, bd = FLOOR_BEAM_PROFILE
     z_mid = loft_level - bd // 2                       # top flush with the loft level
+    glulam = Material(key=FLOOR_BEAM_GLULAM, profile_mm=FLOOR_BEAM_PROFILE)
 
     xs = _floor_beam_xs(footprint_x, spacing, core_thickness)
-    beams = [Sweep(name=f"floor_beam_{i}",
-                   path=[Point(x=x, y=-y_end, z=z_mid), Point(x=x, y=y_end, z=z_mid)],
-                   material=Material(key=FLOOR_BEAM_GLULAM, profile_mm=FLOOR_BEAM_PROFILE))
-             for i, x in enumerate(xs)]
+    cuts, headers, trimmers = stairwell_trimming(xs, wells, bw // 2)
+    beams = []
+    for i, x in enumerate(xs):
+        if i not in cuts:
+            beams.append(Sweep(name=f"floor_beam_{i}",
+                               path=[Point(x=x, y=-y_end, z=z_mid), Point(x=x, y=y_end, z=z_mid)],
+                               material=glulam))
+            continue
+        lo, hi = cuts[i]
+        beams.append(Sweep(name=f"floor_beam_{i}_s",
+                           path=[Point(x=x, y=-y_end, z=z_mid), Point(x=x, y=I(lo), z=z_mid)],
+                           material=glulam))
+        beams.append(Sweep(name=f"floor_beam_{i}_n",
+                           path=[Point(x=x, y=I(hi), z=z_mid), Point(x=x, y=y_end, z=z_mid)],
+                           material=glulam))
+    for name, x0, x1, y0, y1 in headers:
+        yc = I((y0 + y1) / 2)
+        beams.append(Sweep(name=f"stair_{name}",
+                           path=[Point(x=I(x0), y=yc, z=z_mid), Point(x=I(x1), y=yc, z=z_mid)],
+                           material=glulam))
+    for name, x0, x1, y0, y1 in trimmers:
+        xc = I((x0 + x1) / 2)
+        beams.append(Sweep(name=f"stair_{name}",
+                           path=[Point(x=xc, y=I(y0), z=z_mid), Point(x=xc, y=I(y1), z=z_mid)],
+                           material=glulam))
+    if cuts:
+        print(f"INFO stair: the bjælkelag is opened for the stairwell — beams "
+              f"{sorted(cuts)} cut, {len(headers)} headers, {len(trimmers)} trimmer")
 
     supports = sorted([-inner_y, -inner_wall_offset, inner_wall_offset, inner_y])
     longest = max(b - a for a, b in zip(supports, supports[1:]))
@@ -1558,6 +1653,15 @@ def _slope_prism(ridge_z, pitch_deg, sign, d_inner, d_outer, name,
 
 
 UPSTAND_H = 150    # mm the underlay is turned up a dormer cheek (opkant)
+APRON_TUCK = 10    # mm the front apron runs in under the dormer front's outer face
+
+
+def apron_reach(g, d, pitch_deg=ROOF_PITCH_DEG):
+    """The up-slope station where a layer ``d`` off the rafter line is ``APRON_TUCK``
+    inside the dormer front's outer face (``|y| = abs_y_front``)."""
+    th = math.radians(pitch_deg)
+    # |y| at (s, d) on a slope is EAVE_HALF_Y - s·cos P + d·sin P (see _slope).
+    return (EAVE_HALF_Y + d * math.sin(th) - (g["abs_y_front"] - APRON_TUCK)) / math.cos(th)
 
 
 def upstand_outline(g, ridge_z, lift, pitch_deg=ROOF_PITCH_DEG, dormer_pitch_deg=DORMER_PITCH_DEG):
@@ -2031,9 +2135,12 @@ def build_dormer(g, window_product, footprint_y, wall_top,
     d_in = half + UNDERLAY_T + BATTEN_H
     # FRONT apron (inddækning): the main-roof courses are split from the EAVE up, so the
     # eave overhang below the dormer's foot would otherwise show bare trimming-rafter feet.
+    # It runs up the slope until its TOP face is APRON_TUCK inside the front wall's outer
+    # face, so it is dressed in under the wall's zinc: stopped at the front eave line
+    # instead (``s_front``), it left a 150 mm slot of bare roof under the front wall.
     dormer.add(_slope_prism(ridge_z, pitch_deg, s, d_in, d_in + 4, "front_apron",
                             Material(key=DORMER_METAL), g["X0"], g["X1"],
-                            s_lo=0.0, s_hi=g["s_front"] + 120))
+                            s_lo=0.0, s_hi=apron_reach(g, d_in + 4, pitch_deg)))
     # VALLEY flashings: with the split following the dormer's real (pinched) footprint,
     # the bare strip is not a level band at the back — it is the two valley lines.
     for e_ in build_dormer_valley_flashings(g, ridge_z, pitch_deg):
@@ -2801,6 +2908,11 @@ def build_loft_floor(footprint_x, footprint_y, loft_level, wells,
         out.append(e)
 
     xs = _floor_beam_xs(footprint_x, spacing, core_t)
+    # The stairwell's headers and trimmer run through the bays: the batts make room.
+    _cuts, headers, trimmers = stairwell_trimming(xs, wells, FLOOR_BEAM_PROFILE[0] // 2)
+    framing = [Box(name=f"stair_{n}", start=Point(x=I(x0), y=I(y0), z=I(bottom - 50)),
+                   end=Point(x=I(x1), y=I(y1), z=I(loft_level)))
+               for n, x0, x1, y0, y1 in headers + trimmers]
     for i, (xa, xb) in enumerate(zip(xs, xs[1:])):
         x0 = xa + FLOOR_BEAM_PROFILE[0] // 2
         x1 = xb - FLOOR_BEAM_PROFILE[0] // 2
@@ -2812,6 +2924,9 @@ def build_loft_floor(footprint_x, footprint_y, loft_level, wells,
         for j, w in enumerate(wells):
             if _overlaps(w, x0, x1, -iny, iny):
                 batt.void(w(name=f"{w.name}_batt_{i}"), name=f"stairwell_{j}_batt_{i}")
+        for f in framing:
+            if _overlaps(f, x0, x1, -iny, iny):
+                batt.void(f(name=f"{f.name}_batt_{i}"), name=f"{f.name}_batt_{i}")
         out.append(batt)
     print(f"INFO loft: deck z={loft_level}, {LOFT_INSULATION_T} mm batts in "
           f"{len(xs) - 1} joist bays, ceiling under the joists at z={bottom}, "
@@ -2991,7 +3106,7 @@ def generate_project():
     rafters, collars, plates, trimming = build_roof_frame(
         FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y, wall_top, loft_level, dormer_geo)
     floor_beams = build_floor_beams(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y,
-                                    loft_level)
+                                    loft_level, wells)
     posts = build_inner_wall_posts(FOUNDATION_FOOTPRINT_X, wall_top, loft_level)
     ridge_beam = build_ridge_beam(FOUNDATION_FOOTPRINT_X, ridge_z)
 
