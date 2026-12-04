@@ -12,7 +12,9 @@ The solver ``ginnung.heat-year``. It reads the rooms and what bounds them from `
   through it only when one of the two rooms has no heater or the two are kept at different
   temperatures (``room_c``);
 - a window or a door stores nothing: ``U x A`` between the air and the outside;
-- the sun comes in through windows only and is laid on the room's heat stores by area;
+- the sun comes in through windows only, as far as what stands in its way lets it (the export's
+  ``shade``: the direct sun by the bin of its direction, the sky's light by the share of sky seen),
+  and is laid on the room's heat stores by area;
 - a heater holds the air at the wanted temperature (``inside_c``, or the room's own in ``room_c``)
   whenever it would be colder. Nothing cools.
 
@@ -117,14 +119,32 @@ def sun_vectors(latitude: float, longitude: float, zone: float) -> np.ndarray:
                      math.sin(lat) * np.sin(declination) + math.cos(lat) * np.cos(declination) * np.cos(angle)], axis=1)
 
 
-def on_plane(weather: dict, sun: np.ndarray, azimuth_deg: Optional[float], tilt_deg: float) -> np.ndarray:
+def sun_bin(sun: np.ndarray) -> np.ndarray:
+    """Which bin of ``thermal``'s ``shade`` the sun stands in, per hour (-1 below the horizon): 10° of
+    azimuth (0 north, 90 east) by 10° of altitude, the altitude band first."""
+    altitude = np.degrees(np.arcsin(np.clip(sun[:, 2], -1.0, 1.0)))
+    azimuth = np.degrees(np.arctan2(sun[:, 0], sun[:, 1])) % 360.0
+    column = np.floor(azimuth / 10.0).astype(np.int64) % 36
+    band = np.minimum(np.floor(altitude / 10.0).astype(np.int64), 8)
+    return np.where(sun[:, 2] > 0, 36 * band + column, -1)
+
+
+def on_plane(weather: dict, sun: np.ndarray, azimuth_deg: Optional[float], tilt_deg: float,
+             shade: Optional[dict] = None, bins: Optional[np.ndarray] = None) -> np.ndarray:
     """The sun's power on a plane, per hour (W/m2): direct at its angle, the sky's diffuse light by
-    the share of sky the plane sees, and what the ground throws back."""
+    the share of sky the plane sees, and what the ground throws back. A ``shade`` (``thermal`` 1.4) cuts
+    the direct part by the share of the plane the sun reaches from its bin (``bins``, per hour) and the
+    diffuse part by the share of the sky it sees."""
     tilt = math.radians(tilt_deg)
     turn = math.radians(azimuth_deg or 0.0)
     normal = np.array([math.sin(turn) * math.sin(tilt), math.cos(turn) * math.sin(tilt), math.cos(tilt)])
     direct = np.where(sun[:, 2] > 0, np.clip(sun @ normal, 0.0, None), 0.0) * weather["direct"]
-    return (direct + weather["diffuse"] * (1 + math.cos(tilt)) / 2
+    sky = (1 + math.cos(tilt)) / 2
+    if shade is not None:
+        lit = np.asarray(shade["sunlit"], dtype=np.float64)
+        direct = direct * np.where(bins >= 0, lit[np.clip(bins, 0, None)], 0.0)
+        sky = sky * float(shade["skyView"])
+    return (direct + weather["diffuse"] * sky
             + GROUND_REFLECTS * weather["global"] * (1 - math.cos(tilt)) / 2)
 
 
@@ -143,10 +163,15 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
     the sun through each room's windows per hour. Also what had to be left out or assumed, by name.
     ``kept`` holds the heated rooms kept at their own temperature (``room_c``)."""
     sun = sun_vectors(weather["latitude"], weather["longitude"], weather["zone"])
+    bins = sun_bin(sun)
     count = len(zones)
     to_outside = np.zeros(count)                 # W/K between the air and the outside air, with no store
     to_ground = np.zeros(count)                  # W/K between the air and the ground, with no store
     sun_in = np.zeros((HOURS, count))            # W through the windows
+    sun_free = np.zeros(count)                   # W h over the year through the shaded windows, were nothing in the way
+    sun_shaded = np.zeros(count)                 # ... and as they are shaded
+    no_shade: list[str] = []
+    any_shade = False
     room, stored, to_air, to_other, on_ground, area, other_room = [], [], [], [], [], [], []
     index = {zone["ref"]: z for z, zone in enumerate(zones)}
     no_heater = np.array([zone["ref"] in set(unheated) for zone in zones], dtype=bool)
@@ -182,7 +207,15 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
                 if glazed is None:
                     glazed = 1 - float(inputs["window_frame_share"])
                     no_share.append(s["ref"])
-                sun_in[:, z] += a * glazed * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"])
+                shade = s.get("shade")
+                through = a * glazed * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"], shade, bins)
+                sun_in[:, z] += through
+                if shade is None:
+                    no_shade.append(s["ref"])
+                else:
+                    any_shade = True
+                    sun_free[z] += float((a * glazed * g * on_plane(weather, sun, s.get("azimuthDeg"), s["tiltDeg"])).sum())
+                    sun_shaded[z] += float(through.sum())
             if light and not passes:
                 to_outside[z] += 0.0 if inside_only else u * a
                 continue
@@ -217,7 +250,8 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
             "otherRoom": np.array(other_room, dtype=np.int64), "unheated": no_heater,
             "setpoint": setpoint, "elsewhere": np.array(elsewhere), "kept": dict(kept),
             "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g)),
-            "noShare": sorted(set(no_share))}
+            "noShare": sorted(set(no_share)), "noShade": sorted(set(no_shade)), "anyShade": any_shade,
+            "sunFree": sun_free, "sunShaded": sun_shaded}
 
 
 def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, start: Optional[tuple] = None) -> tuple:
@@ -273,6 +307,14 @@ def _named(refs: list[str]) -> str:
     return ", ".join(refs[:NAMED]) + (f" and {len(refs) - NAMED} more" if len(refs) > NAMED else "")
 
 
+def _cut(net: dict, z: int) -> str:
+    """How much the shade cut the sun through a room's windows over the year, as words; nothing where none is shaded."""
+    free = float(net.get("sunFree", np.zeros(z + 1))[z])
+    if free <= 0.0:
+        return ""
+    return f"; shade cuts the sun through its windows by {(1.0 - float(net['sunShaded'][z]) / free) * 100:.0f} %"
+
+
 def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, power: np.ndarray, inputs: dict,
             assumptions: list[str], file_name: str) -> list[dict]:
     year, outside = weather["year"], weather["outside"]
@@ -286,7 +328,7 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             coldest = int(temps[:, z].argmin())
             events.append({"t": coldest * HOUR_S, "kind": "room", "ref": zone["ref"], "at": middle,
                            "text": f"{zone['ref']} is not heated: coldest {temps[coldest, z]:.1f} °C on {when(year, coldest)}, "
-                                   f"warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}"})
+                                   f"warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}{_cut(net, z)}"})
             continue
         if power[:, z].max() > 0:
             needs = (f"needs {power[:, z].sum(dtype=np.float64) / 1000:,.0f} kWh over the year and at most {power[hardest, z]:,.0f} W, "
@@ -295,7 +337,7 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             needs = "needs no heating all year"
         events.append({"t": hardest * HOUR_S, "kind": "room", "ref": zone["ref"], "at": middle,
                        "text": f"{zone['ref']} {needs}; warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}; "
-                               f"{too_warm:,} hour(s) over {TOO_WARM_C:g} °C"})
+                               f"{too_warm:,} hour(s) over {TOO_WARM_C:g} °C{_cut(net, z)}"})
     for z, s in net["missing"]:
         events.append({"t": 0.0, "kind": "missing", "ref": s["ref"],
                        "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zones[z]['ref']}) has no U-value: it is left out, "
@@ -317,7 +359,11 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             f"from {file_name}; the year is run twice and the second is kept",
             f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "
             f"people and equipment give {float(inputs['gains_w_per_m2']):g} W per m2 of floor every hour",
-            "the sun comes in through the glass of windows and doors; nothing shades"]
+            "the sun comes in through the glass of windows and doors; nothing shades" if not net.get("anyShade") else
+            "the sun comes in through the glass of windows and doors, shaded by what stands in its way (the model's shade, "
+            "by 10° of the sun's direction, and its share of the sky)"]
+    if net.get("anyShade") and net.get("noShade"):
+        said.append(f"{len(net['noShade'])} window(s) state no shade and are not shaded: {_named(net['noShade'])}")
     kept = net.get("kept") or {}
     if kept:
         said.append(f"{len(kept)} heated room(s) are kept at their own temperature, every other one at {float(inputs['inside_c']):g} °C: "

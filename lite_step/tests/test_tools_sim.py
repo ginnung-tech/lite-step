@@ -2166,6 +2166,85 @@ def test_a_door_with_a_pane_lets_the_sun_in_and_a_plain_door_does_not(tmp_path):
     assert float(unsaid["sunIn"].sum()) == pytest.approx(float(glazed["sunIn"].sum()) * 0.5 / 0.6, rel=1e-9) and unsaid["noG"] == ["door:front"]
 
 
+def _plate(x0: float, y0: float, x1: float, y1: float, z: float) -> np.ndarray:
+    """A level rectangle as two triangles."""
+    return np.array([[[x0, y0, z], [x1, y0, z], [x1, y1, z]], [[x0, y0, z], [x1, y1, z], [x0, y1, z]]], dtype=np.float64)
+
+
+def test_the_sun_s_bins_run_by_altitude_then_azimuth_from_north_and_share_the_sky_out_whole():
+    dirs, weight = heat.sun_bins(None)
+    assert dirs.shape == (324, 3) and weight.sum() == pytest.approx(1.0, rel=1e-12), "sin 90 deg less sin 0"
+    south_low = dirs[36 * 0 + 18]                                    # azimuth 185, altitude 5
+    assert south_low[2] == pytest.approx(math.sin(math.radians(5)))
+    assert math.degrees(math.atan2(south_low[0], south_low[1])) % 360 == pytest.approx(185.0)
+    turned, _weight = heat.sun_bins([1.0, 0.0])                      # north along the model's +X
+    assert turned[18][0] == pytest.approx(-math.cos(math.radians(5)) * math.cos(math.radians(5)), abs=1e-12), "south is -X"
+
+
+def test_a_ray_is_hidden_by_what_it_meets_and_not_by_what_it_leaves_from_or_passes_beside():
+    plate = _plate(-1, -1, 1, 1, 2.0)
+    origins = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, 3.0]])
+    up = np.tile([0.0, 0.0, 1.0], (4, 1))
+    assert heat.hidden(origins, up, plate).tolist() == [True, False, False, False],         "under the plate; beside it; on it (leaves from it); above it"
+
+
+def test_an_overhang_hides_the_high_sun_from_a_window_and_lets_the_low_sun_in():
+    """Checked by hand. A window facing south (its one place at the origin) under a plate 1 m deep and 1 m
+    above it, 100 m wide. A sun at azimuth 185 deg meets the plate when it climbs 1 m before it goes 1 m
+    out: tan(altitude) >= cos(5 deg), altitude >= 44.9 deg. So the bin at 45 deg is hidden and that at 35 not;
+    a sun from the north is behind the window."""
+    solid = (_plate(-50, -1, 50, 0, 1.0), np.array([7, 7]))
+    shade = heat.shade_of([[0.0, 0.0, 0.0]], [0.0, -1.0, 0.0], [], solid, heat.sun_bins(None))
+    lit = shade["sunlit"]
+    assert len(lit) == 324
+    assert lit[36 * 4 + 18] == 0.0 and lit[36 * 3 + 18] == 1.0
+    assert lit[36 * 0 + 0] == 0.0 and lit[36 * 3 + 0] == 0.0, "the north is behind the window"
+    assert 0.0 < shade["skyView"] < 1.0
+    free = heat.shade_of([[0.0, 0.0, 0.0]], [0.0, -1.0, 0.0], [7], solid, heat.sun_bins(None))
+    assert free["skyView"] == 1.0 and min(free["sunlit"][36 * 3 + 9:36 * 3 + 27]) == 1.0, "its own element hides nothing"
+
+
+def test_a_shaded_window_lets_in_only_what_its_shade_lets_through(tmp_path):
+    from tools.sim import heat_year
+
+    weather = heat_year.read_epw(_epw(tmp_path / "weather.epw", direct=lambda h: 500.0 if 10 <= h % 24 < 14 else 0.0,
+                                      diffuse=lambda h: 100.0 if 8 <= h % 24 < 16 else 0.0))
+    inputs = {"air_changes_per_h": 0.5, "gains_w_per_m2": 0.0, "window_g": 0.5, "window_frame_share": 0.25}
+
+    def room(shade) -> dict:
+        return {"ref": "space:hall", "areaM2": 10.0, "volumeM3": 25.0,
+                "surfaces": [{"kind": "window", "ref": "window:south", "areaM2": 2.0, "to": "outside", "uWPerM2K": 1.2,
+                              "azimuthDeg": 180.0, "tiltDeg": 90.0, "gValue": 0.6, "glazedShare": 0.7, "shade": shade}]}
+
+    plain = heat_year.network([room(None)], inputs, weather)
+    open_ = heat_year.network([room({"sunlit": [1.0] * 324, "skyView": 1.0})], inputs, weather)
+    dark = heat_year.network([room({"sunlit": [0.0] * 324, "skyView": 0.0})], inputs, weather)
+    half = heat_year.network([room({"sunlit": [0.5] * 324, "skyView": 0.5})], inputs, weather)
+    assert np.array_equal(open_["sunIn"], plain["sunIn"]), "nothing in the way: as before"
+    ground = 2.0 * 0.7 * 0.6 * 0.2 * weather["global"] * 0.5        # what the ground throws back: not shaded
+    assert np.allclose(dark["sunIn"][:, 0], ground, rtol=1e-12, atol=1e-12), "all in the way: the ground's light alone"
+    assert np.allclose(half["sunIn"], (plain["sunIn"] + dark["sunIn"]) / 2, rtol=1e-12), "half the sun and half the sky"
+    assert plain["noShade"] == ["window:south"] and not plain["anyShade"] and half["noShade"] == []
+    cut = 1 - float(half["sunIn"].sum()) / float(plain["sunIn"].sum())
+    assert heat_year._cut(half, 0) == f"; shade cuts the sun through its windows by {cut * 100:.0f} %" and heat_year._cut(plain, 0) == ""
+    assert 40 < cut * 100 < 50
+
+
+def test_the_export_casts_a_shade_for_every_window_to_the_outside(two_rooms, tmp_path):
+    _epw(tmp_path / "inputs" / "weather.epw", direct=lambda h: 400.0 if 10 <= h % 24 < 14 else 0.0)
+    s = run_year(two_rooms, tmp_path, "shade", {})
+    thermal = json.loads((Path(s["folder"]).parent / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
+    assert thermal["thermal"] == "1.4"
+    windows = [x for z in thermal["zones"] for x in z["surfaces"] if x["kind"] == "window"]
+    assert windows and all(len(w["shade"]["sunlit"]) == 324 and 0.0 <= w["shade"]["skyView"] <= 1.0 for w in windows)
+    assert all(x["shade"] is None for z in thermal["zones"] for x in z["surfaces"] if x["kind"] != "window")
+    for w in windows:                                       # the wall the window sits in shades it when the sun runs along it
+        assert max(w["shade"]["sunlit"]) == 1.0 and w["shade"]["skyView"] < 1.0, w["ref"]
+    assert any("what shades a window" in a for a in thermal["assumptions"])
+    assert any(e["kind"] == "assumed" and "shaded by what stands in its way" in e["text"] for e in s["events"])
+    assert any(e["kind"] == "room" and "shade cuts the sun through its windows by" in e["text"] for e in s["events"])
+
+
 #: The wall between the two rooms: 200 mm of concrete with a room's surface resistance on both sides.
 U_BETWEEN = 1 / (0.13 + 0.1 + 0.13)
 
