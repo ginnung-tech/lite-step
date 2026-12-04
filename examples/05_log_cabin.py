@@ -9,7 +9,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 from lite_step import compile_main, param
-from lite_step.models import Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Sweep, Wall, Window, miter
+from lite_step.models import Box, Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Sweep, Wall, Window, miter
 from lite_step.optimization import jit_compile, solve_sequence
 
 I = lambda x: int(round(x))  # noqa: E731
@@ -43,7 +43,33 @@ SLAB_Y_MIN = -(CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 SLAB_Y_MAX = (CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 
 MOSS_WIDTH = 50.0
-MOSS_COLOR = "#4A7C3B"
+# Moss chinking, dried in the joint: grey-brown, not the green of living moss. Where
+# the logs are scribed onto each other it is hidden; it shows only as a dark line.
+MOSS_COLOR = "#6E6450"
+# The meddrag: each log is scribed onto what it lies on. Along the middle of the wall
+# (the bottom of its ring, MEDDRAG_HALF_WIDTH either side of its centreline) it is let
+# down onto the log below, SEAT_EMBED_MM into it, so the courses meet along their whole
+# length and no daylight or chinking strip shows between them.
+MEDDRAG_HALF_WIDTH = 60.0
+SEAT_EMBED_MM = 3.0
+
+# The gable walls start half a log up (WALL_Z_RAISE) so their logs cross the long walls'
+# at the corners. What fills that half log under them is a hewn sill timber
+# (svill), not chinking: SILL_WIDTH wide, from the slab to the first gable log.
+SILL_WIDTH = 220.0
+
+# The entrance: a stone stoop in front of the door, and one step down to the ground.
+# Each rise is at most STOOP_MAX_RISER, which a person climbs without thinking about it.
+STOOP_MAX_RISER = 220.0
+STOOP_DEPTH = 700.0          # the landing in front of the door, out from the wall
+STOOP_STEP_GOING = 320.0     # the one step's tread
+STOOP_SIDE = 200.0           # the stoop is this much wider than the door each side
+STOOP_COLOR = "#7D7F7A"      # granite
+DOOR_ALONG = 1200            # the door's left jamb, from the south wall's west log end
+DOOR_WIDTH = 1000
+FRAME_PROFILE = (45, 120)    # the door and window frames' members
+FRAME_Y = 100                # the frame's centre, in from the wall's outer face
+STOOP_CLEARANCE = 10.0       # mm the stoop stands off the logs' outer face
 SLAB_COLOR = "#8D99AE"
 
 LOG_PALETTES = [
@@ -385,7 +411,10 @@ def optimize_log_wall(
 def build_log_mesh(
     log: dict, flip_x: bool, rotation_rad: float, z0: float, slope_s: float,
     color: str, name: str, axis: str = "X", origin_x: float = 0.0, origin_y: float = 0.0, origin_z: float = 0.0,
+    seat=None,
 ) -> Mesh:
+    """One log. ``seat(x, y)``, in the wall's frame, is the top of what the log lies on:
+    the meddrag lets the bottom of the log down onto it (see MEDDRAG_HALF_WIDTH)."""
     verts: list[Point] = []
     faces: list[tuple[int, int, int]] = []
     axis_path: list[tuple[int, int, int]] = []
@@ -413,6 +442,8 @@ def build_log_mesh(
             r = log_raw_radius(log, u_log, th - rotation_rad)
             py = dy_center + r * math.cos(th)
             pz = dz_center + r * math.sin(th) + z_offset_x
+            if seat is not None and math.sin(th) < 0.0 and abs(py) <= MEDDRAG_HALF_WIDTH:
+                pz = min(pz, seat(x, py) - SEAT_EMBED_MM)
             wx = origin_x + (x if axis == "X" else py)
             wy = origin_y + (py if axis == "X" else x)
             verts.append(Point(x=I(wx), y=I(wy), z=I(origin_z + pz)))
@@ -556,6 +587,71 @@ def build_moss_meshes(
     return moss_meshes
 
 
+def build_sill_mesh(prefix: str, axis: str, origin_x: float, origin_y: float,
+                    length: float, z_top: float) -> Mesh:
+    """The hewn sill under a gable wall: from the slab up to its first log."""
+    half_l, half_w = length / 2.0, SILL_WIDTH / 2.0
+    z0, z1 = SLAB_HEIGHT, z_top
+    corners = [(-half_l, -half_w), (half_l, -half_w), (half_l, half_w), (-half_l, half_w)]
+
+    def world(a: float, b: float, z: float) -> Point:
+        wx, wy = (a, b) if axis == "X" else (b, a)
+        return Point(x=I(origin_x + wx), y=I(origin_y + wy), z=I(z))
+
+    verts = [world(a, b, z0) for a, b in corners] + [world(a, b, z1) for a, b in corners]
+    faces = [
+        (0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
+        (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+        (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
+    ]
+    if axis != "X":      # swapping x and y mirrors the box: turn every face back outward
+        faces = [(a, c, b) for a, b, c in faces]
+    zc = (z0 + z1) / 2.0
+    ends = [world(a, 0.0, zc) for a in (-half_l, half_l)]
+    lay = Lay(path_mm=tuple((I(p.x), I(p.y), I(p.z)) for p in ends))
+    return Mesh(name=f"{prefix}_sill", vertices=verts, faces=faces, is_watertight=True,
+                color=LOG_PALETTES[2][0], material=Material(key=LOG_MATERIAL, lay=lay))
+
+
+def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: float) -> Element:
+    """The stone stoop in front of the door: a landing level with the door sill and as
+    many equal steps down to the ground as keep every rise <= STOOP_MAX_RISER.
+
+    It stands against the south wall: the logs' outermost point (-y) over the stoop's
+    width and below the sill, read off the logs themselves so a knob or a bow never pokes
+    into the stone, or the door frame's outer face, whichever is further out. The frame
+    sits FRAME_Y into the opening from the wall's outer face (the outermost log point)."""
+    x0, x1 = door_x0 - STOOP_SIDE, door_x1 + STOOP_SIDE
+    logs_face = min(v.y for m in wall_logs for v in m.vertices if x0 <= v.x <= x1 and v.z <= sill_z)
+    frame_face = min(v.y for m in wall_logs for v in m.vertices) + FRAME_Y - FRAME_PROFILE[0] / 2.0
+    wall_face_y = min(logs_face, frame_face) - STOOP_CLEARANCE
+    ground = CLEARING.height_at(x=(door_x0 + door_x1) / 2.0, y=wall_face_y - STOOP_DEPTH)
+    rise = sill_z - ground
+    n = max(1, math.ceil(rise / STOOP_MAX_RISER))          # rises, the landing's included
+    riser = rise / n
+    stoop = Element(ifc_class="IfcStair", predefined_type="STRAIGHT_RUN_STAIR", name="door_stoop",
+                    props={"Pset_StairCommon": {"NumberOfRiser": n, "NumberOfTreads": n - 1,
+                                                "RiserHeight": round(riser),
+                                                "TreadLength": STOOP_STEP_GOING}})
+    y_in = wall_face_y
+    y_out = wall_face_y - STOOP_DEPTH
+    stoop.add(Box(name="landing", start=Point(x=I(x0), y=I(y_out), z=I(ground)),
+                  end=Point(x=I(x1), y=I(y_in), z=I(sill_z)), color=STOOP_COLOR))
+    for k in range(1, n):
+        top = sill_z - k * riser
+        stoop.add(Box(name=f"step_{k}",
+                      start=Point(x=I(x0), y=I(y_out - k * STOOP_STEP_GOING), z=I(ground)),
+                      end=Point(x=I(x1), y=I(y_out - (k - 1) * STOOP_STEP_GOING), z=I(top)),
+                      color=STOOP_COLOR))
+    return stoop
+
+
+def log_seat(log: dict, flip: bool, rot: float, placement: tuple[float, float]):
+    """``seat(x, y)`` for the log ABOVE this one: the top of this log at (x, y)."""
+    z0, s = placement
+    return lambda x, y: raytrace_log_z_surfaces(log, flip, rot, z0, s, x, y)[0]
+
+
 def build_foundation_slab_mesh() -> Mesh:
     x0, x1 = SLAB_X_MIN, SLAB_X_MAX
     y0, y1 = SLAB_Y_MIN, SLAB_Y_MAX
@@ -608,7 +704,7 @@ def make_frame_sweeps(prefix: str, width: int, height: int, y: int, profile: tup
 
 def make_opening_sweeps(width: int, height: int) -> list[Sweep]:
     return (
-        make_frame_sweeps("frame", width, height, 100, (45, 120))
+        make_frame_sweeps("frame", width, height, FRAME_Y, FRAME_PROFILE)
         + make_frame_sweeps("cladding", width, height, 183, (120, 45))
     )
 
@@ -672,22 +768,31 @@ def generate_project() -> Project:
 
     for prefix, w_logs, opt, axis, ox, oy, xmin, xmax, pal in wall_configs:
         wall = Wall(name=f"log_wall_{prefix}")
+        logs_built = []
+        base = SLAB_HEIGHT if axis == "X" else SLAB_HEIGHT + WALL_Z_RAISE
+        seat = lambda x, y, base=base: base       # noqa: E731  the first log lies on the slab or the sill
         for rank in range(NUM_LOGS_PER_WALL):
             lid = opt[0][rank]
-            wall.add(
+            logs_built.append(
                 build_log_mesh(
                     w_logs[lid], opt[1][rank], opt[2][rank], opt[3][rank][0], opt[3][rank][1],
                     pal[rank % len(pal)], log_name(prefix, rank + 1), axis, ox, oy, 0.0,
+                    seat=seat,
                 )
             )
+            wall.add(logs_built[-1])
+            seat = log_seat(w_logs[lid], opt[1][rank], opt[2][rank], opt[3][rank])
 
+        if base > SLAB_HEIGHT:
+            wall.add(build_sill_mesh(prefix, axis, ox, oy, CABIN_WIDTH + 2.0 * SLAB_EXTEND, base))
         for m in build_moss_meshes(
-            SLAB_HEIGHT, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax
+            base, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax
         ):
             wall.add(m)
 
         if prefix == "south":
-            wall.opening(make_door("door_south", 1000, 2100), along=1200, up=0)
+            south_logs = logs_built
+            wall.opening(make_door("door_south", DOOR_WIDTH, 2100), along=DOOR_ALONG, up=0)
             wall.opening(CABIN_WINDOW.occurrence(name="win_south"), along=4200, up=800)
         elif prefix == "north":
             wall.opening(CABIN_WINDOW.occurrence(name="win_north"), along_center=3250, up=800)
@@ -698,6 +803,10 @@ def generate_project() -> Project:
 
         proj.add(wall)
 
+    # The door's sill: the frame's bottom member on the wall's base, the slab.
+    door_x0 = -LOG_LEN_LONG / 2.0 + DOOR_ALONG
+    proj.add(door_stoop(door_x0, door_x0 + DOOR_WIDTH, south_logs, SLAB_HEIGHT + FRAME_PROFILE[1]),
+             carve="none")
     return proj
 
 
