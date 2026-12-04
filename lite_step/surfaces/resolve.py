@@ -72,7 +72,8 @@ class SurfacePlan:
     """What the sidecar will say, before any file is touched."""
     #: IfcMaterial name -> sidecar ``materials`` entry.
     materials: dict[str, dict] = field(default_factory=dict)
-    #: texture slug -> ``{"source": ..., "files": {map kind: source Path}}``.
+    #: texture slug -> ``{"source", "licence", "authors", "url",
+    #: "files": {map kind: {resolution: source Path}}}``.
     textures: dict[str, dict] = field(default_factory=dict)
     #: GlobalId -> material name -> sidecar ``elements`` entry.
     elements: dict[str, dict[str, dict]] = field(default_factory=dict)
@@ -481,32 +482,103 @@ def _entry(word: str, lay: Optional[dict], matrix: Any, override: Any) -> Option
 
 # ------------------------------------------------------------------- the plan
 
-def _material_entry(key: str, mdef: Any, plan: SurfacePlan) -> Optional[dict]:
-    """The sidecar ``materials`` entry of a registry material, or ``None`` (with
-    one warning) when it has to render flat."""
-    surface = mdef.surface
-    size = mdef.surface_size_mm
-    if size is None:
-        plan.warnings.append(
-            f"surfaces: material {key!r} names texture {surface.asset!r} with no real "
-            f"size (surface.size_mm or units_in_image); it renders flat")
+@dataclass
+class ProjectTextures:
+    """The project's own textures: ``model/textures`` and its lock (``lite-step textures add``)."""
+    folder: Path
+    lock: Any                       # lite_step.surfaces.lock.Lock
+
+
+def project_textures(folder: Optional[Path], warnings: list[str]) -> Optional[ProjectTextures]:
+    """The lock in ``folder``, or ``None`` when there is none. A lock that breaks
+    the contract is a warning naming the field; only the bundled textures are
+    used then."""
+    from lite_step.surfaces import lock as lockfile
+
+    if folder is None or not (folder / lockfile.FILE_NAME).is_file():
         return None
-    files: dict[str, Path] = {}
+    try:
+        return ProjectTextures(folder, lockfile.load(folder / lockfile.FILE_NAME))
+    except (lockfile.LockError, OSError) as exc:
+        warnings.append(
+            f"surfaces: {folder / lockfile.FILE_NAME} is refused ({exc}); only the "
+            f"bundled textures are used")
+        return None
+
+
+def _warn_once(plan: SurfacePlan, message: str) -> None:
+    if message not in plan.warnings:
+        plan.warnings.append(message)
+
+
+def _texture_source(key: str, surface: Any, plan: SurfacePlan,
+                    textures: Optional[ProjectTextures]) -> Optional[dict]:
+    """Where a material's picture comes from: the project's lock when it lists the
+    slug (every map it holds, each hashed), else the bundled colour map. ``None``
+    (with a warning naming the material) when it has to render flat."""
+    from lite_step.surfaces.lock import asset_files
+
+    asset = textures.lock.assets.get(surface.asset) if textures is not None else None
+    if asset is not None:
+        found, problems = asset_files(textures.folder, surface.asset, asset)
+        for problem in problems:
+            _warn_once(plan, f"surfaces: texture {surface.asset!r} in the project's lock: "
+                             f"{problem}; that file is left out")
+        if "diff" not in found:
+            plan.warnings.append(
+                f"surfaces: material {key!r}: texture {surface.asset!r} has no usable "
+                f"colour map in the project's lock; it renders flat")
+            return None
+        return {"source": asset.source, "licence": asset.licence,
+                "authors": list(asset.authors) if asset.authors else None,
+                "url": asset.url, "files": found}
+
+    files: dict[str, dict[str, Path]] = {}
     for kind in surface.maps:
         source = bundled_file(surface.asset, kind)
         if source is None and kind == "diff":
             plan.warnings.append(
                 f"surfaces: material {key!r}: texture {surface.asset!r} is not among "
-                f"the bundled textures and no file was found; it renders flat")
+                f"the bundled textures nor in the project's textures.lock.json "
+                f"(lite-step textures add {surface.asset}); it renders flat")
             return None
         if source is None:
             plan.warnings.append(
                 f"surfaces: material {key!r}: texture {surface.asset!r} has no "
                 f"{kind!r} map file; that map is left out")
             continue
-        files[kind] = source
-    plan.textures.setdefault(surface.asset, {"source": surface.source, "files": {}})
-    plan.textures[surface.asset]["files"].update(files)
+        files[kind] = {RESOLUTION: source}
+    provenance = BUNDLED[surface.asset]
+    return {"source": surface.source, "licence": LICENCE, "authors": list(provenance.authors),
+            "url": provenance.url, "files": files}
+
+
+def _material_entry(key: str, mdef: Any, plan: SurfacePlan,
+                    textures: Optional[ProjectTextures] = None) -> Optional[dict]:
+    """The sidecar ``materials`` entry of a registry material, or ``None`` (with
+    one warning) when it has to render flat.
+
+    The size of one repeat is the registry's (``size_mm`` or ``units_in_image``);
+    a surface that states none takes the size the project's lock recorded."""
+    surface = mdef.surface
+    size = mdef.surface_size_mm
+    asset = textures.lock.assets.get(surface.asset) if textures is not None else None
+    if size is None and asset is not None:
+        size = tuple(asset.size_mm)
+    if size is None:
+        plan.warnings.append(
+            f"surfaces: material {key!r} names texture {surface.asset!r} with no real "
+            f"size (surface.size_mm or units_in_image); it renders flat")
+        return None
+    texture = _texture_source(key, surface, plan, textures)
+    if texture is None:
+        return None
+    known = plan.textures.get(surface.asset)
+    if known is None:
+        plan.textures[surface.asset] = texture
+    else:
+        for kind, by_resolution in texture["files"].items():
+            known["files"].setdefault(kind, {}).update(by_resolution)
 
     repeat: dict = {"kind": surface.repeat.kind}
     if surface.repeat.fraction is not None:
@@ -530,7 +602,8 @@ def _elements_by_name(proj: Any) -> dict:
 
 def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
                   opening_frames: Optional[dict] = None,
-                  slice_containers: Optional[dict] = None) -> SurfacePlan:
+                  slice_containers: Optional[dict] = None,
+                  textures_dir: Optional[Path] = None) -> SurfacePlan:
     """Resolve every recorded material association to a sidecar entry.
 
     ``uses`` holds ``(ifc product, DSL element or None, Material selection)`` in
@@ -539,10 +612,14 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
     ``placement_matrices`` is ``placement.resolve_placement_matrices``'s result,
     ``opening_frames`` the generator's ``opening_child_frames`` and
     ``slice_containers`` its ``slice_containers`` (a layer slice's container).
+    ``textures_dir`` is the project's ``model/textures`` (the folder beside the
+    model file); its ``textures.lock.json``, when there is one, is read and its
+    files are used before the bundled ones.
     """
     from lite_step.materials import registry_definition
 
     plan = SurfacePlan()
+    textures = project_textures(textures_dir, plan.warnings)
     slices = slice_containers or {}
     flat: set[str] = set()
     index: Optional[dict] = None
@@ -553,7 +630,7 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
         if mdef is None or mdef.surface is None or key in flat:
             continue
         if key not in plan.materials:
-            entry = _material_entry(key, mdef, plan)
+            entry = _material_entry(key, mdef, plan, textures)
             if entry is None:
                 flat.add(key)
                 continue
@@ -655,20 +732,24 @@ def write_surfaces(ifc_path: Path, plan: Optional[SurfacePlan]) -> Optional[Path
 
     textures: dict[str, dict] = {}
     for slug in sorted(plan.textures):
+        planned = plan.textures[slug]
         files: dict[str, dict] = {}
-        for kind, source in plan.textures[slug]["files"].items():
-            relative = f"textures/{slug}/{source.name}"
-            data = source.read_bytes()
-            destination = ifc_path.parent / relative
-            if not (destination.is_file() and destination.read_bytes() == data):
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(data)
-            files[kind] = {RESOLUTION: {"path": relative,
-                                        "sha256": hashlib.sha256(data).hexdigest()}}
-        provenance = BUNDLED[slug]
-        textures[slug] = {"source": plan.textures[slug]["source"], "files": files,
-                          "licence": LICENCE, "authors": list(provenance.authors),
-                          "url": provenance.url}
+        for kind in sorted(planned["files"]):
+            for resolution, source in sorted(planned["files"][kind].items()):
+                relative = f"textures/{slug}/{source.name}"
+                data = source.read_bytes()
+                destination = ifc_path.parent / relative
+                if not (destination.is_file() and destination.read_bytes() == data):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(data)
+                files.setdefault(kind, {})[resolution] = {
+                    "path": relative, "sha256": hashlib.sha256(data).hexdigest()}
+        textures[slug] = {"source": planned["source"], "files": files,
+                          "licence": planned["licence"]}
+        if planned.get("authors"):
+            textures[slug]["authors"] = list(planned["authors"])
+        if planned.get("url"):
+            textures[slug]["url"] = planned["url"]
 
     doc = {
         "surfaces": sidecar.VERSION, "frame": "z-up", "units": "mm",

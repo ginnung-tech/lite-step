@@ -30,6 +30,7 @@ import sys
 import tempfile
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional, Dict, Any, Tuple, TYPE_CHECKING
 
 logger = logging.getLogger(__name__)
@@ -1103,6 +1104,7 @@ def generate_ifc(
     proj: Project,
     source_code: Optional[str] = None,
     quality: str = "preview",
+    textures_dir: Optional[Path] = None,
 ) -> IFCGenerationResult:
     """
     Generate IFC4 file from Project model.
@@ -1120,6 +1122,9 @@ def generate_ifc(
                      When provided, embeds LITESTEP_META PropertySet with source,
                      element manifest, version, and hash.
         quality: "preview" (fast) or "download" (IfcOpenShell round-trip for Revit/Solibri)
+        textures_dir: The project's ``model/textures`` folder; its
+                     ``textures.lock.json`` names textures beyond the bundled ones
+                     (``lite-step textures add``). Read, never downloaded into.
 
     Returns:
         IFCGenerationResult with IFC content or error
@@ -1789,7 +1794,7 @@ def generate_ifc(
         # Surfaces: where each textured material lies on each element. Here
         # because the sidecar is keyed by GlobalId and they are final only now.
         # It reads the model and the tree and writes to neither.
-        surface_plan = _plan_surfaces(proj, cache, placement_matrices)
+        surface_plan = _plan_surfaces(proj, cache, placement_matrices, textures_dir)
 
         # Serialize to string
         ifc_content = _model_to_string(model, drop_ids=cache.purged_ids)
@@ -1838,7 +1843,7 @@ def generate_ifc(
         )
 
 
-def _plan_surfaces(proj, cache: EntityCache, placement_matrices):
+def _plan_surfaces(proj, cache: EntityCache, placement_matrices, textures_dir=None):
     """The surfaces sidecar's content, or ``None`` when no emitted element has a
     material with a surface. A failure here costs the textures, never the IFC:
     it comes back as a plan holding only the warning."""
@@ -1854,7 +1859,8 @@ def _plan_surfaces(proj, cache: EntityCache, placement_matrices):
     from lite_step.surfaces.resolve import SurfacePlan, plan_surfaces
     try:
         return plan_surfaces(proj, uses, placement_matrices,
-                             cache.opening_child_frames, cache.slice_containers)
+                             cache.opening_child_frames, cache.slice_containers,
+                             textures_dir=textures_dir)
     except Exception as exc:
         return SurfacePlan(warnings=[
             f"surfaces: the sidecar could not be resolved "

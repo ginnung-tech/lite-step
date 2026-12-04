@@ -1,0 +1,20 @@
+{
+ "name": "Red Brick",
+ "type": 1,
+ "authors": {
+  "Rob Tuytel": "All"
+ },
+ "dimensions": [
+  1399.999976158142,
+  1399.999976158142
+ ],
+ "max_resolution": [
+  16384,
+  16384
+ ],
+ "categories": [
+  "wall",
+  "brick",
+  "man made"
+ ]
+}
