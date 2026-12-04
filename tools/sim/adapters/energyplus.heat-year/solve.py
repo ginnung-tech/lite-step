@@ -532,7 +532,8 @@ def run_energyplus(program: str, doc: dict, weather_path: Path, work: Path) -> P
     shutil.copyfile(weather_path, work / "in.epw")
     argv = [program, "--weather", str(work / "in.epw"), "--output-directory", str(work / "eplus"), str(work / "in.epJSON")]
     print("running", " ".join(argv), flush=True)
-    done = subprocess.run(argv, cwd=str(work), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)  # NOSONAR (as version_of)
+    # The program is the EnergyPlus the runner found, started from a list: no shell reads it (as in version_of).
+    done = subprocess.run(argv, cwd=str(work), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)  # NOSONAR
     err = work / "eplus" / "eplusout.err"
     said = err.read_text(encoding="utf-8", errors="replace") if err.is_file() else ""
     # What EnergyPlus said of the run, every time: its warnings name what it changed or doubted.
