@@ -4293,6 +4293,9 @@ def _style_mesh_item(model, product, face_set, elem: Mesh, cache: EntityCache,
     resolved = resolve_color(getattr(elem, "color", None))
     if resolved is not None:
         rgb, transparency = resolved
+        # color= wins the appearance only. The registry material is still what the
+        # mesh is made of: its IfcMaterial, Psets and surface lay, as on a solid.
+        _apply_registry_material(model, product, None, elem, cache)
         _apply_surface_color(model, face_set, rgb, cache, transparency=transparency)
         return
     if elem.material and isinstance(elem.material, str) and elem.material.startswith("#") and len(elem.material) >= 7:

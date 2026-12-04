@@ -33,6 +33,7 @@ BUNDLED: dict[str, Provenance] = {
     "clean_pebbles": Provenance(("Rob Tuytel",), "https://polyhaven.com/a/clean_pebbles"),
     "blue_metal_plate": Provenance(("Rob Tuytel",), "https://polyhaven.com/a/blue_metal_plate"),
     "rusty_metal_04": Provenance(("Rob Tuytel",), "https://polyhaven.com/a/rusty_metal_04"),
+    "rough_wood": Provenance(("Rob Tuytel",), "https://polyhaven.com/a/rough_wood"),
 }
 
 

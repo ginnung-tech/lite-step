@@ -133,10 +133,17 @@ for anything in a roof, `span` in a slab, and `world` for `fill`, cast-in-place
 concrete and every `grain="none"` material. A model overrides it on one element
 with `Material(key=…, lay=…)`.
 
+A freeform `Mesh` (a log, a carved beam) has no axis the compiler can read, so
+it states one: `Material(key="Timber_Log_Pine", lay=Lay(path_mm=[…]))`, two or
+more points in the mesh's own coordinates. The grain follows that polyline round
+every bend and the length along it is the arc length; `examples/05_log_cabin.py`
+states each log's cambered centreline. A mesh's `color=` wins its appearance
+only: the registry material is still associated, with its Psets and its lay.
+
 `texture="red_brick_diff_1k.jpg"` is the older spelling and still reads: alone
 it becomes `Surface(asset="red_brick")`, which has no size.
 
-The eight textures in [`../assets/textures`](../assets/textures) ship with
+The nine textures in [`../assets/textures`](../assets/textures) ship with
 Lite-STEP. Their provenance is in that folder's `NOTICE.md` and, for the
 sidecar, in [`../surfaces/bundled.py`](../surfaces/bundled.py); a test holds
 the two together, so a new bundled texture goes into both.

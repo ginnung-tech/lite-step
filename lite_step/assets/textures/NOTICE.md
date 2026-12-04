@@ -18,6 +18,7 @@ These assets are distributed in Lite-STEP at 1024×1024 resolution (Lanczos down
 | `clean_pebbles_diff_1k.jpg` | `clean_pebbles` | https://polyhaven.com/a/clean_pebbles | Rob Tuytel | `Gravel_16-32` (Drainage gravel & stenkant) |
 | `blue_metal_plate_diff_1k.jpg` | `blue_metal_plate` | https://polyhaven.com/a/blue_metal_plate | Rob Tuytel | `Steel_S250GD_Z275`, `Zinc_Titanium_EN988`, `Steel_Stainless_304` |
 | `rusty_metal_04_diff_1k.jpg` | `rusty_metal_04` | https://polyhaven.com/a/rusty_metal_04 | Rob Tuytel | `Steel_B500B` (Reinforcement bars) |
+| `rough_wood_diff_1k.jpg` | `rough_wood` | https://polyhaven.com/a/rough_wood | Rob Tuytel | `Timber_Log_Pine` (Peeled round logs; Poly Haven's own 1k file) |
 
 ---
 
