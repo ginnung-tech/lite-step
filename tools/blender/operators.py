@@ -51,15 +51,19 @@ class LiteStepApplySurfacesOperator(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        import os
-        from .surfaces import loaded_ifc_path, sidecar_for
-        ifc = loaded_ifc_path()
-        return bool(ifc) and os.path.isfile(sidecar_for(ifc))
+        from .surfaces import current_sidecar, loaded_ifc_path
+        return current_sidecar(context.scene, loaded_ifc_path()) is not None
 
     def execute(self, context):
-        from .surfaces import SurfacesError, apply, loaded_ifc_path, sidecar_for
+        from .surfaces import SurfacesError, apply, current_sidecar, loaded_ifc_path, remember
+        ifc = loaded_ifc_path()
+        sidecar = current_sidecar(context.scene, ifc)
+        if sidecar is None:
+            self.report({'ERROR'}, "Lite-STEP surfaces: no .surfaces.json for the loaded IFC")
+            return {'CANCELLED'}
         try:
-            report = apply(sidecar_for(loaded_ifc_path()))
+            report = apply(sidecar)
+            remember(context.scene, ifc, sidecar)
         except SurfacesError as e:
             self.report({'ERROR'}, f"Lite-STEP surfaces: {e}")
             return {'CANCELLED'}

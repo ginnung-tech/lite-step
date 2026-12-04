@@ -182,33 +182,21 @@ def _execute_embedded_sidecars(target_ifc_path: str) -> None:
         logger.exception("Warning executing embedded init_sidecars.py")
 
 
-def _remap_materials_to_pbr() -> None:
-    remapped_count = 0
-    for obj in bpy.data.objects:
-        if not obj.data or not hasattr(obj.data, "materials"):
-            continue
-        for slot_idx, mat in enumerate(obj.data.materials):
-            if not mat:
-                continue
-            base_name = mat.name.split(".")[0]
-            if base_name in bpy.data.materials and mat.name != base_name:
-                obj.data.materials[slot_idx] = bpy.data.materials[base_name]
-                remapped_count += 1
-    if remapped_count > 0:
-        print(f"Lite-STEP: Remapped {remapped_count} material slots to master PBR materials.")
-
-
 def _apply_surfaces(target_ifc_path: str, surfaces_path: Optional[str] = None) -> None:
     """Texture the model from the compile's surfaces file: the one a local push named, else the one
     beside the IFC. A push from a web page names none and carries the IFC alone, so the model then
     keeps its flat colours."""
-    from .surfaces import SurfacesError, apply, sidecar_for
+    from .surfaces import SurfacesError, apply, remember, sidecar_for
     named = isinstance(surfaces_path, str) and surfaces_path.lower().endswith(".surfaces.json")
     sidecar = surfaces_path if named else sidecar_for(target_ifc_path)
     if not os.path.isfile(sidecar):
         if named:
             print(f"Lite-STEP Warning: the push named a surfaces file that is not there: {sidecar}")
         return
+    # The panel finds the sidecar through this record: the IFC was written beside the presentation
+    # shell under its own name, and the sidecar the push named is in the compile's folder.
+    remember(bpy.context.scene, target_ifc_path, sidecar)
+    print(f"Lite-STEP: applying surfaces {sidecar} to {target_ifc_path}")
     try:
         apply(sidecar)
     except SurfacesError as e:
@@ -229,7 +217,6 @@ def _run_post_load_setup(target_ifc_path: str, surfaces_path: Optional[str] = No
     try:
         _wire_scene_properties(target_ifc_path)
         _execute_embedded_sidecars(target_ifc_path)
-        _remap_materials_to_pbr()
         _apply_surfaces(target_ifc_path, surfaces_path)
         _set_shading_material_preview()
     except Exception as e:
@@ -242,10 +229,12 @@ def load_ifc(ifc_bytes: bytes, filename: str = DEFAULT_MODEL_IFC, blend_path: Op
     """
     Save the IFC bytes and load it into Blender via the presentation shell .blend file.
     
-    1. Locates or opens the model.blend presentation shell (with sky, sun, and PBR materials).
+    1. Locates or opens the model.blend presentation shell (sky, sun and lighting; no materials:
+       textures come from the compile's surfaces file).
     2. Writes the incoming IFC into the .blend file directory so textures and styles resolve.
     3. Loads the project into the scene via Bonsai.
-    4. Executes init_sidecars.py (if enabled) and binds master PBR shaders to imported geometry.
+    4. Executes init_sidecars.py (if enabled) and applies the surfaces file the push named, else the
+       one beside the IFC.
     """
     target_ifc_path, target_blend = _resolve_target_paths(filename, blend_path)
     _write_ifc_file(target_ifc_path, ifc_bytes)

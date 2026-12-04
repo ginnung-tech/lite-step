@@ -109,18 +109,27 @@ class TestAssetsBundleTriad:
         ifc_text = ifc_file.read_text(encoding="utf-8", errors="ignore")
         assert "styles/lite-step.css" in ifc_text
 
-    def test_build_blend_scene_consumes_materials_texture(self):
-        """Verify build_blend_scene module imports MATERIALS and resolves paths relative to __file__."""
-        from lite_step.tests.tools.build_blend_scene import get_material_pbr_config
+    def test_the_presentation_shell_holds_no_master_materials_and_no_scale_table(self):
+        """model.blend is a sky, a sun and init_sidecars.py. Textures come from the compile's
+        surfaces file alone: no box-mapped "master" material per registry entry (the bridge used to
+        rebind imported materials to them by name) and no table of texture scales, which repeated
+        the registry's sizes and disagreed with them."""
+        data = (ASSETS_DIR / "model.blend").read_bytes()
+        assert data.startswith(b"BLENDER"), "saved uncompressed, so its ID names can be read here"
+        textured = [name for name, mdef in MATERIALS.items() if mdef.texture]
+        assert textured, "the registry still has textured materials to look for"
+        for name in textured + ["Glass_Monolithic"]:
+            assert b"MA" + name.encode() + b"\x00" not in data, f"master material {name} is back"
+        assert b"IMred_brick" not in data, "no texture image either"
+        for table in (b"TEXTURE_METRICS", b"auto_align_element_texture"):
+            assert table not in data
+        assert b"WOGoldenHour_World" in data and b"TXinit_sidecars.py" in data
 
-        # Check Brick_Red_DK mapping
-        brick_cfg = get_material_pbr_config("Brick_Red_DK", MATERIALS["Brick_Red_DK"])
-        assert brick_cfg["texture"] == "red_brick_diff_1k.jpg"
-        assert brick_cfg["bump"] > 0
-
-        # Check Timber_C24 mapping
-        timber_cfg = get_material_pbr_config("Timber_C24", MATERIALS["Timber_C24"])
-        assert timber_cfg["texture"] == "wooden_floor_02_diff_1k.jpg"
+    def test_the_shell_builder_makes_no_materials(self):
+        """The source of model.blend, so the masters are not built again on the next rebuild."""
+        source = (ROOT / "lite_step" / "tests" / "tools" / "build_blend_scene.py").read_text(encoding="utf-8")
+        for gone in ("materials.new", "TEXTURE_METRICS", "MATERIALS", "get_material_pbr_config", "ShaderNodeMapping"):
+            assert gone not in source, gone
 
     def test_package_assets_script_creates_valid_archives(self, tmp_path):
         """Verify package_assets creates non-empty zip archives containing expected entries."""
