@@ -49,12 +49,14 @@ def main() -> None:
     # What a solver computes goes here. Each frame is an hour; each column a room, in the order of air/spaces.json.
     rows = [[inside + swing * math.sin(2.0 * math.pi * (h - 9) / HOURS)] * len(rooms) for h in range(HOURS)]
     stored = [struct.unpack("<f", struct.pack("<f", v))[0] for row in rows for v in row]   # the range is of what is stored
+    low, high = min(stored), max(stored)
 
     out = run / "out"
     write_json(out / "air" / "spaces.json", rooms)
     (out / "air" / "frames.npy").write_bytes(npy_f4(rows))
     events = [{"t": 0.0, "kind": "assumed", "text": f"a starter solver: every room follows the same day around {inside:g} °C"}]
-    events += [{"t": float(HOURS - 1), "kind": "room", "ref": r["ref"], "text": f"{r['ref']}: {max(stored):.1f} °C at its warmest"} for r in rooms]
+    # An event's t is in seconds, as the frames' time is: the last frame is at (HOURS - 1) hours.
+    events += [{"t": (HOURS - 1) * 3600.0, "kind": "room", "ref": r["ref"], "text": f"{r['ref']}: {high:.1f} °C at its warmest"} for r in rooms]
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     solver = info["solver"]
     write_json(out / "result.json", {
@@ -67,7 +69,7 @@ def main() -> None:
         "time": {"t0": 0.0, "dt": 3600.0, "frames": HOURS, "complete": True},
         "compression": "none", "grid": None,
         "items": [{"id": "air", "kind": "field", "on": "space", "quantity": "air_temperature", "unit": "degC", "dtype": "<f4",
-                   "scale": 1.0, "offset": 0.0, "range": [min(stored), max(stored)], "spaces": "air/spaces.json"},
+                   "scale": 1.0, "offset": 0.0, "range": [low, high], "spaces": "air/spaces.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]})
 
 

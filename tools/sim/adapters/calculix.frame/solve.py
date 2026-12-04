@@ -494,6 +494,8 @@ def analyse(frame: dict, cases: list, program: str) -> tuple:
                 refuse("frame", f"{m['ref']}: its joints do not follow one another along its axis")
             gap = float(np.linalg.norm(b[0] - a[0]))
             for c, t in enumerate(sorted({round(t, 9) for t in wanted if reached + 1e-6 < t < reached + gap - 1e-6})):
+                if t - cuts[-1][0] < 1e-6:
+                    continue              # a section change and a station a hair apart are one cut: no beam of no length
                 cuts.append((t, model.node(f"c{k}_{i}_{c}", a[0] + (b[0] - a[0]) * ((t - reached) / gap))))
             reached += gap
             cuts.append((reached, b[1]))
@@ -684,11 +686,12 @@ def main() -> None:
                            "a load along a member is put on the elements' ends by the beam's shape functions"})
     if stiffer_torsion:
         turned = sorted(stiffer_torsion.items())
-        events.append({"t": 0.0, "kind": "assumed",
-                       "text": f"{len(turned)} member(s) turn about their own axis stiffer than their section's J says, as CalculiX' U1 beam "
-                               "turns with G (Iy + Iz) and takes no Poisson's ratio of 0.5 or more: "
-                               + ", ".join(f"{ref} {times:.1f} times" for ref, times in turned[:12])
-                               + (f" and {len(turned) - 12} more" if len(turned) > 12 else "")})
+        # Every such member is named: twelve to an event.
+        for at in range(0, len(turned), 12):
+            events.append({"t": 0.0, "kind": "assumed",
+                           "text": (f"{len(turned)} member(s) turn about their own axis stiffer than their section's J says, as CalculiX' U1 beam "
+                                    "turns with G (Iy + Iz) and takes no Poisson's ratio of 0.5 or more: " if at == 0 else "also turning stiffer: ")
+                                   + ", ".join(f"{ref} {times:.1f} times" for ref, times in turned[at:at + 12])})
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     write_json(out / "summary.json", {"series": [

@@ -58,7 +58,8 @@ events.Append(new JsonObject { ["t"] = 0.0, ["kind"] = "assumed",
 foreach (var r in rooms)
 {
     string name = r!["ref"]!.GetValue<string>();
-    events.Append(new JsonObject { ["t"] = (double)(Hours - 1), ["kind"] = "room", ["ref"] = name,
+    // An event's t is in seconds, as the frames' time is: the last frame is at (Hours - 1) hours.
+    events.Append(new JsonObject { ["t"] = (Hours - 1) * 3600.0, ["kind"] = "room", ["ref"] = name,
         ["text"] = $"{name}: {high.ToString("F1", CultureInfo.InvariantCulture)} °C at its warmest" }.ToJsonString()).Append('\n');
 }
 Write("out/events.jsonl", Encoding.UTF8.GetBytes(events.ToString()));

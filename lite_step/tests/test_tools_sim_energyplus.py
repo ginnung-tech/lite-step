@@ -182,6 +182,41 @@ def test_every_heated_room_has_an_ideal_heater_held_at_its_temperature_and_a_coo
     assert "Zone Ideal Loads Zone Sensible Cooling Rate" in variables and "Zone Mean Air Temperature" in variables
 
 
+def test_a_cooler_is_let_blow_air_colder_than_the_room_it_cools(tmp_path):
+    """EnergyPlus refuses an ideal cooler whose coldest air is warmer than its setpoint: at 10 °C the
+    cooler may blow 5 °C, at 26 °C the usual 13 °C."""
+    for cooling, coldest in ((26, 13.0), (10, 5.0)):
+        _solve, (doc, _names, _said) = _build(tmp_path, _two_rooms(), _inputs(inside_c=5, cooling_c=cooling), cooled=["space:west"])
+        ideal = doc["ZoneHVAC:IdealLoadsAirSystem"]
+        assert ideal["Z1 Ideal"]["minimum_cooling_supply_air_temperature"] == coldest
+        assert ideal["Z2 Ideal"]["minimum_cooling_supply_air_temperature"] == 13.0, "an uncooled room's cooler never runs"
+
+
+def test_a_wall_between_two_rooms_with_no_u_value_is_said_to_be_left_out(tmp_path):
+    zones = _two_rooms()
+    for z in zones:
+        next(s for s in z["surfaces"] if s["ref"] == "wall:between")["uWPerM2K"] = None
+    _solve, (doc, _names, said) = _build(tmp_path, zones)
+    assert sorted(s["ref"] for _z, s in said["missing"]) == ["wall:between", "wall:between"]
+    assert not [s for s in doc["BuildingSurface:Detailed"].values() if s["outside_boundary_condition"] == "Zone"]
+
+
+def test_a_weather_file_with_an_hour_not_measured_is_refused_by_its_line(tmp_path):
+    """EPW writes 99.9 for a temperature and 9999 for radiation that was not measured: published as
+    weather, they would read as 99.9 °C. heat-year refuses them, and so does the adapter."""
+    solve = _solve()
+    path = _epw(tmp_path / "w.epw")
+    assert solve.read_epw(path)["outside"][0] == -12.0
+    lines = path.read_text(encoding="utf-8").splitlines()
+    cells = lines[8 + 100].split(",")
+    cells[6] = "99.9"
+    lines[8 + 100] = ",".join(cells)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        solve.read_epw(path)
+    assert "line 109 has no dry-bulb temperature (99.9)" in str(refused.value.code)
+
+
 def test_rooms_with_nothing_counted_are_refused_by_name(tmp_path):
     zones = _two_rooms()
     for z in zones:

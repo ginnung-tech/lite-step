@@ -176,6 +176,12 @@ def read_epw(path: Path) -> dict:
         year = int(rows[0][0])
     except (ValueError, IndexError):
         refuse("inputs.weather", "a row does not hold a year, a dry-bulb temperature and the global radiation as numbers")
+    # EPW writes 99.9 and 9999 for a value that was not measured: refused as heat-year refuses it, not published as weather.
+    for h, (temperature, radiation) in enumerate(zip(outside, sun)):
+        if not -90 < temperature < 70:
+            refuse("inputs.weather", f"line {h + 9} has no dry-bulb temperature ({rows[h][DRY_BULB]})")
+        if not 0 <= radiation < 9000:
+            refuse("inputs.weather", f"line {h + 9} has no global radiation ({rows[h][GLOBAL_H]})")
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     return {"city": head[1].strip() or "a place with no name", "latitude": latitude, "longitude": longitude, "zone": zone,
             "year": year if 1 <= year <= 9999 and not leap else 2001, "outside": outside, "global": sun}
@@ -363,7 +369,8 @@ def build(zones: list[dict], inputs: dict, no_heater: list[str], kept: dict, coo
                 if kept.get(beside, inside) != setpoint[zone["ref"]]:
                     said["adiabatic"].add(s["ref"])
             if s["uWPerM2K"] is None:
-                if to in ("outside", "ground") or passes:
+                # A wall between two rooms of the run counts in EnergyPlus even when both are heated alike.
+                if to in ("outside", "ground") or passes or (to == "zone" and beside in index):
                     said["missing"].append((z, s))
                 continue
             if to == "zone" and beside in index and index[beside] < z and any(
@@ -450,8 +457,9 @@ def build(zones: list[dict], inputs: dict, no_heater: list[str], kept: dict, coo
             {"zone_equipment_object_type": "ZoneHVAC:IdealLoadsAirSystem", "zone_equipment_name": f"{name} Ideal",
              "zone_equipment_cooling_sequence": 1, "zone_equipment_heating_or_no_load_sequence": 1}]}
         ep["ZoneHVAC:IdealLoadsAirSystem"][f"{name} Ideal"] = {
-            "zone_supply_air_node_name": f"{name} Inlet", "maximum_heating_supply_air_temperature": 50.0,
-            "minimum_cooling_supply_air_temperature": 13.0, "heating_limit": "NoLimit", "cooling_limit": "NoLimit",
+            "zone_supply_air_node_name": f"{name} Inlet", "maximum_heating_supply_air_temperature": max(50.0, setpoint[zone["ref"]] + 10.0),
+            # Under the cooling temperature, or EnergyPlus refuses a cooler that cannot reach it.
+            "minimum_cooling_supply_air_temperature": min(13.0, float(inputs["cooling_c"]) - 5.0) if zone["ref"] in cooled else 13.0, "heating_limit": "NoLimit", "cooling_limit": "NoLimit",
             "dehumidification_control_type": "None", "humidification_control_type": "None",
             "outdoor_air_economizer_type": "NoEconomizer", "heat_recovery_type": "None"}
         names["heat"][name] = f"{name} Ideal"

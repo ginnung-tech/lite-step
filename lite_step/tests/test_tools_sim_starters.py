@@ -67,6 +67,7 @@ def _is_the_starters_day(s: dict, lang: str) -> None:
     assert all(r["boxM"]["max"][2] > r["boxM"]["min"][2] for r in rooms), "each room's box from its outline, floor and height"
     assert s["frames"] == 24 and [i["id"] for i in s["items"]] == ["air", "events"] and s["unresolvedRefs"] == []
     assert any(e["kind"] == "assumed" and "starter" in e["text"] for e in s["events"])
+    assert {e["t"] for e in s["events"] if e["kind"] == "room"} == {23 * 3600.0}, "an event's t is in seconds, at the last frame"
 
 
 @needs_uv
@@ -146,6 +147,10 @@ def test_a_build_is_kept_by_its_sources_not_by_what_a_build_left_beside_them(tmp
     (folder / "target" / "release").mkdir(parents=True)
     (folder / "target" / "release" / "kept.exe").write_bytes(b"left by a build the person made here")
     assert envs.build_key(folder, "cargo") == key, "a person's own build output is not a source"
+    (folder / "src" / "bin").mkdir()
+    (folder / "src" / "bin" / "other.rs").write_text("fn main() {}\n", encoding="utf-8")
+    assert envs.build_key(folder, "cargo") != key, "Cargo's src/bin/ holds sources: it is not dotnet's bin/"
+    assert envs.build_key(folder, "cargo", "cargo 1.100.1") != envs.build_key(folder, "cargo", "cargo 1.101.0"), "another toolchain, another build"
     (folder / "src" / "main.rs").write_text("fn main() { println!(\"changed\"); }\n", encoding="utf-8")
     assert envs.build_key(folder, "cargo") != key, "a changed source is another build"
     assert envs.build_key(folder, "dotnet") != envs.build_key(folder, "cargo")

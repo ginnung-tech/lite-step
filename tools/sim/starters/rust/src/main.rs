@@ -96,7 +96,8 @@ fn main() {
                                  "text": format!("a starter solver: every room follows the same day around {inside} °C")})];
     for r in &rooms {
         let name = r["ref"].as_str().unwrap_or("");
-        events.push(json!({"t": (HOURS - 1) as f64, "kind": "room", "ref": name,
+        // An event's t is in seconds, as the frames' time is: the last frame is at (HOURS - 1) hours.
+        events.push(json!({"t": (HOURS - 1) as f64 * 3600.0, "kind": "room", "ref": name,
                            "text": format!("{name}: {high:.1} °C at its warmest")}));
     }
     let lines: String = events.iter().map(|e| e.to_string() + "\n").collect();

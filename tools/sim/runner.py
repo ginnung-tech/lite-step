@@ -147,7 +147,7 @@ def new_solver(project: Optional[Path], lang: str, solver_id: str) -> Path:
         "budget": None,
         "run": {**STARTERS[lang], "gpu": "none", "timeoutS": 600}}
     check_solver(record)
-    shutil.copytree(STARTER_DIR / lang, target, ignore=shutil.ignore_patterns("__pycache__", ".*", *envs.BUILD_OUTPUT_DIRS))
+    shutil.copytree(STARTER_DIR / lang, target, ignore=shutil.ignore_patterns("__pycache__", ".*", "target", "bin", "obj"))
     (target / "solver.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return target
 
