@@ -7740,6 +7740,18 @@ def _style_profile_items(model, product, items, elem, cache: EntityCache):
                 _apply_typed_color(model, item, color_key, cache)
 
 
+def _moved_half_space(hs, matrix):
+    """``hs`` with its origin and normal carried by the rigid 4x4 ``matrix``,
+    in the shape ``_apply_clips`` reads (``origin.x/y/z``, ``normal``)."""
+    from types import SimpleNamespace
+
+    o = matrix @ np.array([hs.origin.x, hs.origin.y, hs.origin.z, 1.0])
+    n = matrix[:3, :3] @ np.array(hs.normal, dtype=float)
+    return SimpleNamespace(
+        origin=SimpleNamespace(x=float(o[0]), y=float(o[1]), z=float(o[2])),
+        normal=(float(n[0]), float(n[1]), float(n[2])))
+
+
 def _create_opening_profile_path(model, context, profile_elem,
                                  origin_x, origin_y, origin_z,
                                  cos_a, sin_a, cache: EntityCache,
@@ -7794,6 +7806,21 @@ def _create_opening_profile_path(model, context, profile_elem,
         model, build_pts, profile_elem, cache, vertical_ref=vref)
     if not items:
         return None
+    clips = getattr(profile_elem, "_clips", None) or []
+    if clips:
+        # A miter() between two frame members is derived in the same
+        # opening-local frame as their paths, so its plane takes the same
+        # move as the points: opening-local -> world (-> the window's own
+        # frame). Without this the members ran to full length and overlapped
+        # in a square at every corner.
+        to_world = np.array([[cos_a, -sin_a, 0.0, origin_x],
+                             [sin_a, cos_a, 0.0, origin_y],
+                             [0.0, 0.0, 1.0, origin_z],
+                             [0.0, 0.0, 0.0, 1.0]])
+        to_build = inv @ to_world if parent_placement is not None else to_world
+        moved = [_moved_half_space(hs, to_build) for hs in clips]
+        items = [_apply_clips(model, item, moved) for item in items]
+        has_booleans = True
     ifc_member = _create_ifc_entity(model, "IfcMember",
                                     name=profile_elem.ifc_name)
     _set_placement(model, ifc_member, np.eye(4), cache)
