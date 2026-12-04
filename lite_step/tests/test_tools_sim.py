@@ -1322,8 +1322,8 @@ def test_a_closed_box_is_tight(tmp_path):
 
 
 def _geometry_backwards(monkeypatch) -> None:
-    """The geometry iterator hands its shapes over last first: the order its threads finish in is not
-    the model's, and a busy machine changes it."""
+    """The geometry iterator hands its shapes over in descending entity id: the order its threads finish
+    in is not the model's, and a busy machine changes it."""
     import ifcopenshell.geom
 
     real = ifcopenshell.geom.iterator
@@ -1336,7 +1336,7 @@ def _geometry_backwards(monkeypatch) -> None:
                     self.shapes.append(it.get())
                     if not it.next():
                         break
-            self.shapes.reverse()
+            self.shapes.sort(key=lambda shape: shape.id, reverse=True)   # the model's order, backwards
 
         def initialize(self):
             return bool(self.shapes)
