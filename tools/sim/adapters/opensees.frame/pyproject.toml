@@ -1,0 +1,15 @@
+# What this solver runs on, installed by uv; nothing of it is shipped with Ginnung.
+# OpenSeesPy is free for research, education and internal use; commercial redistribution needs a
+# licence from its author (https://github.com/zhuminjie/OpenSeesPy). Its Windows build is made for
+# Python 3.12 alone, so the environment is 3.12 everywhere.
+[project]
+name = "opensees-frame"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "numpy==2.5.5",
+    "openseespy==3.8.0.0",
+    "openseespywin==3.8.0.0; sys_platform == 'win32'",
+    "openseespylinux==3.8.0.0; sys_platform == 'linux'",
+    "openseespymac==3.8.0.0; sys_platform == 'darwin'",
+]

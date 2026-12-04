@@ -558,10 +558,22 @@ An adapter is a solver folder we wrote for somebody else's solver. `lite-step si
 | Adapter | Solves with | The same scenario as |
 | --- | --- | --- |
 | `pynite.frame` | [PyNite](https://github.com/JWock82/Pynite) 3.2 (MIT) | `ginnung.frame` |
+| `opensees.frame` | [OpenSees](https://opensees.berkeley.edu) 3.8 through [OpenSeesPy](https://github.com/zhuminjie/OpenSeesPy) (its own licence: see below) | `ginnung.frame` |
 
-To run a scenario with it, change the scenario's `"solver"` to `pynite.frame`; nothing else in the file changes, and the app plays the result with the same looks (the bent members, the force diagrams, the reactions, the load cases).
+To run a scenario with one, change the scenario's `"solver"` to `pynite.frame` or `opensees.frame`; nothing else in the file changes, and the app plays the result with the same looks (the bent members, the force diagrams, the reactions, the load cases).
 
 Checked against each other: on a portal frame under its own weight, a line load, wind on a column with point loads on the lintel and a column, and a combination, and (since adapter 0.4.0) on a portal with a tapered lintel under a drift of snow growing along part of it, wind growing up a column and moments at a point on the lintel and a column, PyNite and `ginnung.frame` agree to 1 part in 100,000 on every displacement, reaction and diagram. That comparison found one thing our own solver left out (a column's shortening between its ends under its own weight), which is now counted.
+
+#### `opensees.frame`
+
+```bash
+lite-step sim add opensees.frame          # then "solver": "opensees.frame" in the scenario
+```
+
+- **Licence.** OpenSeesPy is not open source. Its licence: free for research, education and internal use; commercial redistribution (an application or a cloud service that uses `import openseespy`) needs a licence from its author. uv fetches it from the package index onto your computer when the solver first runs; Ginnung never ships or runs it for you. Whether your use is covered is yours to judge.
+- **Python 3.12.** OpenSeesPy's Windows build is made for Python 3.12 alone (it loads `python312.dll`), so the adapter keeps a `pyproject.toml` that asks for 3.12, and uv fetches that Python when you have no other. The first run takes a minute; later runs find the environment again.
+- **How it solves.** Every member is a chain of OpenSees elastic beam-columns (`elasticBeamColumn`, no shear deformation, as `ginnung.frame`), cut at every joint, where a tapered member's section changes, and at every one of the 17 stations the diagrams are read at: every number of the result (moves and turns at the stations, the five diagrams, the reactions) is one OpenSees computed, none interpolated by us. A joint off a member's axis is tied to it by an elastic arm a million times as stiff, as in `pynite.frame`. OpenSees' 3D beams take only even loads over part of their length; a load that grows along a member is given to them as an even load plus three even loads from Gauss points to its end, which is exact (what a beam does under an even load from a point is a polynomial of the fourth degree in that point).
+- **Checked against `ginnung.frame`** on the same frames and loads as `pynite.frame` (a portal under its own weight, snow, wind with point loads and a combination; two beams that cross where only one is joined; a lintel beside its columns and on their tops; a tapered lintel under a drift, wind growing up a column and point moments): every displacement, reaction and diagram agrees to 1 part in 100,000 (1 in 50,000 where joints lie off an axis), and the events word for word.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 
