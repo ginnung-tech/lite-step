@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
 
 from tools.survey import (  # noqa: E402
-    OrthoCamera, PerspectiveCamera, agreement, background_mask, camera_from_contract, chamfer, draw_polyline,
-    fit_ortho, fit_perspective, ink_mask, refine, silhouette_profile,
+    FitError, OrthoCamera, PerspectiveCamera, agreement, background_mask, camera_from_contract, chamfer,
+    draw_polyline, fit_ortho, fit_perspective, ink_mask, refine, silhouette_profile,
 )
 
 NORTH, Z = (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
@@ -92,6 +92,51 @@ def test_perspective_fit_needs_four_points():
         fit_perspective([[0, 0, 0]] * 3, [[0, 0]] * 3, 100, 100)
 
 
+def _beam_end_on(n: int, distance_m: float):
+    """A 60 m beam, 0.3 m square, seen along its length from `distance_m` behind its near end on a 12 MP photo:
+    its corners crowd into a few pixels. `n` of its eight corners, and their pixels."""
+    world = np.array([[x, y, z] for y in (0.0, 60.0) for x in (-0.15, 0.15) for z in (0.0, 0.3)])[:n]
+    cam = PerspectiveCamera.look_at((0.01, -distance_m, 0.16), (0.0, 30.0, 0.15), 30.0, 4032, 3024)
+    return world, cam.project(world)
+
+
+def test_a_long_model_seen_end_on_fits_where_pnp_used_to_crash():
+    # OpenCV's SQPnP asserted (cv2.error) at the narrow fields of view and the whole fit crashed; the iterative
+    # solver takes those, and the true lens comes back
+    world, px = _beam_end_on(8, 60.0)
+    fit = fit_perspective(world, px, 4032, 3024)
+    assert fit.residual_px < 0.5 and fit.camera.fov_v_deg == pytest.approx(30.0, abs=0.5)
+
+
+def test_points_too_crowded_for_any_lens_are_a_fit_error_with_the_reason():
+    world, px = _beam_end_on(5, 400.0)
+    with pytest.raises(FitError, match="refused the 5 control points at 180 fields of view") as e:
+        fit_perspective(world, px, 4032, 3024)
+    assert isinstance(e.value, ValueError) and "point_coordinate_variance" in str(e.value)
+    assert "D:\\" not in str(e.value) and "sqpnp.cpp" not in str(e.value)  # OpenCV's reason, not its build path
+
+
+def test_a_lens_pinned_by_opencvs_refusal_and_not_by_the_points_is_refused():
+    # five corners 100 m off: PnP refuses every narrow lens, and the first one it takes fits with ~0 px; that lens
+    # is wrong (47 deg against 30), so the fit says it cannot pin the lens rather than return it
+    world, px = _beam_end_on(5, 100.0)
+    with pytest.raises(FitError, match="cannot pin the lens"):
+        fit_perspective(world, px, 4032, 3024)
+
+
+@pytest.mark.parametrize("world, px, match", [
+    ([[0, 0, 0], [0, 10, 0], [0, 20, 0], [0, 30, 0], [0, 40, 0]], [[10, 10], [60, 40], [90, 70], [130, 90], [170, 120]],
+     "one straight line"),
+    ([[1, 2, 3]] * 5, [[10, 10], [60, 40], [90, 70], [130, 90], [170, 120]], "one point of the model"),
+    ([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], [[50, 50]] * 5, "within 0.0 px of each other"),
+    ([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], [[50, 50], [60, 40], [float("nan"), 70], [130, 90],
+                                                              [170, 120]], "not a finite number"),
+])
+def test_degenerate_control_points_are_refused_before_opencv_sees_them(world, px, match):
+    with pytest.raises(FitError, match=match):
+        fit_perspective(world, px, 800, 600)
+
+
 def test_refine_finds_the_minimum_of_a_cost():
     p, c = refine([0.0, 0.0], lambda q: (q[0] - 1.3) ** 2 + (q[1] + 0.7) ** 2, steps=[1.0, 1.0], rounds=12)
     assert p == pytest.approx([1.3, -0.7], abs=0.02)
@@ -163,7 +208,7 @@ def test_background_mask_and_polyline_draw_where_the_camera_says():
 def test_with_no_model_a_picture_is_kept_and_nothing_is_asked(tmp_path, capsys):
     # Staging 2026-11-26: a carport to build from a picture, no model yet, and the person was told to mark four
     # points on the model. With nothing to line up with, the picture waits for a model; no question is written.
-    # Kept out of test_tools_survey_intake.py on purpose: that module needs open3d, and CI has none.
+    # Nothing here ray casts: no model, so no drone.
     import json
 
     from tools.survey.__main__ import main

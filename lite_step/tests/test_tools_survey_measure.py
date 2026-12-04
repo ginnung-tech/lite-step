@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT))
 
 from tools.survey import PerspectiveCamera  # noqa: E402
 from tools.survey.measure import (  # noqa: E402
-    MeasureError, corners, compile_script, feature_point, measure, measure_many, read_dimensions,
-    with_dimensions,
+    MeasureError, Picture, Sensitivity, corners, compile_script, feature_point, measure, measure_many,
+    read_dimensions, solve_many, with_dimensions,
 )
 
 SCRIPT = '''"""Two posts and a beam."""
@@ -110,6 +110,20 @@ def test_it_refuses_what_cannot_give_a_measurement():
         measure(script, [{"px": [1, 2], "feature": "post_a:left"}] * 6, ["HEIGHT"], 1200, 900, ROOT)
     with pytest.raises(MeasureError, match="no element named"):
         measure(script, [{"px": [1, 2], "feature": "roof:xmin,ymin,zmin"}] * 6, ["HEIGHT"], 1200, 900, ROOT)
+
+
+def test_a_picture_whose_points_give_no_first_camera_is_named():
+    # six corners on one vertical line (a post's edge): no pose, so the joint fit cannot start; before, OpenCV's
+    # assertion escaped as cv2.error with no word of which picture
+    spread = [[x, y, z] for x, y, z in ((0, 0, 0), (3, 0, 0), (0, 2, 0), (3, 2, 2.5), (0, 0, 2.5), (3, 2, 0))]
+    line = [[0.0, 0.0, z] for z in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5)]
+    base = np.array(spread + line, dtype=np.float64)
+    sens = Sensitivity(["HEIGHT", "SPAN"], base, np.zeros((12, 3, 2)))
+    cam = PerspectiveCamera.look_at((4.0, -6.0, 1.5), (1.5, 1.0, 1.2), 50.0, 1200, 900)
+    good = Picture(cam.project(base[:6]), np.arange(6), 1200, 900)
+    on_a_line = Picture(cam.project(base[6:]), np.arange(6, 12), 1200, 900)
+    with pytest.raises(MeasureError, match="picture 2: no first camera from its 6 points .*one straight line"):
+        solve_many([good, on_a_line], sens, {"HEIGHT": 2700.0, "SPAN": 3000.0}, {"SPAN"})
 
 
 # -- several pictures, dropped points, label checks (carport, 2026-11-26) -----------------------------------

@@ -11,19 +11,19 @@ because the questions that matter are rarely the ones a fixed command foresaw. C
 - `inspect`: a round of minions over the survey's shots (`python -m tools.survey inspect`).
 - `intake`: take a picture in, fit its camera, show the fit back or ask (`python -m tools.survey add`).
 
-Optional dependencies: OpenCV, Open3D (`pip install -r tools/survey/requirements.txt`). `scene`, `drone` and
-`inspect` are imported on use, so the camera and fitting tools work without Open3D.
+Optional dependencies: OpenCV, embreex (`pip install -r tools/survey/requirements.txt`). `scene`, `drone` and
+`inspect` are imported on use; without embreex or Open3D the drone casts rays with NumPy, slower.
 """
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
 from .fit import (
-    Fit, chamfer, check_vertical_scale, fit_ortho, fit_perspective, refine, refine_perspective_silhouette,
+    Fit, FitError, chamfer, check_vertical_scale, fit_ortho, fit_perspective, refine, refine_perspective_silhouette,
 )
 from .ink import ProfileRow, ink_mask, silhouette_profile
 from .overlay import Agreement, agreement, background_mask, draw_polyline
 
 __all__ = [
-    "Agreement", "Fit", "OrthoCamera", "PerspectiveCamera", "ProfileRow", "agreement", "background_mask",
+    "Agreement", "Fit", "FitError", "OrthoCamera", "PerspectiveCamera", "ProfileRow", "agreement", "background_mask",
     "basis", "camera_from_contract", "chamfer", "check_vertical_scale", "draw_polyline", "fit_ortho",
     "fit_perspective", "ink_mask", "refine", "refine_perspective_silhouette", "silhouette_profile",
 ]

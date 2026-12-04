@@ -32,7 +32,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera
-from .fit import fit_perspective
+from .fit import FitError, fit_perspective
 from .plan import REQUEST_SOURCE
 
 VERSION = "1.2"
@@ -342,7 +342,9 @@ def fit_points_ortho(workdir: str | Path, source_id: str, points: list[dict], *,
             try:
                 g = fit_ortho(world[keep], px[keep], direction, up, w, h, px_per_m=px_per_m,
                               k=1.0 if px_per_m else None)
-            except ValueError:
+            except FitError as exc:
+                logger.warning("[survey.intake] %s: no orthographic camera without point %d, so that point is not "
+                               "checked against the others: %s", source_id, i + 1, exc)
                 continue
             err = float(np.hypot(*(g.camera.project(world[i:i + 1])[0] - px[i])))
             trials.append((g.residual_px, err, i))
@@ -500,12 +502,17 @@ def check_points(points: list[dict], image_w: int, image_h: int, gate_px: float 
         keep = [j for j in range(len(points)) if j != i]
         try:
             fit = fit_perspective(world[keep], px[keep], image_w, image_h)
-        except ValueError:
+        except FitError as exc:
+            # the check runs on without this subset, so say which one it could not judge and why
+            logger.warning("[survey.intake] check_points: no camera from the %d points without point %d, so that "
+                           "point is not checked against the others: %s", len(keep), i + 1, exc)
             continue
         q = fit.camera.project(world[i:i + 1])[0]
         err = float(np.hypot(*(q - px[i]))) if np.all(np.isfinite(q)) else float("inf")
         trials.append((fit.residual_px, err, i))
     if not trials:
+        logger.warning("[survey.intake] check_points: no leave-one-out subset of the %d points gave a camera; the "
+                       "points were not checked against each other", len(points))
         return None
     _LAST_TRIALS[:] = sorted(trials)
     rest, err, i = min(trials)  # the removal that leaves the others most consistent
@@ -573,7 +580,11 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
     _LAST_TRIALS.clear()
     doubt = check_points(points, w, h, gate_px)
     trials = list(_LAST_TRIALS)
-    f = fit_perspective(world, px, w, h)
+    try:
+        f = fit_perspective(world, px, w, h)
+    except FitError as exc:
+        # no camera, so nothing to record in cameras.json (a camera entry needs one): a refusal naming the picture
+        raise IntakeError(f"{source_id}: no camera from its {len(points)} control points: {exc}") from exc
     cam = f.camera
     # a pixel's error in millimetres at the point's own distance
     dist = np.linalg.norm(world - np.asarray(cam.position), axis=1)
@@ -777,7 +788,9 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
         w_rot = _rotate_xy_world(world, deg, center_xy=center_xy)
         try:
             fit = fit_perspective(w_rot, px, image_w, image_h)
-        except ValueError:
+        except FitError as exc:
+            logger.warning("[survey.intake] face rotation %d deg not tried: no camera from the rotated points: %s",
+                           deg, exc)
             continue
         cam = fit.camera
         if _refuse_far(cam, box, refused, f"rotated {deg} deg"):
@@ -819,7 +832,10 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
             continue
         try:
             fit = fit_perspective(world[keep], px[keep], w, h)
-        except ValueError:
+        except FitError as exc:
+            left_out = sorted(set(range(len(points))) - set(keep))
+            logger.warning("[survey.intake] candidate pose %s not offered: no camera from those %d points: %s",
+                           f"without point {left_out[0] + 1}" if left_out else "from all points", len(keep), exc)
             continue
         cam = fit.camera
         fwd = np.asarray(cam.direction) / np.linalg.norm(cam.direction)
