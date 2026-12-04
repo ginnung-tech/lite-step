@@ -15,10 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-try:  # the drone needs one ray caster: embreex (the default) or Open3D
-    import embreex  # noqa: F401
-except ImportError:
-    pytest.importorskip("open3d")
+# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera  # noqa: E402
 from tools.survey.drone import Drone  # noqa: E402

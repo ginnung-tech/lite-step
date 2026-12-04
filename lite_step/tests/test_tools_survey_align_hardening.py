@@ -10,14 +10,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-try:
-    import embreex  # noqa: F401
-except ImportError:
-    pytest.importorskip("open3d")
+# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
 
-from tools.survey import PerspectiveCamera, check_vertical_scale, refine_perspective_silhouette
-from tools.survey.drone import Drone
-from tools.survey.intake import (
+from tools.survey import PerspectiveCamera, check_vertical_scale, refine_perspective_silhouette  # noqa: E402
+from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.intake import (  # noqa: E402
     add_partials,
     add_source,
     check_points,
@@ -26,7 +23,7 @@ from tools.survey.intake import (
     pose_warnings,
     sky_overlap,
 )
-from tools.survey.scene import Scene
+from tools.survey.scene import Scene  # noqa: E402
 
 NOW = "2026-11-28T19:00:00Z"
 

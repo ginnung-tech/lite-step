@@ -41,7 +41,7 @@ from pathlib import Path
 import numpy as np
 
 from .camera import PerspectiveCamera
-from .fit import fit_perspective
+from .fit import FitError, fit_perspective
 
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _FEATURE = re.compile(r"^(?P<el>[^:]+):(?P<x>xmin|xmax),(?P<y>ymin|ymax),(?P<z>zmin|zmax)$")
@@ -279,8 +279,14 @@ def solve_many(pics: list[Picture], sens: Sensitivity, current: dict[str, float]
     def resid(v: np.ndarray) -> np.ndarray:
         return np.concatenate([(uv - pic.px).ravel() for uv, pic in zip(project_all(v), pics)] + [v[nc:]])
 
-    x0 = np.concatenate([_camera_vector(fit_perspective(sens.base[pic.rows], pic.px, pic.w, pic.h).camera)
-                         for pic in pics] + [np.zeros(len(free))])
+    starts = []
+    for k, pic in enumerate(pics):
+        try:
+            starts.append(_camera_vector(fit_perspective(sens.base[pic.rows], pic.px, pic.w, pic.h).camera))
+        except FitError as exc:
+            raise MeasureError(f"picture {k + 1}: no first camera from its {len(pic.px)} points on the model as it "
+                               f"is: {exc}") from exc
+    x0 = np.concatenate(starts + [np.zeros(len(free))])
     x, r, jac = _levenberg_marquardt(resid, x0, iterations)
     n_px = sum(len(pic.px) for pic in pics)
     pix = r[:2 * n_px].reshape(-1, 2)

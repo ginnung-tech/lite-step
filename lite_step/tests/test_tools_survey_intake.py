@@ -14,10 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-try:  # the drone needs one ray caster: embreex (the default) or Open3D
-    import embreex  # noqa: F401
-except ImportError:
-    pytest.importorskip("open3d")
+# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import PerspectiveCamera  # noqa: E402
 from tools.survey.__main__ import main  # noqa: E402
@@ -232,3 +229,34 @@ def test_a_viewer_screenshot_that_misses_says_by_how_much(tmp_path):
     cam = table(tmp_path, "cameras.json")["cameras"][-1]
     assert cam["gate"] == "failed"
     assert "under the 80% gate" in cam["reason"], cam["reason"]
+
+
+def test_points_no_camera_can_come_from_are_refused_naming_the_picture_and_nothing_is_recorded(tmp_path, capsys,
+                                                                                               monkeypatch):
+    # five points on one line of the model (the column's edge): before, OpenCV's assertion escaped as cv2.error
+    pic = screenshot(tmp_path)
+    src = add_source(tmp_path, pic, kind="photo", title="Photo", now=NOW)
+    line = [[-0.5, -0.5, z] for z in (0.0, 2.5, 5.0, 7.5, 10.0)]
+    pts = [{"px": CAM.project([w])[0].tolist(), "world": w} for w in line]
+    with pytest.raises(IntakeError, match=rf"{src['id']}: no camera from its 5 control points: .*one straight line"):
+        fit_points(tmp_path, src["id"], pts, now=NOW)
+    assert not (tmp_path / "survey" / "cameras.json").exists()
+    # and the command says so as its error, exit 2, not a traceback
+    (tmp_path / "pts.json").write_text(json.dumps(pts), encoding="utf-8")
+    (tmp_path / "output.ifc").write_text("ISO-10303-21;\n", encoding="utf-8")
+    monkeypatch.setattr(Scene, "from_ifc", classmethod(lambda cls, *a, **k: scene()))
+    code = main(["add", "--workdir", str(tmp_path), "--picture", str(pic), "--kind", "photo", "--title", "Photo",
+                 "--points", "pts.json"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 2 and "one straight line" in out["error"]
+
+
+def test_a_subset_the_check_cannot_fit_is_named_in_the_log_not_skipped_silently(tmp_path, caplog):
+    from tools.survey.intake import check_points
+
+    # four corners on the column's edge and one off it: without the fifth, the rest are one line and give no camera
+    world = [[-0.5, -0.5, z] for z in (0.0, 2.5, 5.0, 7.5)] + [[6.0, 0.5, 11.0]]
+    pts = [{"px": CAM.project([w])[0].tolist(), "world": w} for w in world]
+    with caplog.at_level("WARNING", logger="tools.survey.intake"):
+        check_points(pts, W, H)
+    assert "without point 5" in caplog.text and "one straight line" in caplog.text
