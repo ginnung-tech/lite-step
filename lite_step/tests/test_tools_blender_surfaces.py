@@ -194,3 +194,63 @@ def test_in_a_real_blender_the_wall_and_the_rafter_are_textured_along_their_lay(
     assert rafter["uv"][1] == pytest.approx((4200 ** 2 + 700 ** 2) ** 0.5 / 2000.0, abs=1e-3)               # grain along its length
     floor = out["objects"]["extrude:boards:slab:floor:storey:ground"]
     assert floor["uv"] is None and not any(m.startswith("LiteStep ") for m in floor["materials"])
+
+
+# ------------------------------------------------- the Surfaces box after a push
+
+def _pushed(tmp_path):
+    """What a push leaves: the compile's folder with output.ifc and its sidecar, and the IFC
+    written again as model.ifc beside the presentation shell."""
+    compile_dir, shell_dir = tmp_path / "project" / "model", tmp_path / "shell"
+    compile_dir.mkdir(parents=True)
+    shell_dir.mkdir()
+    sidecar = compile_dir / "output.surfaces.json"
+    sidecar.write_text("{}", encoding="utf-8")
+    loaded = shell_dir / "model.ifc"
+    loaded.write_text("ISO-10303-21;", encoding="utf-8")
+    return str(loaded), str(sidecar)
+
+
+def test_the_sidecar_a_push_applied_is_found_for_the_ifc_it_was_applied_to(tmp_path):
+    loaded, sidecar = _pushed(tmp_path)
+    scene: dict = {}
+    assert S.current_sidecar(scene, loaded) is None, "model.ifc has no model.surfaces.json beside it"
+    S.remember(scene, loaded, sidecar)
+    assert S.current_sidecar(scene, loaded) == os.path.abspath(sidecar)
+    other = tmp_path / "shell" / "other.ifc"
+    assert S.current_sidecar(scene, str(other)) is None, "another IFC does not inherit the record"
+    beside = tmp_path / "shell" / "other.surfaces.json"
+    beside.write_text("{}", encoding="utf-8")
+    assert S.current_sidecar(scene, str(other)) == str(beside)
+    os.remove(sidecar)
+    assert S.current_sidecar(scene, loaded) is None, "a record whose file is gone is not offered"
+    assert S.current_sidecar(scene, None) is None
+
+
+def test_the_bridge_records_the_sidecar_a_push_named_so_the_panel_offers_it(tmp_path, monkeypatch):
+    """The panel said "No .surfaces.json" after a push that applied one: it looked for
+    model.surfaces.json beside the shell's model.ifc, not for the file the push named."""
+    import types
+
+    loaded, sidecar = _pushed(tmp_path)
+    scene: dict = {}
+    fake_bpy = types.ModuleType("bpy")
+    fake_bpy.context = types.SimpleNamespace(scene=scene)
+    monkeypatch.setitem(sys.modules, "bpy", fake_bpy)
+    package = "litestep_blender_bridge_under_test"
+    pkg = types.ModuleType(package)
+    pkg.__path__ = [str(MODULE.parent)]
+    monkeypatch.setitem(sys.modules, package, pkg)
+    modules = {}
+    for name in ("surfaces", "bridge"):
+        spec = importlib.util.spec_from_file_location(f"{package}.{name}", MODULE.parent / f"{name}.py")
+        modules[name] = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, f"{package}.{name}", modules[name])
+        spec.loader.exec_module(modules[name])
+    applied = []
+    monkeypatch.setattr(modules["surfaces"], "apply", lambda path: applied.append(path) or {})
+
+    modules["bridge"]._apply_surfaces(loaded, sidecar)
+    assert applied == [sidecar]
+    assert modules["surfaces"].current_sidecar(scene, loaded) == os.path.abspath(sidecar)
+    assert not hasattr(modules["bridge"], "_remap_materials_to_pbr"), "no master materials to rebind to"

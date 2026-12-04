@@ -237,6 +237,38 @@ def apply(sidecar_path: str, log: Callable[[str], None] = print) -> dict:
     return {"textured": textured, "flat": flat, "refused": refused, "materials": sorted(made)}
 
 
+#: Scene properties that hold which surfaces file was applied to which IFC. A push writes the IFC
+#: beside the presentation shell (``output.ifc`` arrives as ``model.ifc``) while the sidecar it names
+#: stays in the compile's folder, so the loaded IFC's own name does not lead to it.
+APPLIED_IFC = "litestep_surfaces_ifc"
+APPLIED_SIDECAR = "litestep_surfaces_path"
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(os.path.abspath(a))) == os.path.normcase(os.path.normpath(os.path.abspath(b)))
+
+
+def remember(scene: Any, ifc_path: str, sidecar_path: str) -> None:
+    """Record on the scene that ``sidecar_path`` belongs to the IFC at ``ifc_path``."""
+    scene[APPLIED_IFC] = os.path.abspath(ifc_path)
+    scene[APPLIED_SIDECAR] = os.path.abspath(sidecar_path)
+
+
+def current_sidecar(scene: Any, ifc_path: Optional[str]) -> Optional[str]:
+    """The surfaces file of the IFC that is loaded: the one recorded for it by the last push or
+    apply, else ``<ifc stem>.surfaces.json`` beside it. ``None`` when there is none on disk."""
+    if not ifc_path:
+        return None
+    try:
+        recorded_ifc, recorded = scene.get(APPLIED_IFC), scene.get(APPLIED_SIDECAR)
+    except AttributeError:
+        recorded_ifc = recorded = None
+    if isinstance(recorded_ifc, str) and isinstance(recorded, str) and _same_file(recorded_ifc, ifc_path)             and os.path.isfile(recorded):
+        return recorded
+    beside = sidecar_for(ifc_path)
+    return beside if os.path.isfile(beside) else None
+
+
 def loaded_ifc_path() -> Optional[str]:
     """The IFC file Bonsai has open, or ``None``."""
     import bpy

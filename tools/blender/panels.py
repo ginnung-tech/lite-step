@@ -39,11 +39,15 @@ class View3dLiteStepPanel(bpy.types.Panel):
         layout.separator()
         box_surfaces = layout.box()
         box_surfaces.label(text="Surfaces:", icon='TEXTURE')
-        if bpy.ops.litestep.apply_surfaces.poll():
+        from .surfaces import current_sidecar, loaded_ifc_path
+        sidecar = current_sidecar(context.scene, loaded_ifc_path())
+        if sidecar is not None:
+            import os
+            box_surfaces.label(text=os.path.basename(sidecar), icon='FILE')
             box_surfaces.operator("litestep.apply_surfaces", icon='MATERIAL')
             box_surfaces.label(text="Run again after editing an element")
         else:
-            box_surfaces.label(text="No .surfaces.json beside the loaded IFC", icon='INFO')
+            box_surfaces.label(text="No .surfaces.json for the loaded IFC", icon='INFO')
 
         # Presentation Shell (.blend) Status
         layout.separator()
