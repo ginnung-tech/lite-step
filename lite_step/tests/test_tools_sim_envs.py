@@ -276,7 +276,7 @@ def test_a_uv_solver_runs_with_the_packages_it_names(project, tmp_path):
 def test_an_adapter_is_added_to_a_project_as_its_own_solver_once(tmp_path, capsys):
     project_dir = tmp_path / "house"
     (project_dir / "model").mkdir(parents=True)
-    assert [a.id for a in runner.adapters()] == ["pynite.frame"]
+    assert [a.id for a in runner.adapters()] == ["opensees.frame", "pynite.frame"]
     assert cli.main(["solvers", "--project", str(project_dir)]) == 0
     assert "can be added (lite-step sim add pynite.frame)" in capsys.readouterr().out
     assert cli.main(["add", "pynite.frame", "--project", str(project_dir)]) == 0
@@ -285,7 +285,7 @@ def test_an_adapter_is_added_to_a_project_as_its_own_solver_once(tmp_path, capsy
     found, refused = runner.solvers(project_dir)
     assert "pynite.frame" in [s.id for s in found] and refused == []
     assert cli.main(["solvers", "--project", str(project_dir)]) == 0
-    assert "can be added" not in capsys.readouterr().out
+    assert "lite-step sim add pynite.frame" not in capsys.readouterr().out, "what the project has is not offered again"
     (folder / "solve.py").write_text("# changed by the person\n", encoding="utf-8")
     assert cli.main(["add", "pynite.frame", "--project", str(project_dir)]) == 1
     assert (folder / "solve.py").read_text(encoding="utf-8") == "# changed by the person\n", "what is theirs is left as it is"
