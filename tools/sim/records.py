@@ -23,7 +23,7 @@ VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
 EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
-KINDS = ("field", "vectors", "displacement", "diagram", "samples", "paths", "states", "series", "events")
+KINDS = ("field", "vectors", "displacement", "diagram", "fracture", "samples", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
@@ -542,6 +542,8 @@ class _Reading:
     grid_shape: Optional[tuple[int, ...]]
     refs: list[str] = field(default_factory=list)
     people: int = 0
+    bent: set[str] = field(default_factory=set)
+    broken: dict[str, str] = field(default_factory=dict)     # globalId -> the fracture item's path
 
 
 def _check_storeys(storeys: Any) -> list[str]:
@@ -875,6 +877,9 @@ def _bent_elements(ctx: _Reading, item: dict, p: str) -> int:
         ends = np.array([[_num(v, f"{at}.axis") for v in end] for end in axis])
         if float(np.linalg.norm(ends[1] - ends[0])) <= 0.0:
             raise SimError(f"{at}.axis", "must have a length")
+        if e["globalId"] in ctx.broken:
+            raise SimError(f"{ctx.broken[e['globalId']]}.elements", BENDS_AND_BREAKS)
+        ctx.bent.add(e["globalId"])
         ctx.refs.append(e["globalId"])
     return len(elements)
 
@@ -901,6 +906,9 @@ def _check_displacement(ctx: _Reading, item: dict, p: str) -> None:
         if data.shape != shape or data.dtype != np.dtype("<f4"):
             raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {shape}")
         moved = np.linalg.norm(data[..., :3].astype(np.float64), axis=-1)
+        if np.isinf(moved).any():
+            raise SimError(f"{p}.range", f"frame {frame} moves a point an infinite distance")
+        # NaN is skipped, not refused: a point with no position on this frame. Infinity is refused above.
         moved = moved[np.isfinite(moved)]
         if len(moved) and moved.max() > hi + tol:
             raise SimError(f"{p}.range", f"frame {frame} moves up to {moved.max():g} m, beyond {hi:g}")
@@ -979,8 +987,90 @@ def _check_diagram(ctx: _Reading, item: dict, p: str) -> None:
                 raise SimError(f"{at}.range", f"frame {frame} holds {held.min():g} to {held.max():g}, outside {lo:g} to {hi:g}")
 
 
+BENDS_AND_BREAKS = "names an element a displacement of this result also names: version 1 does not bend and break one element"
+MAX_PIECES, MAX_ELEMENT_PIECES, MAX_PIECE_PLANES = 4096, 256, 64
+
+
+def _broken_elements(ctx: _Reading, item: dict, p: str) -> list[int]:
+    """The pieces a fracture cuts its elements into (contract 1.10): each piece's appear frame, in row order."""
+    elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
+    if not isinstance(elements, list) or not elements:
+        raise SimError(f"{p}.elements", "must list the elements that break")
+    appears: list[int] = []
+    for i, e in enumerate(elements):
+        at = f"{p}.elements[{i}]"
+        _keys(e, ["globalId", "pieces"], (), at)
+        gid = _text(e["globalId"], f"{at}.globalId")
+        if gid in ctx.bent:
+            raise SimError(f"{p}.elements", BENDS_AND_BREAKS)
+        if gid in ctx.broken:
+            raise SimError(f"{at}.globalId", "names an element another piece list of this result already breaks")
+        ctx.broken[gid] = p
+        ctx.refs.append(gid)
+        pieces = e["pieces"]
+        if not isinstance(pieces, list) or not 1 <= len(pieces) <= MAX_ELEMENT_PIECES:
+            raise SimError(f"{at}.pieces", f"must list 1 to {MAX_ELEMENT_PIECES} pieces")
+        ids: set[str] = set()
+        for k, pc in enumerate(pieces):
+            pat = f"{at}.pieces[{k}]"
+            _keys(pc, ["id", "appear", "pivot", "planes"], (), pat)
+            pid = _match(pc["id"], _ITEM_ID, f"{pat}.id", "a piece id")
+            if pid in ids:
+                raise SimError(f"{pat}.id", USED_TWICE)
+            ids.add(pid)
+            appear = _whole(pc["appear"], f"{pat}.appear")
+            if appear >= ctx.frames:
+                raise SimError(f"{pat}.appear", f"must be a frame of the result (0 to {ctx.frames - 1})")
+            if not isinstance(pc["pivot"], list) or len(pc["pivot"]) != 3:
+                raise SimError(f"{pat}.pivot", "must be [x, y, z]")
+            for v in pc["pivot"]:
+                _num(v, f"{pat}.pivot")
+            planes = pc["planes"]
+            if not isinstance(planes, list) or not 1 <= len(planes) <= MAX_PIECE_PLANES:
+                raise SimError(f"{pat}.planes", f"must list 1 to {MAX_PIECE_PLANES} planes")
+            for n, plane in enumerate(planes):
+                if not isinstance(plane, list) or len(plane) != 4:
+                    raise SimError(f"{pat}.planes[{n}]", "must be [nx, ny, nz, d]")
+                _unit_vector(plane[:3], f"{pat}.planes[{n}]")
+                _num(plane[3], f"{pat}.planes[{n}]")
+            appears.append(appear)
+    return appears
+
+
+def _check_fracture(ctx: _Reading, item: dict, p: str) -> None:
+    """How elements break (contract 1.10): per piece and frame, the translation of its pivot in metres and
+    a rotation vector in radians; a piece is at rest before its appear frame, NaN from then on is gone."""
+    _keys(item, ["id", "kind", "elements", "pieces", "unit", "range"], (), p)
+    count = _whole(item["pieces"], f"{p}.pieces", 1)
+    if count > MAX_PIECES:
+        raise SimError(f"{p}.pieces", f"must be at most {MAX_PIECES}")
+    if item["unit"] != "m":
+        raise SimError(f"{p}.unit", "translations are in metres")
+    if not isinstance(item["range"], list) or len(item["range"]) != 2:
+        raise SimError(f"{p}.range", "must be [0, largest translation]")
+    lo, hi = _num(item["range"][0], f"{p}.range[0]"), _num(item["range"][1], f"{p}.range[1]")
+    if abs(lo) > 1e-12 or hi < 0.0:
+        raise SimError(f"{p}.range", "must be [0, largest translation]: a length moved is never below zero")
+    appears = np.array(_broken_elements(ctx, item, p))
+    if len(appears) != count:
+        raise SimError(f"{p}.pieces", f"is {count}; the elements hold {len(appears)} pieces")
+    tol = 1e-6 * max(1.0, hi)
+    for frame in range(ctx.frames):
+        rel = f"{item['id']}/{frame:05d}{ctx.suffix}"
+        data = read_npy(_file(ctx.root, rel, f"{p} frame {frame}"))
+        if data.shape != (count, 6) or data.dtype != np.dtype("<f4"):
+            raise SimError(rel, f"is {data.dtype.str} {data.shape}; the record says <f4 {(count, 6)}")
+        moved = np.linalg.norm(data[appears <= frame, :3].astype(np.float64), axis=-1)
+        if np.isinf(moved).any():
+            raise SimError(f"{p}.range", f"frame {frame} moves a point an infinite distance")
+        # NaN is skipped, not refused: a point with no position on this frame. Infinity is refused above.
+        moved = moved[np.isfinite(moved)]
+        if len(moved) and moved.max() > hi + tol:
+            raise SimError(f"{p}.range", f"frame {frame} moves a piece {moved.max():g} m, beyond {hi:g}")
+
+
 _ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
-                "diagram": _check_diagram,
+                "diagram": _check_diagram, "fracture": _check_fracture,
                 "samples": _check_samples,
                 "paths": _check_paths, "states": _check_states,
                 "series": _check_series, "events": _check_events}
