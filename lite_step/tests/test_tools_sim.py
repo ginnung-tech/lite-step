@@ -2011,27 +2011,58 @@ def test_a_window_with_no_stated_u_value_is_its_pane_and_its_frame_by_area(two_r
     assert _room_totals(s) == pytest.approx({"space_living": by_hand}, rel=1e-4)
     assert not any(e["kind"] == "missing" for e in s["events"]), "a window that says what it is made of is counted"
     said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "EN ISO 10077-1" in e["text"])
-    assert "the loss along the edge of the glass is not counted" in said
+    assert "a single sheet has no spacer, so there is no loss along the edge of the glass" in said
     assert "an insulating unit must state its ThermalTransmittanceWinter" in said, "a solid sheet is not what a double pane is"
+    assert window["glassEdgeM"] is None, "a single sheet has no edge term"
     wall = _zones(s)["space:living"]["by"]["wall:south"]
     assert wall["glazedShare"] is None and wall["gValue"] is None, "a wall has no glass"
 
 
+#: The edge of the glass the living room sees: the pane is 1.2 x 1.15 m.
+GLASS_EDGE = 2 * (1.2 + 1.15)
+
+
 def test_the_glass_s_own_stated_u_value_is_weighed_with_the_frame(two_rooms, tmp_path):
-    """A double pane says what it is: glass at 1.1 W/m2K. 0.9583 x 1.1 + 0.0417 x 1.195 = 1.104."""
+    """A double pane says what it is: glass at 1.1 W/m2K, so coated, in a timber frame: psi 0.08 W/mK.
+    0.9583 x 1.1 + 0.0417 x 1.195 + 4.70 m x 0.08 / 1.44 m2 = 1.104 + 0.261 = 1.365."""
     double = _restated(two_rooms, tmp_path / "double", {"Pset_DoorWindowGlazingType": {"ThermalTransmittanceWinter": 1.1}})
     s = run_heat(double, tmp_path, "double", {"rooms": ["space:living"]})
     window = _zones(s)["space:living"]["by"]["window:view:wall:south"]
-    assert window["uWPerM2K"] == pytest.approx(GLAZED * 1.1 + (1 - GLAZED) * U_RAIL, rel=1e-4)
+    assert window["glassEdgeM"] == pytest.approx(GLASS_EDGE, abs=1e-3)
+    assert window["uWPerM2K"] == pytest.approx(GLAZED * 1.1 + (1 - GLAZED) * U_RAIL + GLASS_EDGE * 0.08 / 1.44, rel=1e-4)
+    assert window["uWPerM2K"] == pytest.approx(1.365, abs=2e-3)
     assert "Pset_DoorWindowGlazingType.ThermalTransmittanceWinter" in window["uFrom"]
     said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "EN ISO 10077-1" in e["text"])
     assert "insulating unit" not in said, "nothing is taken as a single pane"
+    assert "4.70 m of glass edge at psi 0.08 W/mK" in said and "a frame that is not metal and coated glass" in said
     whole = _restated(two_rooms, tmp_path / "whole", {"Pset_WindowCommon": {"ThermalTransmittance": 0.8},
                                                        "Pset_DoorWindowGlazingType": {"ThermalTransmittanceWinter": 1.1}})
     window = _zones(run_heat(whole, tmp_path, "whole", {"rooms": ["space:living"]}))["space:living"]["by"]["window:view:wall:south"]
     assert window["uWPerM2K"] == pytest.approx(0.8) and window["uFrom"] == "Pset_WindowCommon.ThermalTransmittance", \
         "what IFC states for the whole window is used as it is"
     assert window["glazedShare"] == pytest.approx(GLAZED, abs=1e-3), "and the glass is still measured, for the sun"
+    assert window["glassEdgeM"] is None, "a stated U-value for the whole holds its edge already"
+
+
+def test_an_uncoated_unit_loses_along_the_edge_of_its_glass_what_the_standard_s_default_says(two_rooms, tmp_path):
+    """An uncoated double unit (Ug 2.8) in the timber frame: psi 0.06 W/mK, the default of EN ISO 10077-1
+    for a conventional spacer in a frame that is not metal. Checked by hand:
+
+        window  0.9583 x 2.8 + 0.0417 x 1.195 + 4.70 x 0.06 / 1.44 = 2.683 + 0.050 + 0.196 = 2.929 W/m2K
+        edge    4.70 m x 0.06 W/mK x 32 K = 9.02 W of the room's total
+    """
+    unit = _restated(two_rooms, tmp_path / "uncoated", {"Pset_DoorWindowGlazingType": {"ThermalTransmittanceWinter": 2.8}})
+    s = run_heat(unit, tmp_path, "uncoated", {"rooms": ["space:living"]})
+    window = _zones(s)["space:living"]["by"]["window:view:wall:south"]
+    without_edge = GLAZED * 2.8 + (1 - GLAZED) * U_RAIL
+    assert window["uWPerM2K"] == pytest.approx(without_edge + GLASS_EDGE * 0.06 / 1.44, rel=1e-4)
+    assert window["uWPerM2K"] == pytest.approx(2.929, abs=2e-3)
+    assert window["uFrom"].startswith("pane, frame and the edge of the glass: ")
+    rest = 26.06 * U_WALL * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+    assert _room_totals(s)["space_living"] == pytest.approx(rest + 1.44 * without_edge * 32 + GLASS_EDGE * 0.06 * 32, rel=1e-4)
+    assert GLASS_EDGE * 0.06 * 32 == pytest.approx(9.02, abs=0.01)
+    said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "EN ISO 10077-1" in e["text"])
+    assert "psi 0.06 W/mK" in said and "a frame that is not metal and uncoated glass" in said
 
 
 def test_the_sun_comes_in_through_the_glass_that_is_there(two_rooms, two_rooms_unsaid, tmp_path):
@@ -2193,6 +2224,78 @@ def test_over_a_year_a_room_with_no_heater_settles_where_the_steady_figure_says(
     with pytest.raises(SimError) as none:
         run_year(two_rooms, tmp_path, "nothing-heated", {"unheated": ["space:bed", "space:living"]})
     assert none.value.path == "inputs.unheated" and "nothing to heat" in none.value.reason
+
+
+def _bed_kept_at(c: float, outside: float = -12.0) -> float:
+    """Checked by hand. The bedroom of TWO_ROOMS heated to ``c`` beside the living room at 20 °C:
+
+        to the outside   415.3 W/K x (c + 12)
+        to the ground    133.3 W/K x (c - 10)
+        to the living    7.5 m2 x 2.778 = 20.8 W/K x (c - 20)
+
+    At 24 °C: 14,952 + 1,867 + 83 = 16,902 W, of which 83 W goes through the wall to the living room."""
+    out, ground, beside = 67.5 * U_WALL + 36 * U_ROOF + 0.34 * 0.5 * 90, 36 * U_FLOOR_ON_GROUND, 7.5 * U_BETWEEN
+    return out * (c - outside) + ground * (c - 10.0) + beside * (c - 20.0)
+
+
+#: The living room of TWO_ROOMS at 20 °C with -12 °C outside, the wall to the bedroom left out.
+LIVING_AT_20 = 26.06 * U_WALL * 32 + 1.44 * U_WINDOW * 32 + 12 * U_ROOF * 32 + 12 * U_FLOOR_ON_GROUND * 10 + 0.34 * 0.5 * 30 * 32
+
+
+def test_two_heated_rooms_at_different_temperatures_pass_heat_through_the_wall_between_them(two_rooms, tmp_path):
+    """The bedroom kept at 24 °C, the living room at 20: 7.5 m2 x 2.778 W/m2K x 4 K = 83.3 W go from the
+    bedroom to the living room. The bedroom loses them, the living room gains them, and the two together
+    lose what each loses to the outside and the ground."""
+    through = 7.5 * U_BETWEEN * 4
+    assert through == pytest.approx(83.3, abs=0.1)
+    s = run_heat(two_rooms, tmp_path, "warm-bed", {"room_c": [{"room": "space:bed", "c": 24}]})
+    totals = _room_totals(s)
+    assert totals == pytest.approx({"space_living": LIVING_AT_20 - through, "space_bed": _bed_kept_at(24.0)}, rel=1e-4)
+    told = {e["ref"]: e["text"] for e in s["events"] if e["kind"] == "room"}
+    assert told["space:bed"].startswith(f"space:bed loses {_bed_kept_at(24.0):,.0f} W at -12 °C outside and 24 °C inside: ")
+    assert f"to other rooms {through:,.0f}" in told["space:bed"] and f"to other rooms -{through:,.0f}" in told["space:living"]
+    assert "inside:" not in told["space:living"].split("W at")[1].split(":")[0], "a room at the rooms' temperature is not said to be kept"
+    losses = _element_losses(s, _zones(s))
+    assert losses["wall:middle"] == pytest.approx(0.0, abs=1e-3), "what one room loses through it the other gains"
+    said = next(e["text"] for e in s["events"] if e["kind"] == "assumed" and "own temperature" in e["text"])
+    assert said.startswith("1 heated room(s) are kept at their own temperature, every other one at 20 °C: space:bed 24 °C")
+    same = run_heat(two_rooms, tmp_path, "same", {"room_c": [{"room": "space:bed", "c": 20}]})
+    assert _room_totals(same)["space_living"] == pytest.approx(LIVING_AT_20, rel=1e-4), "at the same temperature nothing passes"
+
+
+def test_a_room_kept_warmer_warms_the_unheated_room_beside_it_and_a_wrong_room_c_is_refused(two_rooms, tmp_path):
+    """The bedroom with no heater beside a living room kept at 25 °C instead of 20: the bedroom's balance takes
+    the living room at 25. T = (415.3 x -12 + 133.3 x 10 + 20.8 x 25) / 569.4."""
+    out, ground, beside = 67.5 * U_WALL + 36 * U_ROOF + 0.34 * 0.5 * 90, 36 * U_FLOOR_ON_GROUND, 7.5 * U_BETWEEN
+    cold = (out * -12.0 + ground * 10.0 + beside * 25.0) / (out + ground + beside)
+    assert cold > _bed_with_no_heater(), "a warmer room beside it warms it"
+    s = run_heat(two_rooms, tmp_path, "warm-living", {"unheated": ["space:bed"], "room_c": [{"room": "space:living", "c": 25}]})
+    told = next(e["text"] for e in s["events"] if e["kind"] == "unheated")
+    assert told.startswith(f"space:bed is not heated: {cold:.1f} °C with -12 °C outside, with {beside * (25 - cold):,.0f} W from the rooms beside it")
+    for room_c, reason in (([{"room": "space:bed", "c": 18}, {"room": "space:bed", "c": 19}], "twice"),
+                           ([{"room": "space:attic", "c": 18}], "no room 'space:attic'")):
+        with pytest.raises(SimError) as wrong:
+            run_heat(two_rooms, tmp_path, "wrong", {"room_c": room_c})
+        assert wrong.value.path == f"inputs.room_c[{len(room_c) - 1}].room" and reason in wrong.value.reason
+    with pytest.raises(SimError) as both:
+        run_heat(two_rooms, tmp_path, "both", {"unheated": ["space:bed"], "room_c": [{"room": "space:bed", "c": 18}]})
+    assert both.value.path == "inputs.room_c[0].room" and "unheated" in both.value.reason
+
+
+def test_over_a_year_two_rooms_at_their_own_temperatures_need_what_the_steady_figures_say(two_rooms, tmp_path):
+    """A weather file of -12 °C and no sun all year, the bedroom kept at 24 °C: each heater gives what the
+    steady loss says, the 83 W through the wall between them included, and each room's air is its own."""
+    _epw(tmp_path / "inputs" / "weather.epw")
+    s = run_year(two_rooms, tmp_path, "warm-bed-year", {"room_c": [{"room": "space:bed", "c": 24}]})
+    refs, air = _rooms_over_the_year(s, "air")
+    _refs, power = _rooms_over_the_year(s, "heating")
+    living, bed = refs.index("space:living"), refs.index("space:bed")
+    assert float(air[-1, bed]) == pytest.approx(24.0) and float(air[-1, living]) == pytest.approx(20.0)
+    through = 7.5 * U_BETWEEN * 4
+    assert float(power[-1, bed]) == pytest.approx(_bed_kept_at(24.0), abs=1.0)
+    assert float(power[-1, living]) == pytest.approx(LIVING_AT_20 - through, abs=1.0)
+    assert any(e["text"].startswith("1 heated room(s) are kept at their own temperature, every other one at 20 °C: space:bed 24 °C")
+               for e in s["events"] if e["kind"] == "assumed")
 
 
 def _with_a_stated_window(two_rooms: Path, into: Path, g: Optional[float] = None) -> Path:

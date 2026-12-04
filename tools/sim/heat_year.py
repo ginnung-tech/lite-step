@@ -8,11 +8,13 @@ The solver ``ginnung.heat-year``. It reads the rooms and what bounds them from `
 - the air is one temperature, holding ``AIR_J_M2K`` per square metre of floor;
 - a wall, roof or floor to the outside or the ground is two resistances with one heat store between
   them, at the middle of the construction's own resistance;
-- a surface to another room is a heat store behind the inside surface resistance; no heat passes
-  between rooms;
+- a surface to another room is a heat store behind the inside surface resistance; heat passes
+  through it only when one of the two rooms has no heater or the two are kept at different
+  temperatures (``room_c``);
 - a window or a door stores nothing: ``U x A`` between the air and the outside;
 - the sun comes in through windows only and is laid on the room's heat stores by area;
-- a heater holds the air at the wanted temperature whenever it would be colder. Nothing cools.
+- a heater holds the air at the wanted temperature (``inside_c``, or the room's own in ``room_c``)
+  whenever it would be colder. Nothing cools.
 
 Every heat store is joined to its own room's air and to nothing else, so an hour is solved by
 elimination, for all rooms at once.
@@ -28,7 +30,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 
-from tools.sim.heat import AIR_WH_M3K, MAX_ROOMS, RSE, RSI, _chosen, far_rsi, named_zones
+from tools.sim.heat import AIR_WH_M3K, MAX_ROOMS, RSE, RSI, _chosen, far_rsi, named_zones, room_temperatures
 from tools.sim.records import SimError, input_file, model_storeys, npy_bytes, write_json
 
 HOURS = 8760
@@ -135,10 +137,11 @@ NOT_A_ROOM, HEATED_ELSEWHERE = -1, -2
 THIN_M2K_W = 1e-6
 
 
-def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[str] = ()) -> dict:
-    """The rooms as one set of arrays: per room what joins its air to the outside, per heat store
-    its room and what joins it to the air and to the other side, and the sun through each room's
-    windows per hour. Also what had to be left out or assumed, by name."""
+def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[str] = (), kept: Optional[dict] = None) -> dict:
+    """The rooms as one set of arrays: per room what joins its air to the outside and the temperature
+    its heater keeps, per heat store its room and what joins it to the air and to the other side, and
+    the sun through each room's windows per hour. Also what had to be left out or assumed, by name.
+    ``kept`` holds the heated rooms kept at their own temperature (``room_c``)."""
     sun = sun_vectors(weather["latitude"], weather["longitude"], weather["zone"])
     count = len(zones)
     to_outside = np.zeros(count)                 # W/K between the air and the outside air, with no store
@@ -147,6 +150,10 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
     room, stored, to_air, to_other, on_ground, area, other_room = [], [], [], [], [], [], []
     index = {zone["ref"]: z for z, zone in enumerate(zones)}
     no_heater = np.array([zone["ref"] in set(unheated) for zone in zones], dtype=bool)
+    kept = kept or {}
+    inside = float(inputs.get("inside_c", 20.0))
+    setpoint = np.array([kept.get(zone["ref"], inside) for zone in zones])
+    elsewhere: list[float] = []                  # per store, the temperature of a heated room beside it that the run does not count
     missing: list[tuple[int, dict]] = []
     no_store: list[str] = []
     no_g: list[str] = []
@@ -155,8 +162,11 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
         to_outside[z] += AIR_WH_M3K * float(inputs["air_changes_per_h"]) * zone["volumeM3"]
         for s in zone["surfaces"]:
             a, u, rsi = s["areaM2"], s["uWPerM2K"], RSI[s["kind"]]
-            # Heat passes between two rooms when one of them has no heater; else the other room is as warm.
-            passes = s["to"] == "zone" and bool(no_heater[z] or (s["toZone"] in index and no_heater[index[s["toZone"]]]))
+            # Heat passes between two rooms when one of them has no heater, or the two are kept at different
+            # temperatures; else the other room is as warm.
+            beside_c = setpoint[index[s["toZone"]]] if s.get("toZone") in index else kept.get(s.get("toZone"), inside)
+            passes = s["to"] == "zone" and bool(no_heater[z] or (s["toZone"] in index and no_heater[index[s["toZone"]]])
+                                                 or beside_c != setpoint[z])
             inside_only = s["to"] in ("zone", "unheated") and not passes
             light = s["kind"] in ("window", "door")
             if u is None and not inside_only:
@@ -194,6 +204,7 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
             to_other.append(0.0 if inside_only else a / (own / 2 + rse))
             on_ground.append(s["to"] == "ground")
             other_room.append(index.get(s["toZone"], HEATED_ELSEWHERE) if passes else NOT_A_ROOM)
+            elsewhere.append(float(beside_c))
     room_of = np.array(room, dtype=np.int64)
     areas = np.array(area)
     per_room = np.bincount(room_of, weights=areas, minlength=count) if len(room_of) else np.zeros(count)
@@ -204,6 +215,7 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
             "hasStore": per_room > 0, "airStored": AIR_J_M2K * np.array([zone["areaM2"] for zone in zones]),
             "gains": float(inputs["gains_w_per_m2"]) * np.array([zone["areaM2"] for zone in zones]) * ~no_heater,
             "otherRoom": np.array(other_room, dtype=np.int64), "unheated": no_heater,
+            "setpoint": setpoint, "elsewhere": np.array(elsewhere), "kept": dict(kept),
             "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g)),
             "noShare": sorted(set(no_share))}
 
@@ -212,8 +224,9 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
     """One year, hour by hour. Returns the air's temperature and the heater's power per hour and
     room, and the state at the year's end (to start the next year from)."""
     count, room_of = net["count"], net["roomOf"]
-    air = np.full(count, inside_c) if start is None else start[0].copy()
-    store = np.full(len(room_of), inside_c) if start is None else start[1].copy()
+    setpoint = net.get("setpoint", np.full(count, inside_c))
+    air = setpoint.astype(np.float64) if start is None else start[0].copy()
+    store = (setpoint[room_of].astype(np.float64) if len(room_of) else np.zeros(0)) if start is None else start[1].copy()
     held = net["stored"] / HOUR_S
     air_held = net["airStored"] / HOUR_S
     own = held + net["toAir"] + net["toOther"]
@@ -232,15 +245,16 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
     for h in range(HOURS):
         other = np.where(net["onGround"], ground_c, outside[h])
         if (between != NOT_A_ROOM).any():         # the room beside, as warm as it was the hour before
-            other = np.where(between >= 0, air[np.clip(between, 0, None)], np.where(between == HEATED_ELSEWHERE, inside_c, other))
+            elsewhere = net.get("elsewhere", np.full(len(room_of), inside_c))
+            other = np.where(between >= 0, air[np.clip(between, 0, None)], np.where(between == HEATED_ELSEWHERE, elsewhere, other))
         sun = net["sunIn"][h]
         rhs = held * store + net["toOther"] * other + (net["share"] * sun[room_of] if len(room_of) else 0.0)
         free_in = air_held * air + net["toOutside"] * outside[h] + net["toGround"] * ground_c + net["gains"] + sun * sun_on_air
         floating = (free_in + per_room(net["toAir"] * rhs / own)) / reduced
-        heated = (floating < inside_c) & ~no_heater
-        now = np.where(heated, inside_c, floating)
+        heated = (floating < setpoint) & ~no_heater
+        now = np.where(heated, setpoint, floating)
         store = (rhs + net["toAir"] * now[room_of]) / own if len(room_of) else store
-        need = whole * inside_c - per_room(net["toAir"] * store) - free_in
+        need = whole * setpoint - per_room(net["toAir"] * store) - free_in
         power[h] = np.where(heated, np.clip(need, 0.0, None), 0.0)
         temps[h] = now
         air = now
@@ -304,6 +318,11 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "
             f"people and equipment give {float(inputs['gains_w_per_m2']):g} W per m2 of floor every hour",
             "the sun comes in through the glass of windows and doors; nothing shades"]
+    kept = net.get("kept") or {}
+    if kept:
+        said.append(f"{len(kept)} heated room(s) are kept at their own temperature, every other one at {float(inputs['inside_c']):g} °C: "
+                    + _named([f"{ref} {c:g} °C" for ref, c in kept.items()])
+                    + "; what passes between two heated rooms kept at different temperatures follows the temperature of the hour before")
     if net["unheated"].any():
         said.append(f"{int(net['unheated'].sum())} room(s) have no heater: {_named([z['ref'] for i, z in enumerate(zones) if net['unheated'][i]])}; "
                     "what passes between such a room and the room beside it follows the temperature of the hour before, and people "
@@ -341,7 +360,8 @@ def solve(run: Path) -> dict:
         raise SimError("inputs.rooms", f"{len(zones)} rooms is over this solver's budget of {MAX_ROOMS}: name the rooms to count")
     file_name = input_file(inputs["weather"], ("epw",), "inputs.weather")
     weather = read_epw(run / "in" / "files" / file_name)
-    net = network(zones, inputs, weather, no_heater)
+    kept = room_temperatures(thermal["zones"], inputs, no_heater)
+    net = network(zones, inputs, weather, no_heater, kept)
     if not any(s["uWPerM2K"] is not None for zone in zones for s in zone["surfaces"]):
         raise SimError("thermal", "nothing that bounds the rooms has a U-value: there is nothing to count")
 
