@@ -623,13 +623,56 @@ def _assign_spatial_children(model, structure, children) -> None:
 
     Order matters for neither relation, but containment is emitted first so
     document order is unchanged for every model with no spatial child.
+
+    A door or window that fills an opening of a contained product (or of a
+    part of one) and that nothing else holds is contained here too, after the
+    products: see :func:`_fills_to_contain`.
     """
     from lite_step.ifc import facilities as _fac
 
     contained = [c for c in children if not _fac.is_spatial_element(c.is_a())]
     spatial = [c for c in children if _fac.is_spatial_element(c.is_a())]
-    _assign_container(model, structure, contained)
+    _assign_container(model, structure, contained + _fills_to_contain(contained))
     _assign_aggregate(model, structure, spatial)
+
+
+def _fills_to_contain(products) -> list:
+    """The doors and windows that fill an opening of one of ``products`` or of
+    any part of one, and that are in no other relation that places them in the
+    tree (neither a part of anything nor contained anywhere).
+
+    A wall's fills are such: :func:`_create_wall_openings_from_assembly` does
+    not aggregate them under the wall, because a part has the holes of its
+    whole cut out of it by ifcopenshell's default kernel, and a door that was a
+    part of its wall lost its leaves and frame to its own opening. Contained in
+    the wall's storey they are what IFC expects of a door (as other authoring
+    tools write it): in the storey, in the wall's hole by
+    ``IfcRelFillsElement``. A fill an assembly holds as its part (the
+    container route of :func:`_process_opening_children`) is left there.
+
+    In the order the walk meets them, which follows the file: deterministic.
+    """
+    found: list = []
+    seen: set = set()
+
+    def walk(product) -> None:
+        if product.id() in seen:
+            return
+        seen.add(product.id())
+        for voids in (getattr(product, "HasOpenings", None) or []):
+            for fills in (getattr(voids.RelatedOpeningElement, "HasFillings", None) or []):
+                fill = fills.RelatedBuildingElement
+                if (fill is not None and fill.id() not in seen and not fill.Decomposes
+                        and not getattr(fill, "ContainedInStructure", None)):
+                    seen.add(fill.id())
+                    found.append(fill)
+        for rel in (getattr(product, "IsDecomposedBy", None) or []):
+            for part in (rel.RelatedObjects or []):
+                walk(part)
+
+    for product in products:
+        walk(product)
+    return found
 
 
 def _set_identity_placement(model, product):
@@ -2313,7 +2356,13 @@ def _create_wall_openings_from_assembly(model, context, ifc_wall, wall: Wall, bo
     1. Create IfcOpeningElement with box geometry (from offset/sill/width/height)
     2. Link to wall via IfcRelVoidsElement
     3. Create IfcDoor/IfcWindow fill entity and link via IfcRelFillsElement
-    4. Aggregate fill entities to parent wall (for hierarchy tree visibility)
+    4. Nothing more: the fill is CONTAINED where its wall is
+       (:func:`_fills_to_contain`), never aggregated under the wall. A part of
+       an aggregate has the holes of what it is a part of cut out of it by
+       ifcopenshell's default kernel (and other readers), so a door that was
+       a part of its wall lost its leaves and frame to its own opening.
+       ``IfcRelFillsElement`` is the relation that says the door sits in the
+       wall's hole; the tree reaches it from the wall through that.
 
     An opening whose box extends outside a contour body (e.g. a window up
     in the gable slope past the roofline) is emitted as authored — IFC
@@ -2349,9 +2398,8 @@ def _create_wall_openings_from_assembly(model, context, ifc_wall, wall: Wall, bo
         if ifc_fill:
             fill_entities.append(ifc_fill)
 
-    # Aggregate Windows/Doors to parent Wall for hierarchy tree visibility
-    if fill_entities:
-        _assign_aggregate(model, ifc_wall, fill_entities)
+    # NOT aggregated to the wall: see the docstring. The fills join the
+    # spatial structure with the wall's top product (_assign_spatial_children).
 
 
 #: Opening placement reads the ONE derivation in ``compiler.frames`` — the
