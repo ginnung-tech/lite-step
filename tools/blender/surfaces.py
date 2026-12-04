@@ -80,6 +80,25 @@ def read_sidecar(path: str) -> dict:
     return doc
 
 
+def _checked_file(by_resolution: dict, base: str) -> tuple[Optional[str], Optional[str]]:
+    """``(absolute path, None)`` for the lowest listed resolution of one map, or ``(None, why)``."""
+    resolution = next((r for r in RESOLUTIONS if r in by_resolution), None)
+    if resolution is None:
+        return None, "no file at a known resolution"
+    rel = by_resolution[resolution].get("path", "")
+    parts = rel.split("/")
+    if not rel or rel.startswith("/") or "\\" in rel or ":" in rel or ".." in parts:
+        return None, f"path {rel!r} leaves the sidecar's folder"
+    absolute = os.path.join(base, *parts)
+    if not os.path.isfile(absolute):
+        return None, f"missing file {rel}"
+    with open(absolute, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    if digest != by_resolution[resolution].get("sha256"):
+        return None, f"{rel} does not match its sha256"
+    return absolute, None
+
+
 def texture_files(doc: dict, sidecar_path: str) -> tuple[dict, dict]:
     """``({slug: absolute path}, {slug: why refused})``: the colour map of each texture at the lowest
     listed resolution, refused when the file is missing, leaves the folder or does not hash."""
@@ -87,26 +106,38 @@ def texture_files(doc: dict, sidecar_path: str) -> tuple[dict, dict]:
     files, refused = {}, {}
     for slug, texture in doc.get("textures", {}).items():
         by_resolution = texture.get("files", {}).get("diff", {})
-        resolution = next((r for r in RESOLUTIONS if r in by_resolution), None)
-        if resolution is None:
+        if not by_resolution:
             refused[slug] = "no colour map at a known resolution"
             continue
-        rel = by_resolution[resolution].get("path", "")
-        parts = rel.split("/")
-        if not rel or rel.startswith("/") or "\\" in rel or ":" in rel or ".." in parts:
-            refused[slug] = f"path {rel!r} leaves the sidecar's folder"
-            continue
-        absolute = os.path.join(base, *parts)
-        if not os.path.isfile(absolute):
-            refused[slug] = f"missing file {rel}"
-            continue
-        with open(absolute, "rb") as handle:
-            digest = hashlib.sha256(handle.read()).hexdigest()
-        if digest != by_resolution[resolution].get("sha256"):
-            refused[slug] = f"{rel} does not match its sha256"
+        absolute, why = _checked_file(by_resolution, base)
+        if absolute is None:
+            refused[slug] = "no colour map at a known resolution" if why.startswith("no file") else why
             continue
         files[slug] = absolute
     return files, refused
+
+
+#: The maps beside the colour map that this reader puts on the material.
+EXTRA_MAPS = ("nor_gl", "arm")
+
+
+def extra_map_files(doc: dict, sidecar_path: str) -> tuple[dict, list]:
+    """``({slug: {kind: absolute path}}, [(slug, kind, why left out)])`` for the normal and ``arm``
+    maps. A map that is missing or does not hash is left out by name; the colour map still applies."""
+    base = os.path.dirname(os.path.abspath(sidecar_path))
+    found: dict = {}
+    left_out: list = []
+    for slug, texture in doc.get("textures", {}).items():
+        for kind in EXTRA_MAPS:
+            by_resolution = texture.get("files", {}).get(kind)
+            if not by_resolution:
+                continue
+            absolute, why = _checked_file(by_resolution, base)
+            if absolute is None:
+                left_out.append((slug, kind, why))
+            else:
+                found.setdefault(slug, {})[kind] = absolute
+    return found, left_out
 
 
 def lay_arguments(doc: dict, mapping: Any, global_id: str, material: str) -> dict:
@@ -126,8 +157,10 @@ def lay_arguments(doc: dict, mapping: Any, global_id: str, material: str) -> dic
 
 # ------------------------------------------------------------------ inside Blender
 
-def _surface_material(bpy: Any, name: str, entry: dict, image_path: str):
-    """One Principled BSDF per surfaced material, with its picture on the baked UV layer."""
+def _surface_material(bpy: Any, name: str, entry: dict, image_path: str, extra: Optional[dict] = None):
+    """One Principled BSDF per surfaced material, with its picture on the baked UV layer, and the
+    normal map and the ``arm`` map (roughness in G, metalness in B) when the texture has them. Without
+    an ``arm`` map the material's own ``roughness`` and ``metallic`` apply."""
     material = bpy.data.materials.get(MATERIAL_PREFIX + name) or bpy.data.materials.new(MATERIAL_PREFIX + name)
     material.use_nodes = True
     tree = material.node_tree
@@ -148,6 +181,31 @@ def _surface_material(bpy: Any, name: str, entry: dict, image_path: str):
     tree.links.new(uv.outputs["UV"], picture.inputs["Vector"])
     tree.links.new(picture.outputs["Color"], bsdf.inputs["Base Color"])
     tree.links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+    extra = extra or {}
+    if "nor_gl" in extra:
+        normal_image = tree.nodes.new("ShaderNodeTexImage")
+        normal_image.location = (-250, -300)
+        normal_image.image = bpy.data.images.load(extra["nor_gl"], check_existing=True)
+        normal_image.image.colorspace_settings.name = "Non-Color"
+        normal_image.extension = "REPEAT"
+        normal = tree.nodes.new("ShaderNodeNormalMap")
+        normal.location = (-50, -300)
+        normal.uv_map = UV_LAYER
+        tree.links.new(uv.outputs["UV"], normal_image.inputs["Vector"])
+        tree.links.new(normal_image.outputs["Color"], normal.inputs["Color"])
+        tree.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
+    if "arm" in extra:
+        arm_image = tree.nodes.new("ShaderNodeTexImage")
+        arm_image.location = (-250, 300)
+        arm_image.image = bpy.data.images.load(extra["arm"], check_existing=True)
+        arm_image.image.colorspace_settings.name = "Non-Color"
+        arm_image.extension = "REPEAT"
+        split = tree.nodes.new("ShaderNodeSeparateColor")
+        split.location = (-50, 300)
+        tree.links.new(uv.outputs["UV"], arm_image.inputs["Vector"])
+        tree.links.new(arm_image.outputs["Color"], split.inputs["Color"])
+        tree.links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
+        tree.links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
     return material
 
 
@@ -198,6 +256,9 @@ def apply(sidecar_path: str, log: Callable[[str], None] = print) -> dict:
     files, refused = texture_files(doc, sidecar_path)
     for slug, why in refused.items():
         log(f"Lite-STEP surfaces: texture {slug!r} refused: {why}; its materials stay flat")
+    extras, left_out = extra_map_files(doc, sidecar_path)
+    for slug, kind, why in left_out:
+        log(f"Lite-STEP surfaces: texture {slug!r}: {kind} map left out: {why}")
     made: dict[str, Any] = {}
     textured, flat = 0, []
     for obj in bpy.data.objects:
@@ -222,7 +283,7 @@ def apply(sidecar_path: str, log: Callable[[str], None] = print) -> dict:
             obj.data = obj.data.copy()
         _bake(obj, mapping, lay_arguments(doc, mapping, entity.GlobalId, name))
         if name not in made:
-            made[name] = _surface_material(bpy, name, doc["materials"][name], files[slug])
+            made[name] = _surface_material(bpy, name, doc["materials"][name], files[slug], extras.get(slug))
         slots = obj.data.materials
         if len(slots) == 0:
             slots.append(made[name])

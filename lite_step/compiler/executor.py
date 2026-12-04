@@ -1273,7 +1273,11 @@ def compile_main(
                          f"{LITESTEP_META_VERSION})"],
             )
 
-    ifc_result = generate_ifc(normalized, source_code=source_code_for_embedding)
+    # The project's own textures (`lite-step textures add`) live in a `textures/`
+    # folder beside the model file, with their lock; the compile reads them and
+    # never downloads.
+    ifc_result = generate_ifc(normalized, source_code=source_code_for_embedding,
+                              textures_dir=Path(source_path).resolve().parent / "textures")
     if not ifc_result.success:
         print(f"IFC generation failed: {ifc_result.error}", file=sys.stderr)
         # LOUD failure — see the validation branch above.

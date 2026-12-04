@@ -654,3 +654,78 @@ def test_a_stated_path_is_checked_where_it_is_written():
         Lay(path_mm=((0, 0, 0), (0, 0, 0)))
     with pytest.raises(ValueError, match="no turn_cdeg or shift_mm"):
         Lay(path_mm=((0, 0, 0), (0, 1000, 0)), turn_cdeg=4500)
+
+
+# ------------------------------------------------- the project's own textures (lite-step textures add)
+
+def _project_lock(folder: Path, maps=("diff", "nor_gl", "arm"), size=(1400, 1400)) -> dict:
+    """A ``model/textures`` folder as ``lite-step textures add red_brick`` leaves it."""
+    from lite_step.surfaces import lock as lockfile
+
+    files = {}
+    for kind in maps:
+        data = f"project red_brick {kind}".encode()
+        relative = f"red_brick/red_brick_{kind}_1k.jpg"
+        (folder / "red_brick").mkdir(parents=True, exist_ok=True)
+        (folder / relative).write_bytes(data)
+        files[kind] = {"1k": {"path": relative, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}}
+    doc = {"textures": "1.0", "assets": {"red_brick": {
+        "source": "polyhaven", "sizeMm": list(size), "files": files, "licence": "CC0-1.0",
+        "authors": ["Rob Tuytel"], "url": "https://polyhaven.com/a/red_brick", "added": "2026-12-04"}}}
+    lockfile.dump(doc, folder / lockfile.FILE_NAME)
+    return doc
+
+
+def test_a_texture_in_the_projects_lock_brings_its_normal_and_arm_maps(build, tmp_path):
+    _project_lock(tmp_path / "textures")
+    out = build(_wall())
+    texture = out.doc.textures["red_brick"]
+    assert set(texture.files) == {"diff", "nor_gl", "arm"}
+    for kind in ("diff", "nor_gl", "arm"):
+        file = texture.files[kind]["1k"]
+        assert file.path == f"textures/red_brick/red_brick_{kind}_1k.jpg"
+        assert (out.folder / file.path).read_bytes() == f"project red_brick {kind}".encode()
+        assert file.sha256 == hashlib.sha256((out.folder / file.path).read_bytes()).hexdigest()
+    assert texture.authors == ["Rob Tuytel"] and texture.licence == "CC0-1.0"
+    # the registry's size of one repeat still wins over the asset's
+    assert out.doc.materials["Brick_Red_DK"].size_mm == (1200, 600)
+    assert "warning: surfaces" not in out.err
+
+
+def test_a_changed_file_in_the_lock_is_left_out_by_name_and_a_changed_colour_map_renders_flat(build, tmp_path):
+    folder = tmp_path / "textures"
+    _project_lock(folder)
+    (folder / "red_brick" / "red_brick_arm_1k.jpg").write_bytes(b"edited by hand")
+    out = build(_wall())
+    assert set(out.doc.textures["red_brick"].files) == {"diff", "nor_gl"}
+    assert "red_brick/red_brick_arm_1k.jpg does not match its sha256" in out.err
+
+    (folder / "red_brick" / "red_brick_diff_1k.jpg").write_bytes(b"edited by hand")
+    out = build(_wall())
+    assert out.doc is None, "the only surfaced material has no usable colour map"
+    assert "'Brick_Red_DK'" in out.err and "renders flat" in out.err
+
+
+def test_a_broken_lock_is_named_and_the_bundled_texture_is_used(build, tmp_path):
+    folder = tmp_path / "textures"
+    folder.mkdir()
+    (folder / "textures.lock.json").write_text('{"textures": "1.0", "assets": {}, "extra": 1}', encoding="utf-8")
+    out = build(_wall())
+    assert "textures.lock.json is refused" in out.err and "extra" in out.err
+    assert out.doc.textures["red_brick"].files["diff"]["1k"].sha256 == hashlib.sha256(
+        (TEXTURES_DIR / "red_brick_diff_1k.jpg").read_bytes()).hexdigest()
+
+
+def test_a_surface_with_no_size_of_its_own_takes_the_size_the_lock_recorded(tmp_path):
+    from lite_step.surfaces import lock as lockfile
+    from lite_step.surfaces.resolve import ProjectTextures, SurfacePlan, _material_entry
+
+    _project_lock(tmp_path, maps=("diff",), size=(1400, 700))
+    mdef = MATERIALS["Brick_Red_DK"].model_copy(update={"surface": Surface(asset="red_brick")})
+    assert mdef.surface_size_mm is None
+    plan = SurfacePlan()
+    assert _material_entry("Brick_Red_DK", mdef, plan) is None and "no real size" in plan.warnings[0]
+    plan = SurfacePlan()
+    textures = ProjectTextures(tmp_path, lockfile.load(tmp_path / "textures.lock.json"))
+    entry = _material_entry("Brick_Red_DK", mdef, plan, textures)
+    assert entry["sizeMm"] == [1400, 700] and plan.warnings == []

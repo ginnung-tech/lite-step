@@ -7,6 +7,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Lapin](lapin/)**: Lite-STEP models in [Lapin](https://github.com/Ciuntuc-BIM-Studio/lapin), an open-source desktop BIM modeller: push a model in, and keep it up to date as the script changes.
 - **[Survey](survey/)**: snap drawings, screenshots and photos to cameras and measure them against a model (a library for Heimdal's own scripts).
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
+- **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[6-Axis Renderer](render/)**: Headless ThatOpen (`IfcImporter` + `FragmentsManager` with `LodMode.ALL_VISIBLE`) renderer outputting 6 cardinal/aerial PNG views of any compiled `.ifc`.
 
 ---
@@ -571,6 +572,25 @@ lite-step project pull my-project
 - A project made in the app and cloned before its first build has no `ginnung.json` yet. `clone` then writes the one Ginnung's token reply names, as given, and says so; your first push commits it. It never makes one up, and never replaces one the repository carries.
 - `push` stages everything, commits when something changed (`-m`, else "Update the model") and pushes `HEAD` to the project's `main`. The project is the one `ginnung.json` names.
 - **Testing what an agent does with a model:** build the model here, push it, then ask Gróa in the app only for what you are testing (a simulation, a check). The model is then exactly the one you made.
+
+## 3e. Textures (`tools/textures`)
+
+A project's own textures, beyond the eight that ship with Lite-STEP. CC0 texture sets from [Poly Haven](https://polyhaven.com), fetched once by a person and kept in the project as plain files (contract `surfaces`, "Texture files and the lock"):
+
+```bash
+lite-step textures add red_brick                 # colour, normal (nor_gl) and arm maps at 1k
+lite-step textures add red_brick --res 1k,2k --maps diff,nor_gl,arm
+lite-step textures add some_plaster --size-mm 2000,2000   # when Poly Haven states no size
+lite-step textures check                         # every file present, every hash matching, NOTICE complete
+```
+
+- **Where:** `model/textures/` when run from a project's root (else `./textures`, or `--dir`): `<slug>/<slug>_<map>_<res>.jpg`, `textures.lock.json` and `NOTICE.md`. That is the folder beside the model file, which is where the compile looks.
+- **What is recorded:** per texture the real size of one repeat (`sizeMm`, Poly Haven's `dimensions` in millimetres, rounded), and per file its `sha256` and byte count, with authors, licence (`CC0-1.0`), the asset's URL and the date. Each download is checked against the md5 and size Poly Haven's API states before anything is written; a mismatch writes nothing.
+- **Maps:** `diff` (colour), `nor_gl` (normals, OpenGL convention) and `arm` (ambient occlusion, roughness and metalness in R, G and B), optionally `disp`.
+- **How a compile uses it:** a registry material names its picture by slug (`Surface(asset="red_brick")`). When the project's lock lists that slug, the compile takes every map the lock holds, checks each against its `sha256`, copies them beside the IFC and lists them in `<name>.surfaces.json`; otherwise it uses the bundled colour map. The registry's size of one repeat wins; a surface that states none takes the lock's. A file that is missing or changed is a warning naming it, and that map is left out (no colour map: the material renders flat). A compile never downloads.
+- **In Blender:** the normal map goes into the material's normal input and the `arm` map's green and blue into roughness and metalness; without an `arm` map the material's own roughness and metalness apply.
+- **Poly Haven's terms** (checked 2026-12-04): the assets are CC0; the API is free for any use, asks for a unique `User-Agent` on every request (ours is the generic `lite-step-textures/1.0`, with no person or project in it) and for the person to see that the assets come from Poly Haven: `add` prints "Powered by Poly Haven" and `NOTICE.md` carries it. The API is called only when a person runs `add`.
+- **Tests:** `lite_step/tests/test_tools_textures.py` runs offline against a recorded answer; `LITE_STEP_LIVE_POLYHAVEN=1` adds one test against the live API.
 
 ## 4. Who may connect (Blender and VS Code)
 

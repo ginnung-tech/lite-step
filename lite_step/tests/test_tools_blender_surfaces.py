@@ -84,6 +84,24 @@ def test_a_picture_that_is_missing_changed_or_outside_the_folder_is_refused(side
     assert "coated_pine_02" in S.texture_files(doc, str(path))[0], "the other texture is still found"
 
 
+def test_the_normal_and_arm_maps_are_found_beside_the_colour_map_and_a_bad_one_is_left_out_by_name(sidecar):
+    path, doc = sidecar
+    folder = path.parent / "textures" / "red_brick"
+    for kind in ("nor_gl", "arm"):
+        (folder / f"red_brick_{kind}_1k.jpg").write_bytes(f"{kind} of red_brick".encode())
+        doc["textures"]["red_brick"]["files"][kind] = {"1k": {
+            "path": f"textures/red_brick/red_brick_{kind}_1k.jpg",
+            "sha256": hashlib.sha256(f"{kind} of red_brick".encode()).hexdigest()}}
+    found, left_out = S.extra_map_files(doc, str(path))
+    assert set(found) == {"red_brick"} and set(found["red_brick"]) == {"nor_gl", "arm"}
+    assert left_out == []
+    (folder / "red_brick_arm_1k.jpg").write_bytes(b"edited")
+    found, left_out = S.extra_map_files(doc, str(path))
+    assert set(found["red_brick"]) == {"nor_gl"}
+    assert left_out == [("red_brick", "arm", "textures/red_brick/red_brick_arm_1k.jpg does not match its sha256")]
+    assert S.texture_files(doc, str(path))[1] == {}, "the colour map still applies"
+
+
 def test_lay_arguments_give_the_shared_mapping_what_the_sidecar_says(sidecar):
     _path, doc = sidecar
     mapping = S._mapping()
