@@ -24,6 +24,15 @@ pixel. After it, a point far worse than the rest (an occluded foot read at the t
 the fit repeated, at most a fifth of a picture's points, each reported with its error (``dropped``). Carport,
 2026-11-26: two photos, labelled by rows, with the house and the shed as reference points, fitted to 6 px each
 and agreed on every size within their spread.
+
+What makes the sizes tight is which corners are labelled and how many pictures, not the count of points (a synthetic
+carport, 2026-12-04, `test_tools_survey_measure_carport.py`): one vertical edge per post, eight points in each of
+two pictures, left the posts' own size unseen and the bay across 57 mm off (35 mm one sigma); twelve points of the
+same kind did no better; the posts' other edges took it to 7 mm, a third picture to 9 mm. So each size says how far
+to trust it (``trust``: measured, loose, uncertain, held, unseen) and, when loose or uncertain, which corners not
+yet labelled would narrow it most (``pinBy``). A held size that moves no labelled point against another gives no
+scale and is refused. A picture says whether `add` can pass its 4 px gate on these points at all
+(``gateReachable``): above it the labels themselves scatter, and no size fixes that.
 """
 from __future__ import annotations
 
@@ -51,8 +60,22 @@ _FEATURE = re.compile(r"^(?P<el>[^:]+):(?P<x>xmin|xmax),(?P<y>ymin|ymax),(?P<z>z
 #: diagonal, whichever is larger) is a poor fit, not a measurement
 POOR_FIT_PX = 15.0
 POOR_FIT_FRACTION = 0.01
-#: a measured size whose one-sigma spread is larger than this share of its value is flagged uncertain
-UNCERTAIN_FRACTION = 0.5
+#: a measured size whose one-sigma spread is larger than this share of its value is flagged uncertain and not
+#: written. Half its value at first (staging 2026-11-26: BAY_X 691 +- 525 mm); a tenth since the synthetic carport
+#: (2026-12-04): a post held for scale with one edge of each post labelled measured every bay at 21 % one sigma,
+#: 430 mm off, and wrote them
+UNCERTAIN_FRACTION = 0.1
+#: a measured size whose one-sigma spread is larger than this share of the larger of its value and the model's
+#: typical size is ``loose``: written, but a camera fitted later on another picture misses by more (synthetic
+#: carport, 2026-12-04: with the bay across 57 mm off, a picture not measured got its camera 2.3 px off at the
+#: median against 1.5 px on the true sizes; with one picture, 230 mm off, 27 % of them missed the 4 px gate)
+LOOSE_FRACTION = 0.01
+#: a label check counts against a picture only when its point is off the line by more than this many times the
+#: picture's own pixel noise (from the fit): labels read 4 px apart made 13-15 of 60 good runs untrusted before
+LINE_NOISE_K = 4.5
+#: the camera gate `add` applies (intake.POINTS_GATE_PX): a picture whose points miss the measured model by more
+#: than this on average cannot pass it with any sizes
+GATE_PX = 4.0
 
 
 class MeasureError(ValueError):
@@ -234,6 +257,13 @@ class Joint:
     seen: dict[str, bool]
     residual_px: list[list[float]]  # per picture, per point
     rms_px: list[float]
+    #: the solver's state, for what-if questions (`pin_by`): parameters, their jacobian at the end (pixel rows and
+    #: prior rows), the free dimensions and their units, the pixel variance
+    x: np.ndarray | None = None
+    jac: np.ndarray | None = None
+    free: list[str] | None = None
+    unit: np.ndarray | None = None
+    s2: float = 0.0
 
 
 def solve(px: np.ndarray, sens: Sensitivity, current: dict[str, float], fixed: set[str], w: int, h: int,
@@ -287,7 +317,8 @@ def solve_many(pics: list[Picture], sens: Sensitivity, current: dict[str, float]
             raise MeasureError(f"picture {k + 1}: no first camera from its {len(pic.px)} points on the model as it "
                                f"is: {exc}") from exc
     x0 = np.concatenate(starts + [np.zeros(len(free))])
-    x, r, jac = _levenberg_marquardt(resid, x0, iterations)
+    x, r, _ = _levenberg_marquardt(resid, x0, iterations)
+    jac = _jacobian(resid, x, r)  # at the answer, not one step before it: the spread and `pin_by` read it
     n_px = sum(len(pic.px) for pic in pics)
     pix = r[:2 * n_px].reshape(-1, 2)
     sd = _spread(jac, pix, nc + len(free))[nc:] * sig
@@ -297,8 +328,73 @@ def solve_many(pics: list[Picture], sens: Sensitivity, current: dict[str, float]
         values[k] = float(d0[i] + x[nc + i] * sig[i])
         sigma[k] = float(sd[i])
     errs = [np.linalg.norm(uv - pic.px, axis=1) for uv, pic in zip(project_all(x), pics)]
+    s2 = float(pix.ravel() @ pix.ravel()) / max(1, pix.size - nc - len(free))
     return Joint([_camera_from_vector(x[7 * k:7 * k + 7], pic.w, pic.h) for k, pic in enumerate(pics)], values,
-                 sigma, seen, [e.round(2).tolist() for e in errs], [float(np.sqrt((e ** 2).mean())) for e in errs])
+                 sigma, seen, [e.round(2).tolist() for e in errs], [float(np.sqrt((e ** 2).mean())) for e in errs],
+                 x, jac, free, sig, s2)
+
+
+def pin_by(pics: list[Picture], sens: Sensitivity, m: Joint, candidates: list[int], names: list[str],
+           limit: int = 3) -> dict[str, list[dict]]:
+    """Per free dimension, the corners not yet labelled that would narrow it most: for each picture and each
+    candidate row of `sens` (a corner the model has), the dimension's one sigma if that corner were labelled in
+    that picture too (the jacobian of its projection added to the fit's, same pixel noise). Corners behind the
+    camera or outside the picture are not offered; whether one is hidden behind something the model cannot say.
+
+    Synthetic carport, 2026-12-04: labels on one vertical edge per post left the post's own size unseen and the
+    bay across 57 mm off with two pictures; labelling the corners this named, once, took every size to 8-11 mm."""
+    import cv2
+
+    if m.x is None or m.jac is None or not m.free:
+        return {}
+    col = {k: i for i, k in enumerate(sens.keys)}
+    jf = sens.jac[:, :, [col[k] for k in m.free]]
+    nc = 7 * len(pics)
+    world0 = sens.base + jf @ (m.x[nc:] * m.unit)
+    info = m.jac.T @ m.jac
+    try:
+        cov = np.linalg.inv(info)
+    except np.linalg.LinAlgError:
+        return {}
+    out: dict[str, list[dict]] = {k: [] for k in m.free}
+    for k, pic in enumerate(pics):
+        cand = [c for c in candidates if c not in set(pic.rows.tolist())]
+        if not cand:
+            continue
+        cam = m.x[7 * k:7 * k + 7]
+
+        def proj(v: np.ndarray, u: np.ndarray, rows=cand, pic=pic) -> np.ndarray:
+            world = world0[rows] + jf[rows] @ (u * m.unit)
+            return _project(v[0:3], v[3:6], math.exp(v[6]), pic.w, pic.h, world)
+
+        u0 = np.zeros(len(m.free))
+        p0 = proj(cam, u0)
+        # in front of the camera and inside the picture
+        rot, _ = cv2.Rodrigues(cam[0:3])
+        depth = (world0[cand] @ rot.T + cam[3:6])[:, 2]
+        inside = (depth > 0) & (p0[:, 0] >= 0) & (p0[:, 0] < pic.w) & (p0[:, 1] >= 0) & (p0[:, 1] < pic.h)
+        # d(pixel)/d(parameter) for every candidate at once: 7 camera columns, then the free dimensions
+        grads = np.zeros((len(cand), 2, len(m.x)))
+        for i in range(7):
+            step = 1e-6 * max(1.0, abs(cam[i]))
+            v = cam.copy()
+            v[i] += step
+            grads[:, :, 7 * k + i] = (proj(v, u0) - p0) / step
+        for i in range(len(m.free)):
+            u = u0.copy()
+            u[i] = 1e-4
+            grads[:, :, nc + i] = (proj(cam, u) - p0) / 1e-4
+        for c_i, row in enumerate(cand):
+            if not inside[c_i]:
+                continue
+            a = grads[c_i]
+            # Woodbury: the covariance with two more rows, without inverting the whole matrix again
+            ca = cov @ a.T
+            new = cov - ca @ np.linalg.solve(np.eye(2) + a @ ca, ca.T)
+            for i, key in enumerate(m.free):
+                out[key].append({"picture": k, "feature": names[row],
+                                 "sigma": float(math.sqrt(max(new[nc + i, nc + i], 0.0) * m.s2) * m.unit[i])})
+    return {key: sorted(v, key=lambda d: d["sigma"])[:limit] for key, v in out.items()}
 
 
 def structure_variants(sens: Sensitivity, current: dict[str, float], share: float = 0.2) -> list[np.ndarray]:
@@ -429,7 +525,8 @@ def measure(source: str, points: list[dict], fixed: list[str], image_w: int, ima
                      keys, drop)
     p = r["pictures"][0]
     return {"dimensions": r["dimensions"], "verdict": p["verdict"], "camera": p["camera"], "rmsPx": p["rmsPx"],
-            "poorFitPx": p["poorFitPx"],
+            "poorFitPx": p["poorFitPx"], "meanPx": p["meanPx"], "gateReachable": p["gateReachable"],
+            "noisePx": p["noisePx"],
             "residualPx": p["residualPx"], "dropped": p["dropped"], "labelChecks": p["labelChecks"],
             "edited": r["edited"]}
 
@@ -477,22 +574,42 @@ def measure_many(source: str, pictures: list[dict], fixed: list[str], lite_step_
         for pt in pic["points"]:
             if pt["feature"] not in feats:
                 feats.append(pt["feature"])
-    sens = sensitivity(source, dims, [k for k in keys if k not in set(fixed)], feats, lite_step_root)
-    # fixed dimensions sit outside the jacobian; the solver only needs their names to know scale is pinned
-    sens_all = Sensitivity(sens.keys + list(fixed), sens.base,
-                           np.concatenate([sens.jac, np.zeros((len(feats), 3, len(fixed)))], axis=2))
+    labelled = len(feats)
+    # every box corner of a labelled element, so `pin_by` can say which corner not yet labelled would narrow a
+    # size: the same compiles read eight corners instead of the labelled ones
+    for f in list(feats):
+        el = f.split(":", 1)[0]
+        for x in ("xmin", "xmax"):
+            for y in ("ymin", "ymax"):
+                for z in ("zmin", "zmax"):
+                    c = f"{el}:{x},{y},{z}"
+                    if c not in feats:
+                        feats.append(c)
+    # the held dimensions are compiled too (one more compile each): a held size that moves no labelled point, or
+    # moves them all alike, gives the pictures no scale, and the solver then reads any size it likes (synthetic
+    # carport, 2026-12-04: POST held while every label sat on one edge of a post: bays 430 mm off, cameras
+    # 140 px off, verdict ok)
+    sens_all = sensitivity(source, dims, [k for k in keys if k not in set(fixed)] + list(fixed), feats,
+                           lite_step_root)
+    rows_used = np.unique([feats.index(p["feature"]) for pic in pictures for p in pic["points"]])
+    for k in fixed:
+        moves = sens_all.jac[rows_used][:, :, sens_all.keys.index(k)]
+        if float(np.abs(moves - moves.mean(axis=0)).max()) < 1e-9:
+            raise MeasureError(f"the held {k} moves no labelled point relative to the others, so the pictures have "
+                               "no scale: hold a length whose two ends are both labelled, or label both ends of "
+                               f"{k}")
     full = [Picture(np.array([p["px"] for p in pic["points"]], dtype=np.float64),
                     np.array([feats.index(p["feature"]) for p in pic["points"]]), int(pic["w"]), int(pic["h"]))
             for pic in pictures]
-    variants = structure_variants(sens, current)
+    variants = structure_variants(sens_all, current)
     checks = [label_checks([v[f.rows] for v in variants], f.px, [p["feature"] for p in pic["points"]])
               for f, pic in zip(full, pictures)]
     keep = [np.arange(len(f.px)) for f in full]
     budget = [len(f.px) // 5 if drop else 0 for f in full]
     dropped: list[list[dict]] = [[] for _ in full]
     while True:
-        m = solve_many([Picture(f.px[kp], f.rows[kp], f.w, f.h) for f, kp in zip(full, keep)], sens_all, current,
-                       set(fixed))
+        kept = [Picture(f.px[kp], f.rows[kp], f.w, f.h) for f, kp in zip(full, keep)]
+        m = solve_many(kept, sens_all, current, set(fixed))
         nxt = _drop_next(m.residual_px, keep, budget, floor_px)
         if nxt is None:
             break
@@ -503,6 +620,11 @@ def measure_many(source: str, pictures: list[dict], fixed: list[str], lite_step_
         keep[k] = np.delete(keep[k], i)
         budget[k] -= 1
     by_key = {d.key: d for d in dims}
+    typical = float(np.median([abs(v) for v in current.values() if abs(v) > 1.0] or [1000.0]))
+    loose_ones = [k for k in sens_all.keys if k not in fixed and m.seen[k]
+                  and m.sigma[k] > LOOSE_FRACTION * max(abs(m.values[k]), typical)]
+    pins = pin_by(kept, sens_all, m, list(range(labelled, len(feats))), feats) if loose_ones else {}
+    names = [pic.get("name", "") or f"picture {k + 1}" for k, pic in enumerate(pictures)]
     rows = []
     for k in sens_all.keys:
         was, now = current[k], m.values[k]
@@ -510,9 +632,18 @@ def measure_many(source: str, pictures: list[dict], fixed: list[str], lite_step_
             now = float(int(round(now)))
         row = {"key": k, "was": was, "now": now, "sigma": round(m.sigma[k], 1),
                "seen": m.seen[k] if k not in fixed else True, "fixed": k in fixed}
-        # a measured size whose spread is as large as half of it is a guess, not a measurement: it is flagged
-        # and not written into the edited script (staging 2026-11-26: BAY_X 691 +- 525 mm, "verdict ok")
-        row["uncertain"] = bool(row["seen"] and not row["fixed"] and m.sigma[k] > UNCERTAIN_FRACTION * max(abs(now), 1.0))
+        # a measured size whose spread is over UNCERTAIN_FRACTION of it is a guess, not a measurement: it is
+        # flagged and not written into the edited script (staging 2026-11-26: BAY_X 691 +- 525 mm, "verdict ok")
+        row["uncertain"] = bool(row["seen"] and not row["fixed"]
+                                and m.sigma[k] > UNCERTAIN_FRACTION * max(abs(now), 1.0))
+        # how far to trust it: `measured`; `loose` (written, but another picture's camera may miss the gate on
+        # it); `uncertain` (not written); `held`; `unseen`. A loose or uncertain size names the corners that would
+        # narrow it most (`pinBy`), each with the sigma it would leave
+        row["trust"] = ("held" if row["fixed"] else "unseen" if not row["seen"] else "uncertain" if row["uncertain"]
+                        else "loose" if k in loose_ones else "measured")
+        if k in loose_ones:
+            row["pinBy"] = [{"picture": names[d["picture"]], "feature": d["feature"], "sigma": round(d["sigma"], 1)}
+                            for d in pins.get(k, [])]
         rows.append(row)
     delta = np.array([m.values[k] - current[k] for k in sens_all.keys])
     world = sens_all.base + sens_all.jac @ delta
@@ -528,18 +659,27 @@ def measure_many(source: str, pictures: list[dict], fixed: list[str], lite_step_
             el = d["feature"].split(":", 1)[0]
             per_el[el] = per_el.get(el, 0) + 1
         lone = {d["feature"] for d in dr if per_el[d["feature"].split(":", 1)[0]] == 1}
+        # the picture's own pixel noise, per axis, from its kept points (the median distance of a 2D normal error
+        # is 1.18 sigma): a point off a line by a few times that is how precisely the labels were read, not a
+        # wrong label. A wrong label is off by an element's spacing.
+        noise = float(np.median(err[kp])) / 1.1774 if len(kp) else 0.0
         for c in ck:
             c["explained"] = any(f in lone for f in c["features"])
+            c["withinNoise"] = bool(not c["outOfOrder"] and c["offLinePx"] <= LINE_NOISE_K * noise)
         rms = float(np.sqrt((err[kp] ** 2).mean()))
+        mean = float(err[kp].mean())
         # a fit whose points sit far from the model is not a measurement, whatever the labels: the model is wrong
         # where it is held (an element placed at fixed coordinates the photo disagrees with, a missing member),
         # or the points are. Staging 2026-11-26: 42 and 99 px came back as "ok".
         limit = max(POOR_FIT_PX, POOR_FIT_FRACTION * float(np.hypot(f.w, f.h)))
-        verdict = ("labels_suspect" if any(not c["explained"] for c in ck)
+        verdict = ("labels_suspect" if any(not (c["explained"] or c["withinNoise"]) for c in ck)
                    else "too_many_dropped" if drop and dr and left == 0
                    else "poor_fit" if rms > limit else "ok")
         out.append({"name": pic.get("name", ""), "verdict": verdict, "camera": cam.to_contract(),
                     "rmsPx": round(rms, 2), "poorFitPx": round(limit, 1), "residualPx": err.round(2).tolist(),
+                    # the camera gate is a mean over the points: above it here, no size can make `add` pass on
+                    # these points (carport 2026-12-01: 7.6 and 14 px here, then `add` failed); read them again
+                    "meanPx": round(mean, 2), "gateReachable": bool(mean <= GATE_PX), "noisePx": round(noise, 2),
                     "dropped": dr, "labelChecks": ck})
     return {"dimensions": rows, "pictures": out,
             "verdict": "ok" if all(p["verdict"] == "ok" for p in out) else "untrusted",

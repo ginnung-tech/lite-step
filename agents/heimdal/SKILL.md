@@ -252,9 +252,27 @@ they know it was understood.
    nothing it measured is a measurement; usually an element the script holds at fixed coordinates that the photo
    disagrees with (Gróa placed the shed at numbers, not named sizes), or a member the model lacks. Find which
    element's points carry the error (`residualPx`), then either add its position dimensions to `--keys` or leave
-   its points out, and say which in the plan. A size flagged `uncertain` (its spread is over half its value) is
-   not written into the edited script and is not handed to Gróa. A point far off the rest (an occluded foot read
-   at what hides it) is dropped and listed in `dropped` with its error; that alone is fine.
+   its points out, and say which in the plan. A point far off the rest (an occluded foot read at what hides it)
+   is dropped and listed in `dropped` with its error; that alone is fine.
+   **Label so the sizes are tight.** Which corners and how many pictures decide it, not the count of points: on
+   a carport (synthetic, 2026-12-04) one vertical edge per post, eight points in each of two pictures, left the
+   posts' size unseen and the bay across 57 mm off; twelve points of the same kind were no better; the posts'
+   other edges in the same two pictures gave 1-7 mm, a third picture 9 mm. Label every edge an
+   element shows (both sides of a post, foot and top), and put the scene's pictures together. Hold a length whose
+   two ends are both labelled: a held size that moves no labelled point against another gives no scale and is
+   refused.
+   **Read each size's `trust` before handing it over.** `measured`: hand it to Gróa. `loose` (its spread is over
+   1 % of the model's typical size): it is written, but a camera fitted later on another picture can miss the
+   4 px gate on it; `uncertain` (over a tenth of its value): it is not written and not handed to Gróa. For
+   either, `pinBy` names the corners not yet labelled that would narrow it most, each with the spread it would
+   leave: label those that the picture shows (a corner behind something is not one) and run `measure` again.
+   When no picture shows them, ask the person for one more picture from where they would show, or for that one
+   length with a tape (then `--fix` it); say which size and why in the plan. Never hand a loose or uncertain size
+   over as measured.
+   **A picture's `gateReachable: false`** (its points miss the measured model by more than the gate's 4 px on
+   average, `meanPx`) means no size can make `add` pass on these points: the labels scatter (`noisePx`). Read
+   the points again, zoomed in, before blaming the sizes. A line check within that scatter (`withinNoise`) is how
+   precisely the points were read, not a wrong label.
    `measure` corrects sizes, not parts: when the picture shows members the model lacks, its error stays high
    whatever the sizes. That is gate 1: say which members are missing, and do not hand over sizes.
    Carport, 2026-11-26: three photos, labels read from rows and the garage and shed behind them, two photos
