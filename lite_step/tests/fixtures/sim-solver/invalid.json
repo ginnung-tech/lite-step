@@ -71,6 +71,14 @@
     { "base": "heat-year-scenario.json", "why": "a cooling temperature above its maximum", "set": { "inputs.cooling_c": 60 }, "path": "inputs.cooling_c" },
     { "base": "heat-year-scenario.json", "why": "a cooling temperature as text", "set": { "inputs.cooling_c": "26" }, "path": "inputs.cooling_c" },
     { "base": "heat-year-scenario.json", "why": "uncooled rooms that are not a list", "set": { "inputs.uncooled": "space:bed" }, "path": "inputs.uncooled" },
-    { "base": "cool-rooms/result.json", "why": "the cooling range below the data (checked against the array)", "set": { "items[2].range": [0.0, 100.0] }, "path": "items[2].range" }
+    { "base": "cool-rooms/result.json", "why": "the cooling range below the data (checked against the array)", "set": { "items[2].range": [0.0, 100.0] }, "path": "items[2].range" },
+    { "base": "broken-beam/result.json", "why": "a fracture in millimetres", "set": { "items[0].unit": "mm" }, "path": "items[0].unit" },
+    { "base": "broken-beam/result.json", "why": "a fracture of no pieces", "set": { "items[0].pieces": 0 }, "path": "items[0].pieces" },
+    { "base": "broken-beam/result.json", "why": "a fracture of more pieces than a result may hold", "set": { "items[0].pieces": 4097 }, "path": "items[0].pieces" },
+    { "base": "broken-beam/result.json", "why": "a fracture range that does not start at zero", "set": { "items[0].range": [-1.0, 0.6] }, "path": "items[0].range" },
+    { "base": "broken-beam/result.json", "why": "unknown key on a fracture", "set": { "items[0].stations": 5 }, "path": "items[0].stations" },
+    { "base": "broken-beam/result.json", "why": "a fracture without its elements", "delete": ["items[0].elements"], "path": "items[0].elements" },
+    { "base": "broken-beam/result.json", "why": "a piece count the elements do not hold (checked against the elements)", "set": { "items[0].pieces": 3 }, "path": "items[0].pieces" },
+    { "base": "broken-beam/result.json", "why": "a fracture range below the pieces' moves from their appear frame on (checked against the arrays)", "set": { "items[0].range": [0.0, 0.5] }, "path": "items[0].range" }
   ]
 }

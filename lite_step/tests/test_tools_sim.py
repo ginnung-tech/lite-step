@@ -407,6 +407,61 @@ def test_a_displacement_is_checked_against_its_arrays(tmp_path):
     assert result(lambda item: item.update(stations=1)) == "items[0].stations"
 
 
+
+def _broken(tmp_path, change_item=None, change_elements=None, add_items=()):
+    """The broken-beam fixture, changed, checked: the path it is refused at, or None."""
+    shutil.copytree(CONTRACT / "broken-beam", tmp_path / "r", dirs_exist_ok=True)
+    doc = json.loads((CONTRACT / "broken-beam" / "result.json").read_text(encoding="utf-8"))
+    elements = json.loads((CONTRACT / "broken-beam" / "breaks" / "elements.json").read_text(encoding="utf-8"))
+    if change_item:
+        change_item(doc["items"][0])
+    if change_elements:
+        change_elements(elements)
+    for item in add_items:
+        doc["items"].append(item)
+    (tmp_path / "r" / "result.json").write_text(json.dumps(doc), encoding="utf-8")
+    (tmp_path / "r" / "breaks" / "elements.json").write_text(json.dumps(elements), encoding="utf-8")
+    try:
+        check_result(tmp_path / "r")
+    except SimError as refused:
+        return refused.path
+    return None
+
+
+def test_a_fracture_result_is_read_with_its_pieces():
+    broken = check_result(CONTRACT / "broken-beam", known_refs=set())
+    item = broken["record"]["items"][0]
+    assert (item["kind"], item["pieces"], item["range"]) == ("fracture", 2, [0.0, 0.6])
+    assert broken["unresolvedRefs"] == ["0beamA00000000000000001"], "the elements a fracture breaks are refs like any other"
+    frame = read_npy(CONTRACT / "broken-beam" / "breaks" / "00000.npy")
+    assert frame[1, 2] == pytest.approx(9.0), "frame 0 holds junk for the piece that appears at 1: a reader must not range-check it"
+
+
+def test_a_fracture_is_checked_against_its_pieces_and_arrays(tmp_path):
+    assert _broken(tmp_path) is None
+    assert _broken(tmp_path, lambda i: i.update(pieces=3)) == "items[0].pieces", "the elements hold two pieces"
+    assert _broken(tmp_path, lambda i: i.update(range=[0.0, 0.5])) == "items[0].range", "piece b drops 0.6 m"
+    assert _broken(tmp_path, change_elements=lambda e: e[0]["pieces"][1].update(appear=3)) == "items[0].elements[0].pieces[1].appear",         "a piece appears on a frame of the result"
+    assert _broken(tmp_path, change_elements=lambda e: e[0]["pieces"][0]["planes"][0].__setitem__(0, 2.0)) == "items[0].elements[0].pieces[0].planes[0]",         "a plane's normal is a unit vector"
+    assert _broken(tmp_path, change_elements=lambda e: e[0]["pieces"][1].update(id="a")) == "items[0].elements[0].pieces[1].id"
+    assert _broken(tmp_path, change_elements=lambda e: e[0]["pieces"][0].update(planes=[])) == "items[0].elements[0].pieces[0].planes"
+
+
+def test_an_element_may_not_both_bend_and_break(tmp_path):
+    def bend(gid):
+        (tmp_path / "r" / "bend").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "r" / "bend" / "elements.json").write_text(json.dumps([{"globalId": gid, "axis": [[0, 0, 3], [4, 0, 3]]}]), encoding="utf-8")
+        import numpy as np
+        for f in range(3):
+            with open(tmp_path / "r" / "bend" / f"{f:05d}.npy", "wb") as out:
+                np.save(out, np.zeros((1, 2, 6), dtype="<f4"))
+        return {"id": "bend", "kind": "displacement", "elements": "bend/elements.json", "stations": 2, "unit": "m", "range": [0.0, 0.0]}
+
+    shutil.copytree(CONTRACT / "broken-beam", tmp_path / "r", dirs_exist_ok=True)
+    gid = json.loads((CONTRACT / "broken-beam" / "breaks" / "elements.json").read_text(encoding="utf-8"))[0]["globalId"]
+    assert _broken(tmp_path, add_items=[bend("0beamB00000000000000002")]) is None, "another element may bend"
+    assert _broken(tmp_path, add_items=[bend(gid)]) == "items[0].elements", "refused at the fracture's elements"
+
 def _refusals():
     cases = json.loads((CONTRACT / "invalid.json").read_text(encoding="utf-8"))["cases"]
     return [pytest.param(c, id=f"{c['base']}: {c['why']}") for c in cases if c["base"] != "replay.json"]
