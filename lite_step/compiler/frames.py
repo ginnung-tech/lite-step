@@ -699,7 +699,7 @@ def _axes_from_spans(x_span: float, y_span: float, snap
     return (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)
 
 
-def opening_container_aabb(elem) -> Optional[AABB]:
+def opening_container_aabb(elem, divisor: float = 1.0) -> Optional[AABB]:
     """The bounds a representation-less CONTAINER's opening frame is built on,
     or ``None`` when ``elem`` is not one of those containers.
 
@@ -709,12 +709,52 @@ def opening_container_aabb(elem) -> Optional[AABB]:
     ``OPENING_HOSTS`` and the fallback cannot be reached by accident from a
     leaf whose own geometry failed to parse — that case must keep answering
     ``None`` and reaching the validator's refusal.
+
+    **The leaves count by what they OCCUPY, not by the points they carry.**
+    The frame's depth is the depth the hole is cut to, and a contour
+    ``Extrude`` carries only its contour: its far face is ``thickness`` along
+    its normal. Read through :func:`frame_basis_aabb`, a gable of three
+    triangles (brick, insulation, drywall, each extruded inward from its
+    outer face) measured 328 mm of its 353, and every window cut through it
+    stopped 25 mm short: the drywall and a sliver of each stud were left
+    standing in the glass. Each leaf is now its :func:`extent.element_extent`
+    — the same one-sided extrusion the generator builds — under the same
+    gates as the basis: Window/Door subtrees and anchored children still do
+    not steer the frame. ``divisor`` is ``element_extent``'s (the
+    ``Material(thickness_mm=)`` fallback only).
     """
     from lite_step.models import taxonomy as tx
 
     if not (tx.is_container(elem) and tx.hosts_openings(elem)):
         return None
-    return frame_basis_aabb(elem)
+    return _occupied_basis_aabb(elem, divisor, WalkGuard())
+
+
+def _occupied_basis_aabb(elem, divisor: float, guard) -> Optional[AABB]:
+    """:func:`frame_basis_aabb`'s walk with each LEAF read as the solid it is.
+
+    A node with children keeps its own points and unions its children's; a
+    node with none is a leaf, and a leaf's box is
+    :func:`extent.element_extent` (its own points when that has no answer).
+    """
+    from lite_step.compiler.extent import element_extent
+    from lite_step.models.elements import Door, Window
+
+    if isinstance(elem, (Window, Door)) or getattr(elem, "_anchor_spec", None) is not None:
+        return None
+    if not guard.enter(elem):
+        return None  # a containment cycle: skipped here exactly as the basis walk skips it
+    try:
+        children = getattr(elem, "_elements", None) or []
+        boxes = [_aabb_of(_own_points(elem))]
+        if not children:
+            boxes.append(element_extent(elem, divisor))
+        for child in children:
+            if not is_anchored_child(child):
+                boxes.append(_occupied_basis_aabb(child, divisor, guard))
+    finally:
+        guard.leave(elem)
+    return _union_aabb(boxes)
 
 
 def opening_spec(elem):
@@ -1064,7 +1104,7 @@ def opening_host_frame(body, snap=None, divisor: float = 1.0
     Box mode (``Box`` with ``start``/``end``) reads the axis-aligned bounds;
     contour mode (``Extrude`` with a vertical planar ``contour``) reads the
     plane; CONTAINER mode (``Column``/``Beam``/``Element``) reads
-    :func:`frame_basis_aabb` and is otherwise the box rule verbatim — the
+    :func:`opening_container_aabb` and is otherwise the box rule verbatim — the
     container has no body, so its ``.add()``ed leaves ARE the bounds, and they
     are world coordinates by definition.
 
@@ -1081,7 +1121,7 @@ def opening_host_frame(body, snap=None, divisor: float = 1.0
     """
     from lite_step.models.elements import Box, Extrude
 
-    container_box = opening_container_aabb(body)
+    container_box = opening_container_aabb(body, divisor)
     if isinstance(body, Box) and body.start is not None and body.end is not None:
         s, e = body.start, body.end
         min_pt = (min(s.x, e.x), min(s.y, e.y), min(s.z, e.z))
