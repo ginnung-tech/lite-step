@@ -23,7 +23,7 @@ from lite_step.materials.dk import (
     MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface,
 )
 from lite_step.models import (
-    Box, Element, Extrude, LayerSet, Material, Mesh, Point, Project, Roof, Site, Slab, Storey,
+    Box, Element, Extrude, LayerSet, Material, Mesh, Point, Point2D, Project, Roof, Site, Slab, Storey,
     Sweep, Wall, Window,
 )
 from lite_step.surfaces import mapping, sidecar
@@ -428,6 +428,44 @@ def test_unresolvable_lay_warns_names_the_element_and_falls_back_to_world(build)
     assert all("world frame" in w for w in warnings)
     assert out.doc.elements == {}
     assert {"ClayTile_Black_Engobed", "Timber_C24"} <= set(out.doc.materials)
+
+
+def test_an_auto_tile_lay_on_a_level_sweep_in_a_roof_follows_its_path(build):
+    """A tile hook swept level along the eaves has no fall to read: ``auto`` lays it along its path."""
+    roof = Roof(name="tiles")
+    roof.add(Sweep(name="hook", material="ClayTile_Black_Engobed",
+                   profile=[Point2D(x=-8, y=-9), Point2D(x=8, y=-9), Point2D(x=8, y=9), Point2D(x=-8, y=9)],
+                   path=[Point(x=0, y=1000, z=2600), Point(x=3000, y=1000, z=2600)]))
+    out = build(roof)
+    lay = out.lay("sweep:hook:roof:tiles:storey:ground", "ClayTile_Black_Engobed")
+    assert lay.lay == "axis"
+    assert lay.path == [(0, 1000, 2600), (3000, 1000, 2600)]
+    assert lay.v == pytest.approx((0.0, 1.0, 0.0))
+    assert "cannot be resolved" not in out.err
+
+
+def test_an_auto_timber_lay_on_a_square_box_lies_along_its_sides(build):
+    """A square landing has no one longest side for an axis: ``auto`` lays it as a slab is laid."""
+    landing = Element(ifc_class="IfcSlab", predefined_type="LANDING", name="repos")
+    landing.add(Box(name="body", material="Timber_C24", start=Point(x=0, y=0, z=1400), end=Point(x=1000, y=1000, z=1600)))
+    out = build(landing)
+    lay = out.lay("box:body:slab:repos:storey:ground", "Timber_C24")
+    assert lay.lay == "span"
+    assert lay.origin == (0, 0, 1400)
+    assert lay.u == pytest.approx((1.0, 0.0, 0.0))
+    assert lay.v == pytest.approx((0.0, 1.0, 0.0))
+    assert "cannot be resolved" not in out.err
+
+
+def test_a_stated_fall_on_a_level_sweep_still_warns(build):
+    """The next row is ``auto``'s only: a lay the author names is resolved as named, or warned about."""
+    roof = Roof(name="tiles")
+    roof.add(Sweep(name="hook", material=Material(key="ClayTile_Black_Engobed", lay="fall"),
+                   profile=[Point2D(x=-8, y=-9), Point2D(x=8, y=-9), Point2D(x=8, y=9), Point2D(x=-8, y=9)],
+                   path=[Point(x=0, y=1000, z=2600), Point(x=3000, y=1000, z=2600)]))
+    out = build(roof)
+    assert out.lay("sweep:hook:roof:tiles:storey:ground", "ClayTile_Black_Engobed") is None
+    assert "sweep:hook:roof:tiles:storey:ground" in out.err and "its path is level" in out.err
 
 
 def test_window_member_path_is_where_the_member_stands(build):

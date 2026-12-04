@@ -21,7 +21,10 @@ Where each lay comes from:
 ``world``  no entry: every consumer falls back to the world frame.
 
 A lay that cannot be resolved is a warning naming the element, and the element
-uses the world frame. It is never a silent guess.
+uses the world frame. It is never a silent guess. Only an ``auto`` lay (the
+registry's table) first tries the one next row that fits the element's kind of
+geometry (:func:`_auto_next`): a sweep along a level path in a roof follows its
+path, and a box with two equally long sides lies along its sides as a slab does.
 
 Coordinates here are the generator's (metres, authoring space); the sidecar is
 millimetres in the IFC's world frame, so each frame goes through the element's
@@ -336,6 +339,30 @@ def _span(geo: Any) -> dict:
     return _plane_frame(contour, u, m.unit(m.cross(normal, u)))
 
 
+def _auto_next(word: str, geo: Any) -> Optional[str]:
+    """The lay an ``auto`` lay tries when the table's choice has no answer on ``geo``, or ``None``.
+
+    ``fall`` on a sweep: its path runs level (a hook or a ridge piece along the eaves), so it says
+    nothing of the slope; the piece follows its path. ``axis`` on a box: two of its sides are equally
+    long (a square landing), so it has no one axis; it lies along its sides as a slab does."""
+    if word == "fall" and getattr(geo, "path", None):
+        return "axis"
+    if word == "axis" and _is_box(geo):
+        return "span"
+    return None
+
+
+def _lay_by(word: str, geo: Any, context: Optional[str], container: Optional[Any]) -> dict:
+    """The frame or path of lay ``word`` on ``geo``; raises ``_Unresolved``."""
+    if word == "axis":
+        return _axis(geo)
+    if word == "run":
+        return _run(geo, context, container)
+    if word == "fall":
+        return _fall(geo)
+    return _span(geo)
+
+
 def auto_lay(mdef: Any, context: Optional[str]) -> str:
     """The lay word ``auto`` stands for: the registry's table, row by row."""
     form = mdef.geometry.form
@@ -548,7 +575,8 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
             if elem is None:
                 raise _Unresolved("no model element carries its name")
             context, container = _context(elem, slices)
-            if word == "auto":
+            auto = word == "auto"
+            if auto:
                 word = auto_lay(mdef, context)
             lay = None
             if stated is not None:
@@ -561,14 +589,17 @@ def plan_surfaces(proj: Any, uses: Sequence[tuple], placement_matrices: dict,
                 geo = _geometry_of(elem)
                 if geo is None:
                     raise _Unresolved("it has no geometry of its own")
-                if word == "axis":
-                    lay = _axis(geo)
-                elif word == "run":
-                    lay = _run(geo, context, container)
-                elif word == "fall":
-                    lay = _fall(geo)
-                else:
-                    lay = _span(geo)
+                try:
+                    lay = _lay_by(word, geo, context, container)
+                except _Unresolved as first:
+                    nearest = _auto_next(word, geo) if auto else None
+                    if nearest is None:
+                        raise
+                    try:
+                        lay = _lay_by(nearest, geo, context, container)
+                    except _Unresolved:
+                        raise first from None
+                    word = nearest
             matrix = None
             if lay is not None:
                 owner = lay.pop("owner", None)
