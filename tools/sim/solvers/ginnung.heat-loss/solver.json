@@ -1,14 +1,14 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-loss",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "title": "Heat loss",
   "author": "Ginnung",
   "licence": "MIT",
   "source": "builtin",
   "method": {
     "summary": "Steady heat loss at a design temperature: U x A x (inside - other side) through every surface that bounds a room, and 0.34 x air changes x volume x (inside - outside) with the air; a surface with no U-value is reported and not counted",
-    "validFor": "A first estimate of what each room loses on a cold day. No solar gains, no thermal bridges, no internal gains, no dynamics, no moisture; a surface to another heated room is counted as losing nothing; a room named as unheated is given the temperature at which it is in balance. Not a design calculation",
+    "validFor": "A first estimate of what each room loses on a cold day. No solar gains, no thermal bridges but the edge of the glass, no internal gains, no dynamics, no moisture; a surface to another heated room at the same temperature is counted as losing nothing, and one to a heated room kept at another temperature passes U x A x the difference; a room named as unheated is given the temperature at which it is in balance. Not a design calculation",
     "validation": [
       {
         "case": "a-closed-concrete-box",
@@ -41,6 +41,20 @@
         "default": [],
         "title": "Rooms with no heater (none when empty)",
         "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
+      },
+      "room_c": {
+        "type": "array",
+        "default": [],
+        "title": "Heated rooms kept at their own temperature (the others at the rooms' temperature)",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["room", "c"],
+          "properties": {
+            "room": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] }, "title": "Room" },
+            "c": { "type": "number", "minimum": -50, "maximum": 50, "x-unit": "degC", "title": "Its temperature" }
+          }
+        }
       }
     }
   },
