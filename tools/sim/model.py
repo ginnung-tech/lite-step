@@ -431,8 +431,11 @@ def _surface_points(tris: np.ndarray, spacing: float) -> Iterable[np.ndarray]:
         weights = np.stack([1 - u - v, u, v], axis=1)            # (p, 3)
         group = tris[levels == level]
         per = max(1, _CHUNK_POINTS // len(weights))
+        w0, w1, w2 = (weights[None, :, c, None] for c in range(3))     # (1, p, 1) each
         for start in range(0, len(group), per):
-            yield np.einsum("pk,nkd->npd", weights, group[start:start + per]).reshape(-1, 3)
+            chunk = group[start:start + per]
+            # Multiply-adds in the order einsum summed them (same bytes), without einsum's per-call cost.
+            yield (w0 * chunk[:, None, 0] + w1 * chunk[:, None, 1] + w2 * chunk[:, None, 2]).reshape(-1, 3)
 
 
 def _between(tris: np.ndarray, lo: float, hi: float, cell_m: float) -> np.ndarray:
