@@ -73,6 +73,8 @@ SHORTEST_STRETCH_M = 1.0e-3
 GAUSS_X = (0.5 - math.sqrt(0.15), 0.5, 0.5 + math.sqrt(0.15))
 GAUSS_W = (5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0)
 #: The supports' summed sideways force is said in words from this much on (it prints as 0.1 kN).
+#: It is rounded to the millinewton before it is worded, so two solvers whose sums differ in the last
+#: float digits of a load that ends on a half (1650 N) both say the same tenth of a kN.
 SIDEWAYS_SAID_N = 50.0
 #: Mean modulus of elasticity along the grain, EN 338 and EN 14080 (N/m2).
 TIMBER_E = {"C14": 7.0e9, "C16": 8.0e9, "C18": 9.0e9, "C20": 9.5e9, "C22": 10.0e9, "C24": 11.0e9, "C27": 11.5e9,
@@ -548,6 +550,37 @@ def _laid(stretches: list, s_lo: float, s_hi: float, scale: float, rot: np.ndarr
     return laid
 
 
+def _span_matrices(span: dict) -> tuple[np.ndarray, np.ndarray]:
+    """A span's stiffness and the loads on its nodes, in the model's axes: its two joints first and last."""
+    size = 6 * span["nodes"]
+    k_span, f_span = np.zeros((size, size)), np.zeros(size)
+    for piece in span["pieces"]:
+        k_span[np.ix_(piece["ldofs"], piece["ldofs"])] += piece["t"].T @ piece["k"] @ piece["t"]
+        f_span[piece["ldofs"]] += piece["t"].T @ _fixed_end(piece["loads"], piece["length"])
+    return k_span, f_span
+
+
+def _condensed(span: dict) -> tuple[np.ndarray, np.ndarray]:
+    """What a span puts on its two joints: its stiffness and loads with the nodes inside it condensed out
+    (exact: nothing but the span's own pieces holds those nodes). A span of one piece is that piece."""
+    k_span, f_span = _span_matrices(span)
+    if span["nodes"] == 2:
+        return k_span, f_span
+    ends, inside = list(range(6)) + list(range(6 * span["nodes"] - 6, 6 * span["nodes"])), list(range(6, 6 * span["nodes"] - 6))
+    span["kii"], span["kie"], span["fi"] = k_span[np.ix_(inside, inside)], k_span[np.ix_(inside, ends)], f_span[inside]
+    return (k_span[np.ix_(ends, ends)] - span["kie"].T @ np.linalg.solve(span["kii"], span["kie"]),
+            f_span[ends] - span["kie"].T @ np.linalg.solve(span["kii"], span["fi"]))
+
+
+def _inside(span: dict, at_joints: np.ndarray) -> np.ndarray:
+    """How every node of a span moved, from how its two joints did."""
+    moved = np.zeros(6 * span["nodes"])
+    moved[:6], moved[-6:] = at_joints[:6], at_joints[6:]
+    if span["nodes"] > 2:
+        moved[6:-6] = np.linalg.solve(span["kii"], span["fi"] - span["kie"] @ at_joints)
+    return moved
+
+
 def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads: Optional[dict] = None) -> dict:
     """Solves the frame under its own weight, the named line loads (by member ref: a number is an even
     load downward, three numbers an even load in the model's axes, N/m; or the stretches ``_line_loads``
@@ -555,8 +588,8 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
     Returns per member ``stations`` (STATIONS, 6): translation and rotation in the model's axes, and
     ``forces`` (FORCE_STATIONS, 5): n, vy, vz (N), my, mz (Nm) in the member's own axes."""
     nodes = np.array(frame["nodes"], dtype=float)
-    points = list(nodes)                    # where every node of the analysis lies: the frame's, then those inside members
     pieces: list[dict] = []
+    spans: list[dict] = []                  # the pieces between two joints of a member, and their own inner nodes
     ties: list[tuple[list[int], np.ndarray]] = []
     for m in frame["members"]:
         rot = np.array([m["x"], m["y"], m["z"]], dtype=float)        # rows: the member's axes in the model's
@@ -591,35 +624,37 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
                 continue
             if length < 0:
                 raise SimError("frame", f"{m['ref']}: its joints do not follow one another along its axis")
-            # Where a length of another section begins inside the piece, the piece is cut and a node added.
+            # Where a length of another section begins inside the piece, the piece is cut there: a span of
+            # pieces between the two joints, whose inner nodes are condensed out before the frame is solved.
             cuts = [reached, *sorted(s1 * scale for s1, _s2, _p in lengths[1:] if reached + 1e-6 < s1 * scale < reached + length - 1e-6),
                     reached + length]
-            ends = [(a, pa, arm_a)]
-            for t in cuts[1:-1]:
-                points.append(pa + (pb - pa) * ((t - reached) / length))
-                ends.append((len(points) - 1, points[-1], np.eye(6)))
-            ends.append((b, pb, arm_b))
-            for (lo, hi), (i, p_i, arm_i), (j, p_j, arm_j) in zip(zip(cuts[:-1], cuts[1:]), ends[:-1], ends[1:]):
+            spots = [pa, *(pa + (pb - pa) * ((t - reached) / length) for t in cuts[1:-1]), pb]
+            arms_at = [arm_a, *([np.eye(6)] * (len(spots) - 2)), arm_b]
+            span: dict = {"dofs": [a * 6 + d for d in range(6)] + [b * 6 + d for d in range(6)], "nodes": len(spots), "pieces": []}
+            for k, (lo, hi) in enumerate(zip(cuts[:-1], cuts[1:])):
                 middle = (lo + hi) / 2.0 / scale
                 sec = next((p for s1, s2, p in lengths if s1 - 1e-9 <= middle <= s2 + 1e-9), lengths[-1][2])
                 own = m["densityKgPerM3"] * sec["areaM2"] * G_M_S2 if self_weight else 0.0
                 loads = _laid([*stretches, *([(0.0, real, np.array([0.0, 0.0, -own]), np.array([0.0, 0.0, -own]))] if own else [])],
                               lo / scale, hi / scale, scale, rot)
                 arms = np.zeros((12, 12))
-                arms[:6, :6], arms[6:, 6:] = arm_i, arm_j
-                piece_len = hi - lo
-                k = _local_stiffness(m["eNPerM2"], m["gNPerM2"], sec["areaM2"], sec["iyM4"], sec["izM4"], sec["jM4"], piece_len)
-                pieces.append({"member": m["ref"], "a": i, "b": j, "pa": p_i, "pb": p_j, "length": piece_len, "t": turn @ arms,
-                               "rot": rot, "loads": loads, "k": k, "dofs": [i * 6 + d for d in range(6)] + [j * 6 + d for d in range(6)],
-                               "eiy": m["eNPerM2"] * sec["iyM4"], "eiz": m["eNPerM2"] * sec["izM4"], "ea": m["eNPerM2"] * sec["areaM2"]})
+                arms[:6, :6], arms[6:, 6:] = arms_at[k], arms_at[k + 1]
+                piece = {"member": m["ref"], "pa": spots[k], "pb": spots[k + 1], "length": hi - lo, "t": turn @ arms, "rot": rot,
+                         "loads": loads, "ldofs": list(range(6 * k, 6 * k + 12)),
+                         "k": _local_stiffness(m["eNPerM2"], m["gNPerM2"], sec["areaM2"], sec["iyM4"], sec["izM4"], sec["jM4"], hi - lo),
+                         "eiy": m["eNPerM2"] * sec["iyM4"], "eiz": m["eNPerM2"] * sec["izM4"], "ea": m["eNPerM2"] * sec["areaM2"]}
+                pieces.append(piece)
+                span["pieces"].append(piece)
+            spans.append(span)
             reached += length
-    size = 6 * len(points)
+    size = 6 * len(nodes)
     k_all, f_all = np.zeros((size, size)), np.zeros(size)
     for dofs, stiff in ties:
         k_all[np.ix_(dofs, dofs)] += stiff
-    for piece in pieces:
-        k_all[np.ix_(piece["dofs"], piece["dofs"])] += piece["t"].T @ piece["k"] @ piece["t"]
-        f_all[piece["dofs"]] += piece["t"].T @ _fixed_end(piece["loads"], piece["length"])
+    for span in spans:
+        k_span, f_span = _condensed(span)
+        k_all[np.ix_(span["dofs"], span["dofs"])] += k_span
+        f_all[span["dofs"]] += f_span
     for node, load in (node_loads or {}).items():
         load = np.asarray(load, dtype=float)
         f_all[node * 6:node * 6 + len(load)] += load
@@ -631,9 +666,11 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
     except np.linalg.LinAlgError as exc:
         raise SimError("frame", "the frame is a mechanism: some part of it can move without bending anything") from exc
     reactions = k_all @ u - f_all
-    for piece in pieces:
-        piece["ul"] = piece["t"] @ u[piece["dofs"]]
-        piece["end"] = piece["k"] @ piece["ul"] - _fixed_end(piece["loads"], piece["length"])
+    for span in spans:
+        moved = _inside(span, u[span["dofs"]])
+        for piece in span["pieces"]:
+            piece["ul"] = piece["t"] @ moved[piece["ldofs"]]
+            piece["end"] = piece["k"] @ piece["ul"] - _fixed_end(piece["loads"], piece["length"])
 
     out: dict[str, np.ndarray] = {}
     inner: dict[str, np.ndarray] = {}
@@ -653,7 +690,7 @@ def analyse(frame: dict, line_loads: dict, self_weight: bool = True, node_loads:
             stations[s, :3] = piece["rot"].T @ local[:3]
             stations[s, 3:] = piece["rot"].T @ local[3:]
         out[m["ref"]] = stations
-    return {"stations": out, "forces": inner, "nodes": u.reshape(-1, 6)[:len(nodes)],
+    return {"stations": out, "forces": inner, "nodes": u.reshape(-1, 6),
             "reactionsN": {int(n): reactions[n * 6:n * 6 + 3].tolist() for n in sorted({s["node"] for s in frame["supports"]})}}
 
 
@@ -698,7 +735,7 @@ def _reaction_events(carried: list[dict], total_n: float, at_t: float, said: str
     pushes that way, then each supported member's own support."""
     events = [{"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {round(total_n / 1000, 1) + 0.0:.1f} kN in all"}]
     if sideways_n >= SIDEWAYS_SAID_N:
-        events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {sideways_n / 1000:.1f} kN sideways"})
+        events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {round(sideways_n, 3) / 1000:.1f} kN sideways"})
     for c in carried:
         ref, kn = c["member"]["ref"], round(c["n"] / 1000.0, 1) + 0.0      # as it is written: -0.04 is 0.0, and carried
         text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
@@ -804,7 +841,10 @@ def _point_loads(frame: dict, listed: list, path: str) -> list[tuple[str, np.nda
     points: list[tuple[str, np.ndarray, np.ndarray]] = []
     for i, load in enumerate(listed):
         m = _member(frame, load["member"], f"{path}[{i}].member")
-        on, _t = _reach(m, load["at_m"], nodes[m["nodes"][0]], nodes[m["nodes"][-1]], f"{path}[{i}].at_m", "a point load")
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        _reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point load")
+        on, _t = _on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
         points.append((m["ref"], on, np.concatenate([float(load["n"]) * _direction(load, f"{path}[{i}]"), np.zeros(3)])))
     return points
 
@@ -816,7 +856,10 @@ def _point_moments(frame: dict, listed: list, path: str) -> list[tuple[str, np.n
     points: list[tuple[str, np.ndarray, np.ndarray]] = []
     for i, load in enumerate(listed):
         m = _member(frame, load["member"], f"{path}[{i}].member")
-        on, _t = _reach(m, load["at_m"], nodes[m["nodes"][0]], nodes[m["nodes"][-1]], f"{path}[{i}].at_m", "a point moment")
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        _reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point moment")
+        on, _t = _on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
         points.append((m["ref"], on, np.concatenate([np.zeros(3), float(load["nm"]) * _direction(load, f"{path}[{i}]", "about", None)])))
     return points
 

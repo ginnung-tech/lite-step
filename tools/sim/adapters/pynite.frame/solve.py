@@ -115,7 +115,10 @@ def point_loads(frame: dict, listed: list, path: str) -> list:
     points = []
     for i, load in enumerate(listed):
         m = member(frame, load["member"], f"{path}[{i}].member")
-        on, _t = reach(m, load["at_m"], nodes[m["nodes"][0]], nodes[m["nodes"][-1]], f"{path}[{i}].at_m", "a point load")
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point load")
+        on, _t = on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
         points.append((m["ref"], on, np.concatenate([float(load["n"]) * direction(load, f"{path}[{i}]"), np.zeros(3)])))
     return points
 
@@ -126,7 +129,10 @@ def point_moments(frame: dict, listed: list, path: str) -> list:
     points = []
     for i, load in enumerate(listed):
         m = member(frame, load["member"], f"{path}[{i}].member")
-        on, _t = reach(m, load["at_m"], nodes[m["nodes"][0]], nodes[m["nodes"][-1]], f"{path}[{i}].at_m", "a point moment")
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point moment")
+        on, _t = on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
         points.append((m["ref"], on, np.concatenate([np.zeros(3), float(load["nm"]) * direction(load, f"{path}[{i}]", "about", None)])))
     return points
 
@@ -470,7 +476,7 @@ def main() -> None:
         events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {round(held[2] / 1000, 1) + 0.0:.1f} kN in all"})
         sideways = math.hypot(float(held[0]), float(held[1]))
         if sideways >= SIDEWAYS_SAID_N:
-            events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {sideways / 1000:.1f} kN sideways"})
+            events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {round(sideways, 3) / 1000:.1f} kN sideways"})
         for c in on_supports:
             ref, kn = c["member"]["ref"], round(c["n"] / 1000.0, 1) + 0.0      # as it is written: -0.04 is 0.0, and carried
             text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"

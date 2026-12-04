@@ -1082,6 +1082,20 @@ def test_a_moment_or_a_stretch_that_is_wrong_is_refused_where_it_is_wrong(tmp_pa
     assert alone["frames"] == 11, "a case may hold a point moment and nothing else"
 
 
+def test_a_point_on_the_axis_is_taken_where_a_joint_lies_far_beside_it():
+    """A member's end joint 0.7 m under its axis (held there by a rigid arm). A load said on the axis at
+    that end is 0.00 m from the axis, and taken; the line between the joints passes 0.69 m from it,
+    which is what the reach was measured against before."""
+    from tools.sim import frame as solver
+    frame = _held_beam(4.0, both_ends=False)
+    frame["nodes"][1] = [4.0, 0.0, 2.3]
+    for key, said in (("point_loads", {"n": 1000.0}), ("point_moments", {"nm": 500.0, "about": [0, 1, 0]})):
+        cases, _combos = solver.load_cases(frame, {"self_weight": False, key: [{"member": "beam:arm", "at_m": [4.0, 0.0, 3.0], **said}]})
+        assert len(cases[0]["points"]) == 1, key
+    with pytest.raises(SimError, match="is 0.60 m from the axis of beam:arm"):
+        solver.load_cases(frame, {"point_loads": [{"member": "beam:arm", "at_m": [2.0, 0.0, 2.4], "n": 1.0}]})
+
+
 def _tapered_bar(b: float, deep: float, shallow: float, length: float) -> np.ndarray:
     """A bar along x, b wide, its depth narrowing evenly from ``deep`` to ``shallow`` about z = 0: twelve triangles."""
     pts = np.array([(x, y, s * h / 2) for x, h in ((0.0, deep), (length, shallow)) for y, s in ((-b / 2, -1), (b / 2, -1), (b / 2, 1), (-b / 2, 1))])
@@ -1129,6 +1143,7 @@ def test_a_tapered_cantilever_bends_as_its_lengths_do_and_weighs_what_they_do():
     h = 0.4 - 0.2 * x / length
     continuous = float(np.trapezoid(load * (length - x) ** 2 / (e * 0.2 * h ** 3 / 12), x))
     tip = -solved["stations"]["beam:arm"][-1, 2]
+    assert solved["nodes"].shape == (2, 6), "the lengths' inner nodes are condensed out: the frame is solved on its own two nodes"
     assert tip == pytest.approx(stepped, rel=1e-9), f"the tip sinks {tip * 1000:.4f} mm, the lengths' sum {stepped * 1000:.4f} mm"
     assert stepped == pytest.approx(2.9934e-3, rel=1e-4) and continuous == pytest.approx(2.9737e-3, rel=1e-4), "the arithmetic of the docstring"
     assert stepped == pytest.approx(continuous, rel=1e-2), "within 1 % of the true taper"
