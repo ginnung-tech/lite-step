@@ -431,7 +431,8 @@ def run_ccx(program: str, text: str) -> dict:
     try:
         (work / "frame.inp").write_text(text, encoding="utf-8")
         print("running", program, "-i frame", flush=True)
-        done = subprocess.run([program, "-i", "frame"], cwd=str(work), capture_output=True, text=True, errors="replace",
+        # The program is the ccx the runner found and named in --ccx, started from a list: no shell reads it.
+        done = subprocess.run([program, "-i", "frame"], cwd=str(work), capture_output=True, text=True, errors="replace",  # NOSONAR
                               stdin=subprocess.DEVNULL)
         said = done.stdout + done.stderr
         print("\n".join(line for line in said.splitlines() if "ERROR" in line or "WARNING" in line or "Job finished" in line)[:20000], flush=True)
@@ -626,6 +627,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ccx", required=True, help="CalculiX' ccx program, as the runner found it")
     a = ap.parse_args()
+    if not Path(a.ccx).is_file():
+        refuse("--ccx", f"names no program file ({a.ccx})")
     run = Path.cwd()
     scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
     info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))

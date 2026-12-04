@@ -97,7 +97,7 @@ def test_the_csharp_starter_is_built_once_and_runs(tmp_path, two_rooms, capsys, 
 def test_the_rust_starter_is_built_once_and_runs(tmp_path, two_rooms, capsys, runs):
     s, folder = _run_starter(tmp_path, two_rooms, "rust", capsys)
     _is_the_starters_day(s, "rust")
-    assert sorted(p.name for p in folder.rglob("*") if p.is_file()) == ["Cargo.toml", "main.rs", "solver.json"]
+    assert sorted(p.name for p in folder.rglob("*") if p.is_file()) == ["Cargo.lock", "Cargo.toml", "main.rs", "solver.json"]
     (build,) = [p for p in (runs / "builds").iterdir() if not p.name.startswith(".")]
     assert (build / "target" / "release" / ("starter-solver" + (".exe" if os.name == "nt" else ""))).is_file()
 

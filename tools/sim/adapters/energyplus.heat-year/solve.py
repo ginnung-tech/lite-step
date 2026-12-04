@@ -511,7 +511,8 @@ def build(zones: list[dict], inputs: dict, no_heater: list[str], kept: dict, coo
 # ------------------------------------------------------------------------------------- running it
 
 def version_of(program: str) -> str:
-    done = subprocess.run([program, "--version"], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    # The program is the EnergyPlus the runner found and named in --energyplus, started from a list: no shell reads it.
+    done = subprocess.run([program, "--version"], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=60)  # NOSONAR
     seen = _DOTTED.search(done.stdout + done.stderr)
     if seen is None:
         refuse("requires[0]", f"'{program} --version' names no version")
@@ -523,7 +524,7 @@ def run_energyplus(program: str, doc: dict, weather_path: Path, work: Path) -> P
     shutil.copyfile(weather_path, work / "in.epw")
     argv = [program, "--weather", str(work / "in.epw"), "--output-directory", str(work / "eplus"), str(work / "in.epJSON")]
     print("running", " ".join(argv), flush=True)
-    done = subprocess.run(argv, cwd=str(work), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    done = subprocess.run(argv, cwd=str(work), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)  # NOSONAR (as version_of)
     err = work / "eplus" / "eplusout.err"
     said = err.read_text(encoding="utf-8", errors="replace") if err.is_file() else ""
     # What EnergyPlus said of the run, every time: its warnings name what it changed or doubted.
@@ -697,6 +698,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--energyplus", required=True, help="the EnergyPlus program, as the runner found it")
     a = ap.parse_args()
+    if not Path(a.energyplus).is_file():
+        refuse("--energyplus", f"names no program file ({a.energyplus})")
     run = Path.cwd()
     scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
     info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
