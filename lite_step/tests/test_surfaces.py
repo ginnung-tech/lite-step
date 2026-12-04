@@ -309,15 +309,16 @@ def test_straight_wall_lies_along_its_run(build):
     assert lay.u == pytest.approx((1.0, 0.0, 0.0))      # along the run
     assert lay.v == pytest.approx((0.0, 0.0, 1.0))      # up
 
-    # the outer face through the shared mapping: 4800 x 2400 of a 1200 x 600 brick image
+    # the outer face through the shared mapping: 5600 x 2800 of a 1400 x 1400 brick image
     material = out.doc.materials["Brick_Red_DK"]
+    assert material.size_mm == (1400, 1400)
     frame = {"origin": lay.origin, "u": lay.u, "v": lay.v}
-    face = [(1000, 2000, 0), (5800, 2000, 0), (5800, 2000, 2400), (1000, 2000, 2400)]
+    face = [(1000, 2000, 0), (6600, 2000, 0), (6600, 2000, 2800), (1000, 2000, 2800)]
     uvs = mapping.mesh_uvs(face, [(0, 1, 2), (0, 2, 3)], size_mm=material.size_mm,
                            grain=material.grain, frame=frame)
     flat = [uv for corners in uvs for uv in corners]
     assert min(flat) == pytest.approx((0.0, 0.0))
-    assert max(flat) == pytest.approx((4.0, 4.0))
+    assert max(flat) == pytest.approx((4.0, 2.0))
 
 
 def test_wall_running_north_lies_along_its_own_run(build):
@@ -658,7 +659,7 @@ def test_a_stated_path_is_checked_where_it_is_written():
 
 # ------------------------------------------------- the project's own textures (lite-step textures add)
 
-def _project_lock(folder: Path, maps=("diff", "nor_gl", "arm"), size=(1400, 1400)) -> dict:
+def _project_lock(folder: Path, maps=("diff", "nor_gl", "arm"), size=(1500, 1500)) -> dict:
     """A ``model/textures`` folder as ``lite-step textures add red_brick`` leaves it."""
     from lite_step.surfaces import lock as lockfile
 
@@ -688,7 +689,7 @@ def test_a_texture_in_the_projects_lock_brings_its_normal_and_arm_maps(build, tm
         assert file.sha256 == hashlib.sha256((out.folder / file.path).read_bytes()).hexdigest()
     assert texture.authors == ["Rob Tuytel"] and texture.licence == "CC0-1.0"
     # the registry's size of one repeat still wins over the asset's
-    assert out.doc.materials["Brick_Red_DK"].size_mm == (1200, 600)
+    assert out.doc.materials["Brick_Red_DK"].size_mm == (1400, 1400)
     assert "warning: surfaces" not in out.err
 
 
