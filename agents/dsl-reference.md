@@ -141,9 +141,11 @@ Storey(elevation=0)
 Space(space_type=None, bounds: list[str] = None)
 Element(ifc_class: str, predefined_type=None)              # PHYSICAL product — see the whitelist below
 SpatialElement(ifc_class: str, usage=None, predefined_type=None, long_name=None)
-Window(width=None, height=None, style='fixed', panes=1)
+Window(width=None, height=None, style='fixed', panes=1, swing='left')
 Door(width=None, height=None, swing='left', style='hinged')
 # swing/style reach the IFC only when stated: write style='fixed' for a window that does not open.
+# A casement window's swing ('left', 'right', or 'double' with panes=2) is the hinge side looking along +Y
+# ('left' = the low end of along=); stated, it is written on the window's type as IfcWindowPanelProperties.
 ReferencePoint(location: Point, point_type='survey', marker_color=, accuracy_mm=, survey_method=, crs=)
 GuideLine(points: list[Point], line_type='boundary', label=, buffer_width=, source=, constraint=)
 

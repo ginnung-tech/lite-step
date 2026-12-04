@@ -19,12 +19,13 @@ panel moves, so none of the DSL's window styles (``fixed``, ``casement``,
 ``USERDEFINED`` with the style's word. IFC's word for an operation,
 ``IfcWindowPanelOperationEnum`` (``FIXEDCASEMENT`` for a window that does not
 open), lives on ``IfcWindowPanelProperties``, which ADD2's ``ApplicableToType``
-rule allows only on an ``IfcWindowType``, never on the occurrence.
+rule allows only on an ``IfcWindowType``, never on the occurrence:
+:func:`window_panels` says what goes there.
 """
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 NOTDEFINED = "NOTDEFINED"
 USERDEFINED = "USERDEFINED"
@@ -75,3 +76,47 @@ def window_partitioning(window) -> Tuple[str, Optional[str]]:
     if not _stated(window, "style"):
         return NOTDEFINED, None
     return USERDEFINED, window.style
+
+
+#: Where each sash of a window of ``panes`` sashes stands, left to right as
+#: seen from outside (``IfcWindowPanelPositionEnum``). Past three IFC has no
+#: word to tell them apart.
+PANEL_POSITIONS = {1: ("MIDDLE",), 2: ("LEFT", "RIGHT"), 3: ("LEFT", "MIDDLE", "RIGHT")}
+
+#: ``Window.style`` -> the ``IfcWindowPanelOperationEnum`` of every sash, for
+#: the styles whose word says how a sash moves without a hand.
+PANEL_OPERATIONS = {"fixed": "FIXEDCASEMENT", "sliding": "SLIDINGHORIZONTAL"}
+
+#: ``Window.swing`` -> the operation of a side-hung sash. IFC's hand is seen
+#: looking along local +Y, from outside: ``…LEFTHAND`` is hinged at low X.
+SIDE_HUNG = {"left": "SIDEHUNGLEFTHAND", "right": "SIDEHUNGRIGHTHAND"}
+
+
+def window_panels(window) -> List[Tuple[str, str]]:
+    """``[(OperationType, PanelPosition)]``, one per sash, for the
+    ``IfcWindowPanelProperties`` on the window's type; empty when the author
+    stated nothing a panel can say.
+
+    * ``style='fixed'`` is ``FIXEDCASEMENT`` and ``style='sliding'`` is
+      ``SLIDINGHORIZONTAL``, every sash;
+    * ``style='casement'`` is side-hung only with a stated ``swing``: ``left``
+      and ``right`` hinge every sash on that side, ``double`` hinges the left
+      sash on the left and the right one on the right. Without a stated
+      ``swing`` the hand is not a fact, and nothing is written;
+    * ``style='awning'`` writes nothing: IFC's ``TOPHUNG`` opens towards local
+      +Y, into the room, and an awning opens out, which IFC says only by
+      turning the window's placement round. It stays the user-defined word.
+
+    A stated side-hung sash opens towards +Y, into the room, as IFC draws it.
+    """
+    if not _stated(window, "style"):
+        return []
+    panes = max(int(window.panes), 1)
+    positions = PANEL_POSITIONS.get(panes, ("NOTDEFINED",) * panes)
+    if window.style in PANEL_OPERATIONS:
+        return [(PANEL_OPERATIONS[window.style], at) for at in positions]
+    if window.style == "casement" and _stated(window, "swing"):
+        if window.swing == "double":
+            return [("SIDEHUNGLEFTHAND", "LEFT"), ("SIDEHUNGRIGHTHAND", "RIGHT")]
+        return [(SIDE_HUNG[window.swing], at) for at in positions]
+    return []

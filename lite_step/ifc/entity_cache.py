@@ -164,6 +164,10 @@ class EntityCache:
         # id(Window/Door element) -> (origin_x, origin_y, origin_z, cos_a, sin_a):
         # the opening-local -> world frame its children were emitted through.
         self.opening_child_frames: Dict[int, tuple] = {}
+        # IfcWindow step id -> [(OperationType, PanelPosition)] the author
+        # stated, written onto the window's type once types exist
+        # (generator._emit_window_panels).
+        self.window_panels: Dict[int, list] = {}
 
         # Entity caches keyed by frozen dataclass
         self._directions: Dict[DirectionKey, Any] = {}

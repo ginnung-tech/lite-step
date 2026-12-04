@@ -56,7 +56,7 @@ from lite_step.models import taxonomy as tx
 from lite_step.compiler import frames
 from lite_step.ifc.entity_cache import EntityCache, snap_to_precision
 from lite_step.ifc.schema_version import IFC_OUTPUT_SCHEMA
-from lite_step.ifc.opening_operation import door_operation, window_partitioning  # noqa: E402
+from lite_step.ifc.opening_operation import door_operation, window_panels, window_partitioning  # noqa: E402
 from lite_step.ifc.geometry import (
     dsl_to_ifc_point as _dsl_to_ifc_point,
     extend_cut_for_boolean as _extend_cut_for_boolean,
@@ -1712,6 +1712,10 @@ def generate_ifc(
         # IfcAnnotation drawings below, which ARE IfcProducts and therefore
         # have to be emitted after. Pinned by test_product_typing.py.
         _emit_product_types(model, proj, cache)
+        # How each stated window's sashes move, on its type: AFTER the
+        # product types, so a Product's windows get theirs on the type they
+        # share rather than one of their own.
+        _emit_window_panels(model, cache)
 
         # Embed round-trip metadata if source code provided
         if source_code:
@@ -2581,6 +2585,9 @@ def _create_fill_from_assembly(model, context, ifc_opening, child,
     elif isinstance(child, Window):
         ifc_fill = _create_ifc_entity(model, "IfcWindow", name=child.ifc_name, predefined_type="WINDOW")
         ifc_fill.PartitioningType, ifc_fill.UserDefinedPartitioningType = window_partitioning(child)
+        panels = window_panels(child)
+        if panels:
+            cache.window_panels[ifc_fill.id()] = panels
     else:
         return None
 
@@ -4770,6 +4777,43 @@ def _operation_onto_type(type_entity, occurrences) -> None:
         if hasattr(occ, enum_attr):
             setattr(occ, enum_attr, None)
             setattr(occ, user_attr, None)
+
+
+def _emit_window_panels(model, cache: EntityCache) -> None:
+    """``IfcWindowPanelProperties`` per sash on the ``IfcWindowType`` of every
+    window whose author stated how its sashes move
+    (:func:`lite_step.ifc.opening_operation.window_panels`).
+
+    IFC4X3_ADD2 allows the panel properties only on the type
+    (``ApplicableToType``), so a window that is no Product occurrence gets a
+    type of its own, named as the window, and its ``PartitioningType`` moves
+    onto it as a Product's does (:func:`_operation_onto_type`). The type is
+    named ``<window's canonical name>:type``, never the window's own name,
+    which joins by name (the manifest, the patch differ) keep for the window.
+    A type shared
+    by a Product's occurrences takes the panels once: they come from one DSL
+    element. A window that states nothing is left exactly as it was.
+    """
+    done: set = set()
+    for window_id, panels in sorted(cache.window_panels.items()):
+        window = model.by_id(window_id)
+        typed = [rel.RelatingType for rel in (getattr(window, "IsTypedBy", None) or [])]
+        if typed:
+            window_type = typed[0]
+        else:
+            window_type = model.create_entity(
+                "IfcWindowType", GlobalId=ifcopenshell.guid.new(), Name=f"{window.Name}:type", PredefinedType="WINDOW",
+                PartitioningType=window.PartitioningType or "NOTDEFINED")
+            _operation_onto_type(window_type, [window])
+            model.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(),
+                                RelatedObjects=[window], RelatingType=window_type)
+        if window_type.id() in done:
+            continue
+        done.add(window_type.id())
+        made = [model.create_entity("IfcWindowPanelProperties", GlobalId=ifcopenshell.guid.new(),
+                                    Name=f"sash {k + 1}", OperationType=operation, PanelPosition=position)
+                for k, (operation, position) in enumerate(panels)]
+        window_type.HasPropertySets = [*(window_type.HasPropertySets or []), *made]
 
 
 def _emit_product_types(model, proj, cache: EntityCache) -> None:

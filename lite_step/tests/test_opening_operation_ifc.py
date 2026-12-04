@@ -23,13 +23,14 @@ from __future__ import annotations
 import pytest
 
 ifcopenshell = pytest.importorskip("ifcopenshell")
+import ifcopenshell.util.element  # noqa: E402,F811
 import ifcopenshell.util.unit  # noqa: E402,F811
 import ifcopenshell.validate  # noqa: E402,F811
 
 from lite_step.compiler.executor import normalize_project_to_meters  # noqa: E402
 from lite_step.ifc.generator import generate_ifc  # noqa: E402
 from lite_step.ifc.opening_operation import (  # noqa: E402
-    DOOR_OPERATIONS, door_operation, window_partitioning,
+    DOOR_OPERATIONS, door_operation, window_panels, window_partitioning,
 )
 from lite_step.models import Box, Door, Point, Product, Project, Wall, Window  # noqa: E402
 from lite_step.models.project import Storey  # noqa: E402
@@ -105,8 +106,14 @@ def test_a_window_with_a_style_says_it_in_the_user_defined_partitioning(house):
 
 
 def test_a_window_that_does_not_open_says_fixed(house):
+    """It says so twice: ``fixed`` as the user-defined partitioning and ``FIXEDCASEMENT`` as its sash's
+    panel operation. Both live on the window's type (since 2026-12-04), which IFC requires of the
+    panel properties; once the window has a type, the partitioning is said there too."""
     window = _by_name(house, "IfcWindow", "stair")
-    assert (window.PartitioningType, window.UserDefinedPartitioningType) == ("USERDEFINED", "fixed")
+    window_type = ifcopenshell.util.element.get_type(window)
+    assert (window_type.PartitioningType, window_type.UserDefinedPartitioningType) == ("USERDEFINED", "fixed")
+    assert (window.PartitioningType, window.UserDefinedPartitioningType) == (None, None)
+    assert [(p.OperationType, p.PanelPosition) for p in window_type.HasPropertySets] == [("FIXEDCASEMENT", "MIDDLE")]
     assert window.OverallWidth == pytest.approx(0.6)
 
 
@@ -209,3 +216,94 @@ def test_a_door_word_ifc_does_not_have_is_userdefined():
     assert door_operation(Door(width=900, height=2100, style="revolving", swing="left")) == (
         "USERDEFINED", "revolving left")
     assert door_operation(Door(width=900, height=2100, swing="double")) == ("DOUBLE_DOOR_SINGLE_SWING", None)
+
+
+# --------------------------------------------------------------------------
+# How each sash moves, on the window's type (IfcWindowPanelProperties)
+# --------------------------------------------------------------------------
+
+
+def _casements():
+    proj = Project(name="casements")
+    ground = Storey(name="ground")
+    wall = Wall(name="south")
+    wall.add(Box(name="body", start=P(x=0, y=0, z=0), end=P(x=9000, y=300, z=2700)))
+    wall.anchor(Window(name="left", width=600, height=1200, style="casement", swing="left"), along=300, up=900)
+    wall.anchor(Window(name="right", width=600, height=1200, style="casement", swing="right"), along=1300, up=900)
+    wall.anchor(Window(name="pair", width=1200, height=1200, style="casement", swing="double", panes=2), along=2300, up=900)
+    wall.anchor(Window(name="unsaid", width=600, height=1200, style="casement"), along=4000, up=900)
+    wall.anchor(Window(name="awning", width=600, height=600, style="awning"), along=5000, up=1500)
+    wall.anchor(Window(name="band", width=1800, height=600, style="sliding", panes=3), along=6000, up=1500)
+    ground.add(wall)
+    proj.add_storey(ground)
+    return proj
+
+
+@pytest.fixture(scope="module")
+def casements():
+    return _compile(_casements())
+
+
+def _panels(model, leaf):
+    window = _by_name(model, "IfcWindow", leaf)
+    window_type = ifcopenshell.util.element.get_type(window)
+    if window_type is None:
+        return None
+    return [(p.OperationType, p.PanelPosition) for p in window_type.HasPropertySets if p.is_a("IfcWindowPanelProperties")]
+
+
+def test_a_casement_s_stated_hand_is_its_sash_s_operation_on_its_type(casements):
+    """The motion contract reads ``SIDEHUNGLEFTHAND`` as hinged at the sash's low-X edge, seen looking along
+    local +Y (from outside): the low end of ``along``, which is where ``swing='left'`` puts the hinge."""
+    assert _panels(casements, "left") == [("SIDEHUNGLEFTHAND", "MIDDLE")]
+    assert _panels(casements, "right") == [("SIDEHUNGRIGHTHAND", "MIDDLE")]
+    assert _panels(casements, "pair") == [("SIDEHUNGLEFTHAND", "LEFT"), ("SIDEHUNGRIGHTHAND", "RIGHT")], \
+        "two sashes, each hinged at its outer edge"
+    window = _by_name(casements, "IfcWindow", "left")
+    window_type = ifcopenshell.util.element.get_type(window)
+    assert window_type.Name == f"{window.Name}:type", "a window of its own gets a type of its own, named after it"
+    assert (window_type.PredefinedType, window_type.PartitioningType, window_type.UserDefinedPartitioningType) == \
+        ("WINDOW", "USERDEFINED", "casement")
+
+
+def test_a_hand_nobody_stated_and_an_awning_are_left_unsaid(casements):
+    """A casement without a stated ``swing`` has no hand that is a fact. An awning opens out, and IFC's
+    ``TOPHUNG`` opens towards +Y, into the room: neither is written, and neither window gets a type."""
+    assert _panels(casements, "unsaid") is None and _panels(casements, "awning") is None
+    window = _by_name(casements, "IfcWindow", "unsaid")
+    assert (window.PartitioningType, window.UserDefinedPartitioningType) == ("USERDEFINED", "casement"), "as before"
+
+
+def test_every_sash_of_a_sliding_band_slides_and_the_file_is_valid(casements):
+    assert _panels(casements, "band") == [("SLIDINGHORIZONTAL", "LEFT"), ("SLIDINGHORIZONTAL", "MIDDLE"), ("SLIDINGHORIZONTAL", "RIGHT")]
+    enum = ifcopenshell.schema_by_name("IFC4X3_ADD2").declaration_by_name("IfcWindowPanelOperationEnum")
+    assert {op for leaf in ("left", "right", "pair", "band") for op, _at in _panels(casements, leaf)} <= set(enum.enumeration_items())
+    logger = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(casements, logger, express_rules=True)
+    assert [str(s.get("message", "")).splitlines()[0] for s in logger.statements] == []
+
+
+def test_a_product_s_windows_share_their_panels_on_the_one_type():
+    proj = Project(name="catalog")
+    ground = Storey(name="ground")
+    wall = Wall(name="south")
+    wall.add(Box(name="body", start=P(x=0, y=0, z=0), end=P(x=6000, y=300, z=2700)))
+    unit = Product(Window(width=1000, height=1200, style="casement", swing="right"), name="casement_1000")
+    wall.anchor(unit.occurrence(name="a"), along=500, up=900)
+    wall.anchor(unit.occurrence(name="b"), along=3000, up=900)
+    ground.add(wall)
+    proj.add_storey(ground)
+    model = _compile(proj)
+    (window_type,) = model.by_type("IfcWindowType")
+    assert window_type.Name == "casement_1000"
+    assert [(p.OperationType, p.PanelPosition) for p in window_type.HasPropertySets
+            if p.is_a("IfcWindowPanelProperties")] == [("SIDEHUNGRIGHTHAND", "MIDDLE")], "once, on the type both share"
+
+
+def test_a_window_s_swing_is_checked_when_it_is_written():
+    with pytest.raises(ValueError, match="hinged 'left', 'right' or 'double'"):
+        Window(width=600, height=600, style="casement", swing="up")
+    with pytest.raises(ValueError, match="give panes=2"):
+        Window(width=600, height=600, style="casement", swing="double")
+    assert window_panels(Window(width=600, height=600, style="casement", swing="right")) == [("SIDEHUNGRIGHTHAND", "MIDDLE")]
+    assert window_panels(Window(width=600, height=600, swing="right")) == [], "a hand with no style says nothing a panel can"
