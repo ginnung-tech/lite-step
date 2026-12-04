@@ -2998,3 +2998,30 @@ def test_cooling_that_never_acts_changes_nothing_and_without_cooling_c_there_is_
     assert not any(e["kind"] in ("cooling", "worst-cooling", "total-cooling") or "cool" in e["text"] for e in plain["events"])
     texts = {e["kind"]: e["text"] for e in never["events"]}
     assert texts["cooling"] == "space:room is cooled to 50 °C: needs no cooling all year" and "worst-cooling" not in texts
+
+
+def test_surface_points_are_the_einsum_points_to_the_bit():
+    """The walkable grid samples triangles; the multiply-adds must give einsum's exact bytes (run ids hash them)."""
+    import numpy as np
+    from tools.sim import model as sim_model
+
+    rng = np.random.default_rng(7)
+    tris = rng.normal(scale=20.0, size=(3000, 3, 3))
+    tris[::7] *= 0.01                                    # small triangles land on low levels
+    got = list(sim_model._surface_points(tris, 0.35))
+    edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
+    levels = np.maximum(0, np.ceil(np.log2(np.maximum(1, np.ceil(edges / 0.35))))).astype(np.int64)
+    want = []
+    for level in np.unique(levels):
+        k = int(2 ** level)
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing="ij")
+        keep = i + j <= k
+        u, v = i[keep] / k, j[keep] / k
+        weights = np.stack([1 - u - v, u, v], axis=1)
+        group = tris[levels == level]
+        per = max(1, sim_model._CHUNK_POINTS // len(weights))
+        for start in range(0, len(group), per):
+            want.append(np.einsum("pk,nkd->npd", weights, group[start:start + per]).reshape(-1, 3))
+    assert len(got) == len(want)
+    for g, w in zip(got, want):
+        assert g.tobytes() == w.tobytes()
