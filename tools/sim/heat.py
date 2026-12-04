@@ -638,6 +638,99 @@ def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list
              "glazedShare": glazed, "glassEdgeM": glass_edge(entry, s) if u is not None else None}, assumed)
 
 
+# ---------------------------------------------------------------------------------- what shades a window
+
+#: What shades a window (``thermal`` 1.4): the sun's directions in bins of SHADE_STEP_DEG, SHADE_COLUMNS of
+#: azimuth by SHADE_BANDS of altitude, the altitude band first.
+SHADE_STEP_DEG = 10
+SHADE_COLUMNS, SHADE_BANDS = 36, 9
+#: Triangles are tested against a window's rays this many at a time: what bounds the memory.
+SHADE_CHUNK = 1024
+#: A ray counts what it meets this far along its way and farther (m): not the place it leaves from.
+SHADE_START_M = 1e-4
+
+
+def sun_bins(north: Optional[list[float]]) -> tuple[np.ndarray, np.ndarray]:
+    """The direction at the middle of every bin of the sun, in the model's axes (the altitude band
+    first), and each bin's share of the sky: ``sin`` of its upper altitude less ``sin`` of its lower,
+    over the columns."""
+    nx, ny = north or [0.0, 1.0]
+    length = math.hypot(nx, ny) or 1.0
+    nx, ny = nx / length, ny / length
+    east = (ny, -nx)
+    dirs, weight = [], []
+    for band in range(SHADE_BANDS):
+        alt = math.radians(SHADE_STEP_DEG * band + SHADE_STEP_DEG / 2)
+        share = (math.sin(math.radians(SHADE_STEP_DEG * (band + 1))) - math.sin(math.radians(SHADE_STEP_DEG * band))) / SHADE_COLUMNS
+        for column in range(SHADE_COLUMNS):
+            az = math.radians(SHADE_STEP_DEG * column + SHADE_STEP_DEG / 2)
+            across = (math.sin(az) * east[0] + math.cos(az) * nx, math.sin(az) * east[1] + math.cos(az) * ny)
+            dirs.append((math.cos(alt) * across[0], math.cos(alt) * across[1], math.sin(alt)))
+            weight.append(share)
+    return np.array(dirs, dtype=np.float64), np.array(weight, dtype=np.float64)
+
+
+def blockers(meshes: dict, not_solid: set[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Every triangle that can stand in the sun's way, of the model and the site, and whose it is."""
+    tris, owner = [np.zeros((0, 3, 3))], [np.zeros(0, dtype=np.int64)]
+    for pid in sorted(meshes):
+        _cls, verts, faces = meshes[pid]
+        if pid in not_solid or not len(faces):
+            continue
+        tris.append(np.asarray(verts, dtype=np.float64)[faces])
+        owner.append(np.full(len(faces), pid, dtype=np.int64))
+    return np.concatenate(tris), np.concatenate(owner)
+
+
+def hidden(origins: np.ndarray, dirs: np.ndarray, tris: np.ndarray) -> np.ndarray:
+    """Per ray, whether it meets a triangle on its way (Moller-Trumbore, both faces)."""
+    hit = np.zeros(len(origins), dtype=bool)
+    for i in range(0, len(tris), SHADE_CHUNK):
+        todo = np.flatnonzero(~hit)
+        if not len(todo):
+            break
+        o, d, t = origins[todo], dirs[todo], tris[i:i + SHADE_CHUNK]
+        v0, e1, e2 = t[:, 0], t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+        pvec = np.cross(d[:, None, :], e2[None, :, :])
+        det = np.einsum("rtk,tk->rt", pvec, e1)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tvec = o[:, None, :] - v0[None, :, :]
+        u = np.einsum("rtk,rtk->rt", tvec, pvec) * inv
+        qvec = np.cross(tvec, e1[None, :, :])
+        v = np.einsum("rk,rtk->rt", d, qvec) * inv
+        along = np.einsum("tk,rtk->rt", e2, qvec) * inv
+        hit[todo] = (ok & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (along > SHADE_START_M)).any(axis=1)
+    return hit
+
+
+def shade_of(places: list, normal: Any, own: Iterable[int], solid: tuple[np.ndarray, np.ndarray],
+             bins: tuple[np.ndarray, np.ndarray]) -> dict:
+    """What hides the sun from a window, by the sun's bin (``sunlit``: the share of its places it reaches)
+    and the share of sky it sees (``skyView``), cast from its places against every triangle but its own."""
+    dirs, weight = bins
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / max(float(np.linalg.norm(n)), 1e-12)
+    facing = dirs @ n
+    front = np.flatnonzero(facing > 1e-9)
+    sunlit = np.zeros(len(dirs))
+    points = np.asarray(places, dtype=np.float64).reshape(-1, 3)
+    if len(front) and len(points):
+        tris, owner = solid
+        # Only what lies (partly) in front of the glass and (partly) above its lowest place can stand in
+        # the way of a sun that is above the horizon and in front of it.
+        keep = ~np.isin(owner, np.fromiter(own, dtype=np.int64))
+        keep &= ((tris - points.mean(axis=0)) @ n).max(axis=1) > 0.0
+        keep &= tris[:, :, 2].max(axis=1) > points[:, 2].min()
+        origins = np.repeat(points, len(front), axis=0)
+        rays = np.tile(dirs[front], (len(points), 1))
+        blocked = hidden(origins, rays, tris[keep]).reshape(len(points), len(front))
+        sunlit[front] = 1.0 - blocked.mean(axis=0)
+    seen = weight[front] * facing[front]
+    sky = float((seen * sunlit[front]).sum() / seen.sum()) if len(front) and seen.sum() > 0 else 0.0
+    return {"sunlit": [round(float(v), 6) for v in sunlit], "skyView": round(sky, 6)}
+
+
 # ------------------------------------------------------------------------------------- the export
 
 def _rooms(spaces: list[dict], named: dict, meshes: dict) -> list[dict]:
@@ -667,6 +760,7 @@ def export(model: Any) -> dict:
     lowest = min(room["space"]["floorM"] for room in rooms)
     derived: list[str] = []
     zones = []
+    bins, solid, shaded = sun_bins(model.north), None, 0
     for z, room in enumerate(rooms):
         space = room["space"]
         near = _near(soup, room["tris"])
@@ -675,6 +769,12 @@ def export(model: Any) -> dict:
         surfaces = []
         for s in _gathered(parts):
             record, assumed = _surface(s, entries, refs, model.north)
+            record["shade"] = None
+            if record["to"] == "outside" and (record["kind"] == "window" or (record["kind"] == "door" and record["glazedShare"])):
+                if solid is None:
+                    solid = blockers(model.meshes, model.not_solid)
+                record["shade"] = shade_of(s["places"], s["n"], entries[s["owner"]]["meshIds"], solid, bins)
+                shaded += 1
             surfaces.append(record)
             if assumed is not None and assumed not in derived:
                 derived.append(assumed)
@@ -694,7 +794,11 @@ def export(model: Any) -> dict:
         "which rooms have a heater is not read from the model: IFC has no plain statement of it, so a scenario names the rooms with none",
         "north is as the IFC states it (TrueNorth)" if model.north else "north is along the model's +Y: the IFC states no TrueNorth",
         *sorted(derived)]
-    return {"thermal": "1.3", "units": "m", "zones": zones, "assumptions": assumptions}
+    if shaded:
+        assumptions.append(f"what shades a window or a glazed door is cast from its places toward the middle of every "
+                           f"{SHADE_STEP_DEG}° bin of the sun's direction, against every triangle of the model and the site but its own; "
+                           "the light what stands in the way throws back is not counted")
+    return {"thermal": "1.4", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver
