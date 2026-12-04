@@ -2652,7 +2652,26 @@ class Window(BimElement):
     height: Optional[int] = None
     style: str = "fixed"  # "fixed", "casement", "sliding", "awning"
     panes: int = 1
+    #: The hand of a casement: the side its sashes are hinged on, seen from
+    #: outside ("left" is the low end of ``along``), or "double" for two
+    #: sashes hinged at their outer edges. Reaches the IFC only when stated,
+    #: as the sash's ``IfcWindowPanelProperties.OperationType`` on the
+    #: window's type (``ifc.opening_operation.window_panels``).
+    swing: str = "left"   # "left", "right", "double"
     _elements: List = PrivateAttr(default_factory=list)
+
+    @field_validator("swing")
+    @classmethod
+    def _known_swing(cls, v: str) -> str:
+        if v not in ("left", "right", "double"):
+            raise ValueError(f"swing={v!r}: a window's sashes are hinged 'left', 'right' or 'double' (two sashes, each at its outer edge)")
+        return v
+
+    @model_validator(mode="after")
+    def _double_needs_two_panes(self) -> "Window":
+        if "swing" in self.model_fields_set and self.swing == "double" and self.panes != 2:
+            raise ValueError(f"swing='double' hinges two sashes at their outer edges: give panes=2, not panes={self.panes}")
+        return self
 
     def add(self, *elements, carve: str = None) -> "Window":
         """Add joinery in OPENING-LOCAL coordinates — origin at the opening's
