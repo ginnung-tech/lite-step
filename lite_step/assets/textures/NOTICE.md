@@ -2,7 +2,18 @@
 
 All texture maps included in `lite_step/assets/textures/` are sourced from [Poly Haven](https://polyhaven.com/) and are dedicated to the public domain under the [Creative Commons CC0 1.0 Universal Public Domain Dedication](https://creativecommons.org/publicdomain/zero/1.0/).
 
-These assets are distributed in Lite-STEP at 1024×1024 resolution (Lanczos downscaled from the upstream 4K sources) to provide crisp PBR viewport presentation while keeping repository and bundle size lightweight (~2 MB total).
+These assets are distributed in Lite-STEP at 1024×1024 resolution (Lanczos downscaled from the upstream 4K sources) to provide crisp PBR viewport presentation while keeping repository and bundle size lightweight (~2 MB of colour maps).
+
+Two textures also ship their normal map (`_nor_gl_`, OpenGL convention) and their `arm` map (ambient occlusion, roughness, metalness in R, G, B): the log cabin's `wood_floor_worn` and `red_brick`. These four files are Poly Haven's own 1k JPEGs, byte for byte (md5 checked against Poly Haven's API on 2026-12-04; licence CC0 1.0 checked on https://polyhaven.com/license the same day):
+
+| Local Filename | Bytes | Real size of one repeat (Poly Haven) |
+| :--- | ---: | :--- |
+| `wood_floor_worn_nor_gl_1k.jpg` | 636603 | 2000 × 2000 mm |
+| `wood_floor_worn_arm_1k.jpg` | 671349 | 2000 × 2000 mm |
+| `red_brick_nor_gl_1k.jpg` | 1052038 | 1400 × 1400 mm |
+| `red_brick_arm_1k.jpg` | 701031 | 1400 × 1400 mm |
+
+The other textures' maps come in through `lite-step textures add <slug>` (the project's lock), which fetches them at the resolution asked for; shipping all of them here would add about 13 MB.
 
 ---
 

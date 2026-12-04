@@ -180,6 +180,18 @@ Running your own models, this does not matter. Running someone else's, install
 hooks via `set_sandbox()` and set `LITE_STEP_REQUIRE_SANDBOX=1` so an empty seat
 is a loud refusal rather than unguarded execution.
 
+## Textures (surfaces)
+
+A registry material may carry a picture (`MaterialDef.surface`): the compile writes
+`<ifc stem>.surfaces.json` beside the IFC (contract `surfaces` 1.1) and copies the texture files it
+names; nothing goes into the IFC. The native viewer and the Blender add-on apply it with the one
+mapping in [`lite_step/surfaces/mapping.py`](lite_step/surfaces/mapping.py). So a picture does not
+read as a repeating pattern, each element can show it somewhere else (`vary`: an offset and a mirror
+from its GlobalId, the same in every build), rows of repeats can move along their courses
+(`row_offset`, running bond as a parameter) and a consumer can sample without any period
+(`stochastic`). Normal and `arm` maps ride along. Details:
+[`lite_step/materials/README.md`](lite_step/materials/README.md#surface--the-picture-optional).
+
 ## Tools & Extensions
 
 See [`tools/`](tools/) for editor and CAD tooling:

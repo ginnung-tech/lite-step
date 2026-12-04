@@ -23,6 +23,11 @@
     { "why": "path with one point", "set": { "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.path": [[0, 0, 2400]] }, "path": "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.path" },
     { "why": "axis lay with a frame as well as a path", "set": { "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.origin": [0, 0, 0] }, "path": "elements.0jf0rYHfX3RAB3bSIRjmoa.Glulam_GL28h.origin" },
     { "why": "unknown lay", "set": { "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.lay": "diagonal" }, "path": "elements.2O2Fr$t4X7Zf8NOew3FLOH.Brick_Red_DK.lay" },
-    { "why": "GlobalId not 22 characters", "set": { "elements.short": { "Brick_Red_DK": { "lay": "run", "origin": [0, 0, 0], "u": [1, 0, 0], "v": [0, 0, 1] } } }, "path": "elements.short" }
+    { "why": "GlobalId not 22 characters", "set": { "elements.short": { "Brick_Red_DK": { "lay": "run", "origin": [0, 0, 0], "u": [1, 0, 0], "v": [0, 0, 1] } } }, "path": "elements.short" },
+    { "why": "vary in a 1.0 document", "set": { "surfaces": "1.0" }, "path": "materials.Glulam_GL28h.vary" },
+    { "why": "vary that varies nothing", "set": { "materials.Glulam_GL28h.vary": { "offset": "none", "flip": "none" } }, "path": "materials.Glulam_GL28h.vary" },
+    { "why": "vary on an axis that is not one", "set": { "materials.Glulam_GL28h.vary.offset": "w" }, "path": "materials.Glulam_GL28h.vary.offset" },
+    { "why": "vary with an unknown key", "set": { "materials.Glulam_GL28h.vary.seed": 7 }, "path": "materials.Glulam_GL28h.vary.seed" },
+    { "why": "vary on per_unit, which already offsets each element", "set": { "materials.Glulam_GL28h.repeat": { "kind": "per_unit" } }, "path": "materials.Glulam_GL28h.vary" }
   ]
 }

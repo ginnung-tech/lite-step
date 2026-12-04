@@ -99,7 +99,7 @@ compiler emits what it was asked for and never inspects LOD.
 `surface` says which texture a material shows, how large one repeat of the
 image is in the real world, how it repeats, and which way it lies by default.
 The compile writes it to `<ifc stem>.surfaces.json` beside the IFC (contract
-`surfaces` 1.0) and copies the texture files it names to `textures/<slug>/`;
+`surfaces` 1.1; written as 1.0 when no material uses `vary`) and copies the texture files it names to `textures/<slug>/`;
 nothing goes into the IFC. Without a `surface` the material shows `render`'s
 flat colour.
 
@@ -117,6 +117,7 @@ surface=Surface(asset="red_brick", size_mm=(1400, 1400), grain="u"),
 | `repeat` | `Repeat(kind=…)`: `plain`, `row_offset` (with `fraction=(1, 2)`), `random_offset`, `stochastic`, `per_unit` |
 | `lay` | `"auto"` (default), `"axis"`, `"run"`, `"fall"`, `"span"`, `"world"` |
 | `maps` | the map files that exist: `diff` (required), `nor_gl`, `arm`, `disp` |
+| `vary` | `Vary(offset=…, flip=…)`: each element shows the image somewhere else; axes `"none"`, `"u"`, `"v"`, `"uv"` |
 
 **One source for the size.** Give `size_mm`, or give `units_in_image` and let
 the size follow the material's own geometry facts (`u = columns ×
@@ -139,6 +140,30 @@ more points in the mesh's own coordinates. The grain follows that polyline round
 every bend and the length along it is the arc length; `examples/05_log_cabin.py`
 states each log's cambered centreline. A mesh's `color=` wins its appearance
 only: the registry material is still associated, with its Psets and its lay.
+
+**Hiding the repeat.** Three tools, which combine:
+
+- `vary=Vary(offset="uv", flip="uv")` gives each element its own offset and mirror
+  of the image, chosen from `sha256("<GlobalId>|<material>")`: neighbouring logs
+  never show the same knot at the same place, and two builds give the same
+  picture. It is baked into the UVs, so every consumer draws it alike. Name only
+  the axes the image allows: a coursed image moves along its courses
+  (`offset="u"`, `flip="u"`) and keeps its bed joints where the lay puts them.
+  `per_unit` is the older offset-only form; the two do not combine.
+- `repeat=Repeat(kind="row_offset", fraction=(1, 2))` moves each row of image
+  repeats (`floor(V)`) along U by `fraction × row`: running bond from an image of
+  one course, or, on an image that holds its own bond, a shift of whole bricks
+  that hides the image's square (`Brick_Red_DK`: six bricks a course, so half an
+  image is three bricks and the bond runs on across the band's edge).
+- `repeat=Repeat(kind="stochastic")` asks the consumer to sample without a
+  period (the native engine's hex tiling; Blender tiles plainly and says so).
+  With a `grain` the cells slide only along it.
+
+`Timber_Log_Pine` uses `vary` and `stochastic`; `Brick_Red_DK` uses `vary` and
+`row_offset`. Both also name `maps=("diff", "nor_gl", "arm")`: their normal and
+`arm` maps ship in `../assets/textures` (Poly Haven's own 1k files; sizes and
+checks in that folder's `NOTICE.md`). A `maps` entry with no file is a compile
+warning and that map is left out; the colour still applies.
 
 `texture="red_brick_diff_1k.jpg"` is the older spelling and still reads: alone
 it becomes `Surface(asset="red_brick")`, which has no size.

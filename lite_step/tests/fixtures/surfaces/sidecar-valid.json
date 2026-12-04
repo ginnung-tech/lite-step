@@ -1,5 +1,5 @@
 {
-  "surfaces": "1.0",
+  "surfaces": "1.1",
   "frame": "z-up",
   "units": "mm",
   "textures": {
@@ -25,7 +25,7 @@
   },
   "materials": {
     "Brick_Red_DK": { "texture": "red_brick", "sizeMm": [1200, 600], "grain": "u", "repeat": { "kind": "plain" }, "roughness": 0.8, "metallic": 0.0 },
-    "Glulam_GL28h": { "texture": "coated_pine_02", "sizeMm": [300, 2000], "grain": "v", "repeat": { "kind": "random_offset" }, "roughness": 0.45, "metallic": 0.0 }
+    "Glulam_GL28h": { "texture": "coated_pine_02", "sizeMm": [300, 2000], "grain": "v", "repeat": { "kind": "random_offset" }, "roughness": 0.45, "metallic": 0.0, "vary": { "offset": "uv", "flip": "u" } }
   },
   "elements": {
     "2O2Fr$t4X7Zf8NOew3FLOH": { "Brick_Red_DK": { "lay": "run", "origin": [1000, 2000, 0], "u": [1, 0, 0], "v": [0, 0, 1] } },

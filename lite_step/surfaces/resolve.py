@@ -584,9 +584,12 @@ def _material_entry(key: str, mdef: Any, plan: SurfacePlan,
     if surface.repeat.fraction is not None:
         repeat["fraction"] = list(surface.repeat.fraction)
     metal = mdef.category == "metal" or mdef.render.finish == "metallic"
-    return {"texture": surface.asset, "sizeMm": list(size), "grain": surface.grain,
-            "repeat": repeat, "roughness": FINISH_ROUGHNESS[mdef.render.finish],
-            "metallic": 1.0 if metal else 0.0}
+    entry = {"texture": surface.asset, "sizeMm": list(size), "grain": surface.grain,
+             "repeat": repeat, "roughness": FINISH_ROUGHNESS[mdef.render.finish],
+             "metallic": 1.0 if metal else 0.0}
+    if surface.vary is not None:
+        entry["vary"] = {"offset": surface.vary.offset, "flip": surface.vary.flip}
+    return entry
 
 
 def _elements_by_name(proj: Any) -> dict:

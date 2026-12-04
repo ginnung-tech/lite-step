@@ -1,4 +1,9 @@
-"""``<ifc stem>.surfaces.json``: the strict reader and writer (contract ``surfaces`` 1.0).
+"""``<ifc stem>.surfaces.json``: the strict reader and writer (contract ``surfaces`` 1.1).
+
+``1.1`` adds ``materials.<name>.vary``. A writer writes the lowest version that
+holds the document (``1.0`` when no material varies), so a reader of 1.0 still
+reads every sidecar that does not need 1.1; a ``1.0`` document with ``vary`` is
+refused.
 
 A reader refuses an unknown key anywhere, a missing key and a wrong type, and
 names the dotted path of the offending field: ``SidecarError.path``, for example
@@ -17,13 +22,15 @@ from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-VERSION = "1.0"
+VERSION = "1.1"
+VERSIONS = ("1.0", "1.1")
 
 MapKind = Literal["diff", "nor_gl", "arm", "disp"]
 Resolution = Literal["1k", "2k", "4k"]
 Grain = Literal["u", "v", "none"]
 LayName = Literal["axis", "run", "fall", "span", "world"]
 RepeatKind = Literal["plain", "row_offset", "random_offset", "stochastic", "per_unit"]
+Axes = Literal["none", "u", "v", "uv"]
 
 _SLUG = re.compile(r"^[a-z0-9_]+$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -63,6 +70,12 @@ class Repeat(_Strict):
     fraction: Optional[tuple[int, int]] = None
 
 
+class Vary(_Strict):
+    """Per element (1.1): an offset and a mirror of the image, seeded by the GlobalId."""
+    offset: Axes
+    flip: Axes
+
+
 class SurfaceMaterial(_Strict):
     texture: str
     size_mm: tuple[int, int] = Field(alias="sizeMm")
@@ -70,6 +83,7 @@ class SurfaceMaterial(_Strict):
     repeat: Repeat
     roughness: float = Field(ge=0.0, le=1.0)
     metallic: float = Field(ge=0.0, le=1.0)
+    vary: Optional[Vary] = None
 
 
 class ElementLay(_Strict):
@@ -83,7 +97,7 @@ class ElementLay(_Strict):
 
 
 class Sidecar(_Strict):
-    surfaces: Literal["1.0"]
+    surfaces: Literal["1.0", "1.1"]
     frame: Literal["z-up"]
     units: Literal["mm"]
     textures: dict[str, Texture]
@@ -145,6 +159,14 @@ def _check_rules(doc: Sidecar) -> None:
         elif repeat.fraction is not None:
             raise SidecarError(f"{at}.repeat.fraction",
                                f"repeat kind {repeat.kind!r} takes no fraction")
+        if material.vary is not None:
+            if doc.surfaces == "1.0":
+                raise SidecarError(f"{at}.vary", "vary needs surfaces 1.1")
+            if material.vary.offset == "none" and material.vary.flip == "none":
+                raise SidecarError(f"{at}.vary", "varies nothing; leave it out")
+            if repeat.kind == "per_unit":
+                raise SidecarError(f"{at}.vary",
+                                   "per_unit already offsets each element; use one of the two")
 
     for global_id, by_material in doc.elements.items():
         if not _GLOBAL_ID.fullmatch(global_id):
@@ -186,6 +208,13 @@ def _check_rules(doc: Sidecar) -> None:
                     raise SidecarError(f"{at}.v", "u and v must be perpendicular")
 
 
+def minimum_version(data: dict) -> str:
+    """The lowest version that holds ``data`` (a dumped document)."""
+    if any("vary" in m for m in data.get("materials", {}).values()):
+        return "1.1"
+    return "1.0"
+
+
 def loads(text: Union[str, bytes]) -> Sidecar:
     """Parse and check a sidecar. Raises :class:`SidecarError` naming the field."""
     try:
@@ -211,6 +240,7 @@ def dumps(doc: Union[Sidecar, dict]) -> str:
     else:
         _check_rules(doc)
     data = doc.model_dump(mode="json", by_alias=True, exclude_none=True)
+    data["surfaces"] = minimum_version(data)
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
