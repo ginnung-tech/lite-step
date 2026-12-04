@@ -105,6 +105,14 @@ def _room_cells(space: dict, origin: np.ndarray, cell: float, shape: tuple) -> n
     return plan[:, :, None] & tall[None, None, :]
 
 
+def _most_beside(ids: np.ndarray, counts: np.ndarray) -> list[int]:
+    """The (at most) two elements that own the most solid cells round a hole, most first, as indices
+    into the elements (``ids`` are owner ids, 0 for none). Of two that own as many, the one with the
+    lower id comes first: the sort is stable, where NumPy's default sort leaves ties in whatever order
+    its vectorised code reaches, and a second engine could not say the same."""
+    return [int(i) - 1 for i in ids[np.argsort(-counts, kind="stable")] if i > 0][:2]
+
+
 def _clusters(cells: np.ndarray) -> list[np.ndarray]:
     """The groups of cells that touch each other (faces, edges or corners), each as its (n, 3) indices."""
     left = cells.copy()
@@ -195,7 +203,7 @@ def find(solid: np.ndarray, owners: np.ndarray | None, rooms: list[tuple[dict, n
             beside: list[int] = []
             if owners is not None:
                 ids, counts_by = np.unique(owners[_grown(_grown(near, corners=True), corners=True) & solid], return_counts=True)
-                beside = [int(i) - 1 for i in ids[np.argsort(-counts_by)] if i > 0][:2]
+                beside = _most_beside(ids, counts_by)
             holes.append({"cells": throat, "areaM2": len(throat) * cell * cell, "direction": direction, "owners": beside})
     return {"rooms": states, "holes": holes}
 

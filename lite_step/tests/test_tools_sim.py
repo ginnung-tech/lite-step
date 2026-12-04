@@ -1301,6 +1301,16 @@ def run_leak(project: Path, tmp_path: Path, name: str, inputs: dict) -> dict:
     return runner.run_scenario(scenario(tmp_path, name, inputs, solver="ginnung.leak"), ifc=project / "model" / "output.ifc", project=project)
 
 
+def test_the_two_elements_beside_a_hole_are_ranked_by_how_much_of_it_they_own_and_ties_by_their_order():
+    from tools.sim.leak import _most_beside
+
+    ids, counts = np.array([0, 1, 2, 3, 4]), np.array([7, 12, 40, 40, 3])     # NumPy's default sort puts 3 before 2 here
+    assert _most_beside(ids, counts) == [1, 2], "the most first; of two with 40, the lower id"
+    assert _most_beside(np.array([0, 1, 2]), np.array([50, 9, 12])) == [1, 0], "what no element owns (0) is left out"
+    assert _most_beside(np.array([0, 5]), np.array([3, 1])) == [4]
+    assert _most_beside(np.array([0]), np.array([7])) == []
+
+
 def test_a_closed_box_is_tight(tmp_path):
     s = run_leak(_box_project(tmp_path / "whole", "whole"), tmp_path, "tight", {})
     kinds = [e["kind"] for e in s["events"]]
@@ -1322,6 +1332,7 @@ def test_a_hole_in_the_lid_is_found_where_it_is_and_as_large_as_it_is(tmp_path):
     assert 2.4 < leaks[0]["at"][2] < 2.8, "in the thickness of the lid"
     assert "900 cm2" in leaks[0]["text"], leaks[0]["text"]
     assert "slab:lid" in leaks[0]["text"] or "lid" in leaks[0].get("ref", ""), "the hole is named by what lies beside it"
+    assert "beside box:piece_0:slab:lid and box:piece_1:slab:lid" in leaks[0]["text"], "two pieces as near: in the model's order"
     folder = Path(s["folder"])
     flow = read_npy(folder / "leaks" / "flow" / "00000.npy")
     assert float(flow[0]) == pytest.approx(501.0, rel=0.01)
