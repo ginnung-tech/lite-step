@@ -386,7 +386,7 @@ def _tail(log: Path, lines: int = 40) -> str:
 def check(run: Run) -> dict:
     """Checks ``<run>/out`` as the contract says. Returns the summary a person is shown."""
     checked = check_result(run.folder / "out", solver=run.solver.record, solver_sha256=run.solver.sha256,
-                           level=run.level, known_refs=run.refs)
+                           level=run.level, known_refs=run.refs, inputs=run.scenario["inputs"])
     return summary(checked, run.folder / "out", cached=run.cached)
 
 

@@ -51,6 +51,14 @@
     { "base": "warm-rooms/result.json", "why": "unknown key in the calendar", "set": { "time.calendar.zone": "CET" }, "path": "time.calendar.zone" },
     { "base": "egress-solver.json", "why": "a file input on a number", "set": { "inputs.properties.duration_s.x-file": { "extensions": ["epw"] } }, "path": "inputs.properties.duration_s.x-file" },
     { "base": "egress-solver.json", "why": "a file input's extension in upper case", "set": { "inputs.properties.weather": { "type": "string", "x-file": { "extensions": ["EPW"] } } }, "path": "inputs.properties.weather.x-file.extensions" },
-    { "base": "egress-solver.json", "why": "a file input with a default", "set": { "inputs.properties.weather": { "type": "string", "default": "inputs/a.epw", "x-file": { "extensions": ["epw"] } } }, "path": "inputs.properties.weather.x-file" }
+    { "base": "egress-solver.json", "why": "a file input with a default", "set": { "inputs.properties.weather": { "type": "string", "default": "inputs/a.epw", "x-file": { "extensions": ["epw"] } } }, "path": "inputs.properties.weather.x-file" },
+    { "base": "heat-year-solver.json", "why": "an output written when an input is given that the solver does not have", "set": { "outputs[2].when": "cooling" }, "path": "outputs[2].when" },
+    { "base": "heat-year-solver.json", "why": "an output written when an input is given that has a default (it is always given)", "set": { "outputs[2].when": "inside_c" }, "path": "outputs[2].when" },
+    { "base": "heat-year-solver.json", "why": "an output written when a required input is given (it always is)", "set": { "outputs[2].when": "weather" }, "path": "outputs[2].when" },
+    { "base": "heat-year-solver.json", "why": "when that is not an input's name", "set": { "outputs[2].when": 3 }, "path": "outputs[2].when" },
+    { "base": "heat-year-scenario.json", "why": "a cooling temperature above its maximum", "set": { "inputs.cooling_c": 60 }, "path": "inputs.cooling_c" },
+    { "base": "heat-year-scenario.json", "why": "a cooling temperature as text", "set": { "inputs.cooling_c": "26" }, "path": "inputs.cooling_c" },
+    { "base": "heat-year-scenario.json", "why": "uncooled rooms that are not a list", "set": { "inputs.uncooled": "space:bed" }, "path": "inputs.uncooled" },
+    { "base": "cool-rooms/result.json", "why": "the cooling range below the data (checked against the array)", "set": { "items[2].range": [0.0, 100.0] }, "path": "items[2].range" }
   ]
 }

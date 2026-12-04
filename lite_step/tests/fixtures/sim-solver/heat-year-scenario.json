@@ -1,0 +1,15 @@
+{
+  "scenario": "1.0",
+  "name": "a-cooled-year",
+  "title": "A year in Copenhagen, the living room cooled",
+  "solver": "ginnung.heat-year",
+  "inputs": {
+    "weather": "inputs/copenhagen.epw",
+    "inside_c": 20,
+    "gains_w_per_m2": 3,
+    "cooling_c": 26,
+    "uncooled": [
+      "space:bed"
+    ]
+  }
+}

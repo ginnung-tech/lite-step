@@ -263,9 +263,15 @@ def check_solver(doc: Any) -> dict:
         raise SimError("outputs", MUST_BE_FULL_LIST)
     seen = set()
     for i, out in enumerate(d["outputs"]):
-        o = _keys(out, ("id", "kind"), (), f"outputs[{i}]")
+        o = _keys(out, ("id", "kind"), ("when",), f"outputs[{i}]")
         _match(o["id"], _ITEM_ID, f"outputs[{i}].id", "an item id")
         _one_of(o["kind"], KINDS, f"outputs[{i}].kind")
+        if "when" in o:                          # 1.8: written only when the scenario gives this input
+            props = d["inputs"].get("properties", {})
+            if not isinstance(o["when"], str) or o["when"] not in props:
+                raise SimError(f"outputs[{i}].when", "must name one of the solver's inputs")
+            if o["when"] in d["inputs"].get("required", []) or "default" in props[o["when"]]:
+                raise SimError(f"outputs[{i}].when", f"names '{o['when']}', which is always given (it is required or has a default)")
         if o["id"] in seen:
             raise SimError(f"outputs[{i}].id", USED_TWICE)
         seen.add(o["id"])
@@ -434,8 +440,11 @@ def _json_file(target: Path, path: str) -> Any:
 
 
 def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Optional[str] = None,
-                 level: Optional[str] = None, known_refs: Optional[set[str]] = None) -> dict:
+                 level: Optional[str] = None, known_refs: Optional[set[str]] = None, inputs: Optional[dict] = None) -> dict:
     """Checks the result in ``root`` (the folder holding ``result.json``) as the contract says.
+
+    With ``solver``, the result holds every output it declares; one with ``when`` (1.8) may be missing,
+    and with the scenario's ``inputs`` as well it must be there exactly when that input is given.
 
     Returns ``{record, people, unresolvedRefs}``. Raises :class:`SimError` at the first offence.
     """
@@ -507,9 +516,16 @@ def check_result(root: Path, *, solver: Optional[dict] = None, solver_sha256: Op
         _ITEM_CHECKS[kind](ctx, item, p)
     if solver is not None:
         declared = {o["id"]: o["kind"] for o in solver["outputs"]}
-        for item_id, kind in declared.items():
-            if seen.get(item_id) != kind:
-                raise SimError("items", f"the solver declares '{item_id}' ({kind}); the result does not hold it")
+        for out in solver["outputs"]:
+            item_id, kind, when = out["id"], out["kind"], out.get("when")
+            given = when is None or (inputs is not None and inputs.get(when) is not None)
+            if when is not None and inputs is None:
+                given = item_id in seen           # without the scenario either way is right
+            if given and seen.get(item_id) != kind:
+                more = f" when '{when}' is given" if when else ""
+                raise SimError("items", f"the solver declares '{item_id}' ({kind}){more}; the result does not hold it")
+            if not given and item_id in seen:
+                raise SimError("items", f"'{item_id}' is written only when '{when}' is given; the scenario does not give it")
         for item_id in seen:
             if item_id not in declared:
                 raise SimError("items", f"'{item_id}' is not an output the solver declares")
