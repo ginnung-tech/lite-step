@@ -1254,11 +1254,16 @@ def slope_x_segments(sign, s_lo, s_hi, dormers, verge=VERGE_HALF_X,
         if not spans:
             continue
         # Only courses in the valley receive the diagonal cut plane.
-        # Below the valley (along the cheek wall), the blocked span is the cheek overhangs.
+        # Below the valley (along the cheek wall), a course runs in under the side eave to the
+        # cheek's underlay upstand wherever the eave clears it (cheek_reach); only where the
+        # eave comes down onto the covering, near the valley, does it stop at the overhang.
         # In the valley, courses extend to the centerline (xc) and are sliced by valley_cut_plane.
         has_cut = (y_tail <= d["u_valley"] + 0.5 and y_head < d["u_valley"])
         if not has_cut:
-            blocked.append((d["X0"], d["X1"], d))
+            if cheek_reach(d, y_head, pitch_deg=pitch_deg):
+                blocked.append((d["x0"] - UNDERLAY_T, d["x1"] + UNDERLAY_T, d))
+            else:
+                blocked.append((d["X0"], d["X1"], d))
         else:
             blocked.append((d["xc"], d["xc"], d))
     if not blocked:
@@ -1273,6 +1278,35 @@ def slope_x_segments(sign, s_lo, s_hi, dormers, verge=VERGE_HALF_X,
     if verge - cursor > TILE_COVER_WIDTH:
         spans_out.append((cursor, verge, pending))
     return spans_out
+
+
+#: mm the underside of a dormer's side eave must stay above the top of the main roof's covering
+#: for a course to run in under it to the cheek.
+CHEEK_EAVE_CLEARANCE = 10
+
+
+def cheek_reach(g, abs_y, pitch_deg=ROOF_PITCH_DEG, dormer_pitch_deg=DORMER_PITCH_DEG):
+    """Whether a main-roof course whose highest point is at ``|y| = abs_y`` runs in under the
+    dormer's side eave to the cheek, rather than stopping at the eave's overhang line.
+
+    A course beside the cheek that stopped at the overhang line (``X0`` / ``X1``) left the
+    90 mm under the overhang untiled: from any view not straight down, a strip of bare
+    underlay ran down each side of the dormer between the tile ends and the cheek. The
+    tiles go on to the cheek's underlay upstand, under the overhang, wherever the eave's
+    underside clears the top of the covering; near the valley, where the level eave comes
+    down to the rising roof, the overhang itself covers the strip and the course stops there.
+
+    Heights are from the rafters' centre line, as the covering is set out:
+    ``ze = ridge_z − u_valley · tan P``, so the eave's underside stands
+    ``(|y| − u_valley) · tan P − board / cos p`` above the line at ``|y|``, and the covering's
+    top (the lifted tile's crest) stands ``(half rafter + lap step + underlay + batten +
+    tile height) / cos P`` above it."""
+    tP = math.tan(math.radians(pitch_deg))
+    cosP = math.cos(math.radians(pitch_deg))
+    soffit = (abs_y - g["u_valley"]) * tP - DORMER_ROOF_T / math.cos(math.radians(dormer_pitch_deg))
+    tile_h = max(y for _, y in ROOF_TILE_PROFILE) - min(y for _, y in ROOF_TILE_PROFILE)
+    covering = (RAFTER_PROFILE[1] / 2.0 + TILE_LAP_STEP + UNDERLAY_T + BATTEN_H + tile_h) / cosP
+    return soffit >= covering + CHEEK_EAVE_CLEARANCE
 
 
 def valley_cut_plane(g, side, pitch_deg=ROOF_PITCH_DEG, drainage_gap=50.0):
@@ -1320,6 +1354,37 @@ def valley_cut_plane(g, side, pitch_deg=ROOF_PITCH_DEG, drainage_gap=50.0):
     oz = p_eave[2] - drainage_gap * unz
 
     return (Point(x=I(ox), y=I(oy), z=I(oz)), (unx, uny, unz))
+
+
+def course_band_span(sign, xlo, xhi, verge=VERGE_HALF_X, valley_cut=False):
+    """``(x_start, width, far_clip)`` of one tile course on the run ``xlo..xhi``.
+
+    A course is set out from the master pantile grid (anchored to the verge the slope's
+    courses start from), so ``x_start`` is the first grid line at or past the run's near end
+    and the course is laid AWAY from it in whole tiles. Laid in the nearest number of whole
+    tiles, a course that ends at a dormer cheek fell short of it by up to half a tile (the
+    villa's south dormer: 68 mm on its east side) or ran into it. So a course whose far end
+    is a dormer (not the verge, not a valley cut) is laid in enough whole tiles to reach
+    past it, and ``far_clip`` (``(x, normal)``) scribes it back to the run's end.
+    ``width`` is a whole number of tiles (``_tile_band_profile`` rounds it)."""
+    if sign < 0:
+        m = math.floor((verge - xhi) / TILE_COVER_WIDTH)
+        x_start = verge - m * TILE_COVER_WIDTH
+        w_span = x_start - xlo
+        far_at_dormer = xlo > -verge and not valley_cut
+        far_clip = (xlo, (-1.0, 0.0, 0.0))
+    else:
+        m = math.floor((xlo + verge) / TILE_COVER_WIDTH)
+        x_start = -verge + m * TILE_COVER_WIDTH
+        w_span = xhi - x_start
+        far_at_dormer = xhi < verge and not valley_cut
+        far_clip = (xhi, (1.0, 0.0, 0.0))
+    if not far_at_dormer:
+        return x_start, w_span, None
+    tiles = math.ceil(w_span / TILE_COVER_WIDTH - 1e-9)
+    if tiles * TILE_COVER_WIDTH == w_span:
+        return x_start, w_span, None
+    return x_start, tiles * TILE_COVER_WIDTH, far_clip
 
 
 def build_roof_tiles(footprint_y, wall_top, dormers,
@@ -1378,16 +1443,7 @@ def build_roof_tiles(footprint_y, wall_top, dormers,
                     # Master pantile grid phase alignment:
                     # Snap the Sweep starting edge to the global tile grid (set out from the verge)
                     # so that every course and split segment shares the exact wave crest positions.
-                    if sign < 0:
-                        delta = verge - xhi
-                        m = math.floor(delta / TILE_COVER_WIDTH)
-                        x_start = verge - m * TILE_COVER_WIDTH
-                        w_span = x_start - xlo
-                    else:
-                        delta = xlo - (-verge)
-                        m = math.floor(delta / TILE_COVER_WIDTH)
-                        x_start = -verge + m * TILE_COVER_WIDTH
-                        w_span = xhi - x_start
+                    x_start, w_span, far_clip = course_band_span(sign, xlo, xhi, verge, bool(cuts))
 
                     b_tag = f"tile_{tag}_{k}_{sub_idx}_{j}" if len(sub_ranges) > 1 else f"tile_{tag}_{k}_{j}"
                     band = Sweep(name=b_tag,
@@ -1395,6 +1451,9 @@ def build_roof_tiles(footprint_y, wall_top, dormers,
                                  path=[Point(x=I(x_start), y=I(a[0]), z=I(a[1])),
                                        Point(x=I(x_start), y=I(b[0]), z=I(b[1]))],
                                  material=Material(key=TILE))
+                    if far_clip is not None:
+                        band.clip(origin=Point(x=I(far_clip[0]), y=I(a[0]), z=I(a[1])),
+                                  normal=far_clip[1])
 
                     # If x_start extended beyond segment bounds to lock to the grid,
                     # clip the excess along the cheek wall if no valley cut plane is active:
@@ -1498,6 +1557,39 @@ def _slope_prism(ridge_z, pitch_deg, sign, d_inner, d_outer, name,
                  material=material)
 
 
+UPSTAND_H = 150    # mm the underlay is turned up a dormer cheek (opkant)
+
+
+def upstand_outline(g, ridge_z, lift, pitch_deg=ROOF_PITCH_DEG, dormer_pitch_deg=DORMER_PITCH_DEG):
+    """``[(|y|, z)]`` of the underlay's upstand against a cheek: the front foot, up the
+    front, back along the top. That is the order ``Extrude`` takes for the LEFT cheek; the
+    right one runs the other way round, as the upstands always have.
+
+    The upstand is ``UPSTAND_H`` above the underlay, but never above the dormer roof's
+    underside where it meets the cheek face: it stood a straight 150 mm all the way back to
+    ``u_cheek_back``, where the underlay is already above the cheek's top, and came out
+    through the side roof near the valley. Its back end is where the underlay meets that
+    underside."""
+    tP = math.tan(math.radians(pitch_deg))
+    cap = (g["ze"] - DORMER_ROOF_T / math.cos(math.radians(dormer_pitch_deg))
+           + DORMER_EAVE * math.tan(math.radians(dormer_pitch_deg)))
+    cap = min(cap, g["head_z"])
+
+    def base(u):
+        return ridge_z - u * tP + lift
+
+    u0 = g["abs_y_front"]
+    u_end = (ridge_z + lift - cap) / tP            # base(u_end) == cap
+    u_knee = (ridge_z + lift + UPSTAND_H - cap) / tP   # base(u_knee) + UPSTAND_H == cap
+    pts = [(u0, base(u0))]
+    if u_knee < u0:
+        pts += [(u0, min(base(u0) + UPSTAND_H, cap)), (u_knee, cap)]
+    else:
+        pts += [(u0, base(u0) + UPSTAND_H)]
+    pts.append((u_end, cap))
+    return pts
+
+
 def build_roof_underlay(footprint_y, wall_top, dormers,
                         pitch_deg=ROOF_PITCH_DEG, rafter_depth=RAFTER_PROFILE[1]):
     """The wet barrier (undertag) on the rafters' upper face, stopped exactly where the top
@@ -1531,27 +1623,19 @@ def build_roof_underlay(footprint_y, wall_top, dormers,
                 out.append(_slope_prism(ridge_z, pitch_deg, sign, half, half + UNDERLAY_T,
                                         f"underlay_{tag}_over_{d['tag']}", Material(key=UNDERLAY),
                                         d["x0"], d["x1"], s_lo=d["s_back"], s_hi=top_reach))
-                # 150 mm vertical upstand (opkant) tight along cheek walls
-                upstand_h = 150
-                u0, u1 = d["abs_y_front"], d["u_cheek_back"]
-                z0 = ridge_z - u0 * tP + lift_underlay
-                z1 = ridge_z - u1 * tP + lift_underlay
+                # 150 mm vertical upstand (opkant) tight along cheek walls, up to the
+                # dormer roof's underside at the cheek and no further (upstand_outline)
                 s = d["sign"]
+                ul = [(s * u, z) for u, z in upstand_outline(d, ridge_z, lift_underlay, pitch_deg=pitch_deg)]
                 # Left cheek upstand at x = d["x0"] (outward normal -X)
-                p0_l = Point(x=I(d["x0"]), y=I(s * u0), z=I(z0))
-                p1_l = Point(x=I(d["x0"]), y=I(s * u1), z=I(z1))
-                p2_l = Point(x=I(d["x0"]), y=I(s * u1), z=I(z1 + upstand_h))
-                p3_l = Point(x=I(d["x0"]), y=I(s * u0), z=I(z0 + upstand_h))
+                left = [Point(x=I(d["x0"]), y=I(y), z=I(z)) for y, z in ul]
                 out.append(Extrude(name=f"underlay_upstand_left_{d['tag']}",
-                                   contour=[p0_l, p3_l, p2_l, p1_l],
+                                   contour=left,
                                    material=Material(key=UNDERLAY, thickness_mm=UNDERLAY_T)))
                 # Right cheek upstand at x = d["x1"] (outward normal +X)
-                p0_r = Point(x=I(d["x1"]), y=I(s * u0), z=I(z0))
-                p1_r = Point(x=I(d["x1"]), y=I(s * u1), z=I(z1))
-                p2_r = Point(x=I(d["x1"]), y=I(s * u1), z=I(z1 + upstand_h))
-                p3_r = Point(x=I(d["x1"]), y=I(s * u0), z=I(z0 + upstand_h))
+                right = [Point(x=I(d["x1"]), y=I(y), z=I(z)) for y, z in ul]
                 out.append(Extrude(name=f"underlay_upstand_right_{d['tag']}",
-                                   contour=[p0_r, p1_r, p2_r, p3_r],
+                                   contour=[right[0]] + right[:0:-1],
                                    material=Material(key=UNDERLAY, thickness_mm=UNDERLAY_T)))
             if VERGE_HALF_X - cursor > 0:
                 out.append(_slope_prism(ridge_z, pitch_deg, sign, half, half + UNDERLAY_T,
