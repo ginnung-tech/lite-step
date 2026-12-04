@@ -378,9 +378,10 @@ People leaving a building, over its floors and stairs. Its method, as every resu
 - A door lets through at most **1.3 persons per metre of width per second**.
 - A window is a way out only when the scenario names it in `windows`; it is climbed at 0.3 m/s.
 - **Stairs.** When the model's rooms stand on more than one level, every floor is a grid of its own and every `IfcStair` and `IfcRamp` is walked on its own surface: the faces of the stair that look up, railings left out. A stair joins a floor where its surface comes within 0.25 m of the floor's level. Going down a person moves at most **0.77 m/s**, going up **0.57 m/s**, measured in plan (Fruin), and a stair lets on at most **1.0 person per metre of its width per second**. A stair named in `closed` is out of use. Above the lowest floor a cell with nothing solid under it is no floor, so the air outside an upper door is no way out; ground at that level is.
-- Everyone starts at once and knows the way. No lifts, no refuge, nobody who cannot use a stair, no smoke, no behaviour; everyone on a stair goes the same way. A stair that folds over itself in plan (a spiral of more than one turn) is not walked, and the result says so. Level `experimental`.
+- **Counterflow.** A stair named in `counterflow` with the share of its width taken by people coming the other way (`[{"stair": "stair:main", "share": 0.5}]`: fire fighters going up) lets on `1.0 x width x (1 - share)` persons a second; an `assumed` event says so. Their own walk is not shown.
+- Everyone starts at once and knows the way. No lifts, no refuge, nobody who cannot use a stair, no smoke, no behaviour; no merging rule at a landing (a stair's stream joins the back of the floor's queue). A stair that folds over itself in plan (a spiral of more than one turn) is not walked, and the result says so. Level `experimental`.
 
-Inputs: `occupants` (`[{space, count}]`, where `space` is a room or a whole storey, by name or GlobalId), `duration_s`, and optionally `closed`, `windows`, `walking_speed_m_s` (1.2).
+Inputs: `occupants` (`[{space, count}]`, where `space` is a room or a whole storey, by name or GlobalId), `duration_s`, and optionally `closed`, `windows`, `walking_speed_m_s` (1.2), `counterflow` (none).
 
 It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `window`, `out`, and on a stair `stairs_down` or `stairs_up`, at the height of the stair under them), the doors' states (open while someone is near), three series (`people_out`, `people_inside`, `people_queueing`) and events: each way's use, each stair's, and when each upper floor was empty. **People who cannot reach a way out are reported, by room**, and stay where they are: a gap narrower than a person shows up here. Headroom over a stair is not checked.
 
@@ -389,6 +390,8 @@ It writes people as paths (each with a means: `walk`, `queue`, `wait`, `door`, `
 Twenty people in a 6 m × 4 m room with one 0.9 m door: the door alone takes 20 / (1.3 × 0.9) = 17.1 s; the run clears in 18.0 s, the rest being the walk to the door. `lite_step/tests/test_tools_sim.py` holds this, and that no door ever passes more than its width allows.
 
 Ten people on the upper floor of a two-storey house, one straight stair 1 m wide and 4 m long in plan, 3 m up: the stair's head lets one on per second, so the floor is empty after about 10 s; each is 4 / 0.77 = 5.2 s on the stair. Walked up instead (the lower door shut, a door to ground at the upper level), each is 4 / 0.57 = 7.0 s on it. The tests hold both, and that a closed stair leaves the upper floor reported as trapped.
+
+With fire fighters on half of that stair (`counterflow` share 0.5) it lets on half a person a second: the upper floor is empty after about 10 / 0.5 = 20 s instead of 10 s (the run gives 18.5 s against 9.5 s).
 
 In the model, add the stair after the rooms: a room's `Space` carves what was added before it, treads included.
 

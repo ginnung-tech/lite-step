@@ -99,6 +99,40 @@
         "x-unit": "m/s",
         "x-ui": "slider"
       },
+      "counterflow": {
+        "type": "array",
+        "default": [],
+        "title": "Stairs with people coming the other way",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stair",
+            "share"
+          ],
+          "properties": {
+            "stair": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcStair",
+                  "IfcStairFlight",
+                  "IfcRamp",
+                  "IfcRampFlight"
+                ]
+              },
+              "title": "Stair"
+            },
+            "share": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.9,
+              "x-unit": "1",
+              "title": "Share of its width they take"
+            }
+          }
+        }
+      },
       "duration_s": {
         "type": "number",
         "minimum": 10,
