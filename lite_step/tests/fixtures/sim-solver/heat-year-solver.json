@@ -1,0 +1,205 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.heat-year",
+  "version": "0.6.0",
+  "title": "Heat over a year",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "A year of hours from a weather file: each room's air is one temperature, each wall, roof and floor one heat store between two resistances, windows let the sun in as far as what stands in its way lets it, a heater holds the air at the wanted temperature or warmer and, when asked, an ideal cooler at the cooling temperature or cooler; solved hour by hour (backward Euler)",
+    "validFor": "A first picture of a year: when each room needs heat, how much, and when it gets warm. No shade that moves with the season (trees, blinds), no light thrown back by what stands in the way, no sun on walls and roofs, no heat between two heated rooms at the same temperature, a cooler of unlimited power that takes out heat only (no moisture), no schedules, no thermal bridges but the edge of the glass, no moisture; the ground is one temperature all year. Not an energy-frame calculation",
+    "validation": [
+      {
+        "case": "a-closed-concrete-box-in-steady-weather",
+        "report": "tools/README.md#checked-by-hand-heat-over-a-year"
+      },
+      {
+        "case": "a-closed-concrete-box-in-hot-steady-weather-cooled",
+        "report": "tools/README.md#checked-by-hand-heat-over-a-year"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "thermal"
+    },
+    {
+      "export": "spaces"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "weather"
+    ],
+    "properties": {
+      "weather": {
+        "type": "string",
+        "x-file": {
+          "extensions": [
+            "epw"
+          ]
+        },
+        "title": "Weather file (EnergyPlus, a year of hours)"
+      },
+      "inside_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "default": 20,
+        "x-unit": "degC",
+        "title": "The heater keeps the rooms at least this warm"
+      },
+      "ground_c": {
+        "type": "number",
+        "minimum": -30,
+        "maximum": 40,
+        "default": 10,
+        "x-unit": "degC",
+        "title": "Temperature of the ground under the lowest floor"
+      },
+      "air_changes_per_h": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 20,
+        "default": 0.5,
+        "title": "Air changes per hour"
+      },
+      "gains_w_per_m2": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 0,
+        "x-unit": "W/m2",
+        "title": "People and equipment, per square metre of floor"
+      },
+      "window_g": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.5,
+        "x-unit": "1",
+        "title": "Share of the sun's heat through a window that states none"
+      },
+      "window_frame_share": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.9,
+        "default": 0.25,
+        "x-unit": "1",
+        "title": "Share of a window that is frame"
+      },
+      "rooms": {
+        "type": "array",
+        "default": [],
+        "title": "Rooms to count (all when empty)",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcSpace"
+            ]
+          }
+        }
+      },
+      "unheated": {
+        "type": "array",
+        "default": [],
+        "title": "Rooms with no heater (none when empty)",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcSpace"
+            ]
+          }
+        }
+      },
+      "cooling_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "x-unit": "degC",
+        "title": "A cooler keeps the cooled rooms at most this warm (none cools when not given)"
+      },
+      "uncooled": {
+        "type": "array",
+        "default": [],
+        "title": "Heated rooms with no cooler (none when empty)",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcSpace"
+            ]
+          }
+        }
+      },
+      "room_c": {
+        "type": "array",
+        "default": [],
+        "title": "Heated rooms kept at their own temperature (the others at the rooms' temperature)",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "room",
+            "c"
+          ],
+          "properties": {
+            "room": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcSpace"
+                ]
+              },
+              "title": "Room"
+            },
+            "c": {
+              "type": "number",
+              "minimum": -50,
+              "maximum": 50,
+              "x-unit": "degC",
+              "title": "Its temperature"
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "air",
+      "kind": "field"
+    },
+    {
+      "id": "heating",
+      "kind": "field"
+    },
+    {
+      "id": "cooling",
+      "kind": "field",
+      "when": "cooling_c"
+    },
+    {
+      "id": "weather",
+      "kind": "series"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "budget": {
+    "maxRooms": 2000
+  },
+  "run": {
+    "env": "builtin",
+    "gpu": "none",
+    "timeoutS": 900
+  }
+}

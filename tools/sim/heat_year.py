@@ -16,7 +16,10 @@ The solver ``ginnung.heat-year``. It reads the rooms and what bounds them from `
   ``shade``: the direct sun by the bin of its direction, the sky's light by the share of sky seen),
   and is laid on the room's heat stores by area;
 - a heater holds the air at the wanted temperature (``inside_c``, or the room's own in ``room_c``)
-  whenever it would be colder. Nothing cools.
+  whenever it would be colder;
+- with ``cooling_c`` (0.6.0), an ideal cooler holds the air of every heated room that ``uncooled``
+  does not name at ``cooling_c`` whenever it would be warmer: the heater mirrored, in the same
+  network and the same step. Without it nothing cools, and the result is 0.5.0's byte for byte.
 
 Every heat store is joined to its own room's air and to nothing else, so an hour is solved by
 elimination, for all rooms at once.
@@ -157,11 +160,13 @@ NOT_A_ROOM, HEATED_ELSEWHERE = -1, -2
 THIN_M2K_W = 1e-6
 
 
-def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[str] = (), kept: Optional[dict] = None) -> dict:
-    """The rooms as one set of arrays: per room what joins its air to the outside and the temperature
-    its heater keeps, per heat store its room and what joins it to the air and to the other side, and
-    the sun through each room's windows per hour. Also what had to be left out or assumed, by name.
-    ``kept`` holds the heated rooms kept at their own temperature (``room_c``)."""
+def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[str] = (), kept: Optional[dict] = None,
+            uncooled: Iterable[str] = ()) -> dict:
+    """The rooms as one set of arrays: per room what joins its air to the outside, the temperature
+    its heater keeps and, with ``cooling_c``, whether a cooler holds it at that or cooler; per heat
+    store its room and what joins it to the air and to the other side; and the sun through each
+    room's windows per hour. Also what had to be left out or assumed, by name. ``kept`` holds the
+    heated rooms kept at their own temperature (``room_c``); ``uncooled`` the heated rooms with no cooler."""
     sun = sun_vectors(weather["latitude"], weather["longitude"], weather["zone"])
     bins = sun_bin(sun)
     count = len(zones)
@@ -178,6 +183,10 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
     kept = kept or {}
     inside = float(inputs.get("inside_c", 20.0))
     setpoint = np.array([kept.get(zone["ref"], inside) for zone in zones])
+    cooling_c = inputs.get("cooling_c")
+    no_cooler = set(uncooled)
+    cooled = np.array([cooling_c is not None and zone["ref"] not in no_cooler for zone in zones], dtype=bool) & ~no_heater
+    cool_at = np.full(count, np.inf if cooling_c is None else float(cooling_c))
     elsewhere: list[float] = []                  # per store, the temperature of a heated room beside it that the run does not count
     missing: list[tuple[int, dict]] = []
     no_store: list[str] = []
@@ -249,14 +258,16 @@ def network(zones: list[dict], inputs: dict, weather: dict, unheated: Iterable[s
             "gains": float(inputs["gains_w_per_m2"]) * np.array([zone["areaM2"] for zone in zones]) * ~no_heater,
             "otherRoom": np.array(other_room, dtype=np.int64), "unheated": no_heater,
             "setpoint": setpoint, "elsewhere": np.array(elsewhere), "kept": dict(kept),
+            "cooled": cooled, "coolSetpoint": cool_at,
             "missing": missing, "noStore": sorted(set(no_store)), "noG": sorted(set(no_g)),
             "noShare": sorted(set(no_share)), "noShade": sorted(set(no_shade)), "anyShade": any_shade,
             "sunFree": sun_free, "sunShaded": sun_shaded}
 
 
 def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, start: Optional[tuple] = None) -> tuple:
-    """One year, hour by hour. Returns the air's temperature and the heater's power per hour and
-    room, and the state at the year's end (to start the next year from)."""
+    """One year, hour by hour. Returns the air's temperature, the heater's power and the cooler's
+    power (what it takes out, 0 or more) per hour and room, and the state at the year's end (to
+    start the next year from)."""
     count, room_of = net["count"], net["roomOf"]
     setpoint = net.get("setpoint", np.full(count, inside_c))
     air = setpoint.astype(np.float64) if start is None else start[0].copy()
@@ -274,6 +285,10 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
     sun_on_air = np.where(net["hasStore"], 0.0, 1.0)
     temps = np.empty((HOURS, count), dtype=np.float32)
     power = np.empty((HOURS, count), dtype=np.float32)
+    chill = np.zeros((HOURS, count), dtype=np.float32)
+    has_cooler = net.get("cooled", np.zeros(count, dtype=bool))
+    cool_at = net.get("coolSetpoint", np.full(count, np.inf))
+    cools = bool(has_cooler.any())
     between = net.get("otherRoom", np.full(len(room_of), NOT_A_ROOM))
     no_heater = net.get("unheated", np.zeros(count, dtype=bool))
     for h in range(HOURS):
@@ -287,12 +302,18 @@ def run_year(net: dict, outside: np.ndarray, inside_c: float, ground_c: float, s
         floating = (free_in + per_room(net["toAir"] * rhs / own)) / reduced
         heated = (floating < setpoint) & ~no_heater
         now = np.where(heated, setpoint, floating)
+        if cools:                                 # the heater mirrored: held at cooling_c when it would be warmer
+            cooled = (floating > cool_at) & has_cooler
+            now = np.where(cooled, cool_at, now)
         store = (rhs + net["toAir"] * now[room_of]) / own if len(room_of) else store
         need = whole * setpoint - per_room(net["toAir"] * store) - free_in
         power[h] = np.where(heated, np.clip(need, 0.0, None), 0.0)
+        if cools:
+            took = per_room(net["toAir"] * store) + free_in - whole * now
+            chill[h] = np.where(cooled, np.clip(took, 0.0, None), 0.0)
         temps[h] = now
         air = now
-    return temps, power, (air, store)
+    return temps, power, chill, (air, store)
 
 
 # ------------------------------------------------------------------------------------- the result
@@ -315,9 +336,35 @@ def _cut(net: dict, z: int) -> str:
     return f"; shade cuts the sun through its windows by {(1.0 - float(net['sunShaded'][z]) / free) * 100:.0f} %"
 
 
+def _over(temps: np.ndarray, z: int, inputs: dict, cools: bool) -> str:
+    """The hours a room that is not cooled is warmer than ``cooling_c``, as words; nothing without cooling."""
+    if not cools:
+        return ""
+    c = float(inputs["cooling_c"])
+    return f"; {int((temps[:, z] > c).sum()):,} hour(s) over {c:g} °C, not cooled"
+
+
+def _cooling_event(zones: list[dict], weather: dict, chill: np.ndarray, inputs: dict, z: int) -> dict:
+    """A cooled room's event, at its hardest hour of cooling."""
+    year, outside, c = weather["year"], weather["outside"], float(inputs["cooling_c"])
+    zone = zones[z]
+    box = zone["boxM"]
+    middle = [round((lo + hi) / 2, 3) for lo, hi in zip(box["min"], box["max"])]
+    if chill[:, z].max() <= 0:
+        return {"t": 0.0, "kind": "cooling", "ref": zone["ref"], "at": middle,
+                "text": f"{zone['ref']} is cooled to {c:g} °C: needs no cooling all year"}
+    hardest = int(chill[:, z].argmax())
+    return {"t": hardest * HOUR_S, "kind": "cooling", "ref": zone["ref"], "at": middle,
+            "text": f"{zone['ref']} is cooled to {c:g} °C: {chill[:, z].sum(dtype=np.float64) / 1000:,.0f} kWh over the year and at most "
+                    f"{chill[hardest, z]:,.0f} W, on {when(year, hardest)} with {outside[hardest]:.1f} °C outside; "
+                    f"{int((chill[:, z] > 0).sum()):,} hour(s) of cooling"}
+
+
 def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, power: np.ndarray, inputs: dict,
-            assumptions: list[str], file_name: str) -> list[dict]:
+            assumptions: list[str], file_name: str, chill: Optional[np.ndarray] = None) -> list[dict]:
     year, outside = weather["year"], weather["outside"]
+    cools = chill is not None
+    cooled = net.get("cooled", np.zeros(len(zones), dtype=bool))
     events = []
     for z, zone in enumerate(zones):
         hardest, warmest = int(power[:, z].argmax()), int(temps[:, z].argmax())
@@ -328,7 +375,8 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             coldest = int(temps[:, z].argmin())
             events.append({"t": coldest * HOUR_S, "kind": "room", "ref": zone["ref"], "at": middle,
                            "text": f"{zone['ref']} is not heated: coldest {temps[coldest, z]:.1f} °C on {when(year, coldest)}, "
-                                   f"warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}{_cut(net, z)}"})
+                                   f"warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}{_cut(net, z)}"
+                                   f"{_over(temps, z, inputs, cools)}"})
             continue
         if power[:, z].max() > 0:
             needs = (f"needs {power[:, z].sum(dtype=np.float64) / 1000:,.0f} kWh over the year and at most {power[hardest, z]:,.0f} W, "
@@ -337,7 +385,10 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
             needs = "needs no heating all year"
         events.append({"t": hardest * HOUR_S, "kind": "room", "ref": zone["ref"], "at": middle,
                        "text": f"{zone['ref']} {needs}; warmest {temps[warmest, z]:.1f} °C on {when(year, warmest)}; "
-                               f"{too_warm:,} hour(s) over {TOO_WARM_C:g} °C{_cut(net, z)}"})
+                               f"{too_warm:,} hour(s) over {TOO_WARM_C:g} °C{_cut(net, z)}"
+                               f"{_over(temps, z, inputs, cools and not cooled[z])}"})
+        if cools and cooled[z]:
+            events.append(_cooling_event(zones, weather, chill, inputs, z))
     for z, s in net["missing"]:
         events.append({"t": 0.0, "kind": "missing", "ref": s["ref"],
                        "text": f"{s['ref']} ({s['kind']}, {s['areaM2']:.1f} m2 of {zones[z]['ref']}) has no U-value: it is left out, "
@@ -352,9 +403,22 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
         events.append({"t": worst * HOUR_S, "kind": "worst",
                        "text": f"the hardest hour is {when(year, worst)}: {heated} room(s) need {together[worst]:,.0f} W "
                                f"together with {outside[worst]:.1f} °C outside{left_out}"})
+    if cools:
+        taken = chill.sum(axis=1, dtype=np.float64)
+        hottest = int(taken.argmax())
+        n_cooled = int(cooled.sum())
+        if taken.max() > 0:
+            events.append({"t": hottest * HOUR_S, "kind": "worst-cooling",
+                           "text": f"the hardest hour of cooling is {when(year, hottest)}: {n_cooled} room(s) need {taken[hottest]:,.0f} W "
+                                   f"of cooling together with {outside[hottest]:.1f} °C outside{left_out}"})
     events.append({"t": 0.0, "kind": "total",
                    "text": f"{heated} room(s) need {together.sum() / 1000:,.0f} kWh of heating over the year, "
                            f"{together.sum() / 1000 / floor:,.1f} kWh per m2 of floor, kept at {float(inputs['inside_c']):g} °C or warmer{left_out}"})
+    if cools:
+        cooled_floor = sum(zone["areaM2"] for z, zone in enumerate(zones) if cooled[z])
+        events.append({"t": 0.0, "kind": "total-cooling",
+                       "text": f"{n_cooled} room(s) need {taken.sum() / 1000:,.0f} kWh of cooling over the year, "
+                               f"{taken.sum() / 1000 / cooled_floor:,.1f} kWh per m2 of floor, kept at {float(inputs['cooling_c']):g} °C or cooler{left_out}"})
     said = [f"the weather is {weather['city']} ({weather['latitude']:.2f}°, {weather['longitude']:.2f}°, UTC{weather['zone']:+g}), "
             f"from {file_name}; the year is run twice and the second is kept",
             f"the ground is {float(inputs['ground_c']):g} °C all year; the air changes {float(inputs['air_changes_per_h']):g} times an hour; "
@@ -373,6 +437,14 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
         said.append(f"{int(net['unheated'].sum())} room(s) have no heater: {_named([z['ref'] for i, z in enumerate(zones) if net['unheated'][i]])}; "
                     "what passes between such a room and the room beside it follows the temperature of the hour before, and people "
                     "and equipment give nothing there")
+    if cools:
+        said.append(f"an ideal cooler holds the air of {int(cooled.sum())} room(s) at {float(inputs['cooling_c']):g} °C or cooler whenever it would be "
+                    "warmer, with no limit on its power; it takes out heat only (no moisture), and what it takes out is heat, not the "
+                    "electricity a machine would use")
+        warm = [zone["ref"] for z, zone in enumerate(zones) if not net["unheated"][z] and not cooled[z]]
+        if warm:
+            said.append(f"{len(warm)} heated room(s) have no cooler: {_named(warm)}; what passes between one of them and a cooled room "
+                        "beside it kept at the same heating temperature is not counted")
     if net["noShare"]:
         said.append(f"{len(net['noShare'])} window(s) do not say how much of them is glass and let the sun in through "
                     f"{(1 - float(inputs['window_frame_share'])) * 100:.0f} % of their area: {_named(net['noShare'])}")
@@ -387,6 +459,31 @@ def _events(zones: list[dict], net: dict, weather: dict, temps: np.ndarray, powe
 
 def _span(values: np.ndarray, least: float) -> list[float]:
     return [float(math.floor(min(values.min(), least))), float(math.ceil(max(values.max(), least + 1)))]
+
+
+def _cooled_rooms(all_zones: list[dict], zones: list[dict], inputs: dict, no_heater: list[str], kept: dict) -> list[str]:
+    """The refs ``uncooled`` names, after refusing what cannot be cooled as asked: rooms with no cooler
+    and no ``cooling_c``; no room left to cool; a heater and a cooler that would work against each other."""
+    uncooled = named_zones(all_zones, list(inputs.get("uncooled", [])), "inputs.uncooled")
+    cooling_c = inputs.get("cooling_c")
+    if cooling_c is None:
+        if uncooled:
+            raise SimError("inputs.uncooled", "names rooms with no cooler, but cooling_c is not given: nothing cools")
+        return uncooled
+    cooling_c = float(cooling_c)
+    cooled = [zone["ref"] for zone in zones if zone["ref"] not in no_heater and zone["ref"] not in uncooled]
+    if not cooled:
+        raise SimError("inputs.uncooled", "every heated room of the run is named as uncooled: there is nothing to cool")
+    for i, said in enumerate(inputs.get("room_c") or []):
+        ref = next(z["ref"] for z in all_zones if said["room"] in (z["ref"], z["globalId"]))
+        if ref in cooled and float(said["c"]) > cooling_c:
+            raise SimError(f"inputs.room_c[{i}].c", f"{ref} is kept at {float(said['c']):g} °C, warmer than cooling_c {cooling_c:g} °C: "
+                                                    "its heater and its cooler would work against each other")
+    inside = float(inputs["inside_c"])
+    if cooling_c < inside and any(ref not in kept for ref in cooled):
+        raise SimError("inputs.cooling_c", f"{cooling_c:g} °C is below inside_c {inside:g} °C: the heater and the cooler would work "
+                                           "against each other")
+    return uncooled
 
 
 def solve(run: Path) -> dict:
@@ -407,26 +504,32 @@ def solve(run: Path) -> dict:
     file_name = input_file(inputs["weather"], ("epw",), "inputs.weather")
     weather = read_epw(run / "in" / "files" / file_name)
     kept = room_temperatures(thermal["zones"], inputs, no_heater)
-    net = network(zones, inputs, weather, no_heater, kept)
+    uncooled = _cooled_rooms(thermal["zones"], zones, inputs, no_heater, kept)
+    net = network(zones, inputs, weather, no_heater, kept, uncooled)
     if not any(s["uWPerM2K"] is not None for zone in zones for s in zone["surfaces"]):
         raise SimError("thermal", "nothing that bounds the rooms has a U-value: there is nothing to count")
 
     inside, ground = float(inputs["inside_c"]), float(inputs["ground_c"])
-    _first, _power, state = run_year(net, weather["outside"], inside, ground)
-    temps, power, _state = run_year(net, weather["outside"], inside, ground, state)
+    _first, _power, _chill, state = run_year(net, weather["outside"], inside, ground)
+    temps, power, chill, _state = run_year(net, weather["outside"], inside, ground, state)
+    cools = inputs.get("cooling_c") is not None
 
-    events = _events(zones, net, weather, temps, power, inputs, thermal["assumptions"], file_name)
+    events = _events(zones, net, weather, temps, power, inputs, thermal["assumptions"], file_name, chill if cools else None)
     out = run / "out"
     rooms = [{"ref": zone["ref"], "globalId": zone["globalId"], "boxM": zone["boxM"]} for zone in zones]
-    for item, values in (("air", temps), ("heating", power)):
+    for item, values in (("air", temps), ("heating", power), *((("cooling", chill),) if cools else ())):
         (out / item).mkdir(parents=True, exist_ok=True)
         write_json(out / item / "spaces.json", rooms)
         (out / item / "frames.npy").write_bytes(npy_bytes(values, "<f4"))
     together = power.sum(axis=1, dtype=np.float64)
-    write_json(out / "weather.json", {"series": [
+    series = [
         {"id": "outside_c", "quantity": "air_temperature", "unit": "degC", "v": [round(float(v), 2) for v in weather["outside"]]},
         {"id": "sun_w_per_m2", "quantity": "irradiance", "unit": "W/m2", "v": [round(float(v), 1) for v in weather["global"]]},
-        {"id": "heating_w", "quantity": "heat_flow", "unit": "W", "v": [round(float(v), 1) for v in together]}]})
+        {"id": "heating_w", "quantity": "heat_flow", "unit": "W", "v": [round(float(v), 1) for v in together]}]
+    if cools:
+        series.append({"id": "cooling_w", "quantity": "heat_flow", "unit": "W",
+                       "v": [round(float(v), 1) for v in chill.sum(axis=1, dtype=np.float64)]})
+    write_json(out / "weather.json", {"series": series})
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     solver = info["solver"]
 
@@ -446,6 +549,7 @@ def solve(run: Path) -> dict:
         "compression": "none", "grid": None,
         "items": [on_rooms("air", "air_temperature", "degC", _span(temps, inside - 1)),
                   on_rooms("heating", "heat_flow", "W", [0.0, float(math.ceil(max(power.max(), 1.0)))]),
+                  *([on_rooms("cooling", "heat_flow", "W", [0.0, float(math.ceil(max(chill.max(), 1.0)))])] if cools else []),
                   {"id": "weather", "kind": "series", "file": "weather.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}
     write_json(out / "result.json", record)

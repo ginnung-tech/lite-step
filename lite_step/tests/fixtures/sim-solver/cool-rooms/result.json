@@ -1,0 +1,88 @@
+{
+  "result": "1.0",
+  "runId": "run-c001ed000001",
+  "title": "A summer day, the living room cooled",
+  "sim": {
+    "solver": "ginnung.heat-year",
+    "version": "0.6.0",
+    "solverSha256": "0000000000000000000000000000000000000000000000000000000000000009",
+    "level": "experimental",
+    "method": "A year of hours from a weather file: each room's air is one temperature, each wall, roof and floor one heat store between two resistances, windows let the sun in as far as what stands in its way lets it, a heater holds the air at the wanted temperature or warmer and, when asked, an ideal cooler at the cooling temperature or cooler; solved hour by hour (backward Euler)",
+    "scenario": "a-cooled-year",
+    "scenarioSha256": "29810d434f343ea15d4a61ded4b6bd6da7290390ecb62482bfa543d674eeece4",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "0000000000000000000000000000000000000000000000000000000000000008",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 3600.0,
+    "frames": 24,
+    "complete": true,
+    "calendar": {
+      "start": "2021-07-03T00:00"
+    }
+  },
+  "compression": "none",
+  "grid": null,
+  "items": [
+    {
+      "id": "air",
+      "kind": "field",
+      "on": "space",
+      "quantity": "air_temperature",
+      "unit": "degC",
+      "dtype": "<f4",
+      "scale": 1.0,
+      "offset": 0.0,
+      "range": [
+        18.0,
+        28.0
+      ],
+      "spaces": "air/spaces.json"
+    },
+    {
+      "id": "heating",
+      "kind": "field",
+      "on": "space",
+      "quantity": "heat_flow",
+      "unit": "W",
+      "dtype": "<f4",
+      "scale": 1.0,
+      "offset": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "spaces": "heating/spaces.json"
+    },
+    {
+      "id": "cooling",
+      "kind": "field",
+      "on": "space",
+      "quantity": "heat_flow",
+      "unit": "W",
+      "dtype": "<f4",
+      "scale": 1.0,
+      "offset": 0.0,
+      "range": [
+        0.0,
+        300.0
+      ],
+      "spaces": "cooling/spaces.json"
+    },
+    {
+      "id": "weather",
+      "kind": "series",
+      "file": "weather.json"
+    },
+    {
+      "id": "events",
+      "kind": "events",
+      "file": "events.jsonl"
+    }
+  ]
+}

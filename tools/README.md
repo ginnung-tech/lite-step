@@ -504,15 +504,15 @@ A closed room of 6 x 4 x 2.5 m inside 200 mm of concrete (2.0 W/mK), at 20 °C w
 
 ### The built-in solver: `ginnung.heat-year`
 
-A year of hours from a weather file: what each room's air temperature is and what its heater gives, hour by hour. It is the rung between the cold-day figure of `ginnung.heat-loss` and a full energy program.
+A year of hours from a weather file: what each room's air temperature is and what its heater (and, when asked, its cooler) gives, hour by hour. It is the rung between the cold-day figure of `ginnung.heat-loss` and a full energy program.
 
 ```json
 { "scenario": "1.0", "name": "a-year", "title": "A year in Copenhagen", "solver": "ginnung.heat-year",
-  "inputs": { "weather": "inputs/copenhagen.epw", "inside_c": 20, "gains_w_per_m2": 3 } }
+  "inputs": { "weather": "inputs/copenhagen.epw", "inside_c": 20, "gains_w_per_m2": 3, "cooling_c": 26 } }
 ```
 
 - **The weather file** is an EnergyPlus weather file (`.epw`) of 8,760 hours, kept beside the scenario under `inputs/` (`model/simulations/inputs/copenhagen.epw`). The runner copies it into the run; another file is another run. A file with a gap, a leap year's 8,784 hours or a year that does not start on 1 January is refused with the line, and so is a link under `inputs/` that leads to a file elsewhere. The dates of the result are those of the file's first year, or of 2001 when that is a leap year.
-- **Inputs:** `weather` (required), `inside_c` (20: the heater keeps the air at least this warm; nothing cools), `ground_c` (10), `air_changes_per_h` (0.5), `gains_w_per_m2` (0: people and equipment, every hour), `window_g` (0.5: for a window that states no `SolarHeatGainTransmittance`), `window_frame_share` (0.25), `unheated` (rooms with no heater; none), `room_c` (heated rooms at their own temperature; none), `rooms`.
+- **Inputs:** `weather` (required), `inside_c` (20: the heater keeps the air at least this warm), `cooling_c` (none: with it, a cooler keeps the air of every heated room at most this warm; without it nothing cools), `uncooled` (heated rooms with no cooler; none), `ground_c` (10), `air_changes_per_h` (0.5), `gains_w_per_m2` (0: people and equipment, every hour), `window_g` (0.5: for a window that states no `SolarHeatGainTransmittance`), `window_frame_share` (0.25), `unheated` (rooms with no heater, and so no cooler; none), `room_c` (heated rooms at their own temperature; none), `rooms`.
 - **Method**, per room, one step per hour (backward Euler):
   - the air is one temperature and holds 10,000 J/K per m2 of floor (air and furniture);
   - a wall, roof or floor to the outside or the ground is two resistances with one heat store between them, at the middle of the construction's own resistance. What it stores is thickness x density x specific heat of its layers, as IFC states them; a construction that does not say is counted at 110 kJ/m2K and named;
@@ -520,19 +520,23 @@ A year of hours from a weather file: what each room's air temperature is and wha
   - two heated rooms kept at different temperatures (`room_c`, as in `ginnung.heat-loss`) pass heat as a room with no heater does with its neighbour (below), and each heater holds its own room's temperature;
   - a room named in `unheated` has no heater and gets nothing from people and equipment: its air floats all year. Heat passes between it and the rooms beside it: each room counts the whole of what passes through the wall between them, with half the wall's heat store, towards the other room's air of the hour before;
   - a window or a door stores nothing: `U x A` to the outside;
-  - the sun comes in through the glass of windows, and of doors that have a pane: through the glazed share of each where it is known, else through `1 - window_frame_share` of a window: the file's direct radiation at the sun's angle to the glass, its diffuse radiation by the share of sky the window sees, and a fifth of what falls on the ground. The sun's place is computed from the file's latitude, longitude and time zone. Nothing shades;
-  - the heater holds the air at `inside_c` (or the room's own in `room_c`) whenever it would be colder. The year is run twice and the second is kept.
+  - the sun comes in through the glass of windows, and of doors that have a pane: through the glazed share of each where it is known, else through `1 - window_frame_share` of a window: the file's direct radiation at the sun's angle to the glass, its diffuse radiation by the share of sky the window sees, and a fifth of what falls on the ground. The sun's place is computed from the file's latitude, longitude and time zone. A window that states a `shade` (0.5.0) gets the direct sun by the share of it the sun reaches from where it stands, and the sky's light by the share of sky it sees;
+  - the heater holds the air at `inside_c` (or the room's own in `room_c`) whenever it would be colder. The year is run twice and the second is kept;
+  - with `cooling_c` (0.6.0), an ideal cooler holds the air of every heated room that `uncooled` does not name at `cooling_c` whenever it would be warmer: the heater mirrored, in the same network and the same hourly step. It has no limit on its power and takes out heat only (no moisture); what it takes out is heat, not the electricity a machine uses. Refused: `uncooled` with no `cooling_c`, every heated room named in `uncooled`, `cooling_c` below `inside_c`, and a cooled room's `room_c` above `cooling_c` (heater and cooler would work against each other). Without `cooling_c` a result is the same bytes as 0.5.0's.
 - **Result:** 8,760 frames an hour apart, with `time.calendar` saying which hour the first one is.
-  - `air` and `heating`: a number per room and hour (`field` `on: "space"`, °C and W), each in one array for the whole year;
-  - `weather`: the outside temperature, the sun on the ground and the heating of all rooms together, as series;
-  - events: per room what it needs over the year and at its hardest hour, its warmest hour and its hours over 26 °C; the hardest hour of all; the year's total and per m2 of floor; what was left out (`missing`: a surface with no U-value is not counted, and the totals say how many) and everything assumed.
-- **Level** `experimental`. **Not:** shading, sun on walls and roofs, cooling, schedules, thermal bridges other than the edge of the glass, moisture, a ground that follows the season. It is not an energy-frame calculation.
+  - `air` and `heating`, and with `cooling_c` also `cooling` (what the cooler takes out, 0 or more): a number per room and hour (`field` `on: "space"`, °C and W), each in one array for the whole year;
+  - `weather`: the outside temperature, the sun on the ground and the heating of all rooms together, as series, and with `cooling_c` the cooling of all rooms together (`cooling_w`);
+  - events: per room what it needs over the year and at its hardest hour, its warmest hour and its hours over 26 °C; the hardest hour of all; the year's total and per m2 of floor; what was left out (`missing`: a surface with no U-value is not counted, and the totals say how many) and everything assumed. With `cooling_c`: per cooled room what its cooler takes out over the year and at its hardest hour, and how many hours it runs (`cooling`); for a room that is not cooled its hours over `cooling_c`; the hardest hour of cooling of all (`worst-cooling`) and the year's cooling, per m2 of the cooled rooms' floor (`total-cooling`).
+- **Level** `experimental`. **Not:** a shade that moves with the season, sun on walls and roofs, a cooler of limited power or one that dries the air, schedules, thermal bridges other than the edge of the glass, moisture, a ground that follows the season. It is not an energy-frame calculation.
 
 #### Checked by hand (heat over a year)
 
 - In weather that is -12 °C every hour with no sun, the closed concrete box of the heat-loss check needs 10,341.2 W every hour of the year, to 0.1 W: the steady loss, hour after hour.
 - A room whose air holds 240,000 J/K and loses 100 W/K, left alone at 20 °C in 0 °C weather, is at 8.0, 3.2 and 1.28 °C after one, two and three hours: `T x C / (C + H x 3600)` each hour. The true answer falls faster (`exp(-1.5)` an hour): an hourly step is coarse for a room that light.
 - At 55.7° N at midwinter the midday sun stands 10.85° over the horizon, in the south.
+- Cooling (0.6.0). The same concrete box in weather that is 35 °C every hour, with the ground at 35 °C and no sun, cooled to 26 °C: every surface and the air change have 9 K across them, so the cooler takes out the steady loss reversed, `(50 x 3.704 + 24 x 4.167 + 24 x 3.704 + 0.34 x 0.5 x 60) x 9` = 384.27 W/K x 9 K = 3,458.5 W every hour, to 0.1 W (30,296 kWh over the year), and nothing is heated.
+- A room with no losses whose air holds 240,000 J/K and gets 1,000 W from people and equipment, starting at 20 °C and cooled to 26 °C: the cooler takes out `1,000 - 240,000 x 6 / 3,600` = 600 W in the first hour and 1,000 W in every hour after.
+- The shaded window of the shading check, in weather at 24 °C all year and cooled to 24 °C: window and air change have nothing across them, so the cooler takes out exactly the sun that comes through the glass, hour by hour, and the shade that halves the sun and the sky halves the cooling but for the ground's light.
 
 ### Your own solver
 

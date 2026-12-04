@@ -1,0 +1,8 @@
+{"t": 0.0, "kind": "room", "ref": "space:living", "at": [2.0, 1.5, 1.25], "text": "space:living needs no heating all year; warmest 26.0 °C on 3 Jul at 14:00; 0 hour(s) over 26 °C"}
+{"t": 57600.0, "kind": "cooling", "ref": "space:living", "at": [2.0, 1.5, 1.25], "text": "space:living is cooled to 26 °C: 1 kWh over the year and at most 300 W, on 3 Jul at 16:00 with 30.0 °C outside; 5 hour(s) of cooling"}
+{"t": 0.0, "kind": "room", "ref": "space:bed", "at": [6.1, 1.5, 1.25], "text": "space:bed needs no heating all year; warmest 27.5 °C on 3 Jul at 17:00; 7 hour(s) over 26 °C; 7 hour(s) over 26 °C, not cooled"}
+{"t": 57600.0, "kind": "worst-cooling", "text": "the hardest hour of cooling is 3 Jul at 16:00: 1 room(s) need 300 W of cooling together with 30.0 °C outside"}
+{"t": 0.0, "kind": "total", "text": "2 room(s) need 0 kWh of heating over the year, 0.0 kWh per m2 of floor, kept at 20 °C or warmer"}
+{"t": 0.0, "kind": "total-cooling", "text": "1 room(s) need 1 kWh of cooling over the year, 0.1 kWh per m2 of floor, kept at 26 °C or cooler"}
+{"t": 0.0, "kind": "assumed", "text": "an ideal cooler holds the air of 1 room(s) at 26 °C or cooler whenever it would be warmer, with no limit on its power; it takes out heat only (no moisture), and what it takes out is heat, not the electricity a machine would use"}
+{"t": 0.0, "kind": "assumed", "text": "1 heated room(s) have no cooler: space:bed; what passes between one of them and a cooled room beside it kept at the same heating temperature is not counted"}

@@ -432,7 +432,8 @@ def test_every_refusal_of_the_contract_is_refused_at_its_path(case, tmp_path):
         elif "solver" in case["base"]:
             check_solver(doc)
         else:
-            check_scenario(doc, json.loads((CONTRACT / "egress-solver.json").read_text(encoding="utf-8")))
+            against = "heat-year-solver.json" if case["base"].startswith("heat-year") else "egress-solver.json"
+            check_scenario(doc, json.loads((CONTRACT / against).read_text(encoding="utf-8")))
     assert refused.value.path == case["path"], f"{case['why']}: refused at {refused.value.path} ({refused.value.reason})"
 
 
@@ -2009,12 +2010,12 @@ def test_a_room_left_alone_cools_as_one_store_does():
     net = {"count": 1, "toOutside": np.array([100.0]), "toGround": np.array([0.0]), "sunIn": np.zeros((8760, 1)), "roomOf": np.zeros(0, dtype=np.int64),
            "stored": none, "toAir": none, "toOther": none, "onGround": np.zeros(0, dtype=bool), "share": none,
            "hasStore": np.array([False]), "airStored": np.array([240_000.0]), "gains": np.array([0.0])}
-    temps, power, _state = heat_year.run_year(net, np.zeros(8760), -50.0, 10.0, (np.array([20.0]), none))
+    temps, power, _chill, _state = heat_year.run_year(net, np.zeros(8760), -50.0, 10.0, (np.array([20.0]), none))
     assert temps[:3, 0] == pytest.approx([8.0, 3.2, 1.28], rel=1e-5)
     assert float(power.max()) == 0.0, "a heater set far below the room gives nothing"
     # The same room with 500 W of sun on its air and no loss but through the 100 W/K: it settles 5 K over the weather.
     net["sunIn"] = np.full((8760, 1), 500.0)
-    temps, _power, _state = heat_year.run_year(net, np.zeros(8760), -50.0, 10.0, (np.array([20.0]), none))
+    temps, _power, _chill, _state = heat_year.run_year(net, np.zeros(8760), -50.0, 10.0, (np.array([20.0]), none))
     assert float(temps[-1, 0]) == pytest.approx(5.0, abs=1e-4)
 
 
@@ -2753,3 +2754,174 @@ def test_one_floor_is_still_given_as_it_always_was(project, tmp_path):
     assert sorted(p.name for p in folder.glob("walkable*")) == ["walkable.json", "walkable.npy"]
     names, _pos, _means = _walked(s)
     assert names == ["walk", "queue", "wait", "door", "window", "out"], "no stair, no stair means"
+
+
+# ------------------------------------------------------------------- cooling (heat-year 0.6.0, sim-solver 1.8)
+
+def _heat_year_solver() -> dict:
+    return json.loads((REPO / "tools" / "sim" / "solvers" / "ginnung.heat-year" / "solver.json").read_text(encoding="utf-8"))
+
+
+def test_an_output_with_when_is_in_a_result_exactly_when_its_input_is_given(tmp_path):
+    """The contract's ``heat-year-solver.json`` is the built-in ``solver.json`` word for word, and its
+    ``cooling`` output (``when: "cooling_c"``) is checked against the scenario's inputs."""
+    from tools.sim.records import check_scenario
+    fixture = json.loads((CONTRACT / "heat-year-solver.json").read_text(encoding="utf-8"))
+    assert fixture == _heat_year_solver(), "the built-in solver is the contract's fixture"
+    solver = check_solver(fixture)
+    check_scenario(json.loads((CONTRACT / "heat-year-scenario.json").read_text(encoding="utf-8")), solver)
+    cooled = {"weather": "inputs/a.epw", "cooling_c": 26}
+    rooms = check_result(CONTRACT / "cool-rooms", solver=solver, inputs=cooled)
+    assert [i["id"] for i in rooms["record"]["items"]] == ["air", "heating", "cooling", "weather", "events"]
+    assert read_npy(CONTRACT / "cool-rooms" / "cooling" / "frames.npy")[16].tolist() == [300.0, 0.0], "the contract's own value"
+    check_result(CONTRACT / "cool-rooms", solver=solver)                    # without the scenario either way is right
+    with pytest.raises(SimError) as refused:
+        check_result(CONTRACT / "cool-rooms", solver=solver, inputs={"weather": "inputs/a.epw"})
+    assert refused.value.path == "items" and "only when 'cooling_c' is given" in refused.value.reason
+
+    shutil.copytree(CONTRACT / "cool-rooms", tmp_path / "r")
+    doc = json.loads((tmp_path / "r" / "result.json").read_text(encoding="utf-8"))
+    doc["items"] = [i for i in doc["items"] if i["id"] != "cooling"]
+    (tmp_path / "r" / "result.json").write_text(json.dumps(doc), encoding="utf-8")
+    check_result(tmp_path / "r", solver=solver, inputs={"weather": "inputs/a.epw"})
+    with pytest.raises(SimError) as missing:
+        check_result(tmp_path / "r", solver=solver, inputs=cooled)
+    assert missing.value.path == "items" and "'cooling' (field) when 'cooling_c' is given" in missing.value.reason
+    every = {**fixture, "outputs": [{"id": o["id"], "kind": o["kind"]} for o in fixture["outputs"]]}
+    with pytest.raises(SimError) as always:
+        check_result(tmp_path / "r", solver=check_solver(every))
+    assert always.value.path == "items", "an output without when is in every result, as before"
+
+
+def test_a_closed_box_in_hot_steady_weather_is_cooled_by_its_steady_loss_reversed(heat_box, tmp_path):
+    """Checked by hand. The closed concrete box with 35 °C outside and in the ground every hour, no sun, cooled
+    to 26 °C: every surface and the air change have 9 K across them, so the cooler takes out
+    (50 x 3.704 + 24 x 4.167 + 24 x 3.704 + 0.34 x 0.5 x 60) x 9 = 384.27 W/K x 9 K = 3,458.5 W every hour."""
+    _epw(tmp_path / "inputs" / "weather.epw", outside=lambda h: 35.0)
+    s = run_year(heat_box, tmp_path, "hot", {"ground_c": 35, "cooling_c": 26})
+    refs, cooling = _rooms_over_the_year(s, "cooling")
+    _refs, heating = _rooms_over_the_year(s, "heating")
+    _refs, air = _rooms_over_the_year(s, "air")
+    by_hand = (50 * U_WALL + 24 * U_ROOF + 24 * U_FLOOR_ON_GROUND + 0.34 * 0.5 * 60) * 9
+    assert by_hand == pytest.approx(3458.47, abs=0.01)
+    assert refs == ["space:room"] and cooling.shape == (8760, 1)
+    assert float(cooling.min()) == pytest.approx(by_hand, abs=0.1) and float(cooling.max()) == pytest.approx(by_hand, abs=0.1)
+    assert float(heating.max()) == 0.0, "nothing is heated at 35 °C"
+    assert float(air.min()) == pytest.approx(26.0) and float(air.max()) == pytest.approx(26.0), "the cooler holds the air where it was asked to"
+
+    record = json.loads((Path(s["folder"]) / "result.json").read_text(encoding="utf-8"))
+    assert [i["id"] for i in record["items"]] == ["air", "heating", "cooling", "weather", "events"]
+    series = json.loads((Path(s["folder"]) / "weather.json").read_text(encoding="utf-8"))["series"]
+    assert [x["id"] for x in series] == ["outside_c", "sun_w_per_m2", "heating_w", "cooling_w"]
+    assert series[3]["v"][100] == pytest.approx(by_hand, abs=0.1)
+    texts = {e["kind"]: e["text"] for e in s["events"]}
+    assert texts["cooling"].startswith(f"space:room is cooled to 26 °C: {by_hand * 8.76:,.0f} kWh over the year and at most 3,458 W")
+    assert texts["cooling"].endswith("; 8,760 hour(s) of cooling")
+    assert texts["total-cooling"] == f"1 room(s) need {by_hand * 8.76:,.0f} kWh of cooling over the year, {by_hand * 8.76 / 24:,.1f} kWh per m2 of floor, kept at 26 °C or cooler"
+    assert texts["worst-cooling"].startswith("the hardest hour of cooling is ") and "1 room(s) need 3,458 W of cooling" in texts["worst-cooling"]
+    assert any(e["kind"] == "assumed" and e["text"].startswith("an ideal cooler holds the air of 1 room(s) at 26 °C") for e in s["events"])
+    assert not any("have no cooler" in e["text"] for e in s["events"])
+
+
+def test_a_room_with_gains_and_no_losses_is_cooled_by_its_gains():
+    """Checked by hand. No surface and no air change: the air holds C = 240,000 J/K and gets 1,000 W from
+    people and equipment. From 20 °C it would float 15 K up in the first hour; held at 26 °C instead, the
+    cooler takes out 1,000 - 240,000 x 6 / 3,600 = 600 W, and every hour after it the whole 1,000 W."""
+    from tools.sim import heat_year
+
+    none = np.zeros(0)
+    net = {"count": 1, "toOutside": np.array([0.0]), "toGround": np.array([0.0]), "sunIn": np.zeros((8760, 1)), "roomOf": np.zeros(0, dtype=np.int64),
+           "stored": none, "toAir": none, "toOther": none, "onGround": np.zeros(0, dtype=bool), "share": none,
+           "hasStore": np.array([False]), "airStored": np.array([240_000.0]), "gains": np.array([1000.0]),
+           "setpoint": np.array([20.0]), "cooled": np.array([True]), "coolSetpoint": np.array([26.0])}
+    temps, power, chill, _state = heat_year.run_year(net, np.full(8760, 30.0), 20.0, 10.0, (np.array([20.0]), none))
+    assert chill[:3, 0].tolist() == pytest.approx([600.0, 1000.0, 1000.0], abs=1e-3)
+    assert float(chill[1:, 0].min()) == pytest.approx(1000.0, abs=1e-3) and float(chill[:, 0].sum(dtype=np.float64)) == pytest.approx(8759 * 1000 + 600, rel=1e-6)
+    assert float(temps.max()) == pytest.approx(26.0) and float(power.max()) == 0.0
+    net["cooled"] = np.array([False])
+    temps, _power, chill, _state = heat_year.run_year(net, np.full(8760, 30.0), 20.0, 10.0, (np.array([20.0]), none))
+    assert float(chill.max()) == 0.0 and temps[:2, 0].tolist() == pytest.approx([35.0, 50.0], abs=1e-3), "with no cooler it only warms"
+
+
+def test_a_cooled_room_behind_a_shaded_window_is_cooled_by_the_sun_its_shade_lets_through(tmp_path):
+    """Checked by hand. The room of the shading check: one window, no heat store, 24 °C outside all year
+    and cooled to 24 °C. Window and air change have nothing across them, so the cooler takes out exactly
+    the sun through the glass, hour by hour; the shade that halves sun and sky halves the cooling but for
+    the ground's light, which no shade cuts."""
+    from tools.sim import heat_year
+
+    weather = heat_year.read_epw(_epw(tmp_path / "weather.epw", outside=lambda h: 24.0, direct=lambda h: 500.0 if 10 <= h % 24 < 14 else 0.0,
+                                      diffuse=lambda h: 100.0 if 8 <= h % 24 < 16 else 0.0))
+    inputs = {"air_changes_per_h": 0.5, "gains_w_per_m2": 0.0, "window_g": 0.5, "window_frame_share": 0.25, "inside_c": 20.0, "cooling_c": 24.0}
+
+    def room(shade) -> dict:
+        return {"ref": "space:hall", "areaM2": 10.0, "volumeM3": 25.0,
+                "surfaces": [{"kind": "window", "ref": "window:south", "areaM2": 2.0, "to": "outside", "uWPerM2K": 1.2,
+                              "azimuthDeg": 180.0, "tiltDeg": 90.0, "gValue": 0.6, "glazedShare": 0.7, "shade": shade}]}
+
+    cooled = {}
+    for name, shade in (("plain", None), ("half", {"sunlit": [0.5] * 324, "skyView": 0.5}), ("dark", {"sunlit": [0.0] * 324, "skyView": 0.0})):
+        net = heat_year.network([room(shade)], inputs, weather)
+        assert net["cooled"].tolist() == [True]
+        _first, _power, _chill, state = heat_year.run_year(net, weather["outside"], 20.0, 10.0)
+        temps, power, chill, _state = heat_year.run_year(net, weather["outside"], 20.0, 10.0, state)
+        assert np.allclose(chill[:, 0], net["sunIn"][:, 0], atol=1e-3), f"{name}: the cooler takes out the sun, hour by hour"
+        assert float(temps.max()) == pytest.approx(24.0, abs=1e-4) and float(power.max()) == 0.0
+        cooled[name] = float(chill.sum(dtype=np.float64))
+    assert cooled["half"] == pytest.approx((cooled["plain"] + cooled["dark"]) / 2, rel=1e-5)
+    assert cooled["dark"] > 0.0, "the ground's light still comes in"
+    plain = heat_year.network([room(None)], {k: v for k, v in inputs.items() if k != "cooling_c"}, weather)
+    assert plain["cooled"].tolist() == [False], "no cooling_c, no cooler"
+
+
+def test_rooms_that_are_not_cooled_say_how_long_they_are_too_warm_and_impossible_cooling_is_refused(two_rooms, tmp_path):
+    _epw(tmp_path / "inputs" / "weather.epw", outside=lambda h: 32.0 if h % 24 >= 12 else 26.0)
+    s = run_year(two_rooms, tmp_path, "one-cooled", {"cooling_c": 25, "uncooled": ["space:bed"], "ground_c": 20})
+    refs, cooling = _rooms_over_the_year(s, "cooling")
+    _refs, air = _rooms_over_the_year(s, "air")
+    living, bed = refs.index("space:living"), refs.index("space:bed")
+    assert float(cooling[:, living].max()) > 0.0 and float(cooling[:, bed].max()) == 0.0
+    assert float(air[:, living].max()) == pytest.approx(25.0, abs=1e-4) and float(air[:, bed].max()) > 25.0
+    rooms = {e["ref"]: e["text"] for e in s["events"] if e["kind"] == "room"}
+    over = int((air[:, bed] > 25.0).sum())
+    assert rooms["space:bed"].endswith(f"; {over:,} hour(s) over 25 °C, not cooled") and over > 0
+    assert "not cooled" not in rooms["space:living"]
+    assert [e["ref"] for e in s["events"] if e["kind"] == "cooling"] == ["space:living"]
+    said = [e["text"] for e in s["events"] if e["kind"] == "assumed"]
+    assert any(t.startswith("1 heated room(s) have no cooler: space:bed;") for t in said)
+
+    def refused(name: str, inputs: dict) -> SimError:
+        with pytest.raises(SimError) as no:
+            run_year(two_rooms, tmp_path, name, inputs)
+        return no.value
+
+    assert refused("nope", {"cooling_c": 25, "uncooled": ["space:nope"]}).path == "inputs.uncooled[0]"
+    assert refused("no-cooling", {"uncooled": ["space:bed"]}).path == "inputs.uncooled"
+    assert refused("all-uncooled", {"cooling_c": 25, "uncooled": ["space:bed", "space:living"]}).path == "inputs.uncooled"
+    assert refused("below", {"cooling_c": 18}).path == "inputs.cooling_c"
+    warm = refused("warm-bath", {"cooling_c": 25, "room_c": [{"room": "space:living", "c": 20}, {"room": "space:bed", "c": 27}]})
+    assert warm.path == "inputs.room_c[1].c" and "space:bed" in warm.reason
+    kept = run_year(two_rooms, tmp_path, "kept-cool", {"cooling_c": 18, "inside_c": 20, "room_c": [{"room": "space:living", "c": 17},
+                                                                                                       {"room": "space:bed", "c": 16}]})
+    assert any(e["kind"] == "total-cooling" and "kept at 18 °C or cooler" in e["text"] for e in kept["events"]), \
+        "below inside_c is allowed when no cooled room is kept at inside_c"
+
+
+def test_cooling_that_never_acts_changes_nothing_and_without_cooling_c_there_is_no_cooling(heat_box, tmp_path):
+    """Without ``cooling_c`` the result is 0.5.0's: no ``cooling`` item, no ``cooling_w``, no cooling events.
+    With a cooler set over every hour's temperature the air and the heating are the same bytes."""
+    _epw(tmp_path / "inputs" / "weather.epw", outside=lambda h: 5.0 + 10.0 * math.sin(2 * math.pi * h / 8760),
+         direct=lambda h: 600.0 if 10 <= h % 24 < 14 else 0.0)
+    plain = run_year(heat_box, tmp_path, "plain", {})
+    never = run_year(heat_box, tmp_path, "never", {"cooling_c": 50})
+    for item in ("air", "heating"):
+        assert (Path(plain["folder"]) / item / "frames.npy").read_bytes() == (Path(never["folder"]) / item / "frames.npy").read_bytes()
+    assert float(_rooms_over_the_year(never, "cooling")[1].max()) == 0.0
+    record = json.loads((Path(plain["folder"]) / "result.json").read_text(encoding="utf-8"))
+    assert [i["id"] for i in record["items"]] == ["air", "heating", "weather", "events"]
+    assert not (Path(plain["folder"]) / "cooling").exists()
+    series = json.loads((Path(plain["folder"]) / "weather.json").read_text(encoding="utf-8"))["series"]
+    assert [x["id"] for x in series] == ["outside_c", "sun_w_per_m2", "heating_w"]
+    assert not any(e["kind"] in ("cooling", "worst-cooling", "total-cooling") or "cool" in e["text"] for e in plain["events"])
+    texts = {e["kind"]: e["text"] for e in never["events"]}
+    assert texts["cooling"] == "space:room is cooled to 50 °C: needs no cooling all year" and "worst-cooling" not in texts
