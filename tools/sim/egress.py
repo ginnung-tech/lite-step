@@ -18,6 +18,8 @@ The method, as ``solver.json`` states it:
   are joined where the stair's surface is within a riser of the floor's level. On a stair a
   person moves at most 0.77 m/s down and 0.57 m/s up in plan, and a stair lets on at most
   1.0 person per metre of width per second.
+- Counterflow: a stair named in ``counterflow`` with the share of its width taken by people coming
+  the other way (fire fighters going up) lets on that much less: ``1.0 x width x (1 - share)``.
 - Everyone starts at once and knows the way. No smoke, no behaviour.
 
 The layers lie side by side in one grid (a blocked column between them), so one search finds
@@ -98,7 +100,7 @@ def _widen(blocked: np.ndarray, cells: int) -> np.ndarray:
 class Floor:
     """The grid a run walks on."""
 
-    def __init__(self, run: Path, closed: list[str], windows: list[str]):
+    def __init__(self, run: Path, closed: list[str], windows: list[str], counterflow: list[dict] | None = None):
         record = _read(run / "in" / "model" / "walkable.json")
         self.cell = float(record["cellM"])
         self.origin = np.array(record["origin"][:2], dtype=np.float64)
@@ -170,6 +172,7 @@ class Floor:
                               "centre": np.array(o["origin"][:2], dtype=np.float64) + self.shift(on)})
         self.free = ~blocked
         self._lay_stairs(run, stairs, len(floors), rx, set(closed), body)
+        self._counterflow(stairs, record.get("skipped", []), closed, counterflow or [])
 
         # Outside: what the edge of a floor's grid reaches without passing a door or a window.
         self.outside = np.zeros(self.shape, dtype=bool)
@@ -209,6 +212,27 @@ class Floor:
                 climbed_up = True
         if climbed_up:
             self._ways_out()
+
+    def _counterflow(self, stairs: list[dict], skipped: list[dict], closed: list[str], said: list[dict]) -> None:
+        """Narrows each stair named in ``counterflow`` by the share of its width people coming the other
+        way take. One that is not a stair of the model, or is named twice, is refused where it is named."""
+        known = {k: s["ref"] for s in [*stairs, *skipped] for k in (s["ref"], s.get("globalId")) if k}
+        walked = {w["ref"]: w for w in self.ways if w["kind"] == "stair"}
+        seen: set[str] = set()
+        for i, one in enumerate(said):
+            ref = known.get(one["stair"])
+            if ref is None:
+                raise SimError(f"inputs.counterflow[{i}].stair", f"'{one['stair']}' is not a stair of this model")
+            if ref in seen:
+                raise SimError(f"inputs.counterflow[{i}].stair", f"{ref} is named twice")
+            seen.add(ref)
+            share = float(one["share"])
+            if ref in walked:
+                walked[ref]["flow"] = STAIR_FLOW * (1.0 - share)
+                walked[ref]["counterflow"] = share
+                self.notes.append({"t": 0.0, "kind": "assumed", "ref": ref,
+                                   "text": f"{ref} has people coming the other way on {share * 100:g} % of its width: it lets on "
+                                           f"{STAIR_FLOW * (1.0 - share):g} person per metre of width per second instead of {STAIR_FLOW:g}"})
 
     def shift(self, layer: int) -> np.ndarray:
         """What is added to a place in the model to stand on ``layer`` of the grid."""
@@ -646,7 +670,7 @@ def solve(run: Path) -> dict:
     out = run / "out"
     (out / "people").mkdir(parents=True, exist_ok=True)
 
-    floor = Floor(run, list(inputs.get("closed", [])), list(inputs.get("windows", [])))
+    floor = Floor(run, list(inputs.get("closed", [])), list(inputs.get("windows", [])), list(inputs.get("counterflow", [])))
     start, groups = _place(floor, _read(run / "in" / "model" / "spaces.json"), inputs["occupants"])
     crowd = Crowd(floor, start, groups, float(inputs.get("walking_speed_m_s", 1.2)))
     max_frames = int(math.floor(duration / FRAME_S)) + 1

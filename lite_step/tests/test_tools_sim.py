@@ -2202,6 +2202,35 @@ def test_people_upstairs_come_down_the_stair_one_a_second_and_leave_by_the_door(
     assert _event(s, "cleared")["t"] >= empty["t"] + by_hand
 
 
+def test_people_coming_up_the_other_way_narrow_the_stair_by_the_share_they_take(two_floors, tmp_path):
+    """Checked by hand. Fire fighters take half the 1 m stair's width: it lets on 1.0 x 1 x (1 - 0.5) = 0.5 person
+    a second, so the 10 people of the upper floor have left it after about 10 / 0.5 = 20 s instead of 10 s."""
+    people = 10
+    base = {"occupants": [{"space": LOFT, "count": people}], "closed": [GALLERY], "duration_s": 300}
+    free = run(two_floors, tmp_path, "free", base)
+    narrowed = run(two_floors, tmp_path, "counterflow", {**base, "counterflow": [{"stair": STAIR, "share": 0.5}]})
+    by_flow = people / (STAIR_FLOW * STAIR_WIDTH_M * 0.5)          # 20 s
+    empty = _event(narrowed, "floor")["t"]
+    assert by_flow - 1.5 <= empty <= by_flow + 4.0, f"empty after {empty} s"
+    assert empty - _event(free, "floor")["t"] == pytest.approx(people / (STAIR_FLOW * STAIR_WIDTH_M), abs=1.5), "10 s later than with the stair to themselves"
+    assert series(narrowed, "people_out")[-1] == people, "everyone still gets out"
+    said = _event(narrowed, "assumed")
+    assert said["ref"] == STAIR and said["text"] == (f"{STAIR} has people coming the other way on 50 % of its width: it lets on "
+                                                     "0.5 person per metre of width per second instead of 1")
+    assert not [e for e in free["events"] if e["kind"] == "assumed"], "with nobody coming the other way nothing is assumed"
+
+
+def test_counterflow_on_what_is_not_a_stair_or_on_one_stair_twice_is_refused_where_it_is_named(two_floors, tmp_path):
+    base = {"occupants": [{"space": LOFT, "count": 1}], "duration_s": 60}
+    for said, path, why in (([{"stair": OUT, "share": 0.3}], "inputs.counterflow[0].stair", "is not a stair of this model"),
+                            ([{"stair": STAIR, "share": 0.3}, {"stair": STAIR, "share": 0.2}], "inputs.counterflow[1].stair", "named twice")):
+        with pytest.raises(SimError) as refused:
+            run(two_floors, tmp_path, "wrong-counterflow", {**base, "counterflow": said})
+        assert refused.value.path == path and why in refused.value.reason
+    closed = run(two_floors, tmp_path, "closed-counterflow", {**base, "closed": [STAIR], "counterflow": [{"stair": STAIR, "share": 0.3}]})
+    assert not [e for e in closed["events"] if e["kind"] == "assumed"], "a closed stair has nobody on it either way"
+
+
 def test_a_stair_is_climbed_more_slowly_than_it_is_walked_down(two_floors, tmp_path):
     s = run(two_floors, tmp_path, "up", {"occupants": [{"space": HALL, "count": 4}], "closed": [OUT], "duration_s": 300})
     names, pos, means = _walked(s)
