@@ -1,4 +1,4 @@
-"""Surface models: the picture a material shows and how it lies (contract ``surfaces`` 1.0).
+"""Surface models: the picture a material shows and how it lies (contract ``surfaces`` 1.1).
 
 ``Surface`` and ``Repeat`` are registry facts (``MaterialDef.surface``); ``Lay`` is the
 per-element override on a ``Material`` selection. They live here, below both the
@@ -19,6 +19,7 @@ MapKind = Literal["diff", "nor_gl", "arm", "disp"]
 Grain = Literal["u", "v", "none"]
 LayWord = Literal["auto", "axis", "run", "fall", "span", "world"]
 RepeatKind = Literal["plain", "row_offset", "random_offset", "stochastic", "per_unit"]
+Axes = Literal["none", "u", "v", "uv"]
 
 #: A texture slug: the folder and file-name stem of an asset, and the key of the
 #: sidecar's ``textures`` map.
@@ -48,6 +49,26 @@ class Repeat(_Strict):
                                  f"integers with num < den")
         elif self.fraction is not None:
             raise ValueError(f"repeat kind {self.kind!r} takes no fraction")
+        return self
+
+
+class Vary(_Strict):
+    """Each element shows the image somewhere else (surfaces 1.1): an ``offset`` along
+    the image axes named and a mirror (``flip``) on the axes named, chosen from the
+    element's GlobalId, so neighbouring logs never show the same knot at the same
+    place and two builds give the same picture.
+
+    Name only the axes the image allows: a coursed image (brick, tile) moves along
+    its courses (``offset="u"``) and keeps its bed joints where the lay puts them;
+    a grain may mirror either way.
+    """
+    offset: Axes = "uv"
+    flip: Axes = "none"
+
+    @model_validator(mode="after")
+    def _varies_something(self) -> "Vary":
+        if self.offset == "none" and self.flip == "none":
+            raise ValueError("Vary(offset='none', flip='none') varies nothing; leave it out")
         return self
 
 
@@ -97,6 +118,7 @@ class Surface(_Strict):
     repeat: Repeat = Repeat(kind="plain")
     lay: LayWord = "auto"
     maps: tuple[MapKind, ...] = ("diff",)
+    vary: Optional[Vary] = None
 
     @model_validator(mode="after")
     def _one_source_of_scale(self) -> "Surface":
@@ -114,6 +136,9 @@ class Surface(_Strict):
             raise ValueError(f"surface {self.asset!r}: maps must include 'diff'")
         if len(set(self.maps)) != len(self.maps):
             raise ValueError(f"surface {self.asset!r}: maps repeats a kind")
+        if self.vary is not None and self.repeat.kind == "per_unit":
+            raise ValueError(f"surface {self.asset!r}: per_unit already offsets each element; "
+                             f"give vary or per_unit, not both")
         return self
 
     def size_from(self, geometry: object) -> Optional[tuple[int, int]]:

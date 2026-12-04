@@ -20,10 +20,10 @@ from typing import Any, Callable, Optional
 
 UV_LAYER = "LiteStepSurface"
 MATERIAL_PREFIX = "LiteStep "
-VERSION = "1.0"
+VERSIONS = ("1.0", "1.1")
 RESOLUTIONS = ("1k", "2k", "4k")
 TOP_KEYS = {"surfaces", "frame", "units", "textures", "materials", "elements"}
-MATERIAL_KEYS = {"texture", "sizeMm", "grain", "repeat", "roughness", "metallic"}
+MATERIAL_KEYS = {"texture", "sizeMm", "grain", "repeat", "roughness", "metallic", "vary"}
 ELEMENT_KEYS = {"lay", "origin", "u", "v", "path"}
 
 
@@ -67,7 +67,9 @@ def read_sidecar(path: str) -> dict:
         raise SurfacesError(f"{os.path.basename(path)} cannot be read: {exc}") from exc
     if not isinstance(doc, dict) or set(doc) - TOP_KEYS:
         raise SurfacesError(f"{os.path.basename(path)}: unknown keys {sorted(set(doc) - TOP_KEYS)}")
-    for key, want in (("surfaces", VERSION), ("frame", "z-up"), ("units", "mm")):
+    if doc.get("surfaces") not in VERSIONS:
+        raise SurfacesError(f"{os.path.basename(path)}: surfaces must be one of {VERSIONS}, got {doc.get('surfaces')!r}")
+    for key, want in (("frame", "z-up"), ("units", "mm")):
         if doc.get(key) != want:
             raise SurfacesError(f"{os.path.basename(path)}: {key} must be {want!r}, got {doc.get(key)!r}")
     for name, material in doc.get("materials", {}).items():
@@ -141,18 +143,16 @@ def extra_map_files(doc: dict, sidecar_path: str) -> tuple[dict, list]:
 
 
 def lay_arguments(doc: dict, mapping: Any, global_id: str, material: str) -> dict:
-    """The keyword arguments of ``mapping.uv`` for one element and material."""
+    """The keyword arguments of ``mapping.uv`` for one element and material: the shared
+    ``mapping.element_arguments``, so ``per_unit`` and ``vary`` match the native bundler's."""
     entry = doc["materials"][material]
     lay = doc.get("elements", {}).get(global_id, {}).get(material)
-    kw: dict = {"size_mm": tuple(entry["sizeMm"]), "grain": entry["grain"]}
-    if lay is not None and lay.get("path") is not None:
-        kw["path"] = [tuple(p) for p in lay["path"]]
-        kw["path_v"] = tuple(lay["v"])
-    elif lay is not None:
-        kw["frame"] = {"origin": tuple(lay["origin"]), "u": tuple(lay["u"]), "v": tuple(lay["v"])}
-    if entry["repeat"]["kind"] == "per_unit":
-        kw["offset"] = mapping.unit_offset(global_id, material)
-    return kw
+    return mapping.element_arguments(entry, lay, global_id, material)
+
+
+#: Repeat kinds drawn in Blender as the contract says. ``random_offset`` and ``stochastic`` need not
+#: match between consumers; Blender draws them as plain tiling and says so.
+DRAWN_REPEATS = ("plain", "per_unit", "row_offset")
 
 
 # ------------------------------------------------------------------ inside Blender
@@ -171,9 +171,10 @@ def _surface_material(bpy: Any, name: str, entry: dict, image_path: str, extra: 
     bsdf.location = (100, 0)
     bsdf.inputs["Roughness"].default_value = float(entry["roughness"])
     bsdf.inputs["Metallic"].default_value = float(entry["metallic"])
-    uv = tree.nodes.new("ShaderNodeUVMap")
-    uv.location = (-500, 0)
-    uv.uv_map = UV_LAYER
+    uv_map = tree.nodes.new("ShaderNodeUVMap")
+    uv_map.location = (-900, 0)
+    uv_map.uv_map = UV_LAYER
+    uv = _row_offset(tree, uv_map, entry["repeat"])
     picture = tree.nodes.new("ShaderNodeTexImage")
     picture.location = (-250, 0)
     picture.image = bpy.data.images.load(image_path, check_existing=True)
@@ -207,6 +208,39 @@ def _surface_material(bpy: Any, name: str, entry: dict, image_path: str, extra: 
         tree.links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
         tree.links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
     return material
+
+
+class _Socket:
+    """A node and the name of its UV output, as the image nodes are fed."""
+
+    def __init__(self, node: Any, socket: str):
+        self.outputs = {"UV": node.outputs[socket]}
+
+
+def _row_offset(tree: Any, uv_map: Any, repeat: dict) -> Any:
+    """``row_offset``: ``U' = U + (num / den) * floor(V)`` before every image reads it (the
+    contract's formula; the native engine draws the same). Any other kind: the UVs as baked."""
+    if repeat.get("kind") != "row_offset":
+        return uv_map
+    num, den = repeat["fraction"]
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    split.location = (-750, 0)
+    tree.links.new(uv_map.outputs["UV"], split.inputs["Vector"])
+    row = tree.nodes.new("ShaderNodeMath")
+    row.operation = "FLOOR"
+    row.location = (-600, -100)
+    tree.links.new(split.outputs["Y"], row.inputs[0])
+    shift = tree.nodes.new("ShaderNodeMath")
+    shift.operation = "MULTIPLY_ADD"
+    shift.location = (-450, -100)
+    tree.links.new(row.outputs["Value"], shift.inputs[0])
+    shift.inputs[1].default_value = num / den
+    tree.links.new(split.outputs["X"], shift.inputs[2])
+    join = tree.nodes.new("ShaderNodeCombineXYZ")
+    join.location = (-350, 0)
+    tree.links.new(shift.outputs["Value"], join.inputs["X"])
+    tree.links.new(split.outputs["Y"], join.inputs["Y"])
+    return _Socket(join, "Vector")
 
 
 def _bake(obj: Any, mapping: Any, kw: dict) -> int:
@@ -275,6 +309,9 @@ def apply(sidecar_path: str, log: Callable[[str], None] = print) -> dict:
             continue
         name = names[0]
         slug = doc["materials"][name]["texture"]
+        kind = doc["materials"][name]["repeat"]["kind"]
+        if kind not in DRAWN_REPEATS and name not in made:
+            log(f"Lite-STEP surfaces: material {name!r}: repeat {kind!r} is drawn as plain tiling in Blender")
         if slug in refused:
             flat.append({"globalId": entity.GlobalId, "reason": f"texture {slug!r} refused: {refused[slug]}"})
             continue

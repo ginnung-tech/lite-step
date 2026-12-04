@@ -272,3 +272,70 @@ def test_the_bridge_records_the_sidecar_a_push_named_so_the_panel_offers_it(tmp_
     assert applied == [sidecar]
     assert modules["surfaces"].current_sidecar(scene, loaded) == os.path.abspath(sidecar)
     assert not hasattr(modules["bridge"], "_remap_materials_to_pbr"), "no master materials to rebind to"
+
+
+class _FakeNode:
+    def __init__(self, kind):
+        self.kind, self.operation, self.location = kind, None, None
+        self.inputs = _FakeSockets(self, "in")
+        self.outputs = _FakeSockets(self, "out")
+
+
+class _FakeSocket:
+    def __init__(self, node, name):
+        self.node, self.name, self.default_value = node, name, None
+
+
+class _FakeSockets:
+    def __init__(self, node, side):
+        self.node, self.side, self.made = node, side, {}
+
+    def __getitem__(self, key):
+        return self.made.setdefault(key, _FakeSocket(self.node, key))
+
+
+class _FakeTree:
+    def __init__(self):
+        self.nodes, self.links = self, self
+        self.made, self.linked = [], []
+
+    def new(self, kind_or_from, to=None):
+        if to is not None:                       # links.new(from, to)
+            self.linked.append((kind_or_from, to))
+            return None
+        node = _FakeNode(kind_or_from)
+        self.made.append(node)
+        return node
+
+
+def _evaluate(tree, socket, uv):
+    """Follow the fake node graph back from ``socket`` with the baked ``uv``."""
+    node = socket.node
+    if node.kind == "ShaderNodeUVMap":
+        return uv
+    feeding = {to.name: frm for frm, to in tree.linked if to.node is node}
+    value = lambda name: _evaluate(tree, feeding[name], uv) if name in feeding else node.inputs[name].default_value
+    if node.kind == "ShaderNodeSeparateXYZ":
+        u, v = value("Vector")
+        return u if socket.name == "X" else v
+    if node.kind == "ShaderNodeMath" and node.operation == "FLOOR":
+        import math
+        return math.floor(value(0))
+    if node.kind == "ShaderNodeMath" and node.operation == "MULTIPLY_ADD":
+        return value(0) * value(1) + value(2)
+    if node.kind == "ShaderNodeCombineXYZ":
+        return (value("X"), value("Y"))
+    raise AssertionError(node.kind)
+
+
+def test_row_offset_moves_every_other_row_by_the_fraction_in_blender_too():
+    tree = _FakeTree()
+    uv_map = tree.nodes.new("ShaderNodeUVMap")
+    out = S._row_offset(tree, uv_map, {"kind": "row_offset", "fraction": [1, 2]})
+    socket = out.outputs["UV"]
+    assert _evaluate(tree, socket, (0.25, 0.5)) == (0.25, 0.5)        # row 0: as baked
+    assert _evaluate(tree, socket, (0.25, 1.5)) == (0.75, 1.5)        # row 1: half an image on
+    assert _evaluate(tree, socket, (0.25, 2.5)) == (1.25, 2.5)        # row 2: a whole image on
+    assert _evaluate(tree, socket, (0.25, -0.5)) == (-0.25, -0.5)     # below the origin too
+    assert S._row_offset(tree, uv_map, {"kind": "plain"}) is uv_map
+    assert S._row_offset(tree, uv_map, {"kind": "stochastic"}) is uv_map

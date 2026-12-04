@@ -1,4 +1,4 @@
-"""Surfaces (contract ``surfaces`` 1.0): the mapping, the sidecar, the registry
+"""Surfaces (contract ``surfaces`` 1.1): the mapping, the sidecar, the registry
 facts, and what a compile writes beside the IFC.
 
 The four files in ``fixtures/surfaces/`` are copies of the contract's fixtures;
@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from lite_step.materials.dk import (
-    MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface,
+    MATERIALS, Lay, MasonryModule, MassGeometry, MaterialDef, Render, Repeat, Surface, Vary,
 )
 from lite_step.models import (
     Box, Element, Extrude, LayerSet, Material, Mesh, Point, Point2D, Project, Roof, Site, Slab, Storey,
@@ -42,7 +42,7 @@ def _json(name: str) -> dict:
 # ------------------------------------------------------------------ the mapping
 
 _MAPPING = _json("mapping.json")
-_UV_ARGS = ("point", "normal", "size_mm", "grain", "frame", "path", "path_v", "offset")
+_UV_ARGS = ("point", "normal", "size_mm", "grain", "frame", "path", "path_v", "offset", "flip")
 
 
 @pytest.mark.parametrize("case", _MAPPING["cases"], ids=lambda c: c["name"])
@@ -57,6 +57,71 @@ def test_unit_offset_reproduces_the_golden_offset():
     got = mapping.unit_offset(golden["globalId"], golden["material"])
     assert got == pytest.approx(golden["offset"], abs=1e-6)
     assert 0.0 <= got[0] < 1.0 and 0.0 <= got[1] < 1.0
+
+
+@pytest.mark.parametrize("golden", _MAPPING["vary"], ids=lambda g: g["globalId"])
+def test_vary_reproduces_the_golden_offset_and_mirror(golden):
+    offset, flip = mapping.vary_transform(golden["globalId"], golden["material"], golden["vary"])
+    assert offset == pytest.approx(golden["offset"], abs=1e-12)
+    assert list(flip) == golden["flip"]
+
+
+def test_vary_differs_per_element_and_is_stable_per_global_id():
+    """Neighbouring logs never start the image at the same place, every mirror occurs,
+    and one GlobalId gives the same answer however often it is asked."""
+    vary = {"offset": "uv", "flip": "uv"}
+    ids = [f"1hPoLog{i:015d}" for i in range(56)]          # as many as the cabin's logs
+    got = [mapping.vary_transform(g, "Timber_Log_Pine", vary) for g in ids]
+    offsets = [o for o, _ in got]
+    assert len({(round(u, 6), round(v, 6)) for u, v in offsets}) == len(ids)
+    for (u0, v0), (u1, v1) in zip(offsets, offsets[1:]):    # neighbours: apart on both axes
+        assert abs(u0 - u1) > 1e-3 or abs(v0 - v1) > 1e-3
+    assert {f for _, f in got} == {(False, False), (True, False), (False, True), (True, True)}
+    assert all(0.0 <= u < 1.0 and 0.0 <= v < 1.0 for u, v in offsets)
+    assert got == [mapping.vary_transform(g, "Timber_Log_Pine", vary) for g in ids]
+    # the material is part of the seed: one element, two materials, two answers
+    assert mapping.vary_transform(ids[0], "Brick_Red_DK", vary) != got[0]
+
+
+def test_vary_keeps_to_the_axes_it_names():
+    for g in (f"1hPoLog{i:015d}" for i in range(40)):
+        (du, dv), (fu, fv) = mapping.vary_transform(g, "Brick_Red_DK", {"offset": "u", "flip": "u"})
+        assert dv == 0.0 and fv is False
+        (du, dv), (fu, fv) = mapping.vary_transform(g, "Brick_Red_DK", {"offset": "none", "flip": "v"})
+        assert (du, dv) == (0.0, 0.0) and fu is False
+    with pytest.raises(ValueError):
+        mapping.vary_transform("1hPoLog000000000000000", "X", {"offset": "w", "flip": "none"})
+
+
+def test_a_flipped_element_mirrors_its_uvs_and_an_unvaried_one_is_as_before():
+    wall = {"origin": (0.0, 0.0, 0.0), "u": (1.0, 0.0, 0.0), "v": (0.0, 0.0, 1.0)}
+    kw = dict(normal=(0.0, -1.0, 0.0), size_mm=(1000.0, 1000.0), grain="u", frame=wall)
+    plain = mapping.uv((250.0, 0.0, 400.0), **kw)
+    assert plain == mapping.uv((250.0, 0.0, 400.0), **kw, offset=(0.0, 0.0), flip=(False, False))
+    assert mapping.uv((250.0, 0.0, 400.0), **kw, flip=(True, False)) == (-0.25, 0.4)
+    assert mapping.uv((250.0, 0.0, 400.0), **kw, flip=(True, True), offset=(0.5, 0.5)) == pytest.approx((0.25, 0.1), abs=1e-12)
+
+
+def test_element_arguments_apply_per_unit_and_vary_the_same_way_for_every_consumer():
+    doc = _json("sidecar-valid.json")
+    gid = "0jf0rYHfX3RAB3bSIRjmoa"
+    kw = mapping.element_arguments(doc["materials"]["Glulam_GL28h"],
+                                   doc["elements"][gid]["Glulam_GL28h"], gid, "Glulam_GL28h")
+    offset, flip = mapping.vary_transform(gid, "Glulam_GL28h", {"offset": "uv", "flip": "u"})
+    assert kw["offset"] == offset and kw["flip"] == flip and kw["path_v"] == (0.0, 1.0, 0.0)
+    brick = mapping.element_arguments(doc["materials"]["Brick_Red_DK"], None, gid, "Brick_Red_DK")
+    assert brick == {"size_mm": (1200, 600), "grain": "u"}          # no vary: as in 1.0
+    per_unit = dict(doc["materials"]["Brick_Red_DK"], repeat={"kind": "per_unit"})
+    assert mapping.element_arguments(per_unit, None, gid, "B")["offset"] == mapping.unit_offset(gid, "B")
+
+
+def test_a_sidecar_is_written_at_the_lowest_version_that_holds_it():
+    doc = _json("sidecar-valid.json")
+    assert json.loads(sidecar.dumps(doc))["surfaces"] == "1.1"
+    del doc["materials"]["Glulam_GL28h"]["vary"]
+    assert json.loads(sidecar.dumps(doc))["surfaces"] == "1.0"     # a 1.0 reader still reads it
+    doc["surfaces"] = "1.0"
+    assert json.loads(sidecar.dumps(doc))["surfaces"] == "1.0"
 
 
 def test_mesh_uvs_gives_one_uv_per_triangle_corner_and_splits_nothing():
@@ -694,6 +759,55 @@ def test_the_log_material_shows_grain_that_runs_up_its_image():
     assert log.surface.size_mm == (2000, 2000)      # Poly Haven's real size of one repeat
     assert log.surface.grain == "u"                  # the picture's boards run along its U
     assert (TEXTURES_DIR / "wood_floor_worn_diff_1k.jpg").is_file()
+
+
+def test_each_log_varies_is_sampled_stochastically_and_carries_its_normal_and_arm_maps():
+    surface = MATERIALS["Timber_Log_Pine"].surface
+    assert surface.vary == Vary(offset="uv", flip="uv")
+    assert surface.repeat == Repeat(kind="stochastic")
+    assert surface.maps == ("diff", "nor_gl", "arm")
+
+
+def test_brick_runs_its_bond_on_by_half_an_image_and_varies_only_along_its_courses():
+    surface = MATERIALS["Brick_Red_DK"].surface
+    assert surface.repeat == Repeat(kind="row_offset", fraction=(1, 2))
+    assert surface.vary == Vary(offset="u", flip="u")
+    assert surface.maps == ("diff", "nor_gl", "arm")
+
+
+def test_vary_must_vary_something_and_not_twice():
+    with pytest.raises(ValueError, match="varies nothing"):
+        Vary(offset="none", flip="none")
+    with pytest.raises(ValueError, match="per_unit"):
+        Surface(asset="red_brick", size_mm=(1400, 1400), repeat=Repeat(kind="per_unit"), vary=Vary())
+
+
+def test_every_map_a_registry_surface_names_is_bundled_with_the_same_size_as_its_colour_map():
+    from lite_step.surfaces.bundled import bundled_file
+
+    for key, mdef in MATERIALS.items():
+        if mdef.surface is None:
+            continue
+        for kind in mdef.surface.maps:
+            assert bundled_file(mdef.surface.asset, kind) is not None, (key, kind)
+    notice = (TEXTURES_DIR / "NOTICE.md").read_text(encoding="utf-8")
+    for slug in ("wood_floor_worn", "red_brick"):
+        for kind in ("nor_gl", "arm"):
+            path = TEXTURES_DIR / f"{slug}_{kind}_1k.jpg"
+            assert f"| `{path.name}` | {path.stat().st_size} |" in notice
+
+
+def test_the_compiled_cabin_log_varies_and_names_its_maps(build):
+    out = build(_bent_log())
+    entry = json.loads(out.sidecar_path.read_text(encoding="utf-8"))
+    assert entry["surfaces"] == "1.1"
+    assert entry["materials"]["Timber_Log_Pine"]["vary"] == {"offset": "uv", "flip": "uv"}
+    files = entry["textures"]["wood_floor_worn"]["files"]
+    assert set(files) == {"diff", "nor_gl", "arm"}
+    for kind, by_res in files.items():
+        data = (out.folder / by_res["1k"]["path"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == by_res["1k"]["sha256"]
+    assert "warning: surfaces" not in out.err
 
 
 def test_the_log_flat_colour_is_its_texture_mean():

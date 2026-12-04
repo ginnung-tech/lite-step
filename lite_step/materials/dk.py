@@ -55,7 +55,7 @@ from lite_step.materials.treatments import (  # noqa: F401  (re-exported)
     MassTreatment, SectionTreatment, Treatment, UnitTreatment, resolve_module_mm,
 )
 from lite_step.models.surface import (  # noqa: F401  (re-exported)
-    Lay, Repeat, Surface, slug_of_texture,
+    Lay, Repeat, Surface, Vary, slug_of_texture,
 )
 
 PsetValue = Union[bool, int, float, str]
@@ -359,8 +359,16 @@ MATERIALS: dict[str, MaterialDef] = {
                               masonry_module=MasonryModule(courses_per_module=3,
                                                            module_height_mm=200),
                               module_length_mm=240, leaf_thickness_mm=108),
-        # The image holds its own bond; its courses run along the image's U.
-        surface=Surface(asset="red_brick", size_mm=(1400, 1400), grain="u"),
+        # The image holds its own running bond: six bricks to a course, its
+        # courses along the image's U. Each 1400 mm band of courses is moved on by
+        # half an image (three whole bricks, so the bond runs on across the band's
+        # edge), which hides the repeat of the 1400 mm square. Each wall starts the
+        # image somewhere else along its courses and may mirror it there; the bed
+        # joints stay where the lay puts them.
+        surface=Surface(asset="red_brick", size_mm=(1400, 1400), grain="u",
+                        repeat=Repeat(kind="row_offset", fraction=(1, 2)),
+                        maps=("diff", "nor_gl", "arm"),
+                        vary=Vary(offset="u", flip="u")),
     ),
 
     # Mortar — KC 50/50/700, receptmoertel M5
@@ -479,7 +487,15 @@ MATERIALS: dict[str, MaterialDef] = {
         # edges read as seasoning checks. Poly Haven's real size of one repeat,
         # 2000 mm: a wall log shows its pattern two or three times along its
         # length, not every half metre. The lay puts that grain along the log.
-        surface=Surface(asset="wood_floor_worn", size_mm=(2000, 2000), grain="u"),
+        # Each log takes the image somewhere else and mirrors it either way
+        # (``vary``), so neighbouring logs never show the same knot at the same
+        # place; along one log the repeat is hidden by stochastic sampling, whose
+        # cells slide only along the grain. The normal and arm maps give the
+        # checks and knots their relief.
+        surface=Surface(asset="wood_floor_worn", size_mm=(2000, 2000), grain="u",
+                        repeat=Repeat(kind="stochastic"),
+                        maps=("diff", "nor_gl", "arm"),
+                        vary=Vary(offset="uv", flip="uv")),
     ),
 
     # Floor panels — DS/EN 312 P6 gulvspaanplade, tongue & groove
