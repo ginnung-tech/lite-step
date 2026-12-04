@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "pynite.frame",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "title": "Frame under load (PyNite)",
   "author": "Ginnung (adapter); PyNite by D. Craig Brinck",
   "licence": "MIT",
@@ -54,7 +54,37 @@
               "type": "number",
               "minimum": 0,
               "maximum": 10000000,
-              "title": "Newtons per metre of its length"
+              "title": "Newtons per metre of its length (where it starts, when it changes along the member)"
+            },
+            "n_per_m_to": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000000,
+              "title": "Newtons per metre where it ends, changing evenly from n_per_m (the same as n_per_m when left out)"
+            },
+            "from_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where it starts: a point in the model's coordinates, within 0.5 m of the member's axis (the start of its axis when left out)"
+            },
+            "to_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where it ends: a point in the model's coordinates, within 0.5 m of the member's axis (the end of its axis when left out)"
             },
             "direction": {
               "type": "array",
@@ -126,6 +156,63 @@
           }
         }
       },
+      "point_moments": {
+        "type": "array",
+        "maxItems": 500,
+        "title": "Moments at one point of a member",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member",
+            "at_m",
+            "nm",
+            "about"
+          ],
+          "properties": {
+            "member": {
+              "type": "string",
+              "x-ref": {
+                "ifcClass": [
+                  "IfcBeam",
+                  "IfcColumn",
+                  "IfcMember"
+                ]
+              },
+              "title": "The member"
+            },
+            "at_m": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -100000,
+                "maximum": 100000
+              },
+              "x-unit": "m",
+              "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+            },
+            "nm": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000,
+              "title": "Newton metres"
+            },
+            "about": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "title": "The axis it turns about: [x, y, z] in the model's axes, z up, by the right-hand rule"
+            }
+          }
+        }
+      },
       "cases": {
         "type": "array",
         "minItems": 1,
@@ -177,7 +264,37 @@
                     "type": "number",
                     "minimum": 0,
                     "maximum": 10000000,
-                    "title": "Newtons per metre of its length"
+                    "title": "Newtons per metre of its length (where it starts, when it changes along the member)"
+                  },
+                  "n_per_m_to": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000000,
+                    "title": "Newtons per metre where it ends, changing evenly from n_per_m (the same as n_per_m when left out)"
+                  },
+                  "from_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where it starts: a point in the model's coordinates, within 0.5 m of the member's axis (the start of its axis when left out)"
+                  },
+                  "to_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where it ends: a point in the model's coordinates, within 0.5 m of the member's axis (the end of its axis when left out)"
                   },
                   "direction": {
                     "type": "array",
@@ -245,6 +362,63 @@
                       "maximum": 1000000
                     },
                     "title": "Which way it pushes: [x, y, z] in the model's axes, z up (downward when left out)"
+                  }
+                }
+              }
+            },
+            "point_moments": {
+              "type": "array",
+              "maxItems": 500,
+              "title": "Moments at one point of a member",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "member",
+                  "at_m",
+                  "nm",
+                  "about"
+                ],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "x-ref": {
+                      "ifcClass": [
+                        "IfcBeam",
+                        "IfcColumn",
+                        "IfcMember"
+                      ]
+                    },
+                    "title": "The member"
+                  },
+                  "at_m": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "x-unit": "m",
+                    "title": "Where: a point in the model's coordinates, within 0.5 m of the member's axis"
+                  },
+                  "nm": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000000000,
+                    "title": "Newton metres"
+                  },
+                  "about": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    },
+                    "title": "The axis it turns about: [x, y, z] in the model's axes, z up, by the right-hand rule"
                   }
                 }
               }

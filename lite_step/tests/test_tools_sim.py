@@ -485,7 +485,7 @@ if __name__ == "__main__":
 '''
 FRAME_OF = '''
 from lite_step import compile_main
-from lite_step.models import Project, Column, Beam, Box, Point, Material
+from lite_step.models import Project, Column, Beam, Box, Extrude, Point, Material
 
 TIMBER = Material(key="Timber_C24")
 
@@ -962,6 +962,217 @@ def test_a_load_that_points_nowhere_or_lies_off_its_member_is_refused(tmp_path):
         assert refused.value.path == path and says in refused.value.reason, f"{name}: {refused.value.path}: {refused.value.reason}"
     alone = run_frame(project, tmp_path, "alone", {"cases": [{"id": "a", "point_loads": [point]}]})
     assert alone["frames"] == 11, "a case may hold a point load and nothing else"
+
+
+def _held_beam(length: float = 4.0, both_ends: bool = True) -> dict:
+    """A 200 x 300 mm C24 beam along x at 3 m, held at its start (and its end), as frame.json states it."""
+    frame = _one_member(y=(0, 1, 0), z=(0, 0, 1), axis=((0.0, 0.0, 3.0), (length, 0.0, 3.0)))
+    frame["members"][0].update(areaM2=0.06, iyM4=0.2 * 0.3 ** 3 / 12, izM4=0.3 * 0.2 ** 3 / 12)
+    if both_ends:
+        frame["supports"].append({"node": 1, "fixed": True})
+    return frame
+
+
+def _solved(frame: dict, inputs: dict) -> tuple[dict, set]:
+    from tools.sim import frame as solver
+    cases, _combos = solver.load_cases(frame, {"self_weight": False, **inputs})
+    placed, between = solver.place_point_loads(frame, cases)
+    return solver.analyse(placed, cases[0]["loads"], False, cases[0]["nodes"]), between
+
+
+def test_a_moment_at_a_point_turns_a_member_as_the_formulas_say():
+    """Checked by hand. A cantilever of 3 m, E I = 11e9 x 4.5e-4 = 4.95e6 Nm2, with 2,000 Nm at its tip
+    about +y (right hand: +z turns towards +x, so the tip dips): the moment is 2,000 Nm all along,
+    stretching the top (-2.000 kNm), there is no shear, the tip turns M L / E I = 1.2121e-3 and sinks
+    M L^2 / (2 E I) = 1.8182 mm.
+
+    A 4 m beam held at both ends with 3,000 Nm about +y in its middle: each end holds 3 M / (2 L) =
+    1,125 N, one up and one down, the ends' moments are M / 4 = 750 Nm, and the moment jumps by the
+    whole 3,000 Nm where it acts (from -1,500 to +1,500 Nm), so the middle does not sink at all."""
+    e_i, moment = 11.0e9 * 0.2 * 0.3 ** 3 / 12, 2000.0
+    assert e_i == pytest.approx(4.95e6) and moment * 3.0 / e_i == pytest.approx(1.2121e-3, rel=1e-4), "the arithmetic of the docstring"
+    tip = {"member": "beam:arm", "at_m": [3.0, 0.0, 3.0], "nm": moment, "about": [0, 2, 0]}
+    solved, between = _solved(_held_beam(3.0, both_ends=False), {"point_moments": [tip]})
+    forces, moved = solved["forces"]["beam:arm"], solved["stations"]["beam:arm"]
+    assert forces[:-1, 3] == pytest.approx(-moment, rel=1e-9), "the moment is the same all along, stretching the top"
+    assert np.abs(forces[:, [0, 1, 2, 4]]).max() < 1e-6, "no shear, no pull, nothing sideways"
+    assert moved[-1, 4] == pytest.approx(moment * 3.0 / e_i, rel=1e-9) and -moved[-1, 2] == pytest.approx(moment * 9.0 / (2 * e_i), rel=1e-9)
+    assert -moved[4, 2] == pytest.approx(moment * 1.5 ** 2 / (2 * e_i), rel=1e-9), "half way out: M x^2 / (2 E I) between the nodes too"
+    assert solved["reactionsN"][0] == pytest.approx([0.0, 0.0, 0.0], abs=1e-6) and not between
+
+    middle = {"member": "beam:arm", "at_m": [2.0, 0.0, 3.1], "nm": 3000.0, "about": [0, 1, 0]}
+    solved, between = _solved(_held_beam(4.0), {"point_moments": [middle]})
+    vz, my = solved["forces"]["beam:arm"][:, 2], solved["forces"]["beam:arm"][:, 3]
+    assert np.abs(vz) == pytest.approx(np.full(17, 1125.0), rel=1e-9), "3 M / (2 L) of shear all along"
+    assert abs(my[0]) == pytest.approx(750.0, rel=1e-9) and abs(my[16]) == pytest.approx(750.0, rel=1e-9)
+    before = my[0] + vz[0] * 2.0                                          # the moment just before the middle
+    assert before == pytest.approx(-1500.0, rel=1e-9) and my[8] == pytest.approx(1500.0, rel=1e-9), "it jumps by M where it acts"
+    assert abs(solved["stations"]["beam:arm"][4, 2]) < 1e-12, "the middle turns but does not sink"
+    assert sum(r[2] for r in solved["reactionsN"].values()) == pytest.approx(0.0, abs=1e-6) and not between
+
+    solved, between = _solved(_held_beam(4.0), {"point_moments": [{**middle, "at_m": [1.1, 0.0, 3.0]}]})
+    assert between == {"moment"}, "1.1 m is between two of the 17 stations of a 4 m member"
+
+
+def test_a_load_that_grows_along_a_member_bends_it_as_the_formulas_say():
+    """Checked by hand. A cantilever of 3 m, E I = 4.95e6 Nm2, under a load growing evenly from nothing at
+    its root to q = 2,000 N/m at its tip: it carries q L / 2 = 3,000 N, whose centre lies 2 m out, so the
+    root holds 3.000 kN and 6.000 kNm (q L^2 / 3), and the tip sinks 11 q L^4 / (120 E I) = 3.0000 mm.
+
+    The same 2,000 N/m on the outer half only: 3,000 N whose centre lies 2.25 m out: 6.750 kNm at the root,
+    and nothing of a shear on the inner half but the 3,000 N.
+
+    A 4 m beam held at both ends under a load growing from nothing to q = 3,000 N/m: the ends hold
+    3 q L / 20 = 1,800 N and 7 q L / 20 = 4,200 N, and the moments there are q L^2 / 30 = 1,600 Nm and
+    q L^2 / 20 = 2,400 Nm, stretching the top."""
+    e_i = 11.0e9 * 0.2 * 0.3 ** 3 / 12
+    assert 11 * 2000.0 * 3.0 ** 4 / (120 * e_i) == pytest.approx(3.0e-3, rel=1e-9), "the arithmetic of the docstring"
+    growing = {"member": "beam:arm", "n_per_m": 0.0, "n_per_m_to": 2000.0}
+    solved, _between = _solved(_held_beam(3.0, both_ends=False), {"line_loads": [growing]})
+    forces, moved = solved["forces"]["beam:arm"], solved["stations"]["beam:arm"]
+    assert forces[0, 2] == pytest.approx(3000.0, rel=1e-9) and forces[0, 3] == pytest.approx(-6000.0, rel=1e-9)
+    x = np.linspace(0.0, 3.0, 17)
+    assert forces[:, 3] == pytest.approx(-2000.0 * (3.0 - x) ** 2 * (2 * 3.0 + x) / (6 * 3.0), rel=1e-9, abs=1e-6), \
+        "the moment of a triangle beyond x at every station: q (L - x)^2 (2 L + x) / (6 L)"
+    assert -moved[-1, 2] == pytest.approx(3.0e-3, rel=1e-9), "11 q L^4 / (120 E I)"
+    assert solved["reactionsN"][0][2] == pytest.approx(3000.0, rel=1e-9)
+
+    outer = {"member": "beam:arm", "n_per_m": 2000.0, "from_m": [1.5, 0.0, 3.2], "to_m": [3.0, 0.0, 3.0]}
+    solved, _between = _solved(_held_beam(3.0, both_ends=False), {"line_loads": [outer]})
+    forces = solved["forces"]["beam:arm"]
+    assert forces[0, 3] == pytest.approx(-6750.0, rel=1e-9) and forces[:9, 2] == pytest.approx(3000.0, rel=1e-9)
+    assert forces[12, 2] == pytest.approx(2000.0 * 0.75, rel=1e-9), "2.25 m out, 0.75 m of the load lies beyond"
+    turned, _between = _solved(_held_beam(3.0, both_ends=False), {"line_loads": [{**outer, "from_m": outer["to_m"], "to_m": outer["from_m"]}]})
+    assert np.allclose(turned["forces"]["beam:arm"], forces, rtol=1e-12, atol=1e-9), "from and to may be said either way round"
+
+    solved, _between = _solved(_held_beam(4.0), {"line_loads": [{"member": "beam:arm", "n_per_m": 0.0, "n_per_m_to": 3000.0}]})
+    held = solved["reactionsN"]
+    assert held[0][2] == pytest.approx(1800.0, rel=1e-9) and held[1][2] == pytest.approx(4200.0, rel=1e-9)
+    my = solved["forces"]["beam:arm"][:, 3]
+    assert my[0] == pytest.approx(-1600.0, rel=1e-9) and my[16] == pytest.approx(-2400.0, rel=1e-9)
+
+
+def test_an_even_load_said_the_new_way_is_the_even_load_it_was():
+    """A load with n_per_m_to equal to n_per_m, from the start of the axis to its end, is the load the
+    plain line load always was: the same numbers in every array."""
+    plain, _between = _solved(_held_beam(4.0), {"line_loads": [{"member": "beam:arm", "n_per_m": 1500.0}]})
+    said, _between = _solved(_held_beam(4.0), {"line_loads": [{"member": "beam:arm", "n_per_m": 1500.0, "n_per_m_to": 1500.0,
+                                                               "from_m": [0.0, 0.0, 3.0], "to_m": [4.0, 0.0, 3.0]}]})
+    for key in ("stations", "forces"):
+        assert np.allclose(said[key]["beam:arm"], plain[key]["beam:arm"], rtol=1e-12, atol=1e-12), key
+    by_hand = 1500.0 * 4.0 ** 4 / (384 * 11.0e9 * 0.2 * 0.3 ** 3 / 12)
+    assert -plain["stations"]["beam:arm"][4, 2] == pytest.approx(by_hand, rel=1e-9), "q L^4 / (384 E I), as before"
+
+
+def test_a_moment_or_a_stretch_that_is_wrong_is_refused_where_it_is_wrong(tmp_path):
+    project = _frame_project(tmp_path / "beam", portal=False)
+    moment = {"member": "beam:lintel", "at_m": [2.0, 0.0, 3.15], "nm": 100.0, "about": [0, 1, 0]}
+    line = {"member": "beam:lintel", "n_per_m": 100.0}
+    for name, inputs, path, says in [
+            ("no-axis", {"point_moments": [{**moment, "about": [0, 0, 0]}]}, "inputs.point_moments[0].about", "the axis it turns about"),
+            ("no-about", {"point_moments": [{k: v for k, v in moment.items() if k != "about"}]}, "inputs.point_moments[0].about", "missing"),
+            ("far", {"point_moments": [{**moment, "at_m": [2.0, 0.0, 2.0]}]}, "inputs.point_moments[0].at_m", "is 1.15 m from the axis of beam:lintel"),
+            ("far-start", {"line_loads": [{**line, "from_m": [2.0, 1.0, 3.15]}]}, "inputs.line_loads[0].from_m", "is 1.00 m from the axis"),
+            ("nowhere", {"line_loads": [{**line, "from_m": [2.0, 0.0, 3.15], "to_m": [2.0, 0.2, 3.15]}]}, "inputs.line_loads[0].to_m", "at least 1 mm"),
+            ("beside", {"cases": [{"id": "a", "self_weight": True}], "point_moments": [moment]}, "inputs.point_moments", "say each load in its case")]:
+        with pytest.raises(SimError) as refused:
+            run_frame(project, tmp_path, name, inputs)
+        assert refused.value.path == path and says in refused.value.reason, f"{name}: {refused.value.path}: {refused.value.reason}"
+    alone = run_frame(project, tmp_path, "alone", {"cases": [{"id": "a", "point_moments": [moment]}]})
+    assert alone["frames"] == 11, "a case may hold a point moment and nothing else"
+
+
+def test_a_point_on_the_axis_is_taken_where_a_joint_lies_far_beside_it():
+    """A member's end joint 0.7 m under its axis (held there by a rigid arm). A load said on the axis at
+    that end is 0.00 m from the axis, and taken; the line between the joints passes 0.69 m from it,
+    which is what the reach was measured against before."""
+    from tools.sim import frame as solver
+    frame = _held_beam(4.0, both_ends=False)
+    frame["nodes"][1] = [4.0, 0.0, 2.3]
+    for key, said in (("point_loads", {"n": 1000.0}), ("point_moments", {"nm": 500.0, "about": [0, 1, 0]})):
+        cases, _combos = solver.load_cases(frame, {"self_weight": False, key: [{"member": "beam:arm", "at_m": [4.0, 0.0, 3.0], **said}]})
+        assert len(cases[0]["points"]) == 1, key
+    with pytest.raises(SimError, match="is 0.60 m from the axis of beam:arm"):
+        solver.load_cases(frame, {"point_loads": [{"member": "beam:arm", "at_m": [2.0, 0.0, 2.4], "n": 1.0}]})
+
+
+def _tapered_bar(b: float, deep: float, shallow: float, length: float) -> np.ndarray:
+    """A bar along x, b wide, its depth narrowing evenly from ``deep`` to ``shallow`` about z = 0: twelve triangles."""
+    pts = np.array([(x, y, s * h / 2) for x, h in ((0.0, deep), (length, shallow)) for y, s in ((-b / 2, -1), (b / 2, -1), (b / 2, 1), (-b / 2, 1))])
+    quads = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+    return np.array([[pts[q[0]], pts[q[i]], pts[q[i + 1]]] for q in quads for i in (1, 2)])
+
+
+def test_a_tapered_member_is_measured_length_by_length():
+    """A bar 200 mm wide, 4 m long, its depth narrowing from 400 to 200 mm. At the middle of the k-th of its
+    8 lengths it is h = 0.4 - 0.2 (k + 0.5) / 8 deep: the first length's section is 0.2 x 0.3875 =
+    0.0775 m2 with b h^3 / 12 = 9.6981e-4 m4, the last's 0.2 x 0.2125 = 0.0425 m2. A bar of one depth
+    has no lengths: it is its mid-length section all along."""
+    from tools.sim.frame import TAPER_LENGTHS, member_of
+    m = member_of({"ref": "beam:haunch"}, _tapered_bar(0.2, 0.4, 0.2, 4.0))
+    assert TAPER_LENGTHS == 8 and m["sections"] is not None and len(m["sections"]) == 8
+    assert m["areaM2"] == pytest.approx(0.2 * 0.3, rel=1e-6), "the member's own section is still the one at mid-length"
+    for k, part in enumerate(m["sections"]):
+        h = 0.4 - 0.2 * (k + 0.5) / 8
+        assert (part["fromM"], part["toM"]) == pytest.approx((0.5 * k, 0.5 * (k + 1)), abs=1e-9)
+        assert part["areaM2"] == pytest.approx(0.2 * h, rel=1e-6)
+        assert part["iyM4"] == pytest.approx(0.2 * h ** 3 / 12, rel=1e-6) and part["izM4"] == pytest.approx(h * 0.2 ** 3 / 12, rel=1e-6)
+    assert m["sections"][0]["iyM4"] == pytest.approx(9.6981e-4, rel=1e-4), "the arithmetic of the docstring"
+    assert member_of({"ref": "beam:even"}, _tapered_bar(0.2, 0.3, 0.3, 4.0))["sections"] is None
+    for degrees in (0, 20, -70):
+        assert member_of({"ref": "beam:turned"}, _turned_prism(0.1, 0.3, 4.0, degrees))["sections"] is None, \
+            "a turned bar's lengths are its mid-length section about the same axes"
+
+
+def test_a_tapered_cantilever_bends_as_its_lengths_do_and_weighs_what_they_do():
+    """Checked by hand. The tapered bar above as a cantilever held at its deep end, C24, 1,000 N at its tip.
+    By the unit-load method the tip sinks the sum over the lengths of P / (E I_k) x the integral of
+    (L - x)^2 over the length: 2.9934 mm. The continuous taper sinks the integral of P (L - x)^2 / (E I(x))
+    over the whole length, 2.9737 mm: 8 lengths come within 1 % of it. Measured at mid-length alone
+    (0.2 x 0.3) it would sink P L^3 / (3 E I) = 4.3098 mm, 45 % too much.
+    Under its own weight the support carries the 8 lengths' weight: 420 x 9.81 x 0.5 x (sum of their areas)
+    = 420 x 9.81 x 0.24 = 988.85 N, which is also the continuous taper's 420 x 9.81 x 0.2 x 0.3 x 4."""
+    from tools.sim import frame as solver
+    m = solver.member_of({"ref": "beam:haunch"}, _tapered_bar(0.2, 0.4, 0.2, 4.0))
+    frame = _one_member(y=(0, 1, 0), z=(0, 0, 1), axis=((0.0, 0.0, 3.0), (4.0, 0.0, 3.0)))
+    frame["members"][0].update(areaM2=m["areaM2"], iyM4=m["iyM4"], izM4=m["izM4"], jM4=m["jM4"], sections=m["sections"])
+    e, load, length = 11.0e9, 1000.0, 4.0
+    solved, _between = _solved(frame, {"point_loads": [{"member": "beam:arm", "at_m": [4.0, 0.0, 3.0], "n": load}]})
+    stepped = sum(load / (e * p["iyM4"]) * ((length - p["fromM"]) ** 3 - (length - p["toM"]) ** 3) / 3.0 for p in m["sections"])
+    x = np.linspace(0.0, length, 200001)
+    h = 0.4 - 0.2 * x / length
+    continuous = float(np.trapezoid(load * (length - x) ** 2 / (e * 0.2 * h ** 3 / 12), x))
+    tip = -solved["stations"]["beam:arm"][-1, 2]
+    assert solved["nodes"].shape == (2, 6), "the lengths' inner nodes are condensed out: the frame is solved on its own two nodes"
+    assert tip == pytest.approx(stepped, rel=1e-9), f"the tip sinks {tip * 1000:.4f} mm, the lengths' sum {stepped * 1000:.4f} mm"
+    assert stepped == pytest.approx(2.9934e-3, rel=1e-4) and continuous == pytest.approx(2.9737e-3, rel=1e-4), "the arithmetic of the docstring"
+    assert stepped == pytest.approx(continuous, rel=1e-2), "within 1 % of the true taper"
+    assert load * length ** 3 / (3 * e * m["iyM4"]) == pytest.approx(4.3098e-3, rel=1e-4), "measured at mid-length alone it bent 45 % more"
+    assert solved["forces"]["beam:arm"][0, 3] == pytest.approx(-load * length, rel=1e-9), "the moment is the load times its lever, whatever the section"
+
+    weighed = solver.analyse(frame, {}, self_weight=True)
+    assert weighed["reactionsN"][0][2] == pytest.approx(420.0 * 9.81 * 0.5 * sum(p["areaM2"] for p in m["sections"]), rel=1e-9)
+    assert weighed["reactionsN"][0][2] == pytest.approx(988.85, abs=0.01), "the arithmetic of the docstring"
+
+
+#: A portal whose lintel, 300 mm deep, is 300 mm wide over the west column and 100 mm over the east one.
+TAPERED_PORTAL = ('column("west", 0, 0), column("east", 4000, 0), '
+                  'Beam(name="haunch").add(Extrude(name="body", thickness=300, material=TIMBER, contour=['
+                  'Point(x=-100, y=-150, z=3000), Point(x=4100, y=-50, z=3000), Point(x=4100, y=50, z=3000), Point(x=-100, y=150, z=3000)]))')
+
+
+def test_a_tapered_lintel_is_written_with_its_lengths_and_said_to_be(tmp_path):
+    project = frame_of(tmp_path / "tapered", TAPERED_PORTAL)
+    s = run_frame(project, tmp_path, "tapered", {"line_loads": [{"member": "beam:haunch", "n_per_m": 4000.0}]})
+    frame = json.loads((Path(s["folder"]).parent / "in" / "model" / "frame.json").read_text(encoding="utf-8"))
+    haunch = next(m for m in frame["members"] if m["ref"] == "beam:haunch")
+    assert len(haunch["sections"]) == 8 and haunch["sections"][-1]["toM"] == pytest.approx(4.2, abs=1e-6)
+    assert haunch["sections"][0]["areaM2"] == pytest.approx(0.3 * (0.3 - 0.2 * 0.5 / 8), rel=1e-4), "the wide end, measured"
+    assert all("sections" not in m for m in frame["members"] if m["ref"] != "beam:haunch"), "the columns are one section all along"
+    assert any(e["kind"] == "assumed" and "8 lengths" in e["text"] for e in s["events"])
+    own = 420.0 * 9.81 * (0.2 * 0.3 * 4.2 + 2 * 0.04 * 3.0)
+    carried = read_npy(Path(s["folder"]) / "reactions" / "00010.npy").astype(np.float64).sum() * 1000.0
+    assert carried == pytest.approx(4000.0 * 4.2 + own, rel=1e-4), "the supports carry the load and what the frame weighs"
 
 
 def test_load_cases_are_solved_one_by_one_and_a_combination_is_their_sum(tmp_path):

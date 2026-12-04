@@ -28,6 +28,7 @@ ON_AXIS_M = 1.0e-4          # a node nearer than this to a member's axis is on i
 RIGID = 1.0e6
 MERGE_M = 0.02              # a point load this near a node of its member acts on that node
 POINT_REACH_M = 0.5         # farther than this from its member's axis a point load is refused
+SHORTEST_STRETCH_M = 1.0e-3  # a line load covers at least this much of its member
 SIDEWAYS_SAID_N = 50.0      # the supports' summed sideways force is said in words from this much on
 
 
@@ -54,14 +55,15 @@ def member(frame: dict, name: str, path: str) -> dict:
     refuse(path, f"the frame has no member '{name}'")
 
 
-def direction(load: dict, path: str) -> np.ndarray:
-    """Which way a load pushes, as a unit vector in the model's axes: downward unless it says."""
-    if "direction" not in load:
-        return np.array([0.0, 0.0, -1.0])
-    way = np.array(load["direction"], dtype=float)
+def direction(load: dict, path: str, key: str = "direction", default=(0.0, 0.0, -1.0)) -> np.ndarray:
+    """Which way a load pushes (or a moment turns), as a unit vector in the model's axes: downward unless it says."""
+    if key not in load:
+        return np.array(default, dtype=float)
+    way = np.array(load[key], dtype=float)
     length = float(np.linalg.norm(way))
     if way.shape != (3,) or not math.isfinite(length) or length < 1e-9:
-        refuse(f"{path}.direction", "has no length: say which way the load pushes, as [x, y, z] in the model's axes")
+        what = "which way the load pushes" if key == "direction" else "the axis it turns about"
+        refuse(f"{path}.{key}", f"has no length: say {what}, as [x, y, z] in the model's axes")
     return way / length
 
 
@@ -71,44 +73,82 @@ def on_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple:
     return a + t * run, t
 
 
+def reach(m: dict, said, start: np.ndarray, end: np.ndarray, path: str, what: str) -> tuple:
+    """The point of a member's line from ``start`` to ``end`` nearest to a point a scenario said, and how
+    far along (0 to 1); refused at ``path`` when the point lies farther than POINT_REACH_M from the axis."""
+    point = np.array(said, dtype=float)
+    on, t = on_segment(point, start, end)
+    off = float(np.linalg.norm(on - point))
+    if not off <= POINT_REACH_M:
+        a, b = m["axis"]
+        refuse(path, f"is {off:.2f} m from the axis of {m['ref']}, which runs from "
+               f"[{a[0]:.3f}, {a[1]:.3f}, {a[2]:.3f}] to [{b[0]:.3f}, {b[1]:.3f}, {b[2]:.3f}]: {what} lies within {POINT_REACH_M} m of its member's axis")
+    return on, t
+
+
 def line_loads(frame: dict, listed: list, path: str) -> dict:
-    """Line loads by member ref (N/m, the model's axes), from a list that names members by ref or GlobalId."""
+    """Line loads by member ref, as stretches ``(s1, s2, q1, q2)``: metres along the member's own axis and
+    N/m in the model's axes at each end, from a list that names members by ref or GlobalId."""
     loads: dict = {}
     for i, load in enumerate(listed):
-        ref = member(frame, load["member"], f"{path}[{i}].member")["ref"]
-        loads[ref] = loads.get(ref, np.zeros(3)) + float(load["n_per_m"]) * direction(load, f"{path}[{i}]")
+        at = f"{path}[{i}]"
+        m = member(frame, load["member"], f"{at}.member")
+        start, end = np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float)
+        real = float(np.linalg.norm(end - start))
+        way = direction(load, at)
+        s1 = reach(m, load["from_m"], start, end, f"{at}.from_m", "where a line load starts")[1] * real if "from_m" in load else 0.0
+        s2 = reach(m, load["to_m"], start, end, f"{at}.to_m", "where a line load ends")[1] * real if "to_m" in load else real
+        q1 = float(load["n_per_m"]) * way
+        q2 = float(load.get("n_per_m_to", load["n_per_m"])) * way
+        if abs(s2 - s1) < SHORTEST_STRETCH_M:
+            refuse(f"{at}.to_m", f"lies where the load starts along {m['ref']}: a line load covers at least {SHORTEST_STRETCH_M * 1000:g} mm of its member")
+        if s2 < s1:
+            s1, s2, q1, q2 = s2, s1, q2, q1
+        if np.any(q1) or np.any(q2):
+            loads.setdefault(m["ref"], []).append((s1, s2, q1, q2))
     return loads
 
 
 def point_loads(frame: dict, listed: list, path: str) -> list:
-    """Point loads as ``(member ref, the point of its line they act on, the force in N)``."""
+    """Point loads as ``(member ref, the point of its line they act on, the force and moment: N and Nm)``."""
     nodes = np.array(frame["nodes"], dtype=float)
     points = []
     for i, load in enumerate(listed):
         m = member(frame, load["member"], f"{path}[{i}].member")
-        said = np.array(load["at_m"], dtype=float)
-        on, _t = on_segment(said, nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
-        off = float(np.linalg.norm(on - said))
-        if not off <= POINT_REACH_M:
-            a, b = m["axis"]
-            refuse(f"{path}[{i}].at_m", f"is {off:.2f} m from the axis of {m['ref']}, which runs from "
-                   f"[{a[0]:.3f}, {a[1]:.3f}, {a[2]:.3f}] to [{b[0]:.3f}, {b[1]:.3f}, {b[2]:.3f}]: a point load lies within {POINT_REACH_M} m of its member's axis")
-        points.append((m["ref"], on, float(load["n"]) * direction(load, f"{path}[{i}]")))
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point load")
+        on, _t = on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
+        points.append((m["ref"], on, np.concatenate([float(load["n"]) * direction(load, f"{path}[{i}]"), np.zeros(3)])))
+    return points
+
+
+def point_moments(frame: dict, listed: list, path: str) -> list:
+    """Moments at a point as ``(member ref, the point of its line they act on, no force and the moment in Nm)``."""
+    nodes = np.array(frame["nodes"], dtype=float)
+    points = []
+    for i, load in enumerate(listed):
+        m = member(frame, load["member"], f"{path}[{i}].member")
+        # Refused by its distance from the member's axis; it acts where the member's chain of joints
+        # passes nearest, the line its node is added on (the same as the axis but where a joint lies off it).
+        reach(m, load["at_m"], np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float), f"{path}[{i}].at_m", "a point moment")
+        on, _t = on_segment(np.array(load["at_m"], dtype=float), nodes[m["nodes"][0]], nodes[m["nodes"][-1]])
+        points.append((m["ref"], on, np.concatenate([np.zeros(3), float(load["nm"]) * direction(load, f"{path}[{i}]", "about", None)])))
     return points
 
 
 def place_point_loads(frame: dict, cases: list) -> tuple:
-    """The frame with a node wherever a case's point load acts, and each case's ``nodes`` filled in:
-    the force in N on a node, by node. Nodes are only added, so every node the frame had keeps its
-    number. Also says whether any load falls between two of its member's diagram stations."""
+    """The frame with a node wherever a case's point load or point moment acts, and each case's ``nodes``
+    filled in: the force and moment on a node (six numbers), by node. Nodes are only added, so every node
+    the frame had keeps its number. Also says which kinds of them fall between two diagram stations."""
     nodes = [list(n) for n in frame["nodes"]]
     chains = {m["ref"]: list(m["nodes"]) for m in frame["members"]}
     axes = {m["ref"]: (np.array(m["axis"][0], dtype=float), np.array(m["axis"][1], dtype=float)) for m in frame["members"]}
-    between = False
+    between = set()
     for case in cases:
         case["nodes"] = {}
-        for ref, on, force in case["points"]:
-            if not np.any(force):
+        for ref, on, load in case["points"]:
+            if not np.any(load):
                 continue
             chain = chains[ref]
             a, b = np.array(nodes[chain[0]]), np.array(nodes[chain[-1]])
@@ -118,10 +158,11 @@ def place_point_loads(frame: dict, cases: list) -> tuple:
                 nodes.append([round(float(v), 6) for v in on])
                 node = len(nodes) - 1
                 chain.insert(int(np.searchsorted(along, on_segment(on, a, b)[1])), node)
-            case["nodes"][node] = case["nodes"].get(node, np.zeros(3)) + force
+            case["nodes"][node] = case["nodes"].get(node, np.zeros(6)) + load
             start, end = axes[ref]
             station = on_segment(on, start, end)[1] * (FORCE_STATIONS - 1)
-            between = between or abs(station - round(station)) * float(np.linalg.norm(end - start)) / (FORCE_STATIONS - 1) > 1e-3
+            if abs(station - round(station)) * float(np.linalg.norm(end - start)) / (FORCE_STATIONS - 1) > 1e-3:
+                between.add("load" if np.any(load[:3]) else "moment")
     return {**frame, "nodes": nodes, "members": [{**m, "nodes": chains[m["ref"]]} for m in frame["members"]]}, between
 
 
@@ -133,8 +174,9 @@ def load_cases(frame: dict, inputs: dict) -> tuple:
             refuse("inputs.combinations", "combinations add up load cases, and the scenario names none (inputs.cases)")
         return [{"id": "load", "title": "Load", "self_weight": bool(inputs.get("self_weight", True)),
                  "loads": line_loads(frame, inputs.get("line_loads", []), "inputs.line_loads"),
-                 "points": point_loads(frame, inputs.get("point_loads", []), "inputs.point_loads")}], []
-    for key in ("self_weight", "line_loads", "point_loads"):
+                 "points": point_loads(frame, inputs.get("point_loads", []), "inputs.point_loads")
+                 + point_moments(frame, inputs.get("point_moments", []), "inputs.point_moments")}], []
+    for key in ("self_weight", "line_loads", "point_loads", "point_moments"):
         if key in inputs:
             refuse(f"inputs.{key}", "the scenario names load cases: say each load in its case, not beside them")
     seen: dict = {}
@@ -152,10 +194,11 @@ def load_cases(frame: dict, inputs: dict) -> tuple:
         path = f"inputs.cases[{i}]"
         cid = named(case, path)
         loads = line_loads(frame, case.get("line_loads", []), f"{path}.line_loads")
-        points = point_loads(frame, case.get("point_loads", []), f"{path}.point_loads")
+        points = (point_loads(frame, case.get("point_loads", []), f"{path}.point_loads")
+                  + point_moments(frame, case.get("point_moments", []), f"{path}.point_moments"))
         own = bool(case.get("self_weight", False))
-        if not own and not any(np.any(v) for v in loads.values()) and not any(np.any(force) for _ref, _on, force in points):
-            refuse(path, "this case holds no load: give it line_loads, point_loads, or self_weight true")
+        if not own and not loads and not any(np.any(load) for _ref, _on, load in points):
+            refuse(path, "this case holds no load: give it line_loads, point_loads, point_moments, or self_weight true")
         cases.append({"id": cid, "title": (case.get("title") or "").strip() or cid, "self_weight": own, "loads": loads, "points": points})
     index = dict(seen)
     combos = []
@@ -172,6 +215,30 @@ def load_cases(frame: dict, inputs: dict) -> tuple:
             factors.append((index[part["case"]], float(part["factor"])))
         combos.append({"id": cid, "title": (combo.get("title") or "").strip() or cid, "factors": factors})
     return cases, combos
+
+
+def member_lengths(m: dict, real: float) -> list:
+    """A member's lengths, ``(s1, s2, section)`` along its own axis: one, unless frame.json states ``sections``."""
+    mid = {key: m[key] for key in ("areaM2", "iyM4", "izM4", "jM4")}
+    stated = m.get("sections") or []
+    if not stated:
+        return [(0.0, real, mid)]
+    whole = float(stated[-1]["toM"]) or real
+    return [(float(p["fromM"]) / whole * real, float(p["toM"]) / whole * real, p) for p in stated]
+
+
+def laid(stretches: list, s_lo: float, s_hi: float, scale: float) -> list:
+    """The part of a member's line loads that lies on one piece of it, from ``s_lo`` to ``s_hi`` along the
+    member's own axis, as ``(x1, x2, w1, w2)``: metres from the piece's start along the line it is analysed
+    as (``scale`` times as long as the member) and N/m there, in the model's axes."""
+    out = []
+    for s1, s2, q1, q2 in stretches:
+        lo, hi = max(s1, s_lo), min(s2, s_hi)
+        if hi - lo <= 1e-12:
+            continue
+        at = lambda s, s1=s1, s2=s2, q1=q1, q2=q2: q1 + (q2 - q1) * ((s - s1) / (s2 - s1))   # noqa: E731
+        out.append(((lo - s_lo) * scale, (hi - s_lo) * scale, at(lo) / scale, at(hi) / scale))
+    return out
 
 
 # ----------------------------------------------------------------------------------- PyNite
@@ -207,8 +274,13 @@ def analyse(frame: dict, loads: dict, self_weight: bool, node_loads: dict) -> di
     for k, m in enumerate(frame["members"]):
         poisson = m["eNPerM2"] / (2.0 * m["gNPerM2"]) - 1.0
         model.add_material(f"mat{k}", m["eNPerM2"], m["gNPerM2"], poisson, m["densityKgPerM3"])
-        model.add_section(f"sec{k}", m["areaM2"], m["iyM4"], m["izM4"], m["jM4"])
         model.add_section(f"arm{k}", *(RIGID * m[key] for key in ("areaM2", "iyM4", "izM4", "jM4")))
+        # A member whose section changes along its length is analysed length by length (frame.json's
+        # ``sections``), each a PyNite member of its own section.
+        real = float(np.linalg.norm(np.array(m["axis"][1]) - np.array(m["axis"][0])))
+        lengths = member_lengths(m, real)
+        for s, (_s1, _s2, sec) in enumerate(lengths):
+            model.add_section(f"sec{k}_{s}", sec["areaM2"], sec["iyM4"], sec["izM4"], sec["jM4"])
         # A member is analysed on its own axis. Each node of its chain acts on it at the foot of the
         # perpendicular from the node to that axis; a node off the axis (a column under a beam that
         # lies to one side of it) is tied to its foot by a rigid arm. PyNite has no rigid tie: the
@@ -235,19 +307,32 @@ def analyse(frame: dict, loads: dict, self_weight: bool, node_loads: dict) -> di
                     keep_its_joints(model.members[f"a{k}_{n}"])
         # A member weighs what its own geometry does, and a line load is said per metre of it. The
         # line it is analysed as may be longer or shorter (a column runs on to the axis of the beam
-        # it carries), so both are spread along that line: the sum is the element's weight and the
-        # load on its own length, whatever the joints did to its ends.
-        real = float(np.linalg.norm(np.array(m["axis"][1]) - np.array(m["axis"][0])))
+        # it carries), so both are laid along that line, stretched to it: the sum is the element's
+        # weight and the load on its own length, whatever the joints did to its ends. So are its lengths.
         run = sum(float(np.linalg.norm(q[0] - p[0])) for p, q in zip(places[:-1], places[1:]))
         if run < MERGE_M:
             refuse("frame", f"{m['ref']} has no length along its own axis between its joints")
-        own_weight = m["densityKgPerM3"] * m["areaM2"] * G_M_S2 if self_weight else 0.0
-        pushed = (np.array(loads.get(m["ref"], np.zeros(3)), dtype=float) + np.array([0.0, 0.0, -own_weight])) * real / run
-        for p, (a, b) in enumerate(zip(places[:-1], places[1:])):
+        scale = run / real
+        reached, cut_places = 0.0, [(0.0, places[0])]
+        for i, (a, b) in enumerate(zip(places[:-1], places[1:])):
             if float((b[0] - a[0]) @ along) < 0:
                 refuse("frame", f"{m['ref']}: its joints do not follow one another along its axis")
+            gap = float(np.linalg.norm(b[0] - a[0]))
+            for s, (s1, _s2, _sec) in enumerate(lengths[1:], start=1):
+                t = s1 * scale
+                if reached + 1e-6 < t < reached + gap - 1e-6:
+                    name = f"c{k}_{i}_{s}"
+                    point = a[0] + (b[0] - a[0]) * ((t - reached) / gap)
+                    model.add_node(name, *(float(v) for v in point))
+                    cut_places.append((t, [point, name, []]))
+            reached += gap
+            cut_places.append((reached, b))
+        stretches = loads.get(m["ref"], [])
+        for p, ((lo, a), (hi, b)) in enumerate(zip(cut_places[:-1], cut_places[1:])):
+            middle = (lo + hi) / 2.0 / scale
+            s = next((s for s, (s1, s2, _sec) in enumerate(lengths) if s1 - 1e-9 <= middle <= s2 + 1e-9), len(lengths) - 1)
             name = f"m{k}_{p}"
-            model.add_member(name, a[1], b[1], f"mat{k}", f"sec{k}")
+            model.add_member(name, a[1], b[1], f"mat{k}", f"sec{k}_{s}")
             piece = model.members[name]
             keep_its_joints(piece)
             # PyNite's own cross axes, turned about the member until they are the model's.
@@ -259,13 +344,16 @@ def analyse(frame: dict, loads: dict, self_weight: bool, node_loads: dict) -> di
             lean = 1e-6 + 2.0 * ON_AXIS_M / float(np.linalg.norm(b[0] - a[0]))
             if not (np.allclose(turned[1], m["y"], atol=lean) and np.allclose(turned[2], m["z"], atol=lean)):
                 refuse("frame", f"{m['ref']}: its cross axes could not be given to PyNite as the model states them")
-            for way, value in zip(("FX", "FY", "FZ"), pushed):      # capitals: the model's axes, not the member's
-                if value:
-                    model.add_member_dist_load(name, way, float(value), float(value), case=COMBO)
-            pieces.setdefault(m["ref"], []).append({"piece": piece, "a": a[0], "b": b[0], "axes": turned,
-                                                    "length": float(np.linalg.norm(b[0] - a[0]))})
-    for node, force in node_loads.items():
-        for way, value in zip(("FX", "FY", "FZ"), force):
+            own_weight = m["densityKgPerM3"] * lengths[s][2]["areaM2"] * G_M_S2 if self_weight else 0.0
+            weight = [(0.0, real, np.array([0.0, 0.0, -own_weight]), np.array([0.0, 0.0, -own_weight]))] if own_weight else []
+            length = float(np.linalg.norm(b[0] - a[0]))
+            for x1, x2, w1, w2 in laid([*stretches, *weight], lo / scale, hi / scale, scale):
+                for way, v1, v2 in zip(("FX", "FY", "FZ"), w1, w2):      # capitals: the model's axes, not the member's
+                    if v1 or v2:
+                        model.add_member_dist_load(name, way, float(v1), float(v2), float(x1), float(min(x2, length)), case=COMBO)
+            pieces.setdefault(m["ref"], []).append({"piece": piece, "a": a[0], "b": b[0], "axes": turned, "length": length})
+    for node, load in node_loads.items():
+        for way, value in zip(("FX", "FY", "FZ", "MX", "MY", "MZ"), load):
             if value:
                 model.add_node_load(f"n{node}", way, float(value), case=COMBO)
     model.add_load_combo(COMBO, {COMBO: 1.0})
@@ -388,7 +476,7 @@ def main() -> None:
         events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports carry {round(held[2] / 1000, 1) + 0.0:.1f} kN in all"})
         sideways = math.hypot(float(held[0]), float(held[1]))
         if sideways >= SIDEWAYS_SAID_N:
-            events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {sideways / 1000:.1f} kN sideways"})
+            events.append({"t": at_t, "kind": "reaction", "text": f"{said}the supports hold {round(sideways, 3) / 1000:.1f} kN sideways"})
         for c in on_supports:
             ref, kn = c["member"]["ref"], round(c["n"] / 1000.0, 1) + 0.0      # as it is written: -0.04 is 0.0, and carried
             text = f"{ref} carries {kn:.1f} kN" if kn >= 0 else f"{ref} is held down with {-kn:.1f} kN: its support pulls"
@@ -396,9 +484,12 @@ def main() -> None:
     if shared:
         events.append({"t": 0.0, "kind": "assumed",
                        "text": "a support that several members stand on is shared out evenly between them in the reactions"})
-    if between_stations:
+    if "load" in between_stations:
         events.append({"t": 0.0, "kind": "assumed",
                        "text": f"a point load between two of a member's {FORCE_STATIONS} stations: the moment's peak under it is not drawn"})
+    if "moment" in between_stations:
+        events.append({"t": 0.0, "kind": "assumed",
+                       "text": f"a point moment between two of a member's {FORCE_STATIONS} stations: its jump in the moment is drawn between them"})
     events += [{"t": 0.0, "kind": "assumed", "text": text} for text in frame["assumptions"]]
     (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     write_json(out / "summary.json", {"series": [
