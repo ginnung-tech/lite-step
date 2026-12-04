@@ -360,7 +360,7 @@ MATERIALS: dict[str, MaterialDef] = {
                                                            module_height_mm=200),
                               module_length_mm=240, leaf_thickness_mm=108),
         # The image holds its own bond; its courses run along the image's U.
-        surface=Surface(asset="red_brick", size_mm=(1200, 600), grain="u"),
+        surface=Surface(asset="red_brick", size_mm=(1400, 1400), grain="u"),
     ),
 
     # Mortar — KC 50/50/700, receptmoertel M5

@@ -104,7 +104,7 @@ nothing goes into the IFC. Without a `surface` the material shows `render`'s
 flat colour.
 
 ```python
-surface=Surface(asset="red_brick", size_mm=(1200, 600), grain="u"),
+surface=Surface(asset="red_brick", size_mm=(1400, 1400), grain="u"),
 ```
 
 | field | meaning |
