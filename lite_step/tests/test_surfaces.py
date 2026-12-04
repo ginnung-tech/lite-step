@@ -194,7 +194,7 @@ def test_a_bare_texture_still_gives_a_surface():
 
 def test_every_textured_registry_entry_has_a_size_and_a_bundled_file():
     textured = {key: m for key, m in MATERIALS.items() if m.surface is not None}
-    assert len(textured) == 12
+    assert len(textured) == 13
     for key, mdef in textured.items():
         assert mdef.surface_size_mm is not None, key
         assert mdef.surface.asset in BUNDLED, key
@@ -655,6 +655,96 @@ def test_a_stated_path_is_checked_where_it_is_written():
         Lay(path_mm=((0, 0, 0), (0, 0, 0)))
     with pytest.raises(ValueError, match="no turn_cdeg or shift_mm"):
         Lay(path_mm=((0, 0, 0), (0, 1000, 0)), turn_cdeg=4500)
+
+
+# ------------------------------------------------- log grain: Timber_Log_Pine along a log's own axis
+
+_HALF = 120          # half the side of the bent log's square section, mm
+_Z0 = 300            # the bent log's centreline height, mm
+
+
+def _bent_log(**mesh_kw) -> Mesh:
+    """A square log of side 240 bent through 90 degrees: along +X from x = 0 to the
+    corner at (1000, 0), then along +Y to (1000, 1000). Its centreline is 2000 mm
+    long. Four rings of four corners: the start, a mitred corner (outer and inner
+    corner of the bend), and the end."""
+    h, z0, z1 = _HALF, _Z0 - _HALF, _Z0 + _HALF
+    rings = [
+        [(0, -h, z0), (0, h, z0), (0, h, z1), (0, -h, z1)],                       # start, x = 0
+        [(1000 + h, -h, z0), (1000 - h, h, z0), (1000 - h, h, z1), (1000 + h, -h, z1)],   # the mitre
+        [(1000 + h, 1000, z0), (1000 - h, 1000, z0), (1000 - h, 1000, z1), (1000 + h, 1000, z1)],  # end
+    ]
+    vertices = [p for ring in rings for p in ring]
+    faces = [(0, 2, 1), (0, 3, 2), (8, 9, 10), (8, 10, 11)]          # the two end faces
+    for r in range(2):
+        a, b = 4 * r, 4 * (r + 1)
+        for i in range(4):
+            j = (i + 1) % 4
+            faces += [(a + i, b + i, b + j), (a + i, b + j, a + j)]
+    path = ((0, 0, _Z0), (1000, 0, _Z0), (1000, 1000, _Z0))
+    return Mesh(name="bent_log", vertices=[Point(x=x, y=y, z=z) for x, y, z in vertices],
+                faces=faces, is_watertight=True,
+                material=Material(key="Timber_Log_Pine", lay=Lay(path_mm=path)), **mesh_kw)
+
+
+def test_the_log_material_shows_grain_that_runs_up_its_image():
+    log = MATERIALS["Timber_Log_Pine"]
+    assert log.category == "timber" and log.geometry.form == "member"
+    assert log.surface.asset == "rough_wood" and "rough_wood" in BUNDLED
+    assert log.surface.size_mm == (500, 500)        # Poly Haven's real size of one repeat
+    assert log.surface.grain == "v"                  # the picture's fibres run up its V
+    assert (TEXTURES_DIR / "rough_wood_diff_1k.jpg").is_file()
+
+
+def test_a_log_bent_through_90_degrees_carries_its_grain_round_the_bend(build):
+    """By hand: the centreline is 1000 mm along +X, then 1000 mm along +Y. Along the
+    log the picture's grain axis (V, ``grain="v"``) counts the arc length in 500 mm
+    repeats: 0 at the start, 1 halfway down the first leg, 2 at the bend, 3 halfway
+    up the second leg, 4 at the end (2000 mm). Across the log (U) it does not move
+    as one walks along a face."""
+    out = build(_bent_log())
+    entry = out.lay("mesh:bent_log:storey:ground", "Timber_Log_Pine")
+    assert entry is not None, out.err
+    assert entry.lay == "axis"
+    assert entry.path == [(0, 0, _Z0), (1000, 0, _Z0), (1000, 1000, _Z0)]
+    assert entry.v == pytest.approx((0.0, 0.0, 1.0))     # across both legs: up
+    material = out.doc.materials["Timber_Log_Pine"]
+    assert material.size_mm == (500, 500) and material.grain == "v"
+
+    def grain(point, normal):
+        return mapping.uv(point, normal, size_mm=material.size_mm, grain=material.grain,
+                          path=entry.path, path_v=entry.v)
+
+    up = (0.0, 0.0, 1.0)                                  # the log's top face
+    z = _Z0 + _HALF
+    # along the first leg (u is its own and constant along it)
+    first = [grain((x, 0.0, z), up) for x in (0.0, 500.0, 999.0)]
+    assert [v for _, v in first] == pytest.approx([0.0, 1.0, 999 / 500])
+    assert len({round(u, 9) for u, _ in first}) == 1
+    # along the second leg: the arc length goes on from 2 at the bend
+    second = [grain((1000.0, y, z), up) for y in (1.0, 500.0, 1000.0)]
+    assert [v for _, v in second] == pytest.approx([1001 / 500, 3.0, 4.0])
+    assert len({round(u, 9) for u, _ in second}) == 1
+    # a side face of the second leg, the same: its grain runs up the leg
+    side = [grain((1000.0 + _HALF, y, _Z0), (1.0, 0.0, 0.0)) for y in (250.0, 750.0)]
+    assert [v for _, v in side] == pytest.approx([2.5, 3.5])
+    # the whole length is the arc length, not the 1414 mm chord from end to end
+    assert max(v for _, v in second) - min(v for _, v in first) == pytest.approx(2000 / 500)
+
+
+def test_a_coloured_mesh_still_carries_its_registry_material(build):
+    """``color=`` wins the appearance of a Mesh, as on a solid; it does not take away
+    what the mesh is made of. On main a coloured mesh lost its IfcMaterial, its
+    Psets and its surface lay, so the cabin's coloured logs could not be textured."""
+    out = build(_bent_log(color="#825833"))
+    product = next(p for p in out.model.by_type("IfcProduct") if p.Name == "mesh:bent_log:storey:ground")
+    materials = [rel.RelatingMaterial.Name for rel in out.model.by_type("IfcRelAssociatesMaterial")
+                 if product in rel.RelatedObjects]
+    assert materials == ["Timber_Log_Pine"]
+    assert out.lay("mesh:bent_log:storey:ground", "Timber_Log_Pine").lay == "axis"
+    # and the appearance is still the mesh's own colour, not the registry render
+    styles = {round(s.SurfaceColour.Red, 3) for s in out.model.by_type("IfcSurfaceStyleShading")}
+    assert round(0x82 / 255, 3) in styles
 
 
 # ------------------------------------------------- the project's own textures (lite-step textures add)

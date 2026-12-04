@@ -197,15 +197,15 @@ solve_path(cost_matrix, start_costs=None)     # vectorized shortest Hamiltonian 
 #   ifc classes -> lite_step/models/elements.py  (ELEMENT_IFC_CLASS_WHITELIST)
 #   colours     -> lite_step/ifc/colors.py       (ELEMENT_TYPE_COLORS)
 
-# material keys (28) — for Material(key=…) and every LayerSet layer:
+# material keys (29) — for Material(key=…) and every LayerSet layer:
 #   Brick_Red_DK, Cavity_Unventilated, Cavity_Ventilated, Chipboard_P6,
 #   ClayTile_Black_Engobed, Concrete_C25-30, Concrete_C30-37, EPS_S250,
 #   Glass_Monolithic, Glass_VIG, Glulam_GL24h, Glulam_GL28h,
 #   Gravel_16-32, Gypsum_Fiber, Gypsum_Standard, MineralWool_Acoustic37,
 #   MineralWool_Facade34, MineralWool_Roof38, Mortar_KC50-50-700,
 #   PE_VapourBarrier, RadonBarrier, Steel_B500B, Steel_S250GD_Z275,
-#   Steel_Stainless_304, Timber_C24, Underlay_Membrane,
-#   WoodWool_Acoustic, Zinc_Titanium_EN988
+#   Steel_Stainless_304, Timber_C24, Timber_Log_Pine,
+#   Underlay_Membrane, WoodWool_Acoustic, Zinc_Titanium_EN988
 
 # palette colour names (13) — anywhere color= is accepted:
 #   beam, ceiling, column, floor, floor_panels, foundation, glass, roof,
@@ -491,7 +491,7 @@ A registry key attaches material Psets itself — `props=` is for element-level 
 
 **A textured material lays itself; `lay=` is for the one element where the default is wrong.**
 The compiler resolves the direction per element (a member along its path, brick along the wall's run, tiles up the roof's fall, a floor along its longest edge) and writes it to `output.surfaces.json` beside the IFC, never into the IFC.
-`Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))` turns that lay 45° about the face normal and shifts the pattern 120 mm along its v: integer centidegrees, integer mm. A freeform `Mesh` has no axis the compiler can read, so a log or a carved beam states it: `Material(key="Timber_C24", lay=Lay(path_mm=[(0, 0, 300), (0, 4000, 300)]))`, two or more points in the element's own coordinates; the grain then follows that path. Without it a member material on a `Mesh` warns and lies in the world frame.
+`Material(key="ClayTile_Black_Engobed", lay=Lay(turn_cdeg=4500, shift_mm=(0, 120)))` turns that lay 45° about the face normal and shifts the pattern 120 mm along its v: integer centidegrees, integer mm. A freeform `Mesh` has no axis the compiler can read, so a log or a carved beam states it: `Material(key="Timber_Log_Pine", lay=Lay(path_mm=[(0, 0, 300), (0, 4000, 300)]))`, two or more points in the element's own coordinates; the grain then follows that path, bends with it, and its length along the log is the path's arc length (`examples/05_log_cabin.py` states each log's cambered centreline). Without it a member material on a `Mesh` warns and lies in the world frame.
 `lay="run"` (or `"axis"`, `"fall"`, `"span"`, `"world"`) replaces the lay word outright.
 A lay the compiler cannot resolve on an element is a `warning:` naming it, and that element uses the world frame.
 `lay=` on a material with no surface is a construction error.

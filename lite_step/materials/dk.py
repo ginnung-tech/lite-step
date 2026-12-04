@@ -456,6 +456,27 @@ MATERIALS: dict[str, MaterialDef] = {
         surface=Surface(asset="coated_pine_02", size_mm=(2000, 300), grain="u"),
     ),
 
+    # Round log, peeled and air-dried — pine (furu), the stock of a laft cabin.
+    # Each log is its own tree: made to order, so no stock list. A log modelled
+    # as a freeform Mesh has no sweep path to lie along; the model states its
+    # axis with Material(key="Timber_Log_Pine", lay=Lay(path_mm=...)).
+    "Timber_Log_Pine": MaterialDef(
+        category="timber",
+        function="LoadBearing",
+        psets={
+            "Pset_MaterialCommon":  {"MassDensity": 500},
+            "Pset_MaterialWood":    {"Species": "Pine", "MoistureContent": 18},
+            "Pset_MaterialThermal": {"ThermalConductivity": 0.12, "SpecificHeatCapacity": 1600},
+            "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 40,
+                       "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
+        },
+        render=Render(rgb="#7A6C5C", alpha=1.0, finish="matt"),
+        geometry=MemberGeometry(form="member", stock_profiles_mm=[]),
+        # Weathered wood whose grain runs up the image (its V); Poly Haven's
+        # real size of one repeat. The lay puts that grain along the log.
+        surface=Surface(asset="rough_wood", size_mm=(500, 500), grain="v"),
+    ),
+
     # Floor panels — DS/EN 312 P6 gulvspaanplade, tongue & groove
     "Chipboard_P6": MaterialDef(
         category="timber",

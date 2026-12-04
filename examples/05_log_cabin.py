@@ -9,7 +9,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 from lite_step import compile_main, param
-from lite_step.models import Door, Element, Material, Mesh, Point, Point2D, Product, Project, Site, Sweep, Wall, Window, miter
+from lite_step.models import Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Sweep, Wall, Window, miter
 from lite_step.optimization import jit_compile, solve_sequence
 
 I = lambda x: int(round(x))  # noqa: E731
@@ -26,6 +26,9 @@ LOG_LEN_SHORT = CABIN_WIDTH + 2.0 * CORNER_OVERHANG
 NUM_LOGS_PER_WALL = param(7, "", "Logs per wall")
 NUM_X_STATIONS = 61
 NUM_THETA_SEGS = 36
+LOG_AXIS_EVERY = 6          # every 6th station of 61 is a point of the log's stated axis
+
+LOG_MATERIAL = "Timber_Log_Pine"
 
 LOG_R_BUTT_MIN, LOG_R_BUTT_MAX = 170.0, 195.0
 LOG_R_TIP_MIN, LOG_R_TIP_MAX = 155.0, 175.0
@@ -385,6 +388,7 @@ def build_log_mesh(
 ) -> Mesh:
     verts: list[Point] = []
     faces: list[tuple[int, int, int]] = []
+    axis_path: list[tuple[int, int, int]] = []
 
     x_vals = np.linspace(-log["length"] / 2.0, log["length"] / 2.0, NUM_X_STATIONS)
     theta_vals = np.linspace(0, 2 * math.pi, NUM_THETA_SEGS, endpoint=False)
@@ -398,6 +402,12 @@ def build_log_mesh(
         dy_center = raw_dy * cos_rot - raw_dz * sin_rot
         dz_center = raw_dy * sin_rot + raw_dz * cos_rot
         z_offset_x = z0 + slope_s * x
+
+        if i % LOG_AXIS_EVERY == 0 or i == NUM_X_STATIONS - 1:
+            # The log's own centreline, camber and all: the grain follows it.
+            axis_path.append((I(origin_x + (x if axis == "X" else dy_center)),
+                              I(origin_y + (dy_center if axis == "X" else x)),
+                              I(origin_z + dz_center + z_offset_x)))
 
         for th in theta_vals:
             r = log_raw_radius(log, u_log, th - rotation_rad)
@@ -436,7 +446,10 @@ def build_log_mesh(
             else:
                 faces.append((c_idx, ring_base + t, ring_base + tn))
 
-    return Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=color)
+    # A freeform mesh has no sweep path, so the log states its axis for the texture.
+    material = Material(key=LOG_MATERIAL, lay=Lay(path_mm=tuple(axis_path)))
+    return Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=color,
+                material=material)
 
 
 def raytrace_log_z_surfaces(

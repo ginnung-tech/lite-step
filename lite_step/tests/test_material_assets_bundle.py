@@ -57,6 +57,7 @@ class TestMaterialTextureMapping:
             "Steel_S250GD_Z275": "blue_metal_plate_diff_1k.jpg",
             "Zinc_Titanium_EN988": "blue_metal_plate_diff_1k.jpg",
             "Steel_Stainless_304": "blue_metal_plate_diff_1k.jpg",
+            "Timber_Log_Pine": "rough_wood_diff_1k.jpg",
         }
         for key, expected_tex in expected.items():
             assert key in MATERIALS, f"{key} missing from MATERIALS"
