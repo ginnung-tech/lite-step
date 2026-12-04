@@ -100,6 +100,21 @@ def _cmd_add(a: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_new(a: argparse.Namespace) -> int:
+    project = _project(a.project, Path.cwd())
+    folder = runner.new_solver(project, a.lang, a.id)
+    solver = next(s for s in runner.solvers(project)[0] if s.id == a.id)
+    missing = envs.ready(solver.record, folder)
+    if a.json:
+        print(json.dumps({"made": solver.id, "folder": str(folder), "cannotRun": missing}))
+    else:
+        print(f"made {solver.id} in {folder}: a {a.lang} starter; name it in a scenario's \"solver\" and run it")
+        print(f"  cannot run here yet: {missing}" if missing else
+              ("  it is built the first time it runs" if solver.record["run"]["env"] in envs.BUILD_TOOLS
+               else "  its packages are installed the first time it runs"))
+    return 0
+
+
 def _cmd_run(a: argparse.Namespace) -> int:
     scenario = Path(a.scenario).resolve()
     project = _project(a.project, scenario.parent)
@@ -156,6 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("adapter", help="the adapter's id (lite-step sim solvers lists them)")
     p.add_argument("--project")
     p.set_defaults(fn=_cmd_add)
+
+    p = sub.add_parser("new", parents=[common], help="make a solver of the project's own from a starter (python, rust, csharp)")
+    p.add_argument("--lang", required=True, choices=list(runner.STARTERS))
+    p.add_argument("--id", default="project.air-day", help="the solver's id, as a scenario names it (default: project.air-day)")
+    p.add_argument("--project")
+    p.set_defaults(fn=_cmd_new)
 
     p = sub.add_parser("run", parents=[common], help="run a scenario and check the result")
     p.add_argument("scenario", help="a scenario file (model/simulations/<name>.json)")

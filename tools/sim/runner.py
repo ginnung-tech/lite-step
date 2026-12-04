@@ -111,6 +111,47 @@ def add_adapter(adapter_id: str, project: Optional[Path]) -> Path:
     return target
 
 
+#: The starters ``lite-step sim new`` copies: a solver in each language that reads the run folder and
+#: writes a checked result, for a person to make their own (MIT, as this runner).
+STARTER_DIR = Path(__file__).resolve().parent / "starters"
+STARTERS = {"python": {"env": "uv", "argv": ["python", "{solver}/solve.py"]},
+            "rust": {"env": "cargo", "argv": ["{bin}"]},
+            "csharp": {"env": "dotnet", "argv": ["dotnet", "{dll}"]}}
+
+
+def new_solver(project: Optional[Path], lang: str, solver_id: str) -> Path:
+    """Writes a starter solver into the project, ``simulations/solvers/<id>/``: the starter's sources and
+    a solver.json that names it. It runs as it is; a person replaces what it computes."""
+    if project is None:
+        raise SimError("--project", "name the project the solver is made in (--project): none was found from here")
+    if lang not in STARTERS:
+        raise SimError("--lang", f"there is no starter in '{lang}' (there are: {', '.join(STARTERS)})")
+    if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", solver_id):     # as the contract checks a solver's id
+        raise SimError("--id", "a solver id is two parts of lower-case letters, digits and hyphens joined by a dot (acme.air-day)")
+    target = Path(project) / "simulations" / "solvers" / solver_id
+    if target.exists():
+        raise SimError("--id", f"{target} is already there: nothing was written")
+    holder = next((s for s in solvers(project)[0] if s.id == solver_id), None)
+    if holder is not None:
+        raise SimError("--id", f"a solver calls itself '{solver_id}' already ({holder.folder}): nothing was written")
+    record = {
+        "simSolver": "1.0", "id": solver_id, "version": "0.1.0", "title": "A day of air in every room (starter)",
+        "author": "this project", "licence": "MIT", "source": "project",
+        "method": {"summary": f"A starter solver in {lang}: every room's air swings around a temperature over one day, an hour a frame",
+                   "validFor": "Nothing yet: it shows what a solver reads and writes. Replace what it computes"},
+        "level": "experimental", "needs": [{"export": "spaces"}],
+        "inputs": {"type": "object", "additionalProperties": False, "required": [], "properties": {
+            "inside_c": {"type": "number", "minimum": -50, "maximum": 50, "default": 20, "x-unit": "degC", "title": "The day swings around this temperature"},
+            "swing_c": {"type": "number", "minimum": 0, "maximum": 20, "default": 2, "x-unit": "K", "title": "How far it swings each way"}}},
+        "outputs": [{"id": "air", "kind": "field"}, {"id": "events", "kind": "events"}],
+        "budget": None,
+        "run": {**STARTERS[lang], "gpu": "none", "timeoutS": 600}}
+    check_solver(record)
+    shutil.copytree(STARTER_DIR / lang, target, ignore=shutil.ignore_patterns("__pycache__", ".*", "target", "bin", "obj"))
+    (target / "solver.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return target
+
+
 def solvers(project: Optional[Path] = None) -> tuple[list[Solver], list[dict]]:
     """The built-in solvers and the project's own. Returns ``(solvers, refused)``; a solver whose
     ``solver.json`` breaks the contract is in ``refused`` with its path and reason, never hidden."""
@@ -346,16 +387,26 @@ def execute(run: Run) -> None:
             log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
             raise SimError("run", f"{run.solver.id} failed: {type(exc).__name__}: {exc}") from exc
     else:
+        built = None
+        if spec["env"] in envs.BUILD_TOOLS:
+            built = envs.ensure_build(run.solver.folder, runs_dir() / "builds", spec["env"], ENV_PASSED)
         argv = []
-        for arg in spec["argv"]:
+        for i, arg in enumerate(spec["argv"]):
             if "{bin}" in arg or "{dll}" in arg:
-                raise SimError("run.argv", "building a solver ({bin}, {dll}) is not built yet: name the program to start")
+                if built is None:
+                    raise SimError(f"run.argv[{i}]", f"names a built program ({{bin}}, {{dll}}); a solver with run.env '{spec['env']}' is not built: "
+                                                     "cargo and dotnet build one")
+                if "{dll}" in arg and built["dll"] is None:
+                    raise SimError(f"run.argv[{i}]", "{dll} is a .NET assembly: a cargo solver has {bin} alone")
+                arg = arg.replace("{bin}", str(built["bin"])).replace("{dll}", str(built["dll"]))
             for found in run.programs:
                 arg = arg.replace("{program:%s}" % found["program"], found["path"])
             argv.append(arg.replace("{run}", str(run.folder)).replace("{solver}", str(run.solver.folder)))
         env = {k: v for k, v in os.environ.items() if k.upper() in ENV_PASSED}
         if spec["env"] == "uv":
             argv, env = envs.in_env(envs.ensure_env(run.solver.folder, runs_dir() / "envs", ENV_PASSED), argv, env)
+        if spec["env"] == "dotnet" and argv[0] == "dotnet":
+            argv[0] = str(envs.find_build_tool("dotnet"))      # the dotnet that built it, also when named in LITE_STEP_DOTNET
         flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         with log.open("wb") as sink:
             try:

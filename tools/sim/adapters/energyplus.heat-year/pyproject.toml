@@ -1,0 +1,8 @@
+# The adapter's own Python, made by uv: it needs nothing beside the standard library, so the first
+# run installs no package. EnergyPlus itself is a program the person installs
+# (https://energyplus.net/downloads); nothing of it is shipped with Ginnung.
+[project]
+name = "energyplus-heat-year"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []

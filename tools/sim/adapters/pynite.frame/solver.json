@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "title": "Frame under load (PyNite)",
   "author": "Ginnung (adapter); PyNite by D. Craig Brinck",
-  "licence": "MIT",
+  "licence": "MIT (PyNite and this adapter). On Ginnung's machines: may run",
   "source": "project",
   "method": {
     "summary": "Linear static analysis of beams, columns and members as 3D frame elements, solved by PyNite 3.2; axes, sections and joints are measured on the model's geometry and the lowest points are held fixed",

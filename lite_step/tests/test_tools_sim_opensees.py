@@ -73,7 +73,7 @@ def test_the_opensees_adapter_takes_the_scenarios_of_the_built_in_frame_solver()
     assert theirs["outputs"] == ours["outputs"] and theirs["needs"] == ours["needs"]
     assert theirs["run"]["env"] == "uv" and theirs["source"] == "project" and theirs["level"] == "experimental"
     assert "OpenSees" in theirs["method"]["summary"] and "commercial" in theirs["licence"], "the licence is said as it is"
-    assert [a.id for a in runner.adapters()] == ["opensees.frame", "pynite.frame"]
+    assert [a.id for a in runner.adapters()] == ["calculix.frame", "energyplus.heat-year", "opensees.frame", "pynite.frame"]
 
 
 def test_its_environment_is_the_python_the_opensees_build_was_made_for():

@@ -1,0 +1,9 @@
+# The adapter's own Python, made by uv exactly as uv.lock says. CalculiX itself (ccx) is a program the person installs
+# (https://www.calculix.de, or a package of their system); nothing of it is shipped with Ginnung.
+[project]
+name = "calculix-frame"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.5.5",
+]

@@ -1,0 +1,6 @@
+# This solver's Python, made by uv the first time it runs: list the packages it needs under dependencies.
+[project]
+name = "starter-solver"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
