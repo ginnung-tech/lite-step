@@ -138,7 +138,7 @@ pip install -r tools/survey/requirements.txt   # OpenCV; numpy comes with Lite-S
 | Module | What it does |
 | --- | --- |
 | `camera` | `OrthoCamera` (`px = ax + k*s*u`, `py = c - s*v`, separate horizontal stretch `k`) and `PerspectiveCamera` (BCF eye, direction, up, vertical field of view); projection both ways; contract shapes |
-| `fit` | `fit_ortho` (two control points or more; scale and stretch can be pinned for plates of one printed scale), `fit_perspective` (PnP over the field of view, four points or more), `refine` (coordinate descent), `chamfer` (silhouette agreement) |
+| `fit` | `fit_ortho` (two control points or more; scale and stretch can be pinned for plates of one printed scale), `fit_perspective` (PnP over the field of view, four points or more; points that cannot pin a pose, such as a long model seen end-on, are refused with `FitError` saying why), `refine` (coordinate descent), `chamfer` (silhouette agreement) |
 | `ink` | `ink_mask` (threshold, drop short strokes, close dotted members), `silhouette_profile` (widths per height in metres) |
 | `overlay` | `draw_polyline` (model lines on a source), `agreement` (green both, red model only, blue source only, with the shares within tolerance), `background_mask` (a viewer screenshot's structure) |
 
@@ -295,7 +295,7 @@ core; the scene is tessellated once per model file and cached by its hash. Shape
 | Module | What it does |
 | --- | --- |
 | `scene` | the model as triangles per element (ifcopenshell), with the aggregation tree; cached |
-| `drone` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D); sections by depth range |
+| `drone` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
 | `inspect` | `diff_shot`, `consensus`, `scores`, `run_round` |
 
 On the Eiffel run (306 shots, v12) it reproduces the earlier minion's ink-weighted F (0.7995 against 0.7996,

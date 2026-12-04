@@ -15,10 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-try:  # the drone needs one ray caster: embreex (the default) or Open3D
-    import embreex  # noqa: F401
-except ImportError:
-    pytest.importorskip("open3d")
+# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera  # noqa: E402
 from tools.survey.drone import Drone  # noqa: E402
@@ -306,21 +303,49 @@ def test_a_compiled_lite_step_model_tessellates_into_named_elements(tmp_path):
     assert np.array_equal(again.vertices, sc.vertices)
 
 
-def test_both_ray_casters_see_the_same_elements_at_the_same_depth():
-    pytest.importorskip("embreex")
-    pytest.importorskip("open3d")
+def test_the_numpy_caster_sees_each_element_at_its_true_depth():
+    # No Embree package needed: the column's south face is at y = -0.5 and the ortho camera looks north from
+    # STANDOFF_M behind the origin, so a column pixel lies at depth -0.5; a beam pixel likewise. A pixel beside both
+    # sees nothing.
+    sc = scene()
+    f = Drone(sc, "numpy").render(CAM)
+    col, beam = (sc.elements.index(next(e for e in sc.elements if e.guid == g)) for g in ("G-COL", "G-BEAM"))
+    x_col, y_col = CAM.project([[0.0, -0.5, 5.0]])[0]
+    x_beam, y_beam = CAM.project([[4.0, -0.5, 10.5]])[0]
+    assert f.element[int(y_col), int(x_col)] == col and f.element[int(y_beam), int(x_beam)] == beam
+    assert f.depth[int(y_col), int(x_col)] == pytest.approx(-0.5, abs=1e-3)
+    assert f.element[10, 10] == -1 and np.isinf(f.depth[10, 10])
+    # the column is 1 m wide (20 px) and 10 m tall (200 px); the beam 12 m by 1 m
+    assert f.hit.sum() == pytest.approx(20 * 200 + 240 * 20, rel=0.02)
+
+
+@pytest.mark.parametrize("other", ["embreex", "open3d"])
+def test_every_ray_caster_sees_the_same_elements_at_the_same_depth(other):
+    pytest.importorskip(other)  # compared with NumPy where that package is installed (the server image has embreex)
     sc = scene()
     persp = __import__("tools.survey", fromlist=["PerspectiveCamera"]).PerspectiveCamera.look_at((15, -30, 12), (0, 0, 6), 40.0, 320, 240)
     for cam in (CAM, persp):
-        a, b = Drone(sc, "embreex").render(cam), Drone(sc, "open3d").render(cam)
+        a, b = Drone(sc, "numpy").render(cam), Drone(sc, other).render(cam)
         same = (a.element == b.element).mean()
         assert same > 0.999  # edge pixels may differ by a hair
         both = a.hit & b.hit
         assert np.allclose(a.depth[both], b.depth[both], atol=1e-3)
 
 
-def test_the_drone_says_which_ray_caster_it_uses():
+def test_the_drone_says_which_ray_caster_it_uses_and_says_when_it_falls_back(monkeypatch, caplog):
+    import tools.survey.drone as drone_module
+
     d = Drone(scene())
-    assert d.backend in ("embreex", "open3d")
-    with pytest.raises(ImportError, match="embreex or open3d"):
+    assert d.backend in ("embreex", "open3d", "numpy")
+    with pytest.raises(ImportError, match="embreex, open3d or numpy"):
         Drone(scene(), backend="no-such-caster")
+
+    class Missing:
+        def __init__(self, _scene):
+            raise ImportError("not installed here")
+
+    monkeypatch.setitem(drone_module._BACKENDS, "embreex", Missing)
+    monkeypatch.setitem(drone_module._BACKENDS, "open3d", Missing)
+    with caplog.at_level("WARNING", logger="tools.survey.drone"):
+        assert Drone(scene()).backend == "numpy"
+    assert "ray casting with numpy" in caplog.text and "embreex: not installed here" in caplog.text

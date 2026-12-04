@@ -15,10 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-try:
-    import embreex  # noqa: F401
-except ImportError:
-    pytest.importorskip("open3d")
+# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 import tools.survey.drone as drone_module  # noqa: E402
 from tools.survey import PerspectiveCamera  # noqa: E402

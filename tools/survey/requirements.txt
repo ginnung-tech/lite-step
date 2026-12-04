@@ -1,5 +1,6 @@
 # tools/survey: OpenCV for PnP, distance transforms, masks and drawing; embreex (Embree, numpy only) for the
-# drone. Open3D works as the drone's fallback if you have it; it is not needed. numpy and ifcopenshell come
+# drone. Open3D works as the drone's fallback if you have it; it is not needed. Without either the drone casts rays
+# with NumPy, many times slower: fine for tests, not for a large model. numpy and ifcopenshell come
 # with Lite-STEP.
 opencv-python-headless>=4.10,<5
 embreex>=4.4,<5
