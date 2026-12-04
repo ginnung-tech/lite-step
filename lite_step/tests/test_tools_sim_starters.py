@@ -132,7 +132,7 @@ def test_a_built_solver_without_its_tool_or_its_project_file_says_what_is_missin
     monkeypatch.setattr(envs.shutil, "which", lambda _name: None)
     with pytest.raises(SimError) as none:
         envs.ensure_build(folder, tmp_path / "builds", "cargo", runner.ENV_PASSED)
-    assert "https://rustup.rs" in none.value.reason and "LITE_STEP_CARGO" in none.value.reason
+    assert "(get it at https://rustup.rs, or name it in LITE_STEP_CARGO)" in none.value.reason
     record = {"run": {"env": "dotnet", "argv": ["dotnet", "{dll}"], "gpu": "none", "timeoutS": 60}}
     assert "*.csproj" in envs.ready(record, folder)
 
