@@ -470,11 +470,16 @@ MATERIALS: dict[str, MaterialDef] = {
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 40,
                        "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
         },
-        render=Render(rgb="#7A6C5C", alpha=1.0, finish="matt"),
+        # The flat colour is the texture's mean (averaged in linear light), so a
+        # model shown without its texture reads as the same warm wood.
+        render=Render(rgb="#8A592F", alpha=1.0, finish="matt"),
         geometry=MemberGeometry(form="member", stock_profiles_mm=[]),
-        # Weathered wood whose grain runs up the image (its V); Poly Haven's
-        # real size of one repeat. The lay puts that grain along the log.
-        surface=Surface(asset="rough_wood", size_mm=(500, 500), grain="v"),
+        # Warm, aged pine with knots. Its boards, and so the grain, run along the
+        # image's U, with no end joints inside a repeat; on a log their long
+        # edges read as seasoning checks. Poly Haven's real size of one repeat,
+        # 2000 mm: a wall log shows its pattern two or three times along its
+        # length, not every half metre. The lay puts that grain along the log.
+        surface=Surface(asset="wood_floor_worn", size_mm=(2000, 2000), grain="u"),
     ),
 
     # Floor panels — DS/EN 312 P6 gulvspaanplade, tongue & groove
