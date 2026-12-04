@@ -251,7 +251,7 @@ def _way_apart(a: dict, b: dict) -> float:
 # -------------------------------------------------------------------------------- the input
 
 def build(zones: list[dict], inputs: dict, no_heater: list[str], kept: dict, cooled: list[str], weather: dict,
-          weather_path: Path, work: Path, version: str) -> tuple:
+          work: Path, version: str) -> tuple:
     """The epJSON document, the zone and output names it reads back by, and what had to be left out or
     assumed (by name)."""
     index = {z["ref"]: k for k, z in enumerate(zones)}
@@ -722,7 +722,7 @@ def main() -> None:
 
     work = Path(tempfile.mkdtemp(prefix="lite-step-energyplus-"))
     try:
-        doc, names, said = build(zones, inputs, no_heater, kept, cooled, weather, weather_path, work, version)
+        doc, names, said = build(zones, inputs, no_heater, kept, cooled, weather, work, version)
         sql = run_energyplus(a.energyplus, doc, weather_path, work)
         zone_keys = {z: n for z, n in enumerate(names["zones"])}
         air = read_hours(sql, "Zone Mean Air Temperature", zone_keys)

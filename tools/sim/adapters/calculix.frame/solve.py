@@ -398,7 +398,7 @@ def deck(model: Model, frame: dict, cases: list, prints: dict) -> str:
     for case in cases:
         lines += ["*STEP", "*STATIC", "*CLOAD, OP=NEW"]
         for node, load in case.items():
-            lines += [f"{node}, {dof + 1}, {num(v)}" for dof, v in enumerate(load) if v != 0.0]
+            lines += [f"{node}, {dof + 1}, {num(v)}" for dof, v in enumerate(load) if abs(v) > 0.0]
         lines += ["*NODE PRINT, NSET=NALL", "U", "*EL PRINT, ELSET=READ", "S", "*END STEP"]
     return "\n".join(lines) + "\n"
 
@@ -449,7 +449,7 @@ def run_ccx(program: str, text: str) -> dict:
 FROM_U1 = ((0, 1.0), (3, 1.0), (4, 1.0), (2, -1.0), (1, -1.0))
 
 
-def analyse(frame: dict, cases: list, program: str) -> list:
+def analyse(frame: dict, cases: list, program: str) -> tuple:
     """Every load case, solved by CalculiX in one run. Per case and member ``stations`` (STATIONS, 6):
     translation and rotation in the model's axes, and ``forces`` (FORCE_STATIONS, 5): n, vy, vz (N),
     my, mz (Nm) in the member's own axes; and what every support carries (N, the model's axes)."""

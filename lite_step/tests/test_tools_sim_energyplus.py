@@ -94,8 +94,7 @@ def _build(tmp_path, zones, inputs=None, **kw):
     solve = _solve()
     weather = {"latitude": 55.7, "longitude": 12.6, "zone": 1.0}
     unheated = kw.get("no_heater", [])
-    return solve, solve.build(zones, inputs or _inputs(), unheated, {}, kw.get("cooled", []), weather,
-                              tmp_path / "w.epw", tmp_path, "26.2.0")
+    return solve, solve.build(zones, inputs or _inputs(), unheated, {}, kw.get("cooled", []), weather, tmp_path, "26.2.0")
 
 
 def _area(vertices) -> float:
@@ -278,7 +277,7 @@ def test_energyplus_heats_the_steady_box_as_the_hand_calculation_once_its_films_
     inputs = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))["inputs"]
     weather_path = run / "in" / "files" / "weather.epw"
     zones = json.loads((run / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))["zones"]
-    doc, names, _said = solve.build(zones, inputs, [], {}, [], solve.read_epw(weather_path), weather_path, tmp_path, "26.2.0")
+    doc, names, _said = solve.build(zones, inputs, [], {}, [], solve.read_epw(weather_path), tmp_path, "26.2.0")
     doc["SurfaceProperty:ConvectionCoefficients"] = {
         f"{name} Films": {"surface_name": name, "convection_coefficient_1_location": "Inside", "convection_coefficient_1_type": "Value",
                           "convection_coefficient_1": ISO_FILMS[surface["surface_type"]],
