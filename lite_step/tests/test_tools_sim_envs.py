@@ -334,7 +334,7 @@ def test_pynite_and_the_built_in_solver_agree_on_a_portal_frame(tmp_path):
               "combinations": [{"id": "uls", "title": "1.35 own + 1.5 snow", "factors": [{"case": "own", "factor": 1.35}, {"case": "snow", "factor": 1.5}]}]}
     ours = run_frame(portal, tmp_path, "cases", inputs)
     theirs = runner.run_scenario(scenario(tmp_path, "cases", inputs, solver="pynite.frame"), ifc=portal / "model" / "output.ifc", project=portal)
-    assert theirs["solver"] == "pynite.frame 0.3.0" and theirs["frames"] == ours["frames"] == 44 and theirs["items"] == ours["items"]
+    assert theirs["solver"] == "pynite.frame 0.4.0" and theirs["frames"] == ours["frames"] == 44 and theirs["items"] == ours["items"]
     for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
         a, b = _all_frames(ours, item), _all_frames(theirs, item)
         assert a.shape == b.shape, item
@@ -417,3 +417,31 @@ def test_pynite_and_the_built_in_solver_agree_where_joints_lie_off_a_members_axi
     for item in ("bend", "reactions", "forces/vz", "forces/my"):
         x, y = _all_frames(ours, item), _all_frames(theirs, item)
         assert np.abs(x - y).max() <= 2e-5 * np.abs(x).max() + 1e-9, f"{item}: {np.abs(x - y).max()} of {np.abs(x).max()}"
+
+
+@needs_uv
+@pytest.mark.skipif(not os.environ.get("LITE_STEP_TEST_NETWORK"), reason="installs PyNite from the package index (set LITE_STEP_TEST_NETWORK=1)")
+def test_pynite_and_the_built_in_solver_agree_on_moments_varying_loads_and_a_tapered_lintel(tmp_path):
+    """A portal whose lintel narrows from 300 to 100 mm, under its own weight, a drift of snow growing along
+    part of the lintel, wind growing up a column, and moments at a point on the lintel and on a column.
+    PyNite takes each length of the lintel as a member of its own section, each load as its own linearly
+    varying member load and each moment as a moment on a node: the two agree to 1 part in 100,000."""
+    from lite_step.tests.test_tools_sim import TAPERED_PORTAL
+    inputs = {"cases": [{"id": "own", "title": "Own weight", "self_weight": True},
+                        {"id": "drift", "title": "Drift", "line_loads": [
+                            {"member": "beam:haunch", "n_per_m": 500, "n_per_m_to": 3000, "from_m": [1.3, 0.0, 3.15], "to_m": [4.1, 0.0, 3.15]}]},
+                        {"id": "wind", "title": "Wind", "line_loads": [
+                            {"member": "column:west", "n_per_m": 200, "n_per_m_to": 900, "direction": [1, 0, 0]}],
+                         "point_moments": [{"member": "beam:haunch", "at_m": [2.6, 0.0, 3.15], "nm": 1500, "about": [0, 1, 0]},
+                                           {"member": "column:east", "at_m": [4.0, 0.0, 1.0], "nm": 800, "about": [1, 0, 0.5]}]}],
+              "combinations": [{"id": "uls", "title": "1.35 own + 1.5 drift", "factors": [{"case": "own", "factor": 1.35}, {"case": "drift", "factor": 1.5}]}]}
+    ours, theirs, frame = _both(_built(tmp_path / "tapered", TAPERED_PORTAL), tmp_path, inputs)
+    assert theirs["solver"] == "pynite.frame 0.4.0" and ours["solver"] == "ginnung.frame 0.6.0"
+    assert len(next(m for m in frame["members"] if m["ref"] == "beam:haunch")["sections"]) == 8, "the lintel is measured length by length"
+    for item in ("bend", "reactions", "forces/n", "forces/vy", "forces/vz", "forces/my", "forces/mz"):
+        x, y = _all_frames(ours, item), _all_frames(theirs, item)
+        assert x.shape == y.shape, item
+        assert np.abs(x - y).max() <= 1e-5 * np.abs(x).max() + 1e-9, f"{item}: {np.abs(x - y).max()} of {np.abs(x).max()}"
+    ours_events = [e["text"] for e in ours["events"] if e["kind"] in ("deflection", "reaction", "assumed")]
+    assert [e["text"] for e in theirs["events"] if e["kind"] in ("deflection", "reaction", "assumed")] == ours_events
+    assert any("point moment between two" in text for text in ours_events) and any("8 lengths" in text for text in ours_events)
