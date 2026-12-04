@@ -36,8 +36,9 @@ from typing import Callable, Optional
 
 import numpy as np
 
-# Ensure repo root is on sys.path
-REPO = Path(__file__).resolve().parents[1]
+# Ensure repo root is on sys.path (lite_step/tests/tools/<this file>: three folders up). parents[1] was
+# lite_step/tests, whose own `tools` package then hid the repo's `tools/` from every later import (#124).
+REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
