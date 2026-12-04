@@ -1321,6 +1321,56 @@ def test_a_closed_box_is_tight(tmp_path):
     assert not (Path(s["folder"]) / "leaks" / "points.npy").exists(), "a test that found nothing writes no arrays"
 
 
+def _geometry_backwards(monkeypatch) -> None:
+    """The geometry iterator hands its shapes over last first: the order its threads finish in is not
+    the model's, and a busy machine changes it."""
+    import ifcopenshell.geom
+
+    real = ifcopenshell.geom.iterator
+
+    class Backwards:
+        def __init__(self, *args, **kwargs):
+            it, self.shapes, self.at = real(*args, **kwargs), [], 0
+            if it.initialize():
+                while True:
+                    self.shapes.append(it.get())
+                    if not it.next():
+                        break
+            self.shapes.reverse()
+
+        def initialize(self):
+            return bool(self.shapes)
+
+        def get(self):
+            return self.shapes[self.at]
+
+        def next(self):
+            self.at += 1
+            return self.at < len(self.shapes)
+
+    monkeypatch.setattr(ifcopenshell.geom, "iterator", Backwards)
+
+
+def test_the_model_is_read_in_its_own_order_whatever_order_the_geometry_comes_in(tmp_path, monkeypatch):
+    from tools.sim import model as sim_model
+
+    project = _box_project(tmp_path / "hole", "hole")
+    _geometry_backwards(monkeypatch)
+    model = sim_model.load(project / "model" / "output.ifc")
+    assert len(model.meshes) > 2
+    assert list(model.meshes) == sorted(model.meshes), "by entity id, as a model read back from the cache is"
+
+
+def test_a_hole_is_named_by_the_same_two_pieces_whatever_order_the_geometry_comes_in(tmp_path, monkeypatch):
+    """Two pieces of the lid own as many cells round the hole; the first in the model's order is named first."""
+    project = _box_project(tmp_path / "hole", "hole")
+    monkeypatch.setenv("LITE_STEP_SIM_RUNS", str(tmp_path / "runs"))   # read fresh: no model kept from another test
+    _geometry_backwards(monkeypatch)
+    s = run_leak(project, tmp_path, "backwards", {})
+    leaks = [e for e in s["events"] if e["kind"] == "leak"]
+    assert len(leaks) == 1 and "beside box:piece_0:slab:lid and box:piece_1:slab:lid" in leaks[0]["text"], leaks[0]["text"]
+
+
 def test_a_hole_in_the_lid_is_found_where_it_is_and_as_large_as_it_is(tmp_path):
     """Checked by hand: a 300 x 300 mm hole is 900 cm2; at 50 Pa a sharp-edged opening lets out
     0.61 x 0.09 m2 x sqrt(2 x 50 / 1.2) = 0.501 m3/s."""

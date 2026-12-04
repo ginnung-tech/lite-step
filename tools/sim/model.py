@@ -222,6 +222,11 @@ def _load(path: Path) -> Model:
                 break
 
     _uncut_fillings(ifc, element, model)
+    # In the model's order (its entity ids), never the order the iterator's threads finished in: what
+    # walks the meshes numbers elements by it (the voxel owners) and lets a later one win a shared cell.
+    # A model read back from the cache is in this order already (``_pack`` sorts); a fresh read was not,
+    # so the same model gave two answers depending on whether it had been read before.
+    model.meshes = dict(sorted(model.meshes.items()))
 
     names: dict[str, int] = {}
     for p in ifc.by_type("IfcProduct"):
