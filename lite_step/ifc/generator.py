@@ -2351,6 +2351,49 @@ def _derive_opening_frame(elem) -> Optional[frames.OpeningFrame]:
                                      divisor=1000.0)
 
 
+def _warn_tangent_round_operands(owner, child, prism, nodes) -> None:
+    """LOUD when a round bar or pipe only TOUCHES this opening's void.
+
+    The tangent contact is the one a B-rep kernel cannot cut (see
+    ``frames.VoidPrism.tangent_faces``): IfcOpenShell drops the opening's whole
+    subtraction from the host that carves the bar, so the file says there is a
+    hole and every mesh of it has none. The geometry is the author's, so the
+    compiler names the pair instead of moving either.
+    """
+    if prism is None:
+        return
+    for node in nodes:
+        if isinstance(node, Bar):
+            radius = node.diameter / 2.0
+        elif isinstance(node, Pipe):
+            radius = node.radius
+        else:
+            continue
+        faces = prism.tangent_faces(node.path, radius)
+        if faces:
+            logger.warning(
+                "%s: opening %s %r: %s %r (radius %.4g) is tangent to the "
+                "opening's %s face. IfcOpenShell/OpenCASCADE cannot cut a "
+                "cylinder that only touches the cut, and drops the WHOLE "
+                "opening from the host that carves it: the hole is in the "
+                "file and in no mesh. Move the bar or the opening by at least "
+                "1 mm (a bar keeps cover from an opening face anyway).",
+                owner, type(child).__name__, child.ifc_name or "<anonymous>",
+                type(node).__name__, node.ifc_name or "<anonymous>", radius,
+                "/".join(faces))
+
+
+def _round_operands_in(node):
+    """Every ``Bar``/``Pipe`` in ``node``'s ``.add()`` subtree."""
+    out, stack = [], list(getattr(node, "_elements", None) or [])
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (Bar, Pipe)):
+            out.append(n)
+        stack.extend(getattr(n, "_elements", None) or [])
+    return out
+
+
 def _create_wall_openings_from_assembly(model, context, ifc_wall, wall: Wall, body, cache: EntityCache):
     """
     Create IfcOpeningElements for Window/Door children in a Wall assembly.
@@ -2402,7 +2445,12 @@ def _create_wall_openings_from_assembly(model, context, ifc_wall, wall: Wall, bo
         )
 
     fill_entities = []
+    round_operands = _round_operands_in(wall)
     for child in children:
+        if round_operands:
+            _warn_tangent_round_operands(
+                f"Wall {wall.ifc_name!r}", child,
+                frames.opening_void_prism(child, frame), round_operands)
         ifc_fill = _create_opening_from_assembly(model, context, ifc_wall,
                                                  child, frame, cache)
         if ifc_fill:
@@ -3393,6 +3441,8 @@ def _process_container_openings(model, context, container, container_product,
                 child.ifc_name or "<anonymous>",
             )
             continue
+        _warn_tangent_round_operands(owner, child, prism,
+                                     _round_operands_in(container))
         ifc_fill = _create_opening_on_hosts(
             model, context, [t.product for t in targets], child, frame, cache,
             fill_index=_outermost_host_index(targets, frame))

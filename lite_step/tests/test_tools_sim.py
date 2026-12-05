@@ -2308,7 +2308,7 @@ def test_the_export_casts_a_shade_for_every_window_to_the_outside(two_rooms, tmp
     _epw(tmp_path / "inputs" / "weather.epw", direct=lambda h: 400.0 if 10 <= h % 24 < 14 else 0.0)
     s = run_year(two_rooms, tmp_path, "shade", {})
     thermal = json.loads((Path(s["folder"]).parent / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
-    assert thermal["thermal"] == "1.4"
+    assert thermal["thermal"] == "1.5"
     windows = [x for z in thermal["zones"] for x in z["surfaces"] if x["kind"] == "window"]
     assert windows and all(len(w["shade"]["sunlit"]) == 324 and 0.0 <= w["shade"]["skyView"] <= 1.0 for w in windows)
     assert all(x["shade"] is None for z in thermal["zones"] for x in z["surfaces"] if x["kind"] != "window")

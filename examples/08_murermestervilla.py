@@ -358,14 +358,29 @@ def _bar_positions(span, cover=REBAR_COVER, pitch_max=REBAR_PITCH_MAX):
     return [I(cover + usable * k / n) for k in range(int(n) + 1)]
 
 
+def _clear_of(z, planes, cover):
+    """A horizontal bar course at ``z``, moved off any opening head or sill it sits
+    within ``cover`` of — to ``cover`` past that face, on the side it was already on."""
+    for plane in planes:
+        if abs(z - plane) < cover:
+            return plane + cover if z >= plane else plane - cover
+    return z
+
+
 def build_reinforcement(element, cover=REBAR_COVER, pitch_max=REBAR_PITCH_MAX,
-                        diameter=REBAR_DIAMETER, grade="B500B"):
+                        diameter=REBAR_DIAMETER, grade="B500B", clear_of=()):
     """Two orthogonal sets of bars for one solid concrete element.
 
     The THINNEST extent is the cover direction; each of the other two axes gets one set.
     Call it AFTER the body and BEFORE any ``.opening()`` — bars later than the body (or
     the body annihilates them, with only a warning) and earlier than the opening (which
-    then notches the bars standing in it)."""
+    then notches the bars standing in it).
+
+    ``clear_of`` is the world heights of the opening heads and sills this element will
+    carry. A horizontal course closer than ``cover`` to one is moved ``cover`` past it: a
+    bar has no cover at an opening face it touches, and a bar tangent to the face is the
+    contact the IFC kernel cannot cut (the front door's head sat exactly on the course at
+    +2206 and the core stayed solid behind the leaf — lite-step #153)."""
     b = element.authored_aabb()
     lo = (b.min.x, b.min.y, b.min.z)
     hi = (b.max.x, b.max.y, b.max.z)
@@ -380,7 +395,10 @@ def build_reinforcement(element, cover=REBAR_COVER, pitch_max=REBAR_PITCH_MAX,
         a, z = I(lo[run] + ends[0]), I(lo[run] + ends[-1])
         off = I(mid + (k - 0.5) * diameter)
         for i, p in enumerate(_bar_positions(size[dist], cover, pitch_max)):
-            fixed = {_AXIS[thin]: off, _AXIS[dist]: I(lo[dist] + p)}
+            at = I(lo[dist] + p)
+            if _AXIS[dist] == "z":
+                at = I(_clear_of(at, clear_of, cover))
+            fixed = {_AXIS[thin]: off, _AXIS[dist]: at}
             bars.append(Bar(name=f"{_AXIS[run]}_{i:02d}",
                             path=[Point(**fixed, **{_AXIS[run]: a}),
                                   Point(**fixed, **{_AXIS[run]: z})],
@@ -587,7 +605,7 @@ _SANDWICH_OUTER_TO_INNER = [
 
 def build_walls(footprint_x, footprint_y, base_z, top_z,
                 core_thickness=WALL_CORE_THICKNESS, concrete=STRUCT_CONCRETE,
-                t=EXT_SANDWICH_MM):
+                t=EXT_SANDWICH_MM, opening_planes=()):
     """The 4 walls of one storey, each an ASSEMBLY with no body of its own::
 
         wall:south                    (no body)
@@ -600,7 +618,9 @@ def build_walls(footprint_x, footprint_y, base_z, top_z,
     while you walk into 180 mm of concrete.
 
     Returned per side as ``(wall, start, end, run, outward)``; ``start``/``end`` describe
-    the CLADDING leaf, whose outer face is the zero every ``inset=`` measures from."""
+    the CLADDING leaf, whose outer face is the zero every ``inset=`` measures from.
+    ``opening_planes`` (storey-relative heads and sills) keeps the core's bars clear of
+    the openings cut through it later; see ``build_reinforcement``."""
     hx, hy = I(footprint_x / 2), I(footprint_y / 2)
     inx, iny = hx - core_thickness, hy - core_thickness
     ox, oy = hx + t, hy + t
@@ -629,7 +649,7 @@ def build_walls(footprint_x, footprint_y, base_z, top_z,
     for name, start, end, run, outward, core_start, core_end in cfg:
         core = Wall(name="core", props=dict(CORE_PROPS))
         core.add(Box(start=core_start, end=core_end, material=concrete))
-        core.add(*build_reinforcement(core))
+        core.add(*build_reinforcement(core, clear_of=[base_z + z for z in opening_planes]))
 
         leaf = Wall(name=f"facade_{name}", props=dict(leaf_props))
         leaf.add(bodies[name])
@@ -1768,10 +1788,14 @@ def build_roof_insulation(footprint_x, footprint_y, wall_top, dormers,
             for d in dormers:                    # a bay inside a dormer starts at its back
                 if d["sign"] == sign and d["x0"] <= x0 and x1 <= d["x1"]:
                     s_lo = d["s_back"]
-            out.append(_slope_prism(ridge_z, pitch_deg, sign,
-                                    half - ROOF_INSULATION_T, half,
-                                    f"roof_insulation_{tag}_{i}",
-                                    Material(key=ROOF_INSULATION), x0, x1, s_lo=s_lo))
+            # An IfcCovering (INSULATION), as the loft floor's batts are: what a heat solver
+            # reads as the layer over the sloped ceiling (lite-step #156), not a loose member.
+            batt = Element(ifc_class="IfcCovering", predefined_type="INSULATION",
+                           name=f"roof_insulation_{tag}_{i}")
+            batt.add(_slope_prism(ridge_z, pitch_deg, sign,
+                                  half - ROOF_INSULATION_T, half, "batt",
+                                  Material(key=ROOF_INSULATION), x0, x1, s_lo=s_lo))
+            out.append(batt)
     print(f"INFO covering: {len(out)} insulation batts ({ROOF_INSULATION} "
           f"{ROOF_INSULATION_T} mm, {rafter_depth - ROOF_INSULATION_T} mm vent gap)")
     return out
@@ -2998,6 +3022,61 @@ def build_loft_ceilings(footprint_x, footprint_y, wall_top, loft_level,
     return out, yc, flat_z - DRYWALL_T
 
 
+def _under_slopes(name, footprint_x, half_y, z_lo, z_hi, wall_top, below,
+                  pitch_deg=ROOF_PITCH_DEG, core_t=WALL_CORE_THICKNESS, space_type=None):
+    """A Space between the gables, ``half_y`` either side of the ridge line, from ``z_lo`` to
+    ``z_hi``, and under both slopes' line ``below`` mm under the rafters' axis (across the
+    slope). A Space takes one Box, so it is that box less the two wedges above the slopes;
+    each wedge reaches 100 mm past the box on its open sides, so no face of it lies on one of
+    the room's."""
+    th = math.radians(pitch_deg)
+    inx = I(footprint_x / 2) - core_t
+    y0 = -GABLE_HALF_Y + below * math.sin(th)            # the south line at s = 0
+    z0 = wall_top - below * math.cos(th)
+    z_at = lambda y: z0 + (y - y0) * math.tan(th)        # noqa: E731  the line's height at y
+    y_top = y0 + (z_hi - z0) / math.tan(th)              # where it reaches z_hi
+    if not z_lo < z_at(-half_y) <= z_hi + 1:
+        raise ValueError(f"{name}: the slope meets the side at z={z_at(-half_y):.0f}, outside "
+                         f"{z_lo}..{z_hi}")
+    room = Space(name=name, space_type=space_type)
+    room.add(Box(start=Point(x=-inx, y=-I(half_y), z=I(z_lo)),
+                 end=Point(x=inx, y=I(half_y), z=I(z_hi))))
+    e = 100
+    ya, yb = -half_y - e, y_top + e / math.tan(th)
+    wedge = [(ya, z_at(ya)), (yb, z_at(yb)), (ya, z_hi + e)]
+    for sign in (-1, 1):
+        pts = [(sign * y, z) for y, z in wedge]
+        room.difference(Sweep(profile=[Point2D(x=I(y), y=I(z)) for y, z in _ccw(pts)],
+                              path=[Point(x=-inx - e, y=0, z=0), Point(x=inx + e, y=0, z=0)]))
+    return room
+
+
+def build_loft_room(footprint_x, footprint_y, wall_top, floor_z, flat_soffit_z,
+                    core_t=WALL_CORE_THICKNESS):
+    """The loft room as the volume it really encloses: the deck, the skunk walls' inside face,
+    the sloped ceilings' SOFFIT and the flat one's. The slope is ``build_loft_ceilings``'s own
+    line — the board's underside, ``RAFTER_PROFILE[1] / 2 + DRYWALL_T`` below the rafters'
+    axis — so the room's faces lie ON the ceilings a heat solver reads as its roof
+    (lite-step #156)."""
+    iny = I(footprint_y / 2) - core_t
+    return _under_slopes("loftrum", footprint_x, iny, floor_z, flat_soffit_z, wall_top,
+                         RAFTER_PROFILE[1] / 2.0 + DRYWALL_T, space_type="residential")
+
+
+def build_attic(footprint_x, wall_top, flat_top_z, pitch_deg=ROOF_PITCH_DEG):
+    """The *hanebåndsloft*: the void over the flat ceiling, up to the ridge. The roof's batts
+    run up the slopes to the ridge, so it lies inside the insulation, and it is a room of its
+    own so the flat ceiling is a ceiling between two rooms, not a roof (lite-step #156). Its
+    slopes are the batts' underside, ``ROOF_INSULATION_T - RAFTER_PROFILE[1] / 2`` under the
+    rafters' axis."""
+    th = math.radians(pitch_deg)
+    below = ROOF_INSULATION_T - RAFTER_PROFILE[1] / 2.0
+    ridge = wall_top - below * math.cos(th) + (GABLE_HALF_Y - below * math.sin(th)) * math.tan(th)
+    half_y = (ridge - flat_top_z) / math.tan(th)          # where the batts meet the flat top
+    return _under_slopes("hanebaandsloft", footprint_x, half_y - 1, flat_top_z, ridge - 1,
+                         wall_top, below, space_type="unheated")
+
+
 # ══ THE CATALOG — every repeated unit promoted once ══════════════════════════
 # A ``Product`` IS finished physical dimensions: every parameter is consumed BEFORE
 # promotion, and restating one on ``.occurrence()`` is an error. Two windows differing by
@@ -3070,8 +3149,13 @@ def generate_project():
     # ── STEP 3 + 4: the concrete core and the sandwich outside it, per storey.
     #    The upper ring is only LOFT_WALL_HEIGHT tall — the skunk — which is what
     #    makes this 1.5 storeys rather than 2.
+    #    The ground core's bars keep cover from every head and sill the plan can put
+    #    in it: the two exterior doors' heads, and each window unit's sill and head.
+    ground_planes = sorted({FRONT_DOOR_H, GARDEN_DOOR_H}
+                           | {sill for _w, _h, sill in WIN_UNITS.values()}
+                           | {sill + h for _w, h, sill in WIN_UNITS.values()})
     walls_g = build_walls(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y,
-                          floor_level, loft_level)
+                          floor_level, loft_level, opening_planes=ground_planes)
     walls_l = build_walls(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y,
                           loft_level, wall_top)
 
@@ -3199,15 +3283,18 @@ def generate_project():
         rooms.append(sp)
     ground.add(*rooms, carve="none")
 
-    # The loft is ONE room, drawn to the STANDABLE volume — under the flat ceiling,
-    # between the two points where the rake drops below head height. Drawing it wall to
-    # wall would claim the *skunk* behind the knee walls as living space, which is the
-    # oldest lie in a 1.5-storey floor area.
-    inx = I(FOUNDATION_FOOTPRINT_X / 2) - WALL_CORE_THICKNESS
-    loftroom = Space(name="loftrum", space_type="residential")
-    loftroom.add(Box(start=Point(x=-inx, y=-loft_flat_y, z=loft_level + LOFT_DECK_T),
-                     end=Point(x=inx, y=loft_flat_y, z=loft_flat_z)))
+    # The loft is ONE room, drawn to the volume it really encloses: the deck, the skunk
+    # walls, the sloped ceilings and the flat one. A box under the flat ceiling alone left
+    # the slopes and the skunk walls bounding nothing, and a heat solver saw a loft with no
+    # roof over most of it (lite-step #156). The STANDABLE floor is the band under the flat
+    # ceiling, 2 x loft_flat_y wide; the floor area under the slopes is not standing room.
+    loftroom = build_loft_room(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y, wall_top,
+                               loft_level + LOFT_DECK_T, loft_flat_z)
     loft.add(loftroom, carve="none")
+    loft.add(build_attic(FOUNDATION_FOOTPRINT_X, wall_top,
+                         loft_flat_z + DRYWALL_T), carve="none")
+    print(f"INFO loft: one room under the slopes, {2 * loft_flat_y} mm of it standing room "
+          f"under the flat ceiling")
 
     proj.zone("occupied", members=[f"space:{r['name']}:storey:ground"
                                    for r in plan["rooms"]] + ["space:loftrum:storey:loft"])

@@ -3,8 +3,8 @@
 Two parts, both read from the IFC alone (any IFC: nothing here knows Lite-STEP).
 
 **The export** (``thermal.json``, the ``thermal`` need of a solver). One zone per ``IfcSpace``. A
-zone's surfaces are the parts of walls, slabs, roofs, windows and doors that lie on the room's own
-boundary and face it:
+zone's surfaces are the parts of walls, slabs, coverings, roofs, windows and doors that lie on the
+room's own boundary and face it, the nearest where two lie one behind the other:
 
 - the room's boundary is its ``IfcSpace`` solid, face by face; an element's surface is where its
   geometry lies on a face (within ``GAP_M``) looking into the room, measured in the face's plane.
@@ -12,6 +12,8 @@ boundary and face it:
   of its own, and the wall is net of it;
 - what is on the other side: another room where one lies behind the surface, the ground under a
   floor on the lowest floor level, else outside;
+- what is stacked behind it (the insulation over a ceiling board, the leaf outside a wall's core)
+  counts with it, layer by layer, up to a gap or a ventilated layer (``_stack``);
 - the U-value: ``ThermalTransmittance`` where IFC states it on the element; else derived from the
   element's material layers, or from its thickness (measured on its geometry) and its one
   material's ``Pset_MaterialThermal.ThermalConductivity``, with the surface resistances of
@@ -39,13 +41,18 @@ from tools.sim.records import SimError, model_storeys, npy_bytes, write_json
 #: The IFC classes that bound a room for heat, with the property set that may state a U-value.
 #: Windows and doors come first: a door aggregated under its wall is a door.
 ENVELOPE = {"IfcWindow": "Pset_WindowCommon", "IfcDoor": "Pset_DoorCommon", "IfcRoof": "Pset_RoofCommon",
-            "IfcSlab": "Pset_SlabCommon", "IfcWall": "Pset_WallCommon"}
+            "IfcSlab": "Pset_SlabCommon", "IfcCovering": "Pset_CoveringCommon", "IfcWall": "Pset_WallCommon"}
+#: Classes whose kind is read from which way the room sees them: above the room a roof (a ceiling),
+#: below it a floor, else a wall.
+BY_FACING = ("IfcSlab", "IfcCovering")
 OPENINGS = ("IfcWindow", "IfcDoor")
 KINDS = ("wall", "roof", "floor", "window", "door")
 #: An element's face bounds a room when it lies this close to the room's own face (metres).
 GAP_M = 0.05
 #: A window or a door may sit this far into its wall, seen from the room.
 REVEAL_M = 0.6
+#: At most this many layers are looked for behind a surface.
+MAX_LAYERS = 6
 #: Another room this close behind a face is on its other side.
 ADJACENT_M = 1.0
 #: The far side of an element is looked for within this distance.
@@ -182,6 +189,7 @@ def _layers(material: Any, element: Any, scale: float) -> Optional[list[dict]]:
     layer_set = material.ForLayerSet if material.is_a("IfcMaterialLayerSetUsage") else material
     return [{"name": str(layer.Material.Name or "") if layer.Material is not None else "",
              "thicknessM": float(layer.LayerThickness or 0.0) * scale,
+             "ventilated": layer.IsVentilated is True,
              "conductivity": _conductivity(layer.Material, element) if layer.Material is not None else None,
              **(_stores(layer.Material, element) if layer.Material is not None else NO_STORE)}
             for layer in layer_set.MaterialLayers or []]
@@ -351,18 +359,97 @@ def _thickness(region: Any, near: dict, mine: np.ndarray, along: np.ndarray, dep
     return far_side - near_side
 
 
-def _on_face(face: dict, near: dict) -> dict[int, dict]:
-    """Per bounding element, the part of ``face`` it covers looking into the room, and its thickness there."""
+def _stack(region: Any, first: int, far: float, near: dict, along: np.ndarray, depth: np.ndarray, face: dict,
+           skip: np.ndarray) -> list[list[tuple[int, float, float]]]:
+    """What lies behind an element over ``region``, layer by layer: the elements that face the room
+    within ``GAP_M`` of the far side of the layer before (``far``, from the room's face), and that
+    together cover at least half of the region. Per layer ``(owner, share of the layer, thickness,
+    thickness of its first solid)``.
+    A ceiling's board, the insulation over it; a wall's core, the leaf outside it. It ends at a gap
+    wider than ``GAP_M`` (air, a ventilated space), at another room, or where nothing has a far side.
+    ``skip`` marks what is never stacked: windows and doors, and a roof's own skin (an ``IfcRoof``
+    whose parts are not slabs: tiles or sheets hung on battens over a ventilated space, which EN ISO
+    6946 leaves out, and which run to thousands of triangles)."""
+    from shapely.ops import unary_union
+
+    layers: list[list[tuple[int, float, float]]] = []
+    used = {first}
+    # Only what lies over the region (in the face's plane) can be behind it: the rest of a long
+    # element, or of a roof of a thousand tiles, is left out before any shape is built.
+    x0, y0, x1, y1 = region.bounds
+    rel = near["tris"] - face["origin"]
+    pu, pv = rel @ face["u"], rel @ face["v"]
+    over = (pu.max(axis=1) >= x0) & (pu.min(axis=1) <= x1) & (pv.max(axis=1) >= y0) & (pv.min(axis=1) <= y1)
+    while far <= MAX_THICKNESS_M and len(layers) < MAX_LAYERS:
+        facing = over & (along < -COS) & (np.abs(depth - far) <= GAP_M) & ~skip & ~np.isin(near["owner"], list(used))
+        layer, shapes, far_sides = [], [], []
+        for owner in np.unique(near["owner"][facing]).tolist():
+            mine = over & (near["owner"] == owner)
+            part = _region(near["tris"][facing & mine], face).intersection(region)
+            if part.area < MIN_AREA_M2:
+                continue
+            thickness = _thickness(part, near, mine, along, depth, facing & mine, face)
+            if thickness is None:
+                continue
+            front, _covered = _mean_depth(part, near["tris"][facing & mine], depth[facing & mine], face, farthest=False)
+            layer.append((owner, part.area, thickness, _near_slice(part, near, mine, along, depth, facing & mine, face)))
+            shapes.append(part)
+            far_sides.append((part.area, (front if front is not None else far) + thickness))
+        covered = unary_union(shapes).area if shapes else 0.0
+        if not layer or covered < 0.5 * region.area:
+            break
+        total = sum(area for _o, area, _t, _n in layer)
+        layers.append([(owner, area / total, thickness, first) for owner, area, thickness, first in layer])
+        used.update(owner for owner, _a, _t, _n in layer)
+        far = sum(area * side for area, side in far_sides) / total
+    return layers
+
+
+def _near_slice(region: Any, near: dict, mine: np.ndarray, along: np.ndarray, depth: np.ndarray, front: np.ndarray, face: dict) -> Optional[float]:
+    """How thick an element's first solid is behind ``region``, from its faces that look into the room
+    to the NEAREST faces that look away: the inner leaf of a buildup that is cut through by a gap
+    (a ventilated cavity is no solid). None when it has no far side there."""
+    back = mine & (along > COS) & (depth > 0.0) & (depth <= MAX_THICKNESS_M)
+    near_side, _covered = _mean_depth(region, near["tris"][front], depth[front], face, farthest=False)
+    far_side, covered = _mean_depth(region, near["tris"][back], depth[back], face, farthest=False)
+    if near_side is None or far_side is None or covered < 0.5 * region.area or far_side <= near_side:
+        return None
+    return far_side - near_side
+
+
+def _on_face(face: dict, near: dict, openings: np.ndarray, skins: Optional[np.ndarray] = None) -> dict[int, dict]:
+    """Per bounding element, the part of ``face`` it covers looking into the room, its thickness there
+    and what is stacked behind it. Where two elements lie on the face one behind the other (a board
+    on a slab), the nearer one is the surface and the other is behind it."""
+    from shapely.ops import unary_union
+
     along = near["normals"] @ face["n"]
     depth = (near["middle"] - face["origin"]) @ face["n"]
     facing = (along < -COS) & (depth >= -GAP_M) & (depth <= near["reach"])
-    found: dict[int, dict] = {}
+    seen = []
     for owner in np.unique(near["owner"][facing]).tolist():
         mine = near["owner"] == owner
         region = _region(near["tris"][facing & mine], face).intersection(face["shape"])
         if region.area < MIN_AREA_M2:
             continue
-        found[owner] = {"region": region, "thicknessM": _thickness(region, near, mine, along, depth, facing & mine, face)}
+        front, _covered = _mean_depth(region, near["tris"][facing & mine], depth[facing & mine], face, farthest=False)
+        seen.append((bool(openings[mine].any()), front if front is not None else 0.0, owner, region))
+    found: dict[int, dict] = {}
+    taken = []
+    for is_opening, front, owner, region in sorted(seen, key=lambda x: (not x[0], x[1], x[2])):
+        mine = near["owner"] == owner
+        if not is_opening and taken:
+            region = region.difference(unary_union(taken))
+            if region.area < MIN_AREA_M2:
+                continue
+        if not is_opening:
+            taken.append(region)
+        thickness = _thickness(region, near, mine, along, depth, facing & mine, face)
+        found[owner] = {"region": region, "thicknessM": thickness,
+                        "nearSliceM": None if is_opening else _near_slice(region, near, mine, along, depth, facing & mine, face),
+                        "behind": [] if is_opening or thickness is None
+                        else _stack(region, owner, front + thickness, near, along, depth, face,
+                                    openings | (skins if skins is not None else openings))}
         glass = mine & near["pane"]
         if glass.any():
             found[owner].update(_pane_and_frame(region, near, glass, mine & ~near["pane"], along, depth, facing, face))
@@ -419,8 +506,9 @@ def _behind(face: dict, zone: int, every: dict) -> list[tuple[int, Any]]:
 
 
 def _kind(ifc_class: str, normal_z: float) -> str:
-    """What a surface is, from its element's class; a slab is a roof above the room and a floor below it."""
-    if ifc_class != "IfcSlab":
+    """What a surface is, from its element's class; a slab or a covering is a roof above the room and
+    a floor below it."""
+    if ifc_class not in BY_FACING:
         return {"IfcWindow": "window", "IfcDoor": "door", "IfcRoof": "roof"}.get(ifc_class, "wall")
     if normal_z > 0.5:
         return "roof"
@@ -431,7 +519,9 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
     """The surfaces on one face of a room: per element, split by what lies on the other side."""
     from shapely.ops import unary_union
 
-    found = _on_face(face, near)
+    openings = np.array([entries[o]["ifcClass"] in OPENINGS for o in near["owner"]], dtype=bool)
+    skins = np.array([entries[o]["ifcClass"] == "IfcRoof" for o in near["owner"]], dtype=bool)
+    found = _on_face(face, near, openings, skins)
     holes = unary_union([f["region"] for owner, f in found.items() if entries[owner]["ifcClass"] in OPENINGS])
     behind = _behind(face, zone, every)
     parts = []
@@ -442,10 +532,12 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
         for other, shape in behind:
             shared = left.intersection(shape)
             parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
-                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"], **glazing})
+                          "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"], "behind": hit["behind"],
+                          "nearSliceM": hit.get("nearSliceM"), **glazing})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
-                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"], **glazing})
+                      "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"],
+                      "behind": hit["behind"], "nearSliceM": hit.get("nearSliceM"), **glazing})
         if "pane" in hit:
             for p in parts:
                 if p["owner"] == owner:
@@ -472,6 +564,8 @@ def _gathered(parts: list[dict]) -> list[dict]:
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
                                 {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None, "paneEdge": None,
                                  **{key: [0.0, 0.0] for key in MEASURED}})
+        if p["area"] > s.get("_largest", 0.0):
+            s["_largest"], s["behind"], s["nearSliceM"] = p["area"], p.get("behind") or [], p.get("nearSliceM")
         s["area"] += p["area"]
         s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)
         s["places"] = s["places"] + p["places"]
@@ -483,6 +577,7 @@ def _gathered(parts: list[dict]) -> list[dict]:
                 s[key][0] += p["area"]
                 s[key][1] += p["area"] * p[key]
     for s in surfaces.values():
+        s.pop("_largest", None)
         for key in MEASURED:
             over, weighted = s[key]
             s[key] = weighted / over if over > 0 else None
@@ -565,35 +660,104 @@ def _pane_and_frame_u(entry: dict, s: dict, rsi: float, rse: float) -> tuple[Opt
                                           f"{rsi:g} inside and {rse:g} on the other side; {edgeless}{solid}")
 
 
-def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float], s: Optional[dict] = None) -> tuple[Optional[float], Optional[str], Optional[str]]:
+def _room_side(layers: list[dict], near_slice_m: Optional[float]) -> Optional[list[dict]]:
+    """Of a buildup with a ventilated layer (``IsVentilated``), the layers between the room and it:
+    EN ISO 6946 counts nothing past a well-ventilated air layer. Which end of IFC's list faces the
+    room is read off the geometry: the end whose layers up to the air layer are as thick as the
+    element's first solid seen from the room. None when that cannot be told."""
+    gaps = [i for i, layer in enumerate(layers) if layer.get("ventilated")]
+    if not gaps or near_slice_m is None:
+        return None
+    first, last = layers[:gaps[0]], layers[gaps[-1] + 1:]
+    sides = [side for side in (first, last) if side]
+    if not sides:
+        return None
+    return min(sides, key=lambda side: abs(sum(layer["thicknessM"] for layer in side) - near_slice_m))
+
+
+def _resistance(entry: dict, thickness_m: Optional[float],
+                near_slice_m: Optional[float] = None) -> Optional[tuple[float, str, str, bool]]:
+    """One element's thermal resistance (m2K/W) from its material layers, or from its thickness and its
+    one material's conductivity; with what it is of, where that came from, and whether a ventilated
+    layer ends it (nothing past it counts, and its far side takes the inside surface resistance).
+    None when IFC says too little."""
+    layers, materials = entry.get("layers"), entry["materials"]
+    vented = False
+    if layers and any(layer.get("ventilated") for layer in layers):
+        layers = _room_side(layers, near_slice_m)
+        vented = layers is not None
+    if layers and all(layer["conductivity"] and layer["thicknessM"] > 0 for layer in layers):
+        what = " + ".join(f"{layer['thicknessM'] * 1000:.0f} mm {layer['name']} ({layer['conductivity']:g} W/mK)" for layer in layers)
+        return (sum(layer["thicknessM"] / layer["conductivity"] for layer in layers),
+                what + (" up to a ventilated layer" if vented else ""), "material layers", vented)
+    if not entry.get("layers") and thickness_m and len(materials) == 1 and materials[0]["conductivity"]:
+        return (thickness_m / materials[0]["conductivity"],
+                f"{thickness_m * 1000:.0f} mm {materials[0]['name']} ({materials[0]['conductivity']:g} W/mK)",
+                "thickness and Pset_MaterialThermal.ThermalConductivity", False)
+    return None
+
+
+def _behind_resistance(behind: Optional[list]) -> tuple[float, str, list[str], bool]:
+    """What the layers stacked behind a surface add to its resistance: per layer the mean of its
+    elements' resistances by the share of the layer each covers. With the description, the
+    elements that say too little to count (named, never guessed), and whether a ventilated layer
+    ended the stack."""
+    total, said, unsaid = 0.0, [], []
+    for layer in behind or []:
+        counted = [(share, _resistance(entry, thickness, first), entry) for entry, share, thickness, first in layer]
+        known = [(share, r) for share, r, _e in counted if r is not None]
+        unsaid += [entry["ref"] for _s, r, entry in counted if r is None]
+        if not known:
+            continue
+        cover = sum(share for share, _r in known)
+        total += sum(share * r[0] for share, r in known) / cover
+        names = sorted({entry["ref"] for _s, r, entry in counted if r is not None})
+        what = known[0][1][1] if len(names) == 1 else f"{known[0][1][1]} and the like ({len(names)} elements)"
+        said.append(f"{what} of {names[0]}" if len(names) == 1 else what)
+        if any(r[3] for _share, r in known):
+            return total, " + ".join(said), unsaid, True
+    return total, " + ".join(said), unsaid, False
+
+
+def u_value(entry: dict, kind: str, to: str, thickness_m: Optional[float], s: Optional[dict] = None,
+            behind: Optional[list] = None) -> tuple[Optional[float], Optional[str], Optional[str]]:
     """A surface's U-value (W/m2K), where it came from, and the assumption made (None when IFC stated it).
-    ``(None, None, None)`` when IFC neither states it nor says enough to derive it."""
+    ``(None, None, None)`` when IFC neither states it nor says enough to derive it.
+
+    ``behind``: the elements stacked behind it, layer by layer (``_stack``), each ``(entry, share, thickness,
+    first solid)``; their resistances add to the element's own (a ceiling board and the insulation over
+    it, a wall's core and the leaf outside it)."""
     if entry["uStated"] is not None:
         return entry["uStated"], entry["uStatedFrom"], None
     rsi = RSI[kind]
     rse = {"ground": 0.0, "zone": far_rsi(kind), "unheated": far_rsi(kind)}.get(to, RSE)
     if s is not None and (s.get("paneArea") or 0.0) >= MIN_AREA_M2:
         return _pane_and_frame_u(entry, s, rsi, rse)
-    layers, materials = entry.get("layers"), entry["materials"]
-    if layers and all(layer["conductivity"] and layer["thicknessM"] > 0 for layer in layers):
-        resistance = sum(layer["thicknessM"] / layer["conductivity"] for layer in layers)
-        what = " + ".join(f"{layer['thicknessM'] * 1000:.0f} mm {layer['name']} ({layer['conductivity']:g} W/mK)" for layer in layers)
-        source = "material layers"
-    elif not layers and thickness_m and len(materials) == 1 and materials[0]["conductivity"]:
-        resistance = thickness_m / materials[0]["conductivity"]
-        what = f"{thickness_m * 1000:.0f} mm {materials[0]['name']} ({materials[0]['conductivity']:g} W/mK)"
-        source = "thickness and Pset_MaterialThermal.ThermalConductivity"
-    else:
+    own = _resistance(entry, thickness_m, (s or {}).get("nearSliceM"))
+    if own is None:
         return None, None, None
+    resistance, what, source, vented = own
+    if not vented:
+        more, more_what, unsaid, vented = _behind_resistance(behind)
+        if more_what:
+            resistance += more
+            what = f"{what} + behind it {more_what}"
+    else:
+        unsaid = []
+    if vented and to == "outside":
+        rse = rsi                                  # EN ISO 6946: past a well-ventilated layer, Rse = Rsi
     u = float(f"{1.0 / (rsi + resistance + rse):.6g}")
+    unsaid_note = (f"; behind it {', '.join(unsaid)} state(s) too little to count and is not counted" if unsaid else "")
     return u, f"{source}: {what}", (f"a {kind} of {what} to {'another room' if to == 'zone' else to}: U {u:.3g} W/m2K, "
-                                    f"with surface resistances {rsi:g} inside and {rse:g} on the other side (EN ISO 6946)")
+                                    f"with surface resistances {rsi:g} inside and {rse:g} on the other side (EN ISO 6946)"
+                                    f"{unsaid_note}")
 
 
 def capacity(entry: dict, kind: str, thickness_m: Optional[float]) -> tuple[Optional[float], Optional[str]]:
     """The heat a construction stores per square metre and kelvin (J/m2K) and where the figure came
     from: thickness x density x specific heat, over its layers or its one material. None where IFC
-    does not state both for every layer, and for a window or a door."""
+    does not state both for every layer, and for a window or a door. Of the element that faces the
+    room only: what is stacked behind it lies past its insulation as often as not."""
     if kind in ("window", "door"):
         return None, None
     layers, materials = entry.get("layers"), entry["materials"]
@@ -626,7 +790,8 @@ def looks_towards(normal: Any, north: Optional[list[float]]) -> tuple[Optional[f
 
 def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
     entry = entries[s["owner"]]
-    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"], s)
+    behind = [[(entries[owner], share, thickness, first) for owner, share, thickness, first in layer] for layer in s.get("behind") or []]
+    u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"], s, behind)
     glazed = glazed_share(entry, s)
     stored, stored_from = capacity(entry, s["kind"], s["thicknessM"])
     azimuth, tilt = looks_towards(s["n"], north)
@@ -786,8 +951,13 @@ def export(model: Any) -> dict:
                                "max": [round(float(v), 3) for v in corners.max(axis=0)]},
                       "surfaces": surfaces})
     assumptions = [
-        f"a room's surfaces are the parts of walls, slabs, roofs, windows and doors that lie within {GAP_M * 100:g} cm of the "
-        f"room's own boundary (its IfcSpace solid) and face it; a window or a door may sit up to {REVEAL_M:g} m into its wall",
+        f"a room's surfaces are the parts of walls, slabs, coverings, roofs, windows and doors that lie within {GAP_M * 100:g} cm of "
+        f"the room's own boundary (its IfcSpace solid) and face it, the nearest where two lie one behind the other; a window or a "
+        f"door may sit up to {REVEAL_M:g} m into its wall",
+        f"what lies behind a surface counts with it, layer by layer: the elements that face the room within {GAP_M * 100:g} cm of "
+        "the far side of the layer before and together cover at least half of the surface, each layer by the mean of their "
+        "resistances by the share each covers; what covers the rest of a layer (a beam, a batten) is not counted, and a gap "
+        f"wider than {GAP_M * 100:g} cm ends the stack",
         "a room's volume is that of its IfcSpace solid",
         f"another room within {ADJACENT_M:g} m behind a surface is on its other side; the floor of a room on the lowest floor "
         "level lies on the ground; every other surface faces outside",
@@ -798,7 +968,7 @@ def export(model: Any) -> dict:
         assumptions.append(f"what shades a window or a glazed door is cast from its places toward the middle of every "
                            f"{SHADE_STEP_DEG}° bin of the sun's direction, against every triangle of the model and the site but its own; "
                            "the light what stands in the way throws back is not counted")
-    return {"thermal": "1.4", "units": "m", "zones": zones, "assumptions": assumptions}
+    return {"thermal": "1.5", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver

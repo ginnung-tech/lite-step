@@ -1,0 +1,58 @@
+name: sim-tests
+
+# The simulation suites (tools/sim, lite_step/tests/test_tools_sim*.py): the
+# built-in solvers, the thermal / spaces / frame exports, the recorded
+# CalculiX run, the EnergyPlus adapter's input file, the starters' schema
+# checks. Nothing outside this repository is installed: the tests that run
+# EnergyPlus, CalculiX, cargo or dotnet skip by name when the program is
+# missing, and the ones that reach the package index need
+# LITE_STEP_TEST_NETWORK, which this job does not set.
+#
+# Wheels only, locked with hashes (tools/requirements-sim.txt: requirements.txt
+# plus pytest); the checkout
+# is put on PYTHONPATH the way the tests' own subprocesses put it.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sim-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sim:
+    name: sim suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/requirements-sim.txt
+
+      - name: Install
+        run: python -m pip install --only-binary ':all:' --require-hashes -r tools/requirements-sim.txt
+
+      - name: Run the sim suites
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: >-
+          python -m pytest -q -p no:cacheprovider -rs --durations=10
+          lite_step/tests/test_tools_sim.py
+          lite_step/tests/test_tools_sim_buildup.py
+          lite_step/tests/test_tools_sim_calculix.py
+          lite_step/tests/test_tools_sim_energyplus.py
+          lite_step/tests/test_tools_sim_envs.py
+          lite_step/tests/test_tools_sim_opensees.py
+          lite_step/tests/test_tools_sim_starters.py
