@@ -90,7 +90,8 @@ def test_one_picture_of_the_true_frame_measures_the_guessed_script():
     assert abs(got["POST"]["now"] - 290) <= 10, got["POST"]
     assert abs(got["BEAM_H"]["now"] - 300) <= 10  # true value, seen through the beam's top corners
     assert got["COLOUR_CODE"] == {"key": "COLOUR_CODE", "was": 7.0, "now": 7.0, "sigma": 0.0, "seen": False,
-                                  "fixed": False, "uncertain": False}  # nothing depends on it: kept, and said so
+                                  "fixed": False, "uncertain": False,
+                                  "trust": "unseen"}  # nothing depends on it: kept, and said so
     assert got["HEIGHT"]["fixed"]
     assert got["HEIGHT"]["now"] == 2700
     assert res["rmsPx"] < 1.0
