@@ -331,6 +331,21 @@ source), check what it is a scan OF (a statuette or maquette is not the statue: 
 against the drawings before trusting it), align it, and measure it like any other version. Build the structure
 around it parametrically; only the freeform skin is mesh.
 
+## Show the person
+
+Numbers alone are hard to check. When you run on a person's own computer (an IDE, a terminal), end a round
+by putting what you measured in front of them in Ginnung Datum, the app that shows the project:
+
+```bash
+lite-step datum open                          # the project around this folder: model, layers, evidence scenes
+lite-step datum open --evidence <scene id>    # and open the scene that shows how a finding was measured
+```
+
+It uses the Datum already open, or starts the one chosen with `lite-step datum setup`. Exit code 2 means no
+Datum can be used here (the person chose none, or has not set one up): say so in your reply and go on; the
+files in `survey/` are the result either way. On Gróa nothing is opened: the person sees the project in
+Ginnung.
+
 ## Rules
 
 - Counts, sizes and positions come from geometry (the ID buffer, projection, fitted cameras), never from

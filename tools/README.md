@@ -659,9 +659,11 @@ lite-step datum setup --none              # work without Datum
 lite-step datum status                    # the choice, and whether it can render
 lite-step render output.ifc               # render_north.png ... render_iso.png beside the IFC
 lite-step render output.ifc --sides iso top --size 1600 --out renders
+lite-step datum open                      # show the project around this folder in the Datum window
+lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
 ```
 
-- **The choice** is kept in `~/.ginnung/datum.json` (`$GINNUNG_HOME` moves the folder) as
+- **The choice** is kept in `~/.ginnung/datum.json` (`$GINNUNG_CONFIG_DIR` moves the folder) as
   `{"kind": "source" | "app" | "headless" | "none", "path"?, "godot"?}`, read strictly: an unknown field or kind is
   an error naming the file.
 - **Installed:** the installer is coming. Setup looks in the folders it is planned to use (Windows
@@ -685,6 +687,14 @@ lite-step render output.ifc --sides iso top --size 1600 --out renders
   pass at `--size` (1024) square. It stops only the engine it started. Exit codes: 0 rendered, 2 no Datum that can
   render, 3 Datum failed (its message and the end of its log are printed). The 401-element chain example takes
   about 20 s for six views on a desktop, most of it starting the engine.
+- **How `open` works:** it shows a project (the clone around the folder, the one holding `model/output.py`:
+  `project.open`, with its layers, evidence scenes and simulation results), or a model file (a `.py` is compiled,
+  then the IFC is bundled into `~/.ginnung/bundles/` and loaded with `model.load`), then `--evidence` opens a scene
+  and `--play` a result. It talks to the Datum on control port 8765 (`--port`), the VS Code extension's
+  `litestep.nativePort` default, so both reach the same window, and starts the chosen Datum with a window when
+  none listens there (`ginnung_native run --detach`: it keeps running for the person). Agents end a local task
+  with it (Heimdal's skill, "Show the person"). The VS Code extension's Ginnung Native commands read the same
+  `datum.json` when `litestep.nativePath` is empty, so Datum is set up once.
 - **Gróa** does not use this: its machines stage their own renderer (`tools/vision-renders.py`). Datum headless on a
   Gróa machine is a separate step.
 - **Tests:** `lite_step/tests/test_tools_datum.py`; the real render runs when `LITE_STEP_TEST_DATUM` names a Datum

@@ -31,6 +31,7 @@ import {
   asSimResults,
   describeOpened,
   nativeStartCommand,
+  parseDatumChoice,
 } from "./native-client";
 import { type SimSummary, describeSim, isScenarioPath, parseSimOutput, simRunArgs } from "./sim-runner";
 import { GitCredentialBroker, getGinnungConfigDir } from "./git-credential-broker";
@@ -628,14 +629,33 @@ async function pushFileToBlender(filePath: string): Promise<void> {
 
 const nativeLog = vscode.window.createOutputChannel("Lite-STEP: Ginnung Native");
 
-function nativeSettings(): { port: number; nativePath: string; godotPath: string; python: string } {
+function nativeSettings(): { port: number; nativePath: string; godotPath: string; python: string; noDatum: boolean } {
   const cfg = vscode.workspace.getConfiguration("litestep");
-  return {
+  const s = {
     port: cfg.get<number>("nativePort", DEFAULT_NATIVE_PORT),
     nativePath: cfg.get<string>("nativePath", "").trim(),
     godotPath: cfg.get<string>("godotPath", "").trim(),
     python: cfg.get<string>("pythonPath", "python").trim() || "python",
+    noDatum: false,
   };
+  if (s.nativePath) return s;
+  // No checkout set here: the Datum chosen with `lite-step datum setup`, the same one the command line uses.
+  const file = path.join(getGinnungConfigDir(), "datum.json");
+  if (!fs.existsSync(file)) return s;
+  try {
+    const choice = parseDatumChoice(fs.readFileSync(file, "utf-8"), file);
+    if (choice.kind === "source") {
+      s.nativePath = choice.path;
+      if (!s.godotPath && choice.godot) s.godotPath = choice.godot;
+    } else if (choice.kind === "none") {
+      s.noDatum = true;
+    } else {
+      nativeLog.appendLine(`warning: ${file} names an ${choice.kind} Datum at ${choice.path}; it cannot be started from here yet (a local Datum source can)`);
+    }
+  } catch (e: any) {
+    nativeLog.appendLine(`warning: ${e?.message ?? e}`);
+  }
+  return s;
 }
 
 /** Starts the app from the configured checkout and resolves once it listens. */
@@ -670,14 +690,20 @@ async function nativeSession(): Promise<NativeSession | undefined> {
   } catch (error_: any) {
     const first = error_ as Error;
     nativeLog.appendLine(`not reachable on port ${s.port}: ${first.message}`);
+    if (s.noDatum) {
+      vscode.window.showWarningMessage(
+        `Lite-STEP: ${first.message} You chose to work without Ginnung Datum, so models cannot be shown in it. ` +
+        "Run `lite-step datum setup` to choose one, or start Datum yourself on port " + s.port + ".");
+      return undefined;
+    }
     if (!s.nativePath) {
       vscode.window.showErrorMessage(
         `Lite-STEP: ${first.message} Start the Ginnung native app with its control port ${s.port} ` +
-        "(`ginnung-native run --port " + s.port + "`), or set `litestep.nativePath` to a ginnung-native checkout so it can be started from here.");
+        "(`ginnung-native run --port " + s.port + "`), run `lite-step datum setup`, or set `litestep.nativePath` to a Datum source so it can be started from here.");
       return undefined;
     }
     if (!fs.existsSync(path.join(s.nativePath, "tools", "ginnung_native"))) {
-      vscode.window.showErrorMessage(`Lite-STEP: \`litestep.nativePath\` (${s.nativePath}) is not a ginnung-native checkout: it has no tools/ginnung_native.`);
+      vscode.window.showErrorMessage(`Lite-STEP: \`litestep.nativePath\` (${s.nativePath}) is not a Datum source: it has no tools/ginnung_native.`);
       return undefined;
     }
     try {

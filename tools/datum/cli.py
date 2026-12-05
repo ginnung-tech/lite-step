@@ -3,12 +3,21 @@
     lite-step datum setup [--source DIR --godot FILE | --none]   choose the Datum to use (asks when no flags)
     lite-step datum status                              which Datum is chosen, and whether it works
     lite-step render output.ifc [--out DIR] [--size N] [--sides north south ...]
+    lite-step datum open [PROJECT | model.py | model.ifc] [--evidence ID] [--play RUN]   show it to the person
 
 ``setup`` looks, in this order, for an installed Datum (the installer is coming), then asks for a local
 Datum source (a clone of ``ginnung-tech/datum-source``), then offers to download the headless renderer
 or the full app for this platform from ``ginnung-tech/datum``'s releases (coming). The choice is kept in
 ``~/.ginnung/datum.json``. No Datum is a choice too (``--none``, or Enter to every question): it is
 kept, nothing asks again, and the workflows that need Datum refuse with exit 2 and say so.
+
+``open`` puts a model in front of the person, in the Datum window: a project (the Git clone holding
+``model/output.py``; the default is the one around this folder) opens with its layers, evidence scenes
+and simulation results; a ``.py`` model is compiled and a ``.ifc`` opened as it is. It uses the Datum
+already running on the control port (8765, the VS Code extension's ``litestep.nativePort`` default, so
+both reach the same window) and starts the chosen one when none is. ``--evidence`` then opens one of
+Heimdal's evidence scenes, ``--play`` a simulation result. Agents end a local task with it, so the
+person sees what was done.
 
 ``render`` writes one PNG per side next to the IFC (``render_<side>.png``; six by default: north, south,
 east, west, top, iso) and prints which file is which. Exit codes: 0 rendered, 2 no Datum to render with
@@ -17,7 +26,10 @@ east, west, top, iso) and prints which file is which. Exit codes: 0 rendered, 2 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -199,21 +211,8 @@ def _render_cmd(a: argparse.Namespace) -> int:
     if not ifc.is_file() or ifc.suffix.lower() != ".ifc":
         print(f"error: {a.ifc} is not an .ifc file (compile the model first: lite-step output.py)", file=sys.stderr)
         return EXIT_UNAVAILABLE
-    try:
-        d = locate.read_config()
-    except DatumError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return EXIT_UNAVAILABLE
+    d = _chosen(a)
     if d is None:
-        if sys.stdin.isatty():
-            print("Lite-STEP renders with Ginnung Datum, and none is chosen yet.")
-            d = setup(ask_terminal)
-        if d is None:
-            print("error: no Datum to render with: run `lite-step datum setup`", file=sys.stderr)
-            return EXIT_UNAVAILABLE
-    problems = usable(d)
-    if problems:
-        print("error: the chosen Datum cannot render:\n  " + "\n  ".join(problems), file=sys.stderr)
         return EXIT_UNAVAILABLE
 
     out_dir = Path(a.out).expanduser().resolve() if a.out else ifc.parent
@@ -240,6 +239,136 @@ def _render_cmd(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ── open: show a model to the person ─────────────────────────────────────────
+
+DEFAULT_PORT = 8765  # the VS Code extension's litestep.nativePort default: both reach the same Datum
+
+
+def listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def project_root(start: Path) -> Optional[Path]:
+    """The project around ``start``: the nearest folder, itself or above, that holds ``model/output.py``."""
+    for folder in (start, *start.parents):
+        if (folder / "model" / "output.py").is_file():
+            return folder
+    return None
+
+
+def datum_env(d: Datum) -> dict[str, str]:
+    """What a Datum source's own tools need: its Godot build, the Python that builds a project (this one,
+    which has ifcopenshell) and this Lite-STEP checkout for that builder."""
+    return {**os.environ, "GODOT_BIN": str(d.godot), "GINNUNG_BUILDER_PYTHON": sys.executable,
+            "LITE_STEP_PATH": _REPO, "PYTHONIOENCODING": "utf-8"}
+
+
+def datum_cli(d: Datum, args: list[str], timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+    """One command of the Datum source's own command line, run in the source."""
+    return subprocess.run([sys.executable, "-m", "tools.ginnung_native", *args], cwd=d.path, env=datum_env(d),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout)
+
+
+def ensure_running(d: Datum, port: int, out=print) -> None:
+    """The Datum on ``port``, started (with a window, so the person can look) when none listens there."""
+    if listening(port):
+        return
+    out(f"Starting Datum on port {port} ...")
+    started = datum_cli(d, ["run", "--port", str(port), "--detach", "--json"], timeout=300)
+    if started.returncode != 0 or not listening(port):
+        raise RuntimeError(f"Datum did not start: {started.stderr.strip()[-2000:] or started.stdout.strip()[-2000:]}")
+
+
+def bundle_for(d: Datum, ifc: Path) -> Path:
+    """The IFC bundled the way Datum opens models, kept under ``~/.ginnung/bundles/`` by the IFC's path."""
+    key = hashlib.sha256(str(ifc).encode("utf-8")).hexdigest()[:16]
+    glb = locate.home() / "bundles" / key / (ifc.stem + ".glb")
+    glb.parent.mkdir(parents=True, exist_ok=True)
+    made = subprocess.run([sys.executable, "-m", "tools.ifc_bundle", str(ifc), "-o", str(glb)], cwd=d.path,
+                          env=datum_env(d), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace")
+    if made.returncode != 0:
+        raise RuntimeError(f"Datum could not bundle {ifc.name}:\n{made.stdout[-3000:]}")
+    return glb
+
+
+def compile_model(py: Path) -> Path:
+    """A model file compiled beside the other bundles (never over the person's own output.ifc)."""
+    key = hashlib.sha256(str(py).encode("utf-8")).hexdigest()[:16]
+    ifc = locate.home() / "bundles" / key / (py.stem + ".ifc")
+    ifc.parent.mkdir(parents=True, exist_ok=True)
+    made = subprocess.run([sys.executable, "-m", "lite_step", str(py), "-o", str(ifc)],
+                          env={**os.environ, "PYTHONPATH": _REPO}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace")
+    if made.returncode != 0:
+        raise RuntimeError(f"{py.name} did not compile:\n{made.stdout[-3000:]}")
+    return ifc
+
+
+def _open_cmd(a: argparse.Namespace) -> int:
+    d = _chosen(a)
+    if d is None:
+        return EXIT_UNAVAILABLE
+    target = Path(a.target).expanduser().resolve() if a.target else Path.cwd()
+    try:
+        if target.is_file() and target.suffix.lower() in (".py", ".ifc"):
+            ifc = compile_model(target) if target.suffix.lower() == ".py" else target
+            glb = bundle_for(d, ifc)
+            ensure_running(d, a.port)
+            what = ["model", "load", str(glb)]
+        elif target.is_dir() or not target.exists():
+            root = project_root(target)
+            if root is None:
+                print(f"error: no project at or above {target} (a project holds model/output.py); "
+                      "name a model file instead: lite-step datum open model.py", file=sys.stderr)
+                return EXIT_UNAVAILABLE
+            ensure_running(d, a.port)
+            what = ["open", str(root)]
+        else:
+            print(f"error: {target} is not a project folder, a .py model or a .ifc", file=sys.stderr)
+            return EXIT_UNAVAILABLE
+        steps = [what]
+        if a.evidence:
+            steps.append(["evidence", "open", a.evidence])
+        if a.play:
+            steps.append(["sim", "play", a.play])
+        for step in steps:
+            r = datum_cli(d, [*step, "--port", str(a.port)])
+            if r.stdout.strip():
+                print(r.stdout.strip())
+            if r.returncode != 0:
+                print(f"error: Datum refused `{' '.join(step[:2])}`: {r.stderr.strip()[-2000:]}", file=sys.stderr)
+                return EXIT_FAILED
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_FAILED
+    print(f"Shown in Datum (port {a.port}).")
+    return EXIT_OK
+
+
+def _chosen(_a: argparse.Namespace) -> Optional[Datum]:
+    """The kept Datum, asking for one on a terminal when there is none; None (after saying why) when
+    there is no Datum this can drive."""
+    d = locate.read_config()
+    if d is None:
+        if sys.stdin.isatty():
+            print("Lite-STEP shows models with Ginnung Datum, and none is chosen yet.")
+            d = setup(ask_terminal)
+        if d is None:
+            print("error: no Datum chosen: run `lite-step datum setup`", file=sys.stderr)
+            return None
+    problems = usable(d)
+    if problems:
+        print("error: the chosen Datum cannot be used:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return None
+    return d
+
+
 def render_parser(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("ifc", help="the compiled model (.ifc)")
     ap.add_argument("--out", help="folder for the PNGs (default: next to the IFC)")
@@ -252,7 +381,7 @@ def render_parser(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="lite-step datum", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True, metavar="setup|status|render")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="setup|status|render|open")
     s = sub.add_parser("setup", help="choose the Datum to use")
     s.add_argument("--source", help="a local Datum source (a clone of ginnung-tech/datum-source)")
     s.add_argument("--godot", help="the Godot build the source runs on (default $GODOT_BIN)")
@@ -261,6 +390,12 @@ def main(argv: list[str]) -> int:
     s.set_defaults(fn=_setup_cmd)
     sub.add_parser("status", help="which Datum is chosen, and whether it can render").set_defaults(fn=_status_cmd)
     render_parser(sub.add_parser("render", help="render a model's views with Datum"))
+    o = sub.add_parser("open", help="show a project or a model in the Datum window")
+    o.add_argument("target", nargs="?", help="a project folder (default: the one around here), a .py model or a .ifc")
+    o.add_argument("--evidence", metavar="ID", help="then open this evidence scene (model/evidence/<ID>)")
+    o.add_argument("--play", metavar="RUN", help="then play this simulation result (its run id)")
+    o.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
+    o.set_defaults(fn=_open_cmd)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)

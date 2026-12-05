@@ -12,7 +12,7 @@ Three ways to have Datum, asked in this order by ``lite-step datum setup``:
 Or **no Datum**: a choice like the others, kept so nothing asks again. Lite-STEP itself (compile,
 tests, Lapin, Blender) works without it; what needs Datum (``WITHOUT_DATUM``) refuses and says so.
 
-The choice is kept in ``~/.ginnung/datum.json`` (``$GINNUNG_HOME`` moves the folder), read strictly:
+The choice is kept in ``~/.ginnung/datum.json`` (``$GINNUNG_CONFIG_DIR`` moves the folder), read strictly:
 an unknown kind or a missing field is an error that names the file, never a guess.
 """
 from __future__ import annotations
@@ -45,7 +45,8 @@ KINDS: tuple[Kind, ...] = ("source", "app", "headless", "none")
 WITHOUT_DATUM = (
     "`lite-step render` (the six views the vision validator looks at)",
     "the vision validator (agents/validation/vision) outside Gróa",
-    "opening a model or a simulation result in Datum from the IDE",
+    "`lite-step datum open` and VS Code's Ginnung Native commands (a model, an evidence scene or a "
+    "simulation result shown in Datum)",
 )
 Flavour = Literal["app", "headless"]
 OS = Literal["windows", "macos", "linux"]
@@ -63,7 +64,7 @@ class DatumError(Exception):
 
 
 def home() -> Path:
-    return Path(os.environ.get("GINNUNG_HOME") or Path.home() / ".ginnung")
+    return Path(os.environ.get("GINNUNG_CONFIG_DIR") or Path.home() / ".ginnung")
 
 
 def config_path() -> Path:

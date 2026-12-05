@@ -28,7 +28,7 @@ REAL_DATUM, REAL_GODOT = os.environ.get("LITE_STEP_TEST_DATUM"), os.environ.get(
 
 @pytest.fixture(autouse=True)
 def ginnung_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("GINNUNG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("GINNUNG_CONFIG_DIR", str(tmp_path / "home"))
     monkeypatch.delenv("GODOT_BIN", raising=False)
     monkeypatch.setattr(locate, "install_candidates", lambda os_name=None: [])
     monkeypatch.setattr(locate, "source_guesses", lambda start: [])  # a real clone beside this checkout
@@ -189,6 +189,52 @@ def test_render_through_the_lite_step_command(tmp_path):
                        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
     assert p.returncode == cli.EXIT_UNAVAILABLE, p.stderr
     assert "no Datum was chosen" in p.stderr
+
+
+# ── open: show it to the person ──────────────────────────────────────────────
+
+
+def test_open_finds_the_project_around_a_folder(tmp_path):
+    proj = tmp_path / "P0001"
+    (proj / "model").mkdir(parents=True)
+    (proj / "model" / "output.py").write_text("", encoding="utf-8")
+    (proj / "model" / "evidence").mkdir()
+    assert cli.project_root(proj / "model" / "evidence") == proj
+    assert cli.project_root(tmp_path) is None
+
+
+def test_open_refuses_without_a_datum_and_with_nothing_to_show(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    locate.write_config(Datum(kind="none"))
+    code, _out, err = run(["open", str(tmp_path)])
+    assert code == cli.EXIT_UNAVAILABLE and "no Datum was chosen" in err
+    locate.write_config(Datum(kind="source", path=fake_source(tmp_path / "src"), godot=fake_godot(tmp_path)))
+    started: list[list[str]] = []
+    monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: started.append(args))
+    code, _out, err = run(["open", str(tmp_path / "empty")])
+    assert code == cli.EXIT_UNAVAILABLE and "model/output.py" in err
+    (tmp_path / "notes.txt").write_text("x", encoding="utf-8")
+    code, _out, err = run(["open", str(tmp_path / "notes.txt")])
+    assert code == cli.EXIT_UNAVAILABLE and ".py model or a .ifc" in err
+    assert started == []  # nothing was started for a refusal
+
+
+def test_open_sends_the_project_then_the_scene_and_the_result(tmp_path, monkeypatch):
+    proj = tmp_path / "P0001"
+    (proj / "model").mkdir(parents=True)
+    (proj / "model" / "output.py").write_text("", encoding="utf-8")
+    locate.write_config(Datum(kind="source", path=fake_source(tmp_path / "src"), godot=fake_godot(tmp_path)))
+    sent: list[list[str]] = []
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(cli, "listening", lambda port: True)  # a Datum is already running: none is started
+    monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: sent.append(args) or Done())
+    code, out, _err = run(["open", str(proj), "--evidence", "bay-2", "--play", "egress-01"])
+    assert code == cli.EXIT_OK, out
+    assert sent == [["open", str(proj), "--port", "8765"], ["evidence", "open", "bay-2", "--port", "8765"],
+                    ["sim", "play", "egress-01", "--port", "8765"]]
 
 
 @pytest.mark.skipif(not (REAL_DATUM and REAL_GODOT),
