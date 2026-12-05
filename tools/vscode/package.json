@@ -255,7 +255,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Optional path to a `ginnung-native` checkout. When the app is not running, the Ginnung Native commands start it from here (`python -m ginnung_native run`, with `litestep.pythonPath`, which then needs ifcopenshell)."
+          "markdownDescription": "Optional path to a Ginnung Datum source (a clone of `ginnung-tech/datum-source`). When Datum is not running, the Ginnung Native commands start it from here (`python -m ginnung_native run`, with `litestep.pythonPath`, which then needs ifcopenshell). Empty: the Datum chosen with `lite-step datum setup` (`~/.ginnung/datum.json`), the same one the command line uses."
         },
         "litestep.godotPath": {
           "type": "string",

@@ -1,0 +1,103 @@
+"""Render views of an IFC with a Datum source. Run by ``lite-step render``, never imported by it.
+
+    python drive.py --datum <source> --godot <godot> --ifc <file.ifc> --out <folder> [--size N] [--sides ...]
+
+It runs in its own process because the Datum source has a ``tools`` package of its own, which would
+clash with Lite-STEP's: here the source comes first on ``sys.path``. It
+
+1. bundles the IFC the way Datum opens models (``python -m tools.ifc_bundle``, in the source),
+2. starts Datum's engine in render mode with a window (``tools.ginnung_native.launch``),
+3. loads the bundle, frames every drawn element from each side and captures the ``rgb`` pass,
+4. stops only the engine it started.
+
+The last line on stdout is a JSON object: ``{"ok": true, "views": [{"side", "file"}], "elements", "triangles"}``
+or ``{"ok": false, "error": "..."}``.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+# Drawing aids Datum does not draw (native-control: IfcAnnotation, IfcSpace, IfcOpeningElement and its
+# subtype, IfcVirtualElement); framing on them would frame what is not in the picture.
+NOT_DRAWN = {"IfcAnnotation", "IfcSpace", "IfcOpeningElement", "IfcOpeningStandardCase", "IfcVirtualElement"}
+
+
+def say(msg: str) -> None:
+    print(f"[render] {msg}", file=sys.stderr, flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--datum", required=True)
+    ap.add_argument("--godot", required=True)
+    ap.add_argument("--ifc", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--size", type=int, default=1024)
+    ap.add_argument("--sides", nargs="+", required=True)
+    ap.add_argument("--prefix", default="render_")
+    a = ap.parse_args(argv)
+
+    src = Path(a.datum).resolve()
+    sys.path.insert(0, str(src))
+    os.environ["GODOT_BIN"] = a.godot
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    ifc = Path(a.ifc).resolve()
+
+    work = Path(tempfile.mkdtemp(prefix="lite-step-render-"))
+    engine = None
+    try:
+        glb = work / (ifc.stem + ".glb")
+        t0 = time.monotonic()
+        bundled = subprocess.run([sys.executable, "-m", "tools.ifc_bundle", str(ifc), "-o", str(glb)],
+                                 cwd=src, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if bundled.returncode != 0:
+            raise RuntimeError(f"Datum could not bundle {ifc.name}:\n{bundled.stdout[-4000:]}")
+        say(f"bundled {ifc.name} in {time.monotonic() - t0:.1f} s")
+        meta = json.loads(glb.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        refs = [e["globalId"] or e["name"] for e in meta["elements"]
+                if e.get("ifcClass") not in NOT_DRAWN and (e.get("globalId") or e.get("name"))]
+        if not refs:
+            raise RuntimeError(f"{ifc.name} has no element Datum draws")
+
+        from tools.ginnung_native import client, launch  # the source's own modules
+
+        launch.ensure_imported()
+        port = launch.free_port()
+        engine = launch.EngineProcess(port, str(work / "captures"), log_path=str(work / "engine.log"))
+        engine.wait_listening(120)
+        with client.connect(port, source="script", timeout=120) as c:
+            loaded = c.call("model.load", path=str(glb), timeout=600)
+            say(f"Datum shows {loaded['elements']} elements, {loaded['triangles']} triangles")
+            views = []
+            for side in a.sides:
+                c.call("camera.frame", refs=refs, side=side, margin=0.08)
+                shot = c.call("capture", w=a.size, h=a.size, passes=["rgb"], timeout=300)
+                target = out / f"{a.prefix}{side}.png"
+                shutil.copy2(shot["files"]["rgb"], target)
+                views.append({"side": side, "file": str(target), "elements": len(shot.get("elements") or [])})
+                say(f"{side}: {target.name}")
+        print(json.dumps({"ok": True, "views": views, "elements": loaded["elements"],
+                          "triangles": loaded["triangles"]}), flush=True)
+        return 0
+    except Exception as e:  # noqa: BLE001  (every failure is reported to the caller, by its message)
+        log = work / "engine.log"
+        tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.is_file() else ""
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "engineLog": tail}), flush=True)
+        return 3
+    finally:
+        if engine is not None:
+            engine.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

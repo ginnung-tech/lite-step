@@ -60,8 +60,10 @@ def _normalize_argv(argv: list[str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("lapin", "review", "blender", "sim", "project", "textures"):
+    if argv and argv[0] in ("lapin", "review", "blender", "sim", "project", "textures", "datum"):
         return _run_tool(argv[0], argv[1:])
+    if argv and argv[0] == "render":  # `lite-step render x.ifc` = `lite-step datum render x.ifc`
+        return _run_tool("datum", argv)
 
     parser = argparse.ArgumentParser(
         prog="lite-step",

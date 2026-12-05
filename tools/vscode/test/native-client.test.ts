@@ -13,6 +13,7 @@ import {
   describeOpened,
   nativeProtocolOk,
   nativeStartCommand,
+  parseDatumChoice,
   probeNative,
 } from "../src/native-client";
 
@@ -178,5 +179,21 @@ describe("native app client", () => {
       PYTHONPATH: "/src/gn/tools",
       GINNUNG_BUILDER_PYTHON: "python3",
     });
+  });
+});
+
+describe("the Datum chosen with `lite-step datum setup`", () => {
+  test("a source, an installed Datum and no Datum read back", () => {
+    assert.deepEqual(parseDatumChoice('{"kind":"source","path":"C:/src/datum-source","godot":"C:/g.exe"}', "f"),
+      { kind: "source", path: "C:/src/datum-source", godot: "C:/g.exe" });
+    assert.deepEqual(parseDatumChoice('{"kind":"headless","path":"/d"}', "f"), { kind: "headless", path: "/d" });
+    assert.deepEqual(parseDatumChoice('{"kind":"none"}', "f"), { kind: "none" });
+  });
+
+  test("a wrong file is refused by name, as the command line refuses it", () => {
+    for (const bad of ['{"kind":"cloud","path":"x"}', '{"kind":"source"}', '{"kind":"app","path":"x","godot":"g"}',
+      '{"kind":"none","path":"x"}', '{"kind":"source","path":"x","extra":1}', '["source"]', "not json"]) {
+      assert.throws(() => parseDatumChoice(bad, "C:/home/.ginnung/datum.json"), /datum\.json/, bad);
+    }
   });
 });

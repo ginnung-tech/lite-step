@@ -323,3 +323,45 @@ export function describeOpened(r: ProjectOpened): string {
   const how = r.cached ? "cached" : "built";
   return `${r.name ?? r.projectId}: ${parts.join(", ")} (${how}, commit ${r.commit.slice(0, 12)})`;
 }
+
+/**
+ * The Datum chosen with `lite-step datum setup`, kept in `~/.ginnung/datum.json`
+ * (`$GINNUNG_CONFIG_DIR` moves the folder): the same choice the command line uses, so
+ * a person sets Datum up once. Read strictly, as `tools/datum/locate.py` does:
+ * an unknown kind or field is an error naming the file.
+ */
+export type DatumChoice =
+  | { kind: "source"; path: string; godot?: string }
+  | { kind: "app" | "headless"; path: string }
+  | { kind: "none" };
+
+export function parseDatumChoice(text: string, where: string): DatumChoice {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e: any) {
+    throw new Error(`${where}: not readable JSON (${e?.message ?? e}); run \`lite-step datum setup\` again`);
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where}: expected an object`);
+  const o = raw as Record<string, unknown>;
+  const unknown = Object.keys(o).filter((k) => !["kind", "path", "godot"].includes(k));
+  if (unknown.length) {
+    const names = [...unknown].sort((x, y) => x.localeCompare(y));
+    throw new Error(`${where}: unknown field(s) ${names.join(", ")}`);
+  }
+  const nonEmpty = (v: unknown) => typeof v === "string" && v.length > 0;
+  if (o.kind === "none") {
+    if (o.path !== undefined || o.godot !== undefined) throw new Error(`${where}: kind 'none' takes no path and no godot`);
+    return { kind: "none" };
+  }
+  if (o.kind !== "source" && o.kind !== "app" && o.kind !== "headless") {
+    throw new Error(`${where}: kind must be source, app, headless or none, got ${JSON.stringify(o.kind)}`);
+  }
+  if (!nonEmpty(o.path)) throw new Error(`${where}: path must be a non-empty string`);
+  if (o.godot !== undefined && (!nonEmpty(o.godot) || o.kind !== "source")) {
+    throw new Error(`${where}: godot is a non-empty string, and belongs to a source only`);
+  }
+  return o.kind === "source"
+    ? { kind: "source", path: o.path as string, ...(o.godot !== undefined ? { godot: o.godot as string } : {}) }
+    : { kind: o.kind, path: o.path as string };
+}

@@ -38,22 +38,26 @@ is not.
    python tools/vision-renders.py output.ifc
    ```
 
-   Otherwise use Lite-STEP's renderer (`tools/render/`, set up once per
-   its README), with the same views:
+   Otherwise render with Ginnung Datum, through Lite-STEP (chosen once per
+   computer with `lite-step datum setup`):
 
    ```bash
-   python <lite-step>/tools/render/render_views.py output.ifc --mode aerial --elev 22
+   lite-step render output.ifc
    ```
 
    Either writes six PNGs next to `output.ifc` and prints a per-view
    roster on stdout. Exit code 0 = ok / partial; 2 = renderer
-   unavailable (Playwright not installed); 3 = renderer error
-   (Chromium launch failed, page error, vendored assets missing).
-   Read its stdout carefully — the filename → label mapping is in
-   there.
+   unavailable (the staged script: Playwright not installed;
+   `lite-step render`: no Datum chosen, or one that cannot render —
+   write that in `validation-errors.md` and stop); 3 = renderer error
+   (the staged script: Chromium launch failed, page error, vendored
+   assets missing; `lite-step render`: Datum's message and the end of
+   its log). Read its stdout carefully — the filename → label mapping
+   is in there.
 
-   The staged script defaults to `--mode aerial --deg 22`, the
-   standard setting. You can pass `--mode cardinal` for
+   `lite-step render` shows north, south, east, west, top and iso
+   (`--sides` picks fewer). The staged script defaults to
+   `--mode aerial --deg 22`, the standard setting. You can pass `--mode cardinal` for
    straight-on axis views or `--deg N` (1-80) for a different
    elevation angle, but normally you don't need to.
 

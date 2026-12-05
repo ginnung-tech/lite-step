@@ -76,7 +76,26 @@ python -m pip install -e .
 The `-e` keeps the package as this folder, so `git pull` updates it with no
 reinstall.
 
-**5. Build the seed model**
+**5. Choose Ginnung Datum** (once per computer). Datum is the app that shows a
+model and renders its views; Lite-STEP compiles without it.
+
+```bash
+lite-step datum setup
+```
+
+It looks for an installed Datum first (the installer is coming), then asks for
+a local Datum source (a clone of
+[`ginnung-tech/datum-source`](https://github.com/ginnung-tech/datum-source) and
+the Godot build its README names), then offers to download the headless
+renderer or the full app for your platform from
+[`ginnung-tech/datum`](https://github.com/ginnung-tech/datum/releases) (coming).
+No Datum is a choice too (Enter to every question, or `--none`): it is kept,
+nothing asks again, and what needs Datum (`lite-step render`, the vision
+validator, opening a model in Datum) refuses and says so. pip cannot ask
+questions while it installs, so this is its own step; `lite-step render` asks
+the same questions the first time if you skip it.
+
+**6. Build the seed model**
 
 ```bash
 lite-step output.py                 # → output.ifc beside it
@@ -243,7 +262,7 @@ reconstruction's own frame has no real origin, up or scale).
 **Validators.** Two more skills check a finished model against a written spec (`spec.md`; template in
 [`agents/spec-template.md`](agents/spec-template.md)), read-only: [`agents/validation/ifc`](agents/validation/ifc/SKILL.md)
 reads the IFC (counts, sizes, which wall an opening is on) and [`agents/validation/vision`](agents/validation/vision/SKILL.md)
-renders six views with [`tools/render`](tools/render/) and looks at them. Each writes `validation-errors.md`
+renders six views with Datum (`lite-step render output.ifc`, [`tools/datum`](tools/datum/)) and looks at them. Each writes `validation-errors.md`
 (a verdict on its first line) and a one-line `summary.txt`.
 
 ## Agents
