@@ -368,6 +368,7 @@ The cut ANGLE is DERIVED at compile, from the directions `at` → each centroid 
 Framing, ties, rebar — `.add()`ed and `.anchor()`ed alike; matter inside a hole is not matter.
 The void spans the host BODY's thickness — a part beyond the body (cladding proud of it) is not cut; a body-less host distributes the hole to its leaves instead.
 Only `.difference()` leaves parts standing.
+A `Mesh` part in a hole is cut by the compiler itself, so it is open in the file whatever reads it. The `IfcOpeningElement` is still emitted, so the hole is still counted.
 `carve="none"` on the `.add()` / `.anchor()` that attached it opts a detail meant to stand in the reveal — a sill, a lintel — back out.
 Reinforce with `.add(*bars)`: the one-body rule counts PRISMS (`Box` / `Extrude`), so bars are never a second body.
 
@@ -395,6 +396,10 @@ Cuts the hole through the host and every part standing in it, then places the un
 A distributed hole is N openings and ONE `IfcWindow` / `IfcDoor` — a fill per leaf would double-count every window in every schedule. The fill sits on the OUTERMOST leaf, the face `inset=` measures from, which is what a window in a buildup physically is.
 The usual remedies: a `Slab` / `Roof` is horizontal, so it has no outer face and no run axis for `along` / `inset` / `up` — put the opening on its `.add()`ed body, or use `.void()`; a curved solid → `.void()`; a `Wall`'s body child → the wall itself, same scalars.
 A skew host still emits its hole and fill; only the detail-carve warns and skips, so details keep their material.
+
+**A wall that goes all the way round cannot host its own openings.**
+A host has ONE run axis and ONE thickness, read off its body or its leaves. A ring of parts in one `Wall` (a log shell laid course by course, see `examples/05b_log_cabin_log_carve.py`) has the whole building as its thickness: an opening on it would cut through both sides.
+Say the hole twice instead: `shell.void(Box(...))` in world coordinates, through the parts of one side, and `facade.opening(unit, along=, up=, inset=)` on a thin `Wall` per side that holds what belongs to that side (chinking, sills, trim). `inset=` may be negative: the unit then stands out of the facade, at the face of the parts in front of it.
 
 **The unit carries a SIZE; the host says WHERE.**
 Omitted `width` / `height` are inferred from the unit's children, measured from the joinery's own min corner — author joinery at the local origin. State the size when the joinery overflows the hole.

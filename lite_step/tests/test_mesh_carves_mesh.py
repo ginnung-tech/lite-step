@@ -11,7 +11,7 @@ import pytest
 
 from lite_step.compiler.displacement import apply_displacement, carve_pairs
 from lite_step.compiler.executor import normalize_project_to_meters
-from lite_step.models import Element, Mesh, Point, Project, Site
+from lite_step.models import Box, Element, Mesh, Point, Project, Site, Wall, Window
 from lite_step.models.project import Storey
 
 _BOX_FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
@@ -143,3 +143,59 @@ def test_a_cutter_that_was_itself_carved_away_still_cuts_as_authored():
     assert vol["big"] == pytest.approx(1.0, abs=1e-6)
     assert vol["inner"] == pytest.approx(0.0, abs=1e-6)
     assert vol["late"] == pytest.approx(0.5 * 0.6 * 0.6, abs=1e-6)
+
+
+# ── a hole through a mesh part is cut by the compiler ────────────────────────
+
+def _host_with_two_leaves(host):
+    """Two slabs of mesh 4 m apart, as two sides of a shell: 2.0 x 0.3 x 2.0 m each."""
+    host.add(_block("near", 0, 0, 0, 2000, 300, 2000))
+    host.add(_block("far", 0, 4000, 0, 2000, 4300, 2000))
+    return host
+
+
+def _volumes_of(host):
+    proj = Project(name="holes")
+    storey = Storey(name="ground", elevation=0)
+    storey.add(host)
+    proj.add_storey(storey)
+    proj = normalize_project_to_meters(proj)
+    apply_displacement(proj)
+    found = {}
+
+    def walk(e):
+        if type(e).__name__ == "Mesh":
+            found[e.name] = _volume_m3(e)
+        for c in getattr(e, "_elements", None) or []:
+            walk(c)
+
+    for e in proj.storeys[0].elements:
+        walk(e)
+    return found
+
+
+def test_a_void_on_a_container_is_cut_out_of_the_mesh_parts_it_crosses():
+    shell = _host_with_two_leaves(Wall(name="shell"))
+    # a 1.0 x 1.0 m hole through the near leaf only
+    shell.void(Box(start=Point(x=500, y=-100, z=500), end=Point(x=1500, y=400, z=1500)))
+    vol = _volumes_of(shell)
+    assert vol["near"] == pytest.approx(1.2 - 0.3, abs=1e-6)
+    assert vol["far"] == pytest.approx(1.2, abs=1e-6)
+
+
+def test_an_opening_on_a_wall_of_mesh_parts_is_cut_out_of_them():
+    wall = Wall(name="facade")
+    wall.add(_block("leaf", 0, 0, 0, 2000, 300, 2000))
+    wall.opening(Window(name="w", width=1000, height=1000), along=500, up=500)
+    vol = _volumes_of(wall)
+    assert vol["leaf"] == pytest.approx(1.2 - 0.3, abs=1e-6)
+
+
+def test_a_mesh_part_added_with_carve_none_stands_in_the_hole():
+    shell = Wall(name="shell")
+    shell.add(_block("cut", 0, 0, 0, 2000, 300, 2000))
+    shell.add(_block("kept", 0, 0, 2000, 2000, 300, 4000), carve="none")
+    shell.void(Box(start=Point(x=500, y=-100, z=500), end=Point(x=1500, y=400, z=3500)))
+    vol = _volumes_of(shell)
+    assert vol["cut"] == pytest.approx(1.2 - 1.0 * 0.3 * 1.5, abs=1e-6)
+    assert vol["kept"] == pytest.approx(1.2, abs=1e-6)

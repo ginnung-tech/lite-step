@@ -82,6 +82,11 @@ earlier one and ``carve="self"`` turns the pair round. Both are tessellated, so
 either can cut the other with the same mesh boolean. The one thing the walk
 order does not give is where the ground comes: see ``_ground_first``.
 
+A HOLE through a mesh part (``.void()`` / ``.opening()`` on the part's host) is
+cut here too, with the same mesh boolean, because not every reader of the file
+can cut an ``IfcOpeningElement`` out of a tessellated body: see
+``_holes_through_mesh_parts``.
+
 Mechanism (the ONE representation branch, forced by IFC geometry, not a label):
 
 * **Solid host** (beam/wall/slab body, standalone box) → a copy of the
@@ -919,6 +924,11 @@ def apply_displacement(project):
         if getattr(mesh_elem, "_clips", None):
             _mc(mesh_elem)
 
+    # A hole (``.void()`` / ``.opening()``) through a MESH part is cut here, by
+    # the same mesh boolean, so the part is open in the file.
+    for mesh_elem, operand in _holes_through_mesh_parts(project):
+        _mc(mesh_elem)[1].append(operand)
+
     for mesh_elem, occupants in mesh_carves.values():
         occupants, subsumed = _drop_subsumed_operands(occupants)
         for occ, container in subsumed:
@@ -1649,6 +1659,86 @@ def _carve_one_void_host(host, voids, out) -> None:
                 "carve=\"none\" to let it stand in the reveal)",
                 _label(carvee), _void_label(void))
             out.append((_carve_label(carvee), _void_label(void), "void-hole"))
+
+
+def _holes_through_mesh_parts(project) -> List[Tuple[object, object]]:
+    """``[(mesh, operand)]``: every hole of a host against every ``Mesh`` part
+    of that host it overlaps.
+
+    A hole on a solid part is an ``IfcOpeningElement`` or a native boolean, and
+    whoever reads the file cuts it. A tessellated mesh is not something every
+    reader can cut: IfcOpenShell left whole logs standing in the log cabin's
+    door and windows. The compiler can, exactly, so a mesh part is cut HERE and
+    is open in the file as written. The ``IfcOpeningElement`` a distributing
+    container hands its leaves is still emitted, so the hole is still counted;
+    on a mesh it then has nothing left to remove.
+
+    Which parts a hole reaches is ``_iter_opening_carvees``' rule with "mesh"
+    where it says "solid": not the hole's own fill, not a ``placement=``
+    subtree, not a ``carve="none"`` subtree.
+    """
+    from lite_step.compiler import frames
+    from lite_step.ifc.entity_cache import snap_to_precision
+    from lite_step.models import taxonomy as tx
+    from lite_step.models.elements import detached_copy
+
+    out: List[Tuple[object, object]] = []
+    seen: set = set()
+
+    def mesh_parts(host, skip):
+        def walk(elem):
+            if id(elem) in skip or getattr(elem, "placement", None) is not None:
+                return
+            if getattr(elem, "_no_carve", False) or tx.brings_void(elem):
+                return
+            if tx.is_mesh(elem):
+                aabb = _mesh_aabb(elem)
+                if aabb is not None:
+                    yield elem, aabb
+            for child in (getattr(elem, "_elements", None) or []):
+                yield from walk(child)
+        for child in (getattr(host, "_elements", None) or []):
+            yield from walk(child)
+
+    def visit(elem):
+        if id(elem) in seen:
+            return
+        seen.add(id(elem))
+        openings = _openings_of(elem)
+        voids = [] if tx.is_spatial(elem) else _voids_of(elem)
+        # The parts first: a host with no mesh part has nothing to cut here,
+        # and its holes are then not this pass's to resolve (or to refuse).
+        parts = (list(mesh_parts(elem, {id(o) for o in openings}))
+                 if (openings or voids) else [])
+        if parts:
+            holes: List[Tuple[object, Aabb]] = []
+            for void in voids:
+                aabb = padded_aabb(void, MM_PER_METER)
+                if aabb is not None:
+                    holes.append((void, aabb))
+            if openings:
+                body = frames._body_of(elem)
+                frame = frames.opening_host_frame(body if body is not None else elem,
+                                                  snap=snap_to_precision, divisor=MM_PER_METER)
+                for opening in openings if frame is not None else []:
+                    prism = frames.opening_void_prism(opening, frame)
+                    operand = _void_operand(prism) if prism is not None else None
+                    if operand is not None:
+                        holes.append((operand, prism.aabb()))
+            for mesh, mesh_aabb in parts:
+                for tool, tool_aabb in holes:
+                    if _overlaps(tool_aabb, mesh_aabb):
+                        out.append((mesh, detached_copy(tool, name=None)))
+        for attr in ("_elements", "_openings"):
+            for child in (getattr(elem, attr, None) or []):
+                visit(child)
+
+    for storey in getattr(project, "storeys", None) or []:
+        for elem in storey.elements:
+            visit(elem)
+    for site in getattr(project, "sites", None) or []:
+        visit(site)
+    return out
 
 
 def _manifold_status(m) -> str:

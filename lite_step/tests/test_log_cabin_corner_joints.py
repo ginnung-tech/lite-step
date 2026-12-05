@@ -67,6 +67,17 @@ def shared(logs):
 
 authored = normalize_project_to_meters(scope["result"])
 before = logs_of(authored)
+# The joints alone: the door and windows saw logs in two, which is not a joint.
+def without_holes(node, seen=set()):
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if getattr(node, "_voids", None):
+        node._voids.clear()
+    for holder in ("storeys", "_elements", "elements"):
+        for child in getattr(node, holder, None) or []:
+            without_holes(child)
+without_holes(authored)
 out = {"shared_authored_m3": shared(before)}
 apply_displacement(authored)
 after = logs_of(authored)
