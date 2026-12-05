@@ -43,20 +43,7 @@ SLAB_Y_MIN = -(CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 SLAB_Y_MAX = (CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 
 MOSS_WIDTH = 50.0
-# Moss chinking, green. Where the logs are scribed onto each other it is hidden; it shows
-# as a green line between the courses.
 MOSS_COLOR = "#4A7C3B"
-# The meddrag: each log is scribed onto what it lies on. Along the middle of the wall
-# (the bottom of its ring, MEDDRAG_HALF_WIDTH either side of its centreline) it is let
-# down onto the log below, SEAT_EMBED_MM into it, so the courses meet along their whole
-# length and no daylight or chinking strip shows between them.
-MEDDRAG_HALF_WIDTH = 60.0
-SEAT_EMBED_MM = 3.0
-
-# The gable walls start half a log up (WALL_Z_RAISE) so their logs cross the long walls'
-# at the corners. What fills that half log under them is a hewn sill timber
-# (svill), not chinking: SILL_WIDTH wide, from the slab to the first gable log.
-SILL_WIDTH = 220.0
 
 # The entrance: a stone stoop in front of the door, and one step down to the ground.
 # Each rise is at most STOOP_MAX_RISER, which a person climbs without thinking about it.
@@ -411,10 +398,7 @@ def optimize_log_wall(
 def build_log_mesh(
     log: dict, flip_x: bool, rotation_rad: float, z0: float, slope_s: float,
     color: str, name: str, axis: str = "X", origin_x: float = 0.0, origin_y: float = 0.0, origin_z: float = 0.0,
-    seat=None,
 ) -> Mesh:
-    """One log. ``seat(x, y)``, in the wall's frame, is the top of what the log lies on:
-    the meddrag lets the bottom of the log down onto it (see MEDDRAG_HALF_WIDTH)."""
     verts: list[Point] = []
     faces: list[tuple[int, int, int]] = []
     axis_path: list[tuple[int, int, int]] = []
@@ -442,8 +426,6 @@ def build_log_mesh(
             r = log_raw_radius(log, u_log, th - rotation_rad)
             py = dy_center + r * math.cos(th)
             pz = dz_center + r * math.sin(th) + z_offset_x
-            if seat is not None and math.sin(th) < 0.0 and abs(py) <= MEDDRAG_HALF_WIDTH:
-                pz = min(pz, seat(x, py) - SEAT_EMBED_MM)
             wx = origin_x + (x if axis == "X" else py)
             wy = origin_y + (py if axis == "X" else x)
             verts.append(Point(x=I(wx), y=I(wy), z=I(origin_z + pz)))
@@ -587,32 +569,6 @@ def build_moss_meshes(
     return moss_meshes
 
 
-def build_sill_mesh(prefix: str, axis: str, origin_x: float, origin_y: float,
-                    length: float, z_top: float) -> Mesh:
-    """The hewn sill under a gable wall: from the slab up to its first log."""
-    half_l, half_w = length / 2.0, SILL_WIDTH / 2.0
-    z0, z1 = SLAB_HEIGHT, z_top
-    corners = [(-half_l, -half_w), (half_l, -half_w), (half_l, half_w), (-half_l, half_w)]
-
-    def world(a: float, b: float, z: float) -> Point:
-        wx, wy = (a, b) if axis == "X" else (b, a)
-        return Point(x=I(origin_x + wx), y=I(origin_y + wy), z=I(z))
-
-    verts = [world(a, b, z0) for a, b in corners] + [world(a, b, z1) for a, b in corners]
-    faces = [
-        (0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
-        (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
-        (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
-    ]
-    if axis != "X":      # swapping x and y mirrors the box: turn every face back outward
-        faces = [(a, c, b) for a, b, c in faces]
-    zc = (z0 + z1) / 2.0
-    ends = [world(a, 0.0, zc) for a in (-half_l, half_l)]
-    lay = Lay(path_mm=tuple((I(p.x), I(p.y), I(p.z)) for p in ends))
-    return Mesh(name=f"{prefix}_sill", vertices=verts, faces=faces, is_watertight=True,
-                color=LOG_PALETTES[2][0], material=Material(key=LOG_MATERIAL, lay=lay))
-
-
 def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: float) -> Element:
     """The stone stoop in front of the door: a landing level with the door sill and as
     many equal steps down to the ground as keep every rise <= STOOP_MAX_RISER.
@@ -644,12 +600,6 @@ def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: fl
                       end=Point(x=I(x1), y=I(y_out - (k - 1) * STOOP_STEP_GOING), z=I(top)),
                       color=STOOP_COLOR))
     return stoop
-
-
-def log_seat(log: dict, flip: bool, rot: float, placement: tuple[float, float]):
-    """``seat(x, y)`` for the log ABOVE this one: the top of this log at (x, y)."""
-    z0, s = placement
-    return lambda x, y: raytrace_log_z_surfaces(log, flip, rot, z0, s, x, y)[0]
 
 
 def build_foundation_slab_mesh() -> Mesh:
@@ -792,24 +742,18 @@ def generate_project() -> Project:
     for prefix, w_logs, opt, axis, ox, oy, xmin, xmax, pal in wall_configs:
         wall = Wall(name=f"log_wall_{prefix}")
         logs_built = []
-        base = SLAB_HEIGHT if axis == "X" else SLAB_HEIGHT + WALL_Z_RAISE
-        seat = lambda x, y, base=base: base       # noqa: E731  the first log lies on the slab or the sill
         for rank in range(NUM_LOGS_PER_WALL):
             lid = opt[0][rank]
             logs_built.append(
                 build_log_mesh(
                     w_logs[lid], opt[1][rank], opt[2][rank], opt[3][rank][0], opt[3][rank][1],
                     pal[rank % len(pal)], log_name(prefix, rank + 1), axis, ox, oy, 0.0,
-                    seat=seat,
                 )
             )
             wall.add(logs_built[-1])
-            seat = log_seat(w_logs[lid], opt[1][rank], opt[2][rank], opt[3][rank])
 
-        if base > SLAB_HEIGHT:
-            wall.add(build_sill_mesh(prefix, axis, ox, oy, CABIN_WIDTH + 2.0 * SLAB_EXTEND, base))
         for m in build_moss_meshes(
-            base, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax
+            SLAB_HEIGHT, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax
         ):
             wall.add(m)
 

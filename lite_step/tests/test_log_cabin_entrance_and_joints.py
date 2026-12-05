@@ -1,21 +1,19 @@
-"""The log cabin can be walked into, and its log courses meet.
+"""The log cabin can be walked into, and its moss chinking is green.
 
 Found by walking ``examples/05_log_cabin.py`` with a person-sized body (risers up to
-250 mm) and by looking at it:
+250 mm): the door sill stood 420 mm above the ground with nothing in front of it.
 
-- the door sill stood 420 mm above the ground with nothing in front of it;
-- every joint between two courses showed a strip of the green moss chinking, because
-  round logs stacked on their two highest points touch only there (the gap at the
-  wall's centreline was up to 140 mm), and under each gable wall the half-log the gable
-  starts up by was a 175 mm band of moss.
+The logs are production's: round, stacked by rotation and order to close the gaps, with
+50 mm of green moss in each joint. No scribing: an earlier one pulled each log's underside
+down onto the log below and left a keel under the logs (jagged joints, teardrop log ends).
 
 What is pinned, on the example's own tree (four logs per wall, a fixed seed):
 
 - a stoop stands in front of the door: its landing is level with the door sill and
   against the wall, and no rise from the ground up to the sill is above 250 mm;
-- over the chinking's width, every log's underside is down on what it lies on (the log
-  below, the slab or the gable's sill), so no gap shows between courses;
-- the chinking is not green, and the gable walls start on a timber sill.
+- every log is its own round shape: each vertex on its oval, bark and knobs about its
+  bowed centreline, nothing pulled down or cut away;
+- the chinking is green.
 """
 from __future__ import annotations
 
@@ -42,6 +40,21 @@ for old, new in (
 ):
     assert source.count(old) == 1, old
     source = source.replace(old, new)
+# Record what every log is built from, to check its vertices against its own shape.
+_RECORD = '''
+_log_inputs = {}
+_build_log_mesh_unrecorded = build_log_mesh
+def build_log_mesh(*args, **kwargs):
+    import inspect
+    bound = inspect.signature(_build_log_mesh_unrecorded).bind(*args, **kwargs)
+    bound.apply_defaults()
+    mesh = _build_log_mesh_unrecorded(*args, **kwargs)
+    _log_inputs[mesh.name] = dict(bound.arguments)
+    return mesh
+'''
+_AT = "\nresult = generate_project()\n"
+assert source.count(_AT) == 1
+source = source.replace(_AT, _RECORD + _AT)
 scope = {"__name__": "log_cabin_entrance", "__file__": path}
 exec(compile(source, path, "exec"), scope)
 out = {"meshes": {}, "boxes": [], "const": {}}
@@ -68,6 +81,29 @@ def walk(node, owner):
         for child in getattr(node, holder, None) or []:
             walk(child, name if kind == "Element" else owner)
 walk(scope["result"], None)
+# Each log's ring vertices against the log's own round shape: log_raw_radius (oval, bark,
+# knobs) about its bowed centreline, as stacked. The largest miss per log, in mm.
+import math
+import numpy as np
+out["off_shape"] = {}
+for name, a in scope["_log_inputs"].items():
+    log, mesh = a["log"], out["meshes"][name]
+    n, k = scope["NUM_X_STATIONS"], scope["NUM_THETA_SEGS"]
+    cos_r, sin_r = math.cos(a["rotation_rad"]), math.sin(a["rotation_rad"])
+    worst = 0.0
+    for i, x in enumerate(np.linspace(-log["length"] / 2.0, log["length"] / 2.0, n)):
+        u = (x + log["length"] / 2.0) / log["length"]
+        u_log = (1.0 - u) if a["flip_x"] else u
+        dy, dz = scope["log_camber"](log, u_log)
+        yc, zc = dy * cos_r - dz * sin_r, dy * sin_r + dz * cos_r + a["z0"] + a["slope_s"] * x
+        for t, th in enumerate(np.linspace(0, 2 * math.pi, k, endpoint=False)):
+            r = scope["log_raw_radius"](log, u_log, th - a["rotation_rad"])
+            py, pz = yc + r * math.cos(th), zc + r * math.sin(th)
+            want = (a["origin_x"] + (x if a["axis"] == "X" else py),
+                    a["origin_y"] + (py if a["axis"] == "X" else x), a["origin_z"] + pz)
+            got = mesh["v"][i * k + t]
+            worst = max(worst, max(abs(g - w) for g, w in zip(got, want)))
+    out["off_shape"][name] = worst
 out["ground_at_stoop"] = [[b["name"], scope["CLEARING"].height_at(
     x=(b["start"][0] + b["end"][0]) / 2.0, y=min(b["start"][1], b["end"][1]))] for b in out["boxes"]]
 print("CABIN=" + json.dumps(out))
@@ -113,56 +149,18 @@ def test_a_stoop_takes_a_walker_from_the_ground_up_to_the_door_sill(cabin):
     assert all(r <= MAX_RISER for r in rises), rises
 
 
-def _rings(mesh: dict, c: dict) -> np.ndarray:
-    n, k = int(c["NUM_X_STATIONS"]), int(c["NUM_THETA_SEGS"])
-    return np.array(mesh["v"][: n * k], dtype=float).reshape(n, k, 3)
 
-
-def _walls(c: dict):
-    """(prefix, along-axis index, across-axis index, wall centreline across)."""
-    hx, hy = c["CABIN_LENGTH"] / 2.0, c["CABIN_WIDTH"] / 2.0
-    return [("south", 0, 1, -hy), ("north", 0, 1, hy), ("west", 1, 0, -hx), ("east", 1, 0, hx)]
-
-
-def _surface(ring: np.ndarray, across: int, centre: float, upper: bool, ys: np.ndarray) -> np.ndarray:
-    """The ring's top (``upper``) or underside, at offsets ``ys`` from the wall centreline."""
-    zc = ring[:, 2].mean()
-    pts = ring[(ring[:, 2] > zc) if upper else (ring[:, 2] < zc)]
-    order = np.argsort(pts[:, across])
-    return np.interp(ys, pts[order, across] - centre, pts[order, 2], left=np.nan, right=np.nan)
-
-
-def test_every_log_lies_down_on_what_is_below_it_across_the_chinking(cabin):
-    c = cabin["const"]
-    ys = np.linspace(-c["MOSS_WIDTH"] / 2.0, c["MOSS_WIDTH"] / 2.0, 11)
-    worst = {}
-    for prefix, _along, across, centre in _walls(c):
-        tiers = sorted((n for n in cabin["meshes"] if n.startswith(f"{prefix}_tier_")),
-                       key=lambda n: int(n.rsplit("_", 1)[1]))
-        assert len(tiers) == 4, tiers
-        base = c["SLAB_HEIGHT"] + (0.0 if across == 1 else c["WALL_Z_RAISE"])
-        below = None
-        for name in tiers:
-            rings = _rings(cabin["meshes"][name], c)
-            for i, ring in enumerate(rings):
-                under = _surface(ring, across, centre, False, ys)
-                support = (np.full_like(ys, base) if below is None
-                           else _surface(below[i], across, centre, True, ys))
-                gap = np.nanmax(under - support)
-                worst[(name, i)] = gap
-            below = rings
-    bad = {k: round(v, 1) for k, v in worst.items() if v > 1.0}
-    assert not bad, f"{len(bad)} stations show a gap under a log, e.g. {sorted(bad.items(), key=lambda kv: -kv[1])[:5]}"
-
-
-def test_the_chinking_is_green_and_the_gables_start_on_a_sill(cabin):
+def test_the_chinking_is_green(cabin):
     c = cabin["const"]
     r, g, b = (int(c["MOSS_COLOR"][i:i + 2], 16) for i in (1, 3, 5))
     assert g > r and g > b, f"the moss chinking is green: {c['MOSS_COLOR']}"
-    for prefix in ("west", "east"):
-        sill = cabin["meshes"].get(f"{prefix}_sill")
-        assert sill is not None, f"the {prefix} gable wall has no sill"
-        zs = [v[2] for v in sill["v"]]
-        assert min(zs) == pytest.approx(c["SLAB_HEIGHT"], abs=1)
-        assert max(zs) == pytest.approx(c["SLAB_HEIGHT"] + c["WALL_Z_RAISE"], abs=1)
-        assert sill["key"] == "Timber_Log_Pine"
+    assert any(n.startswith("moss_") for n in cabin["meshes"]), "no moss in the cabin"
+
+
+def test_every_log_is_its_own_round_shape_with_no_keel_under_it(cabin):
+    """Every vertex of every log lies on the log's own shape (oval, bark and knobs about its
+    bowed centreline), to the millimetre the mesh is rounded to. A scribe that pulls the
+    underside down onto the log below (a keel), or a groove cut into it, moves vertices off it."""
+    assert len(cabin["off_shape"]) == 16, sorted(cabin["off_shape"])
+    off = {name: round(v, 2) for name, v in cabin["off_shape"].items() if v > 1.0}
+    assert not off, off
