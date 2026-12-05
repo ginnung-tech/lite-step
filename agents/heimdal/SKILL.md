@@ -299,6 +299,19 @@ to keep it open). A hole the outline encloses all round fills, as drapery does: 
 out too far. With the reconstruction's depth map for a frame taken in by `cameras`, `python -m tools.survey depth
 --source FRAME --depth-map FILE` gives per element the median distance in front of or behind the measured surface.
 
+**Show a finding as a scene.** A finding is a sentence in a report; a person needs to see it.
+`python -m tools.survey scene --workdir . --id <id> --finding survey/depth/<src>-v<n>.json [--index K]
+[--points recon/dense/fused.ply --align survey/scripts/align.json] [--round N]` (a `shape` report on a photo works
+the same) writes `model/evidence/<id>/`: the finding's sentence and number as the claim, its elements, a box
+around them, one line from the model's surface to the measured one with the report's numbers, and the frame it
+was measured on; with `--points`, the reconstruction's points inside the box. Every number is the report's: the
+scene measures nothing. A finding on a drawing or a viewer screenshot, and a `missing`/`extra` shape finding (it
+names no element), cannot be a scene; say it in words with its report. A scene is the one thing you write
+outside `survey/` (survey contract 1.7); a later round adds a scene, it never rewrites one. In the round's answer
+for the topic name it (`model/evidence/<id>`, its claim); the command also prints a BCF `viewpoint` (the scene's
+camera, its elements by GlobalId) for the topic. Where your task lets you write only `survey/`, do not write the
+scene: name the finding and the command in the answer instead.
+
 What to hand Gróa from it: the largest findings, as the elements, the side, the heights and the millimetres
 ("the robe falls 1.0 m short on the north side from 52 to 60 m"), never "make it look more like the picture".
 The statue of liberty, 2026-11-28: four HAER elevations at 1:384, scale pinned from the sheet's datum ticks,

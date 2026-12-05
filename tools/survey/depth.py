@@ -74,8 +74,13 @@ def compare_depth(model_t: np.ndarray, ids: np.ndarray, measured: np.ndarray, ca
             continue
         v = err[m] * 1000.0
         q1, med, q3 = (float(x) for x in np.percentile(v, [25, 50, 75]))
+        ys, xs = np.nonzero(m)
+        # where the element is in the frame and how far, so a scene can draw the finding (`scene --finding`):
+        # its middle pixel and the model's median distance there, in the map's own sense (z, or along the ray)
         elements.append({"element": labels[e], "pixels": n, "medianMm": round(med, 0), "iqrMm": [round(q1, 0),
-                                                                                                round(q3, 0)]})
+                                                                                                round(q3, 0)],
+                         "modelMm": round(float(np.median(model_d[m])) * 1000.0, 0),
+                         "centrePx": [round(float(np.median(xs)) + 0.5, 1), round(float(np.median(ys)) + 0.5, 1)]})
     elements.sort(key=lambda r: -abs(r["medianMm"]) * r["pixels"])
     findings = []
     for r in elements:
