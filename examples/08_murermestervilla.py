@@ -3063,7 +3063,7 @@ def build_loft_room(footprint_x, footprint_y, wall_top, floor_z, flat_soffit_z,
                          RAFTER_PROFILE[1] / 2.0 + DRYWALL_T, space_type="residential")
 
 
-def build_attic(footprint_x, footprint_y, wall_top, flat_top_z, pitch_deg=ROOF_PITCH_DEG):
+def build_attic(footprint_x, wall_top, flat_top_z, pitch_deg=ROOF_PITCH_DEG):
     """The *hanebåndsloft*: the void over the flat ceiling, up to the ridge. The roof's batts
     run up the slopes to the ridge, so it lies inside the insulation, and it is a room of its
     own so the flat ceiling is a ceiling between two rooms, not a roof (lite-step #156). Its
@@ -3291,7 +3291,7 @@ def generate_project():
     loftroom = build_loft_room(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y, wall_top,
                                loft_level + LOFT_DECK_T, loft_flat_z)
     loft.add(loftroom, carve="none")
-    loft.add(build_attic(FOUNDATION_FOOTPRINT_X, FOUNDATION_FOOTPRINT_Y, wall_top,
+    loft.add(build_attic(FOUNDATION_FOOTPRINT_X, wall_top,
                          loft_flat_z + DRYWALL_T), carve="none")
     print(f"INFO loft: one room under the slopes, {2 * loft_flat_y} mm of it standing room "
           f"under the flat ceiling")

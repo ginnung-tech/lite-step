@@ -1323,9 +1323,9 @@ class VoidPrism:
                            and max(a[i], b[i]) >= -tol for i in others)
                 if not over:
                     continue
-                for value in (0.0, size[k]):
+                for value, low in ((0.0, True), (size[k], False)):
                     if abs(abs(a[k] - value) - radius) <= tol:
-                        name = names[k] or ("sill" if value == 0.0 else "head")
+                        name = names[k] or ("sill" if low else "head")
                         if name not in found:
                             found.append(name)
         return found
