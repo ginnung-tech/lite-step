@@ -8,7 +8,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Survey](survey/)**: snap drawings, screenshots and photos to cameras and measure them against a model (a library for Heimdal's own scripts).
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
-- **[6-Axis Renderer](render/)**: Headless ThatOpen (`IfcImporter` + `FragmentsManager` with `LodMode.ALL_VISIBLE`) renderer outputting 6 cardinal/aerial PNG views of any compiled `.ifc`.
+- **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
 
 ---
 
@@ -644,6 +644,53 @@ lite-step textures check                         # every file present, every has
 - **In Blender:** the normal map goes into the material's normal input and the `arm` map's green and blue into roughness and metalness; without an `arm` map the material's own roughness and metalness apply.
 - **Poly Haven's terms** (checked 2026-12-04): the assets are CC0; the API is free for any use, asks for a unique `User-Agent` on every request (ours is the generic `lite-step-textures/1.0`, with no person or project in it) and for the person to see that the assets come from Poly Haven: `add` prints "Powered by Poly Haven" and `NOTICE.md` carries it. The API is called only when a person runs `add`.
 - **Tests:** `lite_step/tests/test_tools_textures.py` runs offline against a recorded answer; `LITE_STEP_LIVE_POLYHAVEN=1` adds one test against the live API.
+
+## 3f. Ginnung Datum (`tools/datum`)
+
+[Ginnung Datum](https://github.com/ginnung-tech/datum) is the app that shows a model, plays a simulation result and
+renders views. Its source is [`ginnung-tech/datum-source`](https://github.com/ginnung-tech/datum-source); releases
+(the headless renderer and the full app, per platform) are published on `ginnung-tech/datum`. It replaces the
+headless-browser renderer that lived in `tools/render`.
+
+```bash
+lite-step datum setup                     # asks, in order: installed? a local source? download? (or none)
+lite-step datum setup --source ../datum-source --godot <Godot build>   # the same, without questions
+lite-step datum setup --none              # work without Datum
+lite-step datum status                    # the choice, and whether it can render
+lite-step render output.ifc               # render_north.png ... render_iso.png beside the IFC
+lite-step render output.ifc --sides iso top --size 1600 --out renders
+```
+
+- **The choice** is kept in `~/.ginnung/datum.json` (`$GINNUNG_HOME` moves the folder) as
+  `{"kind": "source" | "app" | "headless" | "none", "path"?, "godot"?}`, read strictly: an unknown field or kind is
+  an error naming the file.
+- **Installed:** the installer is coming. Setup looks in the folders it is planned to use (Windows
+  `%LOCALAPPDATA%\Programs\Ginnung Datum`, `%PROGRAMFILES%\Ginnung Datum`; macOS `/Applications/Ginnung Datum.app`;
+  Linux `~/.local/share/ginnung-datum`, `/opt/ginnung-datum`; `ginnung-datum` on the PATH) and in
+  `~/.ginnung/datum/<headless|app>/<release>/`, where a download goes.
+- **A local source** is a folder with `engine/project.godot`, `tools/ginnung_native` and `tools/ifc_bundle`, plus the
+  Godot build its README names. Setup offers a clone it finds beside this checkout (`datum-source`, `datum` or
+  `ginnung-native`). This is the only kind `lite-step render` drives today.
+- **A download** asks the releases for the newest one and picks the file whose name holds this platform
+  (`windows`/`win64`, `macos`/`mac`/`darwin`, `linux`) and `headless` exactly when the headless renderer is wanted;
+  its sha256 is checked when the release gives one, and a `.zip` or `.tar.gz` is unpacked. There is no release yet,
+  and an installed or downloaded Datum is refused by `render` until the release documents its command line.
+- **No Datum** is a choice like the others: kept, never asked again. Then `lite-step render`, the vision validator
+  outside Gróa and opening a model in Datum from the IDE do not work; each refuses with exit 2 and says so.
+  Compiling, tests, Lapin, Blender and the simulations' solvers do not need Datum.
+- **How `render` works** (`tools/datum/drive.py`, in its own process, since the Datum source has a `tools` package
+  of its own): it bundles the IFC the way Datum opens models (`python -m tools.ifc_bundle` in the source, with this
+  Python: it needs ifcopenshell 0.9), starts Datum's engine with a window (render mode; a capture needs pixels),
+  loads the bundle, frames every drawn element from each side (`camera.frame`, margin 0.08) and captures the `rgb`
+  pass at `--size` (1024) square. It stops only the engine it started. Exit codes: 0 rendered, 2 no Datum that can
+  render, 3 Datum failed (its message and the end of its log are printed). The 401-element chain example takes
+  about 20 s for six views on a desktop, most of it starting the engine.
+- **Gróa** does not use this: its machines stage their own renderer (`tools/vision-renders.py`). Datum headless on a
+  Gróa machine is a separate step.
+- **Tests:** `lite_step/tests/test_tools_datum.py`; the real render runs when `LITE_STEP_TEST_DATUM` names a Datum
+  source and `GODOT_BIN` its Godot build.
+
+---
 
 ## 4. Who may connect (Blender and VS Code)
 
