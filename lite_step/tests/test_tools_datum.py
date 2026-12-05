@@ -256,3 +256,10 @@ def test_render_six_views_with_a_datum_source(tmp_path):
         assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
         assert png.stat().st_size > 20_000
         assert f"render_{side}.png" in out
+        listed = json.loads((tmp_path / f"render_{side}.elements.json").read_text(encoding="utf-8"))
+        assert listed["picture"] == f"render_{side}.png"
+        assert listed["elements"], f"{side}: nothing listed in view"
+        distances = [e["distanceMm"] for e in listed["elements"]]
+        assert distances == sorted(distances), f"{side}: not closest first"
+        assert any(e["visibleShare"] for e in listed["elements"]), f"{side}: no pixel shares (no id pass?)"
+        assert f"render_{side}.elements.json" in out

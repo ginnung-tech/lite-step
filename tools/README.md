@@ -657,12 +657,19 @@ lite-step datum setup                     # asks, in order: installed? a local s
 lite-step datum setup --source ../datum-source --godot <Godot build>   # the same, without questions
 lite-step datum setup --none              # work without Datum
 lite-step datum status                    # the choice, and whether it can render
-lite-step render output.ifc               # render_north.png ... render_iso.png beside the IFC
+lite-step render output.ifc               # render_north.png ... render_iso.png beside the IFC, each with
+                                          # render_<side>.elements.json: what is in it, closest first
 lite-step render output.ifc --sides iso top --size 1600 --out renders
 lite-step datum open                      # show the project around this folder in the Datum window
 lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
 ```
 
+- **What is in each picture:** `render_<side>.elements.json` is the capture's own list (native-control `capture`):
+  the elements in view, closest first, at most 100 (`elementsTotal`, `elementsTruncated`), each with `distanceMm`,
+  `visibleShare` (its share of the pixels) and `visibility` (`state`, `occludedBy`, `screenBox` in pixels), plus
+  the `camera` it was taken from. The vision validator reads it to name what it sees. Listing costs about 1 s a
+  view (visibility rays); a search that renders many views uses `sense` instead (native-control 0.26), which
+  does not list.
 - **The choice** is kept in `~/.ginnung/datum.json` (`$GINNUNG_CONFIG_DIR` moves the folder) as
   `{"kind": "source" | "app" | "headless" | "none", "path"?, "godot"?}`, read strictly: an unknown field or kind is
   an error naming the file.

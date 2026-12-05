@@ -238,8 +238,9 @@ def _render_cmd(a: argparse.Namespace) -> int:
     print(f"Rendered {ifc.name} with Datum ({report['elements']} elements, {report['triangles']} triangles):")
     for v in report["views"]:
         # A capture lists at most 100 elements (native-control maxElements), closest first.
-        seen = f"{v['elements']}" if v["elements"] < 100 else "100 or more"
-        print(f"  {Path(v['file']).name}: {SIDE_LABELS.get(v['side'], v['side'])}; {seen} elements in view")
+        cut = "" if v["elements"] == v["elementsTotal"] else f" (the closest {v['elements']} listed)"
+        print(f"  {Path(v['file']).name}: {SIDE_LABELS.get(v['side'], v['side'])}; {v['elementsTotal']} elements "
+              f"in view{cut}, in {Path(v['elementsFile']).name}")
     return EXIT_OK
 
 
