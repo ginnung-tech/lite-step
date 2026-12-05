@@ -120,6 +120,10 @@ def read_config(path: Optional[Path] = None) -> Optional[Datum]:
     unknown = set(raw) - {"kind", "path", "godot"}
     if unknown:
         raise DatumError(f"{path}: unknown field(s) {sorted(unknown)}")
+    return _datum_from(raw, path)
+
+
+def _datum_from(raw: dict, path: Path) -> Datum:
     kind, where, godot = raw.get("kind"), raw.get("path"), raw.get("godot")
     if kind not in KINDS:
         raise DatumError(f"{path}: kind must be one of {list(KINDS)}, got {kind!r}")
@@ -129,11 +133,11 @@ def read_config(path: Optional[Path] = None) -> Optional[Datum]:
         return Datum(kind="none")
     if not isinstance(where, str) or not where:
         raise DatumError(f"{path}: path must be a non-empty string")
-    if godot is not None and (not isinstance(godot, str) or not godot):
-        raise DatumError(f"{path}: godot must be a non-empty string when given")
-    if godot is not None and kind != "source":
-        raise DatumError(f"{path}: godot belongs to a source only, not to kind {kind!r}")
-    return Datum(kind=kind, path=Path(where), godot=Path(godot) if godot else None)
+    if godot is None:
+        return Datum(kind=kind, path=Path(where))
+    if not isinstance(godot, str) or not godot or kind != "source":
+        raise DatumError(f"{path}: godot is a non-empty string, and belongs to a source only (kind {kind!r})")
+    return Datum(kind=kind, path=Path(where), godot=Path(godot))
 
 
 def write_config(datum: Datum, path: Optional[Path] = None) -> Path:

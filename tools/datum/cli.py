@@ -79,38 +79,42 @@ def _yes(answer: str, default: bool) -> bool:
 def setup(ask: Ask, out=print, fetch: locate.Fetch = locate._fetch) -> Datum:
     """The three questions, in order. Returns the chosen Datum, already kept; no answer to any of
     them keeps the choice of no Datum."""
-    # 1. installed
-    found = locate.find_installed()
-    if found:
-        for d in found:
-            if _yes(ask(f"Use the {d.kind} Datum at {d.path}? [Y/n] "), True):
-                return _keep(d, out)
-    else:
-        out("No installed Datum found (the installer is coming).")
+    chosen = _installed_step(ask, out) or _source_step(ask, out)
+    return _keep(chosen, out) if chosen else _download_step(ask, out, fetch, None)
 
-    # 2. a local source
+
+def _installed_step(ask: Ask, out) -> Optional[Datum]:
+    found = locate.find_installed()
+    if not found:
+        out("No installed Datum found (the installer is coming).")
+    for d in found:
+        if _yes(ask(f"Use the {d.kind} Datum at {d.path}? [Y/n] "), True):
+            return d
+    return None
+
+
+def _source_step(ask: Ask, out) -> Optional[Datum]:
     guesses = locate.source_guesses(Path(_REPO))
-    hint = f" [Enter = {guesses[0]}, n = skip]" if guesses else " [Enter = skip]"
+    guess = guesses[0] if guesses else None
+    hint = f" [Enter = {guess}, n = skip]" if guess else " [Enter = skip]"
     answer = ask(f"Folder of a local Datum source (a clone of {locate.SOURCE_REPO}){hint}: ").strip()
     if answer.lower() in ("n", "no"):
-        path = None
-    else:
-        path = Path(answer).expanduser() if answer else (guesses[0] if guesses else None)
-    if path is not None:
-        problems = locate.source_problems(path)
-        if problems:
-            out(f"{path} is not a Datum source: {', '.join(problems)}.")
-        else:
-            godot = locate.godot_guess()
-            g = ask(f"Godot build to run it with (the version its README names){f' [{godot}]' if godot else ''}: ").strip()
-            godot = Path(g).expanduser() if g else godot
-            if godot is None or not godot.is_file():
-                out(f"No Godot build at {godot or '(none given)'}; see the Datum source's README, 'Get Godot'.")
-            else:
-                return _keep(Datum(kind="source", path=path.resolve(), godot=godot.resolve()), out)
-
-    # 3. a download
-    return _download_step(ask, out, fetch, None)
+        return None
+    path = Path(answer).expanduser() if answer else guess
+    if path is None:
+        return None
+    problems = locate.source_problems(path)
+    if problems:
+        out(f"{path} is not a Datum source: {', '.join(problems)}.")
+        return None
+    godot = locate.godot_guess()
+    default = f" [{godot}]" if godot else ""
+    g = ask(f"Godot build to run it with (the version its README names){default}: ").strip()
+    godot = Path(g).expanduser() if g else godot
+    if godot is None or not godot.is_file():
+        out(f"No Godot build at {godot or '(none given)'}; see the Datum source's README, 'Get Godot'.")
+        return None
+    return Datum(kind="source", path=path.resolve(), godot=godot.resolve())
 
 
 def _download_step(ask: Ask, out, fetch, flavour: Optional[str]) -> Datum:
@@ -310,43 +314,47 @@ def compile_model(py: Path) -> Path:
     return ifc
 
 
+def _what_to_open(d: Datum, target: Path, port: int) -> list[str]:
+    """The Datum command that shows ``target``; a ValueError says why there is none."""
+    if target.is_file() and target.suffix.lower() in (".py", ".ifc"):
+        ifc = compile_model(target) if target.suffix.lower() == ".py" else target
+        glb = bundle_for(d, ifc)
+        ensure_running(d, port)
+        return ["model", "load", str(glb)]
+    if target.is_file():
+        raise ValueError(f"{target} is not a project folder, a .py model or a .ifc")
+    root = project_root(target)
+    if root is None:
+        raise ValueError(f"no project at or above {target} (a project holds model/output.py); "
+                         "name a model file instead: lite-step datum open model.py")
+    ensure_running(d, port)
+    return ["open", str(root)]
+
+
 def _open_cmd(a: argparse.Namespace) -> int:
     d = _chosen(a)
     if d is None:
         return EXIT_UNAVAILABLE
     target = Path(a.target).expanduser().resolve() if a.target else Path.cwd()
     try:
-        if target.is_file() and target.suffix.lower() in (".py", ".ifc"):
-            ifc = compile_model(target) if target.suffix.lower() == ".py" else target
-            glb = bundle_for(d, ifc)
-            ensure_running(d, a.port)
-            what = ["model", "load", str(glb)]
-        elif target.is_dir() or not target.exists():
-            root = project_root(target)
-            if root is None:
-                print(f"error: no project at or above {target} (a project holds model/output.py); "
-                      "name a model file instead: lite-step datum open model.py", file=sys.stderr)
-                return EXIT_UNAVAILABLE
-            ensure_running(d, a.port)
-            what = ["open", str(root)]
-        else:
-            print(f"error: {target} is not a project folder, a .py model or a .ifc", file=sys.stderr)
-            return EXIT_UNAVAILABLE
-        steps = [what]
-        if a.evidence:
-            steps.append(["evidence", "open", a.evidence])
-        if a.play:
-            steps.append(["sim", "play", a.play])
-        for step in steps:
-            r = datum_cli(d, [*step, "--port", str(a.port)])
-            if r.stdout.strip():
-                print(r.stdout.strip())
-            if r.returncode != 0:
-                print(f"error: Datum refused `{' '.join(step[:2])}`: {r.stderr.strip()[-2000:]}", file=sys.stderr)
-                return EXIT_FAILED
+        steps = [_what_to_open(d, target, a.port)]
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_UNAVAILABLE
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED
+    if a.evidence:
+        steps.append(["evidence", "open", a.evidence])
+    if a.play:
+        steps.append(["sim", "play", a.play])
+    for step in steps:
+        r = datum_cli(d, [*step, "--port", str(a.port)])
+        if r.stdout.strip():
+            print(r.stdout.strip())
+        if r.returncode != 0:
+            print(f"error: Datum refused `{' '.join(step[:2])}`: {r.stderr.strip()[-2000:]}", file=sys.stderr)
+            return EXIT_FAILED
     print(f"Shown in Datum (port {a.port}).")
     return EXIT_OK
 

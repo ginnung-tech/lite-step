@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": True, "views": views, "elements": loaded["elements"],
                           "triangles": loaded["triangles"]}), flush=True)
         return 0
-    except Exception as e:  # noqa: BLE001 — every failure is reported to the caller, by its message
+    except Exception as e:  # noqa: BLE001  (every failure is reported to the caller, by its message)
         log = work / "engine.log"
         tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.is_file() else ""
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "engineLog": tail}), flush=True)

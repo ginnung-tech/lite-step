@@ -115,7 +115,8 @@ def test_no_datum_is_a_choice_that_is_kept_and_names_what_does_not_work(tmp_path
     assert len(asked) == 2
     code, _out, err = run(["render", str(_an_ifc(tmp_path))])
     assert code == cli.EXIT_UNAVAILABLE
-    assert "no Datum was chosen" in err and "vision validator" in err
+    assert "no Datum was chosen" in err
+    assert "vision validator" in err
     assert run(["setup", "--none"])[0] == cli.EXIT_OK
 
 
@@ -207,15 +208,18 @@ def test_open_refuses_without_a_datum_and_with_nothing_to_show(tmp_path, monkeyp
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     locate.write_config(Datum(kind="none"))
     code, _out, err = run(["open", str(tmp_path)])
-    assert code == cli.EXIT_UNAVAILABLE and "no Datum was chosen" in err
+    assert code == cli.EXIT_UNAVAILABLE
+    assert "no Datum was chosen" in err
     locate.write_config(Datum(kind="source", path=fake_source(tmp_path / "src"), godot=fake_godot(tmp_path)))
     started: list[list[str]] = []
     monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: started.append(args))
     code, _out, err = run(["open", str(tmp_path / "empty")])
-    assert code == cli.EXIT_UNAVAILABLE and "model/output.py" in err
+    assert code == cli.EXIT_UNAVAILABLE
+    assert "model/output.py" in err
     (tmp_path / "notes.txt").write_text("x", encoding="utf-8")
     code, _out, err = run(["open", str(tmp_path / "notes.txt")])
-    assert code == cli.EXIT_UNAVAILABLE and ".py model or a .ifc" in err
+    assert code == cli.EXIT_UNAVAILABLE
+    assert ".py model or a .ifc" in err
     assert started == []  # nothing was started for a refusal
 
 

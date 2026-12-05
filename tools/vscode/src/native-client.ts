@@ -345,7 +345,10 @@ export function parseDatumChoice(text: string, where: string): DatumChoice {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where}: expected an object`);
   const o = raw as Record<string, unknown>;
   const unknown = Object.keys(o).filter((k) => !["kind", "path", "godot"].includes(k));
-  if (unknown.length) throw new Error(`${where}: unknown field(s) ${unknown.sort().join(", ")}`);
+  if (unknown.length) {
+    const names = [...unknown].sort((x, y) => x.localeCompare(y));
+    throw new Error(`${where}: unknown field(s) ${names.join(", ")}`);
+  }
   const nonEmpty = (v: unknown) => typeof v === "string" && v.length > 0;
   if (o.kind === "none") {
     if (o.path !== undefined || o.godot !== undefined) throw new Error(`${where}: kind 'none' takes no path and no godot`);
