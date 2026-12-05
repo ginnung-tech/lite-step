@@ -1284,6 +1284,52 @@ class VoidPrism:
         own_area = abs(e1[0] * e2[1] - e1[1] * e2[0])
         return abs(box_area - own_area) <= eps * max(1.0, box_area)
 
+    def tangent_faces(self, path, radius: float, tol: float = 1e-5) -> List[str]:
+        """The void's faces a round bar ONLY TOUCHES: ``"head"``, ``"sill"``,
+        ``"jamb"`` or ``"face"`` per straight segment of ``path`` that runs
+        parallel to a face at exactly ``radius`` from it (within ``tol``, file
+        units) and lies over that face.
+
+        A cylinder tangent to a plane is the one contact a B-rep kernel cannot
+        cut: OpenCASCADE (IfcOpenShell's default) drops the opening's whole
+        subtraction from a host whose body carves such a bar, and the hole is
+        silently not there (a villa's front door opened in the brick and not in
+        the concrete core, whose 12 mm bar course sat exactly on the head).
+        Crossing the face by any amount, or clearing it, both cut fine.
+        """
+        o = self.corners[0]
+        ex = [self.corners[1][i] - o[i] for i in range(2)]
+        ey = [self.corners[3][i] - o[i] for i in range(2)]
+        w, t = math.hypot(*ex), math.hypot(*ey)
+        if w <= 0 or t <= 0:
+            return []
+        ux, uy = ex[0] / w, ex[1] / w
+        vx, vy = ey[0] / t, ey[1] / t
+        size = (w, t, self.height)
+        names = ("jamb", "face", None)
+
+        def local(p):
+            dx, dy, dz = p[0] - o[0], p[1] - o[1], p[2] - o[2]
+            return (dx * ux + dy * uy, dx * vx + dy * vy, dz)
+
+        pts = [local((p.x, p.y, p.z) if hasattr(p, "x") else p) for p in path]
+        found: List[str] = []
+        for a, b in zip(pts, pts[1:]):
+            for k in range(3):
+                if abs(a[k] - b[k]) > tol:
+                    continue                   # not parallel to this face pair
+                others = [i for i in range(3) if i != k]
+                over = all(min(a[i], b[i]) <= size[i] + tol
+                           and max(a[i], b[i]) >= -tol for i in others)
+                if not over:
+                    continue
+                for value in (0.0, size[k]):
+                    if abs(abs(a[k] - value) - radius) <= tol:
+                        name = names[k] or ("sill" if value == 0.0 else "head")
+                        if name not in found:
+                            found.append(name)
+        return found
+
 
 def opening_void_prism(opening, frame: OpeningFrame) -> Optional[VoidPrism]:
     """The world box :func:`opening_placement` puts this opening's void in.
