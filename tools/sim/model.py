@@ -10,7 +10,7 @@ frame: metres, Z up, the IFC's coordinates.
 - ``voxels``: the surfaces of everything solid as a 3D grid.
 - ``frame``: every beam, column and member as a line with its section and stiffness, joined into a
   frame (``tools/sim/frame.py``).
-- ``thermal``: every room with the walls, slabs, roofs, windows and doors that bound it, their
+- ``thermal``: every room with the walls, slabs, coverings, roofs, windows and doors that bound it, their
   areas and U-values (``tools/sim/heat.py``).
 
 The other exports of the contract (``materials``, ``terminals``, ``surfaces``) are not built yet and
@@ -37,7 +37,7 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "7"
+CACHE_VERSION = "8"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
