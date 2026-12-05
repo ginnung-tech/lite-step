@@ -1,3 +1,26 @@
+"""The log cabin with notched corners: 05_log_cabin.py's cabin, its logs rounded off and carved.
+
+It differs from 05 in two things only: each log is rounded off as a whole log, and the logs
+are carved into each other at the corners (saddle notches). Logs, stacking, moss, room,
+door, windows and stoop are 05's.
+
+How the shapes are formed: Python and numpy draw the shape, lite-step's tools finish it.
+
+1. The log, in Python: its oval, bark ridges and knobs about a bowed centreline
+   (log_raw_radius, log_camber), sampled into a ring mesh (build_round_log). Every vertex
+   lies on that shape. Stacking (solve_sequence) turns and orders the logs to close the gaps.
+2. Rounding, with lite-step's Mesh tools, on the whole log and before anything else:
+   subdivide() once (1 -> 4 triangles) and smooth(LOG_SMOOTH). That eases the facets and
+   rounds the rim at the log's ends. Smoothing takes a few mm off the knobs and the oval,
+   so they are drawn 1.5x as strong as 05's (KNOB_HEIGHT, OVALITY).
+3. Carving, by lite-step: one wall of logs added course by course, a later log carves the
+   earlier ones where it crosses them (mesh carves mesh). The carve cuts clean, sharp edges
+   into an already smooth log: rounded after it, the notch edges would be smeared.
+
+Each step only removes or eases. Nothing is pulled out of a log's own shape: an earlier
+"scribe" that pulled each log's underside down onto the log below left a keel under the
+logs (jagged joints, teardrop log ends).
+"""
 from pathlib import Path
 import sys
 import time
@@ -42,6 +65,12 @@ SLAB_X_MAX = (CABIN_LENGTH / 2.0 + SLAB_EXTEND)
 SLAB_Y_MIN = -(CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 SLAB_Y_MAX = (CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 
+# Rounding (see the module docstring): subdivide once, then Mesh.smooth(LOG_SMOOTH) of 100.
+# At 50 a log's body moves 5 mm at most and the rim at its ends rounds by some 30 mm; the
+# knobs and the oval are drawn 1.5x as strong as 05's to make up what smoothing takes off.
+LOG_SMOOTH = 50
+KNOB_HEIGHT = (67.5, 112.5)   # mm
+OVALITY = (0.09, 0.165)
 MOSS_WIDTH = 50.0
 MOSS_COLOR = "#4A7C3B"
 
@@ -100,12 +129,12 @@ def make_log(log_id: int, length: float, rng: np.random.RandomState) -> dict:
         "camber_phase_y1": u(0, pi2), "camber_phase_y2": u(0, pi2), "camber_phase_y3": u(0, pi2),
         "camber_amp_z1": u(20, 40), "camber_amp_z2": u(8, 16), "camber_amp_z3": u(3, 8),
         "camber_phase_z1": u(0, pi2), "camber_phase_z2": u(0, pi2), "camber_phase_z3": u(0, pi2),
-        "ovality": u(0.06, 0.11), "oval_angle": u(0, math.pi),
+        "ovality": u(*OVALITY), "oval_angle": u(0, math.pi),
         "bark_amp3": u(0.018, 0.040), "bark_phase3": u(0, pi2),
         "bark_amp5": u(0.008, 0.020), "bark_phase5": u(0, pi2),
     }
     log["knobs"] = [
-        {"u": u(0.18, 0.82), "angle": u(0, pi2), "height": u(45, 75), "sigma_u": u(0.04, 0.09), "sigma_th": u(0.35, 0.65)}
+        {"u": u(0.18, 0.82), "angle": u(0, pi2), "height": u(*KNOB_HEIGHT), "sigma_u": u(0.04, 0.09), "sigma_th": u(0.35, 0.65)}
         for _ in range(rng.randint(1, 4))
     ]
     return log
@@ -399,6 +428,20 @@ def build_log_mesh(
     log: dict, flip_x: bool, rotation_rad: float, z0: float, slope_s: float,
     color: str, name: str, axis: str = "X", origin_x: float = 0.0, origin_y: float = 0.0, origin_z: float = 0.0,
 ) -> Mesh:
+    """One log as it goes into the wall: the round log, rounded off whole (see LOG_SMOOTH)."""
+    return round_off(build_round_log(log, flip_x, rotation_rad, z0, slope_s, color, name, axis,
+                                     origin_x, origin_y, origin_z))
+
+
+def round_off(log_mesh: Mesh) -> Mesh:
+    return log_mesh.subdivide().smooth(LOG_SMOOTH)
+
+
+def build_round_log(
+    log: dict, flip_x: bool, rotation_rad: float, z0: float, slope_s: float,
+    color: str, name: str, axis: str = "X", origin_x: float = 0.0, origin_y: float = 0.0, origin_z: float = 0.0,
+) -> Mesh:
+    """The log's own shape: oval, bark and knobs about its bowed centreline, as stacked."""
     verts: list[Point] = []
     faces: list[tuple[int, int, int]] = []
     axis_path: list[tuple[int, int, int]] = []
