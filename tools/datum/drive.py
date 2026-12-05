@@ -7,10 +7,17 @@ clash with Lite-STEP's: here the source comes first on ``sys.path``. It
 
 1. bundles the IFC the way Datum opens models (``python -m tools.ifc_bundle``, in the source),
 2. starts Datum's engine in render mode with a window (``tools.ginnung_native.launch``),
-3. loads the bundle, frames every drawn element from each side and captures the ``rgb`` pass,
+3. loads the bundle, frames every drawn element from each side and captures the ``rgb`` and ``id``
+   passes, and writes the picture and, beside it, what is in it: ``<prefix><side>.elements.json``,
 4. stops only the engine it started.
 
-The last line on stdout is a JSON object: ``{"ok": true, "views": [{"side", "file"}], "elements", "triangles"}``
+The elements file is the capture's own list (native-control ``capture``): the elements in view, closest
+first, at most 100, each with its visibility (visible, partly or hidden, what hides it, its box on the
+picture) and ``visibleShare``, its share of the picture's pixels. The ``id`` pass is what gives the share
+and the box; without it both are null.
+
+The last line on stdout is a JSON object:
+``{"ok": true, "views": [{"side", "file", "elementsFile", "elements", "elementsTotal"}], "elements", "triangles"}``
 or ``{"ok": false, "error": "..."}``.
 """
 from __future__ import annotations
@@ -32,6 +39,21 @@ NOT_DRAWN = {"IfcAnnotation", "IfcSpace", "IfcOpeningElement", "IfcOpeningStanda
 
 def say(msg: str) -> None:
     print(f"[render] {msg}", file=sys.stderr, flush=True)
+
+
+def in_view(side: str, picture: str, size: int, shot: dict) -> dict:
+    """The capture's list of what is in the picture, kept as Datum gave it (closest first)."""
+    return {
+        "picture": picture,
+        "side": side,
+        "imageW": size,
+        "imageH": size,
+        "camera": shot["camera"],
+        "elements": shot["elements"],
+        "elementsTotal": shot["elementsTotal"],
+        "elementsTruncated": shot["elementsTruncated"],
+        "distanceFrom": shot["distanceFrom"],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,11 +102,14 @@ def main(argv: list[str] | None = None) -> int:
             views = []
             for side in a.sides:
                 c.call("camera.frame", refs=refs, side=side, margin=0.08)
-                shot = c.call("capture", w=a.size, h=a.size, passes=["rgb"], timeout=300)
+                shot = c.call("capture", w=a.size, h=a.size, passes=["rgb", "id"], timeout=300)
                 target = out / f"{a.prefix}{side}.png"
                 shutil.copy2(shot["files"]["rgb"], target)
-                views.append({"side": side, "file": str(target), "elements": len(shot.get("elements") or [])})
-                say(f"{side}: {target.name}")
+                listed = out / f"{a.prefix}{side}.elements.json"
+                listed.write_text(json.dumps(in_view(side, target.name, a.size, shot), indent=1), encoding="utf-8")
+                views.append({"side": side, "file": str(target), "elementsFile": str(listed),
+                              "elements": len(shot["elements"]), "elementsTotal": shot["elementsTotal"]})
+                say(f"{side}: {target.name}, {len(shot['elements'])} of {shot['elementsTotal']} elements listed")
         print(json.dumps({"ok": True, "views": views, "elements": loaded["elements"],
                           "triangles": loaded["triangles"]}), flush=True)
         return 0

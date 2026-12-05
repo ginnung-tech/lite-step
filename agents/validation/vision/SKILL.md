@@ -61,9 +61,33 @@ is not.
    straight-on axis views or `--deg N` (1-80) for a different
    elevation angle, but normally you don't need to.
 
+   `lite-step render` also writes, beside each picture,
+   `render_<side>.elements.json`: what is in that picture, as Datum
+   measured it. The staged script does not.
+
 2. **Look** — use your `read_file` tool on each `render_*.png`. Your
    model is multimodal: when you read a PNG file it arrives as image
    input. Compare each view against `spec.md`.
+
+   When `render_<side>.elements.json` exists, read it with the
+   picture. It names what you see, so you do not have to guess:
+   `elements` lists the elements in view, closest first, each with its
+   `name`, `ifcClass`, `distanceMm`, `visibleShare` (its share of the
+   picture's pixels) and `visibility`: `state` (`visible`,
+   `partly_hidden` or `hidden`), `occludedBy` (what hides it) and
+   `screenBox` (`[x0, y0, x1, y1]` in pixels on that picture). Sort by
+   `visibleShare` to see what the picture is mostly of. Use it to:
+   - name the elements in your findings (`wall:block_16`, not "the left
+     wall");
+   - tell an element that is missing from one that is hidden: an
+     element the spec asks for that is `hidden` or `partly_hidden` in
+     one view is not missing; one that no view lists may be;
+   - put a finding on the picture by its `screenBox`.
+
+   The list stops at 100 elements: when `elementsTruncated` is true,
+   `elementsTotal` says how many are in view, and an element not
+   listed may simply be farther away. What you see in the picture
+   still decides what is wrong; the list says what it is.
 
 3. **Write findings** — `summary.txt` (one sentence) +
    `validation-errors.md` (verdict marker + details). Stop.
