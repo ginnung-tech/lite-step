@@ -120,7 +120,8 @@ if __name__ == "__main__":
 ## 5. Examples
 
 `examples/` is the corpus to read before writing: `01`-`04` are one chain built
-four ways, `05_log_cabin` procedural joinery, `08_murermestervilla` a full house,
+four ways, `05_log_cabin` procedural joinery (`05b_log_cabin_log_carve` the same cabin
+with its logs notched into each other, laid course by course into one wall), `08_murermestervilla` a full house,
 `09_steel_bridge` a lattice, `10_mary_elizabeth_hospital` massing at scale,
 `11_terrain_mesh_operations` chainable mesh ops. Copy the helpers they give you
 rather than hand-rolling geometry.

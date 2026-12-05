@@ -826,7 +826,12 @@ def generate_project() -> Project:
 
         inner[prefix] = _inner_face(logs_built, axis, ox if axis == "Y" else oy)
         tops[prefix] = max(log.authored_aabb().max.z for log in logs_built)
-        proj.add(wall)
+        # The round logs of two walls run through each other at the corners, and here they
+        # are left to: carve="none" on the WALL keeps its logs out of the overlap pass, while
+        # the wall's own door and windows still cut them. Four walls cannot say a notched
+        # corner (a wall's whole subtree comes before the next wall's, so one side would cut
+        # the other through); 05b_log_cabin_log_carve.py lays the logs into one wall for that.
+        proj.add(wall, carve="none")
 
     proj.add(build_room(inner, tops), carve="none")
 

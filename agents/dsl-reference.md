@@ -314,7 +314,7 @@ A solid carves its overlap out of solids EARLIER in the containment tree, walked
 
 **`.add()` is the carver.** Two solids that overlap inside an `.add()` tree are resolved by tree order — one loses material.
 **`placement=`, `.anchor()` and `carve="none"` opt out, subtree and all.** Solids that meet under those keep overlapping: an anchored child's position is a RELATIONSHIP to its host, so abutting or entering that host is what anchoring MEANS.
-**A `Mesh` never carves — it is only ever carved**, by every overlapping un-exempt solid, regardless of tree order. Exemption is a mesh's only defence.
+**A `Mesh` never carves a solid — a solid carves every mesh it overlaps**, regardless of tree order. Two MESHES resolve by tree order like two solids do.
 Boolean operands and mitred pairs are out too: already resolved.
 
 Each verb answers three questions, and they are independent:
@@ -336,8 +336,10 @@ On `.anchor()`, `"other"` and `"self"` are accepted and INERT — an anchored ch
 The direction covers the whole SUBTREE and is read INSIDE-OUT: a nested `carve=` outranks the one enclosing it, and a part added later is inside the scope too.
 Omitting `carve=` behaves as `"other"` but is not the same statement: an undeclared pair is decided by tree order and flips if two `.add()` lines are swapped, so the compile's `carves: N pairs` line counts those separately and the number can be driven to zero.
 
-**A mesh never carves another element — it can only be carved.**
-EVERY mesh is carved by the solids sunk into it: terrain, a fill bed, a bare context mesh alike. Tree order does not apply here; everything overlapping carves it unless exempted.
+**A mesh never carves a solid; it carves an earlier mesh.**
+EVERY mesh is carved by the solids sunk into it: terrain, a fill bed, a bare context mesh alike. Tree order does not apply there; every overlapping solid carves it unless exempted.
+Mesh against mesh is the solid rule again: the LATER mesh carves the EARLIER one, `carve="self"` turns the pair round, `carve="none"` keeps both whole. Each cutter cuts with its AUTHORED shape. A site's meshes count as earliest — the ground stands first, so a mesh footing sunk into terrain takes its pit out of the terrain.
+Interlocking parts (log courses crossing at a corner, a woven bond) need ONE parent with the parts added in laying order: a container's whole subtree precedes its next sibling, so parts split over sibling containers cannot alternate.
 The carve is EXACT, so clearance is enough — a deck spanning a valley takes nothing out of the ground beneath it.
 A solid that swallows the whole mesh carves it to nothing, and says so at compile, naming the volume lost.
 
