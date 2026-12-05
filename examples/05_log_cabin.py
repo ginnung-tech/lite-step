@@ -9,7 +9,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 from lite_step import compile_main, param
-from lite_step.models import Box, Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Sweep, Wall, Window, miter
+from lite_step.models import Box, Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Space, Sweep, Wall, Window, miter
 from lite_step.optimization import jit_compile, solve_sequence
 
 I = lambda x: int(round(x))  # noqa: E731
@@ -733,6 +733,28 @@ def log_name(prefix: str, tier: int) -> str:
     return f"{prefix}_tier_{tier}"
 
 
+def _inner_face(logs, axis, centre):
+    """Where a log wall's inside face is: the middle of where its logs' inner sides lie. A log is
+    round and every one is its own size, so no plane is the face; the median is the one a room
+    drawn to it shares most of its wall with."""
+    sides = []
+    for log in logs:
+        b = log.authored_aabb()
+        lo, hi = (b.min.x, b.max.x) if axis == "Y" else (b.min.y, b.max.y)
+        sides.append(hi if centre < 0 else lo)        # the side that looks into the cabin
+    return float(np.median(sides))
+
+
+def build_room(inner, tops):
+    """The one room, ``IfcSpace``: from the slab to the top of the lowest wall, between the inside
+    faces of the four log walls. What a heat or an air solver counts per room is this; a cabin
+    without it is a model no solver can run on."""
+    room = Space(name="stue", space_type="residential")
+    room.add(Box(start=Point(x=I(inner["west"]), y=I(inner["south"]), z=I(SLAB_HEIGHT)),
+                 end=Point(x=I(inner["east"]), y=I(inner["north"]), z=I(min(tops.values())))))
+    return room
+
+
 def generate_project() -> Project:
     proj = Project(name="Laftehus — Procedural Log Cabin (4x6 m Single Room)")
 
@@ -766,6 +788,7 @@ def generate_project() -> Project:
         ("east", logs_e, opt_e, "Y", half_lx, 0.0, -half_ly, half_ly, LOG_PALETTES[3]),
     ]
 
+    inner, tops = {}, {}
     for prefix, w_logs, opt, axis, ox, oy, xmin, xmax, pal in wall_configs:
         wall = Wall(name=f"log_wall_{prefix}")
         logs_built = []
@@ -801,7 +824,11 @@ def generate_project() -> Project:
         elif prefix == "east":
             wall.opening(CABIN_WINDOW.occurrence(name="win_east"), along_center=2250, up=800)
 
+        inner[prefix] = _inner_face(logs_built, axis, ox if axis == "Y" else oy)
+        tops[prefix] = max(log.authored_aabb().max.z for log in logs_built)
         proj.add(wall)
+
+    proj.add(build_room(inner, tops), carve="none")
 
     # The door's sill: the frame's bottom member on the wall's base, the slab.
     door_x0 = -LOG_LEN_LONG / 2.0 + DOOR_ALONG
