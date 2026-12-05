@@ -70,12 +70,22 @@ Two things a maintainer needs and neither is obvious from the call site:
   Authoring-side placement (``rules/reinforcement``) is correct as written and
   is not the lever here.
 
-That direction rule is solid-vs-solid ONLY. A MESH never carves; it is only
-ever carved, by every overlapping un-exempt solid regardless of tree position
-(the ``tx.is_mesh(host)`` branch takes no index) — so a mesh is defended by
-exemption (``placement=`` / ``carve="none"``), never by order. EVERY mesh hosts,
-not only terrain: a mesh is matter, and what a solid displaces does not depend
-on what the matter is called.
+Against a SOLID a mesh never carves; it is carved, by every overlapping
+un-exempt solid regardless of tree position (the ``tx.is_mesh(host)`` branch
+takes no index) — so against solids a mesh is defended by exemption
+(``placement=`` / ``carve="none"``), never by order. EVERY mesh hosts, not only
+terrain: a mesh is matter, and what a solid displaces does not depend on what
+the matter is called.
+
+MESH against MESH is the direction rule again: the later mesh carves the
+earlier one and ``carve="self"`` turns the pair round. Both are tessellated, so
+either can cut the other with the same mesh boolean. The one thing the walk
+order does not give is where the ground comes: see ``_ground_first``.
+
+A HOLE through a mesh part (``.void()`` / ``.opening()`` on the part's host) is
+cut here too, with the same mesh boolean, because not every reader of the file
+can cut an ``IfcOpeningElement`` out of a tessellated body: see
+``_holes_through_mesh_parts``.
 
 Mechanism (the ONE representation branch, forced by IFC geometry, not a label):
 
@@ -387,6 +397,34 @@ def _collect_frames(project) -> List[Tuple[object, List, List]]:
     return frames
 
 
+def _ground_first(project, meshes: List[Tuple[object, Aabb]]) -> List[Tuple[object, Aabb]]:
+    """``meshes`` in the order mesh-against-mesh carving reads: a site's meshes
+    first, then everything else, each group in tree order.
+
+    The walk visits storeys before sites, which is an accident of the walk and
+    not something an author wrote. Read literally it would make the terrain the
+    LAST mesh, so the ground would carve every mesh foundation and boulder sunk
+    into it. The ground stands before anything is built on it: what is sunk
+    into it displaces it, as a solid does.
+    """
+    site_ids = {id(s) for s in (getattr(project, "sites", None) or [])}
+    if not site_ids:
+        return meshes
+
+    def under_site(elem) -> bool:
+        node, seen = elem, set()
+        while node is not None and id(node) not in seen:
+            if id(node) in site_ids:
+                return True
+            seen.add(id(node))
+            node = getattr(node, "_parent", None)
+        return False
+
+    flags = [under_site(m) for m, _ in meshes]
+    return ([e for e, f in zip(meshes, flags) if f]
+            + [e for e, f in zip(meshes, flags) if not f])
+
+
 def _overlaps(a: Aabb, b: Aabb, eps: float = _EPS) -> bool:
     """Positive AABB overlap on every axis (touching faces don't count).
 
@@ -688,6 +726,10 @@ def apply_displacement(project):
     def _mc(mesh):
         return mesh_carves.setdefault(id(mesh), (mesh, []))
 
+    # id(mesh) -> its authored (verts, faces), for a mesh that carves or is
+    # carved by another mesh. See the mesh-against-mesh pairing below.
+    authored_mesh: dict = {}
+
     # ONE PAIRING PASS PER COMPARABLE FRAME. The world frame first, in the
     # order it always had — so a model with no ``placement=`` runs exactly
     # the loop it ran before, including the ``host._cuts`` append order that
@@ -822,6 +864,32 @@ def apply_displacement(project):
                 if _overlaps(host_aabb, occ_aabb):
                     _mc(host)[1].append(occ)
 
+        # MESH against MESH. Two meshes that overlap inside an ``.add()`` tree
+        # are resolved exactly as two solids are: the LATER one carves the
+        # EARLIER one, and ``carve="self"`` on the later one's ``.add()``
+        # turns the pair round. Only the order needs saying: the ground
+        # stands first (``_ground_first``).
+        #
+        # The operand is the mesh AS AUTHORED, snapshotted here. The carves
+        # below rewrite ``vertices`` in place, one host at a time, so without
+        # the snapshot a host would be cut by whatever was left of its cutter
+        # by then: and a cutter that had been carved to nothing has no shape
+        # to cut with, which stops the compile.
+        ordered = _ground_first(project, meshes) if _frame_root is None else meshes
+        for j, (occ, occ_aabb) in enumerate(ordered):
+            for host, host_aabb in ordered[:j]:
+                if not _overlaps(host_aabb, occ_aabb):
+                    continue
+                loser, winner = ((occ, host) if _carve_direction(occ) == "self"
+                                 else (host, occ))
+                for m in (loser, winner):
+                    if id(m) not in authored_mesh:
+                        authored_mesh[id(m)] = _occupant_mesh(m)
+                _mc(loser)[1].append(winner)
+                if (_carve_direction(occ) is None
+                        and _carve_direction(host) is None):
+                    undeclared[0] += 1
+
     # A ``.void()`` on a SPATIAL container (an IfcSpatialStructureElement — Site/
     # Space) can't host an IfcOpeningElement, so it is realised by carving the
     # container's TERRAIN meshes (``mesh_boolean(child − operand)``). The operands
@@ -856,6 +924,11 @@ def apply_displacement(project):
         if getattr(mesh_elem, "_clips", None):
             _mc(mesh_elem)
 
+    # A hole (``.void()`` / ``.opening()``) through a MESH part is cut here, by
+    # the same mesh boolean, so the part is open in the file.
+    for mesh_elem, operand in _holes_through_mesh_parts(project):
+        _mc(mesh_elem)[1].append(operand)
+
     for mesh_elem, occupants in mesh_carves.values():
         occupants, subsumed = _drop_subsumed_operands(occupants)
         for occ, container in subsumed:
@@ -867,7 +940,7 @@ def apply_displacement(project):
                 "which carves the same host, so the subtraction is already "
                 "made (no geometry change, one boolean saved)",
                 _label(occ), _label(mesh_elem), _label(container))
-        _carve_mesh_host(mesh_elem, occupants)
+        _carve_mesh_host(mesh_elem, occupants, authored_mesh)
         for occ in occupants:
             pairs.append((_carve_label(mesh_elem), _carve_label(occ), "mesh"))
 
@@ -1588,6 +1661,86 @@ def _carve_one_void_host(host, voids, out) -> None:
             out.append((_carve_label(carvee), _void_label(void), "void-hole"))
 
 
+def _holes_through_mesh_parts(project) -> List[Tuple[object, object]]:
+    """``[(mesh, operand)]``: every hole of a host against every ``Mesh`` part
+    of that host it overlaps.
+
+    A hole on a solid part is an ``IfcOpeningElement`` or a native boolean, and
+    whoever reads the file cuts it. A tessellated mesh is not something every
+    reader can cut: IfcOpenShell left whole logs standing in the log cabin's
+    door and windows. The compiler can, exactly, so a mesh part is cut HERE and
+    is open in the file as written. The ``IfcOpeningElement`` a distributing
+    container hands its leaves is still emitted, so the hole is still counted;
+    on a mesh it then has nothing left to remove.
+
+    Which parts a hole reaches is ``_iter_opening_carvees``' rule with "mesh"
+    where it says "solid": not the hole's own fill, not a ``placement=``
+    subtree, not a ``carve="none"`` subtree.
+    """
+    from lite_step.compiler import frames
+    from lite_step.ifc.entity_cache import snap_to_precision
+    from lite_step.models import taxonomy as tx
+    from lite_step.models.elements import detached_copy
+
+    out: List[Tuple[object, object]] = []
+    seen: set = set()
+
+    def mesh_parts(host, skip):
+        def walk(elem):
+            if id(elem) in skip or getattr(elem, "placement", None) is not None:
+                return
+            if getattr(elem, "_no_carve", False) or tx.brings_void(elem):
+                return
+            if tx.is_mesh(elem):
+                aabb = _mesh_aabb(elem)
+                if aabb is not None:
+                    yield elem, aabb
+            for child in (getattr(elem, "_elements", None) or []):
+                yield from walk(child)
+        for child in (getattr(host, "_elements", None) or []):
+            yield from walk(child)
+
+    def visit(elem):
+        if id(elem) in seen:
+            return
+        seen.add(id(elem))
+        openings = _openings_of(elem)
+        voids = [] if tx.is_spatial(elem) else _voids_of(elem)
+        # The parts first: a host with no mesh part has nothing to cut here,
+        # and its holes are then not this pass's to resolve (or to refuse).
+        parts = (list(mesh_parts(elem, {id(o) for o in openings}))
+                 if (openings or voids) else [])
+        if parts:
+            holes: List[Tuple[object, Aabb]] = []
+            for void in voids:
+                aabb = padded_aabb(void, MM_PER_METER)
+                if aabb is not None:
+                    holes.append((void, aabb))
+            if openings:
+                body = frames._body_of(elem)
+                frame = frames.opening_host_frame(body if body is not None else elem,
+                                                  snap=snap_to_precision, divisor=MM_PER_METER)
+                for opening in openings if frame is not None else []:
+                    prism = frames.opening_void_prism(opening, frame)
+                    operand = _void_operand(prism) if prism is not None else None
+                    if operand is not None:
+                        holes.append((operand, prism.aabb()))
+            for mesh, mesh_aabb in parts:
+                for tool, tool_aabb in holes:
+                    if _overlaps(tool_aabb, mesh_aabb):
+                        out.append((mesh, detached_copy(tool, name=None)))
+        for attr in ("_elements", "_openings"):
+            for child in (getattr(elem, attr, None) or []):
+                visit(child)
+
+    for storey in getattr(project, "storeys", None) or []:
+        for elem in storey.elements:
+            visit(elem)
+    for site in getattr(project, "sites", None) or []:
+        visit(site)
+    return out
+
+
 def _manifold_status(m) -> str:
     """``manifold3d``'s error status as a readable name, never raising.
 
@@ -1704,7 +1857,7 @@ def _drop_subsumed_operands(occupants):
     return kept, dropped
 
 
-def _carve_mesh_host(mesh_elem, occupants) -> None:
+def _carve_mesh_host(mesh_elem, occupants, authored_mesh: Optional[dict] = None) -> None:
     """Carve a ``Mesh`` host by its occupants with an exact, watertight 3D boolean
     (``manifold3d``). Rewrites ``mesh_elem.vertices`` / ``.faces`` in place; the emitter then serializes the carved mesh.
 
@@ -1723,6 +1876,10 @@ def _carve_mesh_host(mesh_elem, occupants) -> None:
                        "for %r", label)
         return
 
+    # ``authored_mesh`` holds the AUTHORED shape of every mesh in a mesh-against-
+    # mesh pair. A cutter is read from it, never from the element, because the
+    # element may already have been carved by this same pass.
+    authored_mesh = authored_mesh or {}
     m_verts = np.array([[p.x, p.y, p.z] for p in mesh_elem.vertices], dtype=np.float32)
     m_faces = np.array(mesh_elem.faces, dtype=np.uint32)
     try:
@@ -1740,7 +1897,8 @@ def _carve_mesh_host(mesh_elem, occupants) -> None:
     orig_vol = host.volume()
     carved = host
     for occ in occupants:
-        ov, of = _occupant_mesh(occ)   # exact tessellation; raises DisplacementError on real failure
+        # exact tessellation; raises DisplacementError on real failure
+        ov, of = authored_mesh.get(id(occ)) or _occupant_mesh(occ)
         occ_label = getattr(occ, "ifc_name", None) or type(occ).__name__
         try:
             operand = Manifold(MMesh(

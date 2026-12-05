@@ -314,7 +314,7 @@ A solid carves its overlap out of solids EARLIER in the containment tree, walked
 
 **`.add()` is the carver.** Two solids that overlap inside an `.add()` tree are resolved by tree order — one loses material.
 **`placement=`, `.anchor()` and `carve="none"` opt out, subtree and all.** Solids that meet under those keep overlapping: an anchored child's position is a RELATIONSHIP to its host, so abutting or entering that host is what anchoring MEANS.
-**A `Mesh` never carves — it is only ever carved**, by every overlapping un-exempt solid, regardless of tree order. Exemption is a mesh's only defence.
+**A `Mesh` never carves a solid — a solid carves every mesh it overlaps**, regardless of tree order. Two MESHES resolve by tree order like two solids do.
 Boolean operands and mitred pairs are out too: already resolved.
 
 Each verb answers three questions, and they are independent:
@@ -336,8 +336,10 @@ On `.anchor()`, `"other"` and `"self"` are accepted and INERT — an anchored ch
 The direction covers the whole SUBTREE and is read INSIDE-OUT: a nested `carve=` outranks the one enclosing it, and a part added later is inside the scope too.
 Omitting `carve=` behaves as `"other"` but is not the same statement: an undeclared pair is decided by tree order and flips if two `.add()` lines are swapped, so the compile's `carves: N pairs` line counts those separately and the number can be driven to zero.
 
-**A mesh never carves another element — it can only be carved.**
-EVERY mesh is carved by the solids sunk into it: terrain, a fill bed, a bare context mesh alike. Tree order does not apply here; everything overlapping carves it unless exempted.
+**A mesh never carves a solid; it carves an earlier mesh.**
+EVERY mesh is carved by the solids sunk into it: terrain, a fill bed, a bare context mesh alike. Tree order does not apply there; every overlapping solid carves it unless exempted.
+Mesh against mesh is the solid rule again: the LATER mesh carves the EARLIER one, `carve="self"` turns the pair round, `carve="none"` keeps both whole. Each cutter cuts with its AUTHORED shape. A site's meshes count as earliest — the ground stands first, so a mesh footing sunk into terrain takes its pit out of the terrain.
+Interlocking parts (log courses crossing at a corner, a woven bond) need ONE parent with the parts added in laying order: a container's whole subtree precedes its next sibling, so parts split over sibling containers cannot alternate.
 The carve is EXACT, so clearance is enough — a deck spanning a valley takes nothing out of the ground beneath it.
 A solid that swallows the whole mesh carves it to nothing, and says so at compile, naming the volume lost.
 
@@ -366,6 +368,7 @@ The cut ANGLE is DERIVED at compile, from the directions `at` → each centroid 
 Framing, ties, rebar — `.add()`ed and `.anchor()`ed alike; matter inside a hole is not matter.
 The void spans the host BODY's thickness — a part beyond the body (cladding proud of it) is not cut; a body-less host distributes the hole to its leaves instead.
 Only `.difference()` leaves parts standing.
+A `Mesh` part in a hole is cut by the compiler itself, so it is open in the file whatever reads it. The `IfcOpeningElement` is still emitted, so the hole is still counted.
 `carve="none"` on the `.add()` / `.anchor()` that attached it opts a detail meant to stand in the reveal — a sill, a lintel — back out.
 Reinforce with `.add(*bars)`: the one-body rule counts PRISMS (`Box` / `Extrude`), so bars are never a second body.
 
@@ -393,6 +396,10 @@ Cuts the hole through the host and every part standing in it, then places the un
 A distributed hole is N openings and ONE `IfcWindow` / `IfcDoor` — a fill per leaf would double-count every window in every schedule. The fill sits on the OUTERMOST leaf, the face `inset=` measures from, which is what a window in a buildup physically is.
 The usual remedies: a `Slab` / `Roof` is horizontal, so it has no outer face and no run axis for `along` / `inset` / `up` — put the opening on its `.add()`ed body, or use `.void()`; a curved solid → `.void()`; a `Wall`'s body child → the wall itself, same scalars.
 A skew host still emits its hole and fill; only the detail-carve warns and skips, so details keep their material.
+
+**A wall that goes all the way round cannot host its own openings.**
+A host has ONE run axis and ONE thickness, read off its body or its leaves. A ring of parts in one `Wall` (a log shell laid course by course, see `examples/05b_log_cabin_log_carve.py`) has the whole building as its thickness: an opening on it would cut through both sides.
+Say the hole twice instead: `shell.void(Box(...))` in world coordinates, through the parts of one side, and `facade.opening(unit, along=, up=, inset=)` on a thin `Wall` per side that holds what belongs to that side (chinking, sills, trim). `inset=` may be negative: the unit then stands out of the facade, at the face of the parts in front of it.
 
 **The unit carries a SIZE; the host says WHERE.**
 Omitted `width` / `height` are inferred from the unit's children, measured from the joinery's own min corner — author joinery at the local origin. State the size when the joinery overflows the hole.

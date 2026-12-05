@@ -13,8 +13,11 @@ What is pinned, on each example as compiled: for every ``IfcDoor`` and
 ``IfcWindow``, points through the clear opening (every 100 mm up, across its
 width and through its whole depth) lie in no body of an ``IfcWall`` or its parts as
 IfcOpenShell meshes it, openings subtracted. The cabin also has its one room.
-The cabin's sweep is a strict xfail on lite-step #157 (its logs are tangent to
-the void the compiler gives a body-less wall).
+
+The cabins' logs are meshes, and IfcOpenShell does not cut every opening out of
+a mesh (lite-step #157: the outermost round log is tangent to the void a
+body-less wall is given). The compiler cuts a hole through a mesh part itself,
+so both cabins are open in the file as written.
 """
 from __future__ import annotations
 
@@ -34,6 +37,9 @@ _EXAMPLES = {
     "villa": ("08_murermestervilla.py", ()),
     # A fixed seed: the cabin draws its logs at random on every compile.
     "cabin": ("05_log_cabin.py", (("RANDOM_SEED = int(time.time())", "RANDOM_SEED = 20261204"),)),
+    # The same cabin with its logs in ONE wall: holes are voids, units sit on a facade per side.
+    "notched_cabin": ("05b_log_cabin_log_carve.py",
+                      (("RANDOM_SEED = int(time.time())", "RANDOM_SEED = 20261204"),)),
 }
 
 
@@ -61,6 +67,11 @@ def villa(tmp_path_factory):
 @pytest.fixture(scope="module")
 def cabin(tmp_path_factory):
     return _compiled("cabin", tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def notched_cabin(tmp_path_factory):
+    return _compiled("notched_cabin", tmp_path_factory)
 
 
 _SETTINGS = ifcopenshell.geom.settings()
@@ -143,11 +154,16 @@ def test_every_door_and_window_of_the_villa_is_open(villa):
     assert _blocked(villa) == []
 
 
-@pytest.mark.xfail(strict=True, reason="lite-step #157: a distributed opening's void is exactly as deep as "
-                   "the container, so the outermost round log is tangent to it and IfcOpenShell drops the cut")
 def test_every_door_and_window_of_the_cabin_is_open(cabin):
     assert len(cabin.by_type("IfcDoor")) >= 1
     assert _blocked(cabin) == []
+
+
+def test_every_door_and_window_of_the_notched_cabin_is_open(notched_cabin):
+    """Its holes are voids on the one log wall; the units fill openings on the facades."""
+    assert len(notched_cabin.by_type("IfcDoor")) >= 1
+    assert len(notched_cabin.by_type("IfcWindow")) >= 3
+    assert _blocked(notched_cabin) == []
 
 
 def test_the_cabin_has_its_one_room(cabin):
