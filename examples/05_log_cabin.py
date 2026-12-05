@@ -43,9 +43,9 @@ SLAB_Y_MIN = -(CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 SLAB_Y_MAX = (CABIN_WIDTH / 2.0 + SLAB_EXTEND)
 
 MOSS_WIDTH = 50.0
-# Moss chinking, dried in the joint: grey-brown, not the green of living moss. Where
-# the logs are scribed onto each other it is hidden; it shows only as a dark line.
-MOSS_COLOR = "#6E6450"
+# Moss chinking, green. Where the logs are scribed onto each other it is hidden; it shows
+# as a green line between the courses.
+MOSS_COLOR = "#4A7C3B"
 # The meddrag: each log is scribed onto what it lies on. Along the middle of the wall
 # (the bottom of its ring, MEDDRAG_HALF_WIDTH either side of its centreline) it is let
 # down onto the log below, SEAT_EMBED_MM into it, so the courses meet along their whole

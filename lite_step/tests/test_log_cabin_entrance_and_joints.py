@@ -155,10 +155,10 @@ def test_every_log_lies_down_on_what_is_below_it_across_the_chinking(cabin):
     assert not bad, f"{len(bad)} stations show a gap under a log, e.g. {sorted(bad.items(), key=lambda kv: -kv[1])[:5]}"
 
 
-def test_the_chinking_is_not_green_and_the_gables_start_on_a_sill(cabin):
+def test_the_chinking_is_green_and_the_gables_start_on_a_sill(cabin):
     c = cabin["const"]
     r, g, b = (int(c["MOSS_COLOR"][i:i + 2], 16) for i in (1, 3, 5))
-    assert not (g > r and g > b), c["MOSS_COLOR"]
+    assert g > r and g > b, f"the moss chinking is green: {c['MOSS_COLOR']}"
     for prefix in ("west", "east"):
         sill = cabin["meshes"].get(f"{prefix}_sill")
         assert sill is not None, f"the {prefix} gable wall has no sill"
