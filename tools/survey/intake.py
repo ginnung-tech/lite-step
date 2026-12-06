@@ -247,31 +247,32 @@ def _same_as(survey: Path, sources: list[dict], dest: Path, digest: str) -> dict
     new = thumbnail(dest, digest)
     if new is None:
         return None
-    found: list[tuple[int, float, dict]] = []
+    found: list[tuple[int, float, dict, int]] = []
     rank = {"copy": 0, "mirror": 1, "crop": 2, "uncropped": 3}
-    for e in sources:
+    unread: list[int] = []
+    for at, e in enumerate(sources):
         if e.get("kind") not in RELATABLE_KINDS or e.get("illustrative"):
             continue
         old = thumbnail(confined(survey, e["file"]), e["sha256"])
         if old is None:
-            logger.warning("[survey.intake] %s could not be read to compare with the new picture", _one_line(e["file"]))
+            unread.append(at)
             continue
         r = relate(new, old)
         if r is not None:
-            found.append((rank[r["how"]], float(r["diff"]), {"source": e["id"], **r, "by": "heimdal"}))
+            found.append((rank[r["how"]], float(r["diff"]), {"source": e["id"], **r, "by": "heimdal"}, at))
+    # Logged by position in sources.json (0-based), never by a name read from it: what a file holds is not
+    # written into the log (Sonar S5145).
+    if unread:
+        logger.warning("[survey.intake] %d earlier picture(s) could not be read to compare with the new one: "
+                       "sources.json positions %s", len(unread), [int(i) for i in unread])
     if not found:
         return None
     found.sort(key=lambda t: (t[0], t[1]))
     same = found[0][2]
-    also = f"; also like {', '.join(str(f[2]['source']) for f in found[1:4])}" if len(found) > 1 else ""
-    logger.info("[survey.intake] %s is a %s of %s (diff %s)%s", _one_line(dest.name), same["how"],
-                _one_line(same["source"]), same["diff"], _one_line(also))
+    logger.info("[survey.intake] the new picture is a %s of sources.json position %d (diff %.4f); %d other match(es)",
+                ("copy", "mirror", "crop", "uncropped")[found[0][0]], int(found[0][3]), float(found[0][1]),
+                len(found) - 1)
     return same
-
-
-def _one_line(value: object) -> str:
-    """A value read from the survey's files, safe to log: one line, at most 200 characters."""
-    return str(value).replace(chr(13), " ").replace(chr(10), " ")[:200]
 
 
 def _unique_id(taken: set[str], base: str) -> str:
