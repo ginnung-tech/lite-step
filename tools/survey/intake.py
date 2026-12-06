@@ -750,7 +750,7 @@ def pose_warnings(camera: dict) -> list[str]:
 
 
 def scene_box(scene) -> tuple[np.ndarray, np.ndarray] | None:
-    """The model's axis-aligned bounding box (lo, hi), or None when it has no geometry (a drone Scene or a
+    """The model's axis-aligned bounding box (lo, hi), or None when it has no geometry (a `Scene` or a
     sensor, `sensor.bounds`)."""
     return bounds(scene)
 
@@ -809,7 +809,7 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
                          label: str = "survey") -> list[dict]:
     """Test 90/180/270 deg XY rotations around the model XY center to recover face-swapped fits. A rotation
     whose camera stands too far from the model (`far_pose_margin`) is not rendered; it is appended to `refused`.
-    `scene` is a drone Scene or a sensor (`sensor.look`)."""
+    `scene` is a `Scene` or a sensor (`sensor.look`)."""
     from .overlay import outline_agreement
 
     structure = structure_mask(img)

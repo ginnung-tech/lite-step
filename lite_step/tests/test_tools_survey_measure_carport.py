@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 import tools.survey.measure as M  # noqa: E402
 from tools.survey import PerspectiveCamera  # noqa: E402
-from tools.survey.fit import FitError, fit_perspective  # noqa: E402
+from tools.survey.fit import fit_perspective  # noqa: E402
 
 KEYS = ["POST", "H", "ALONG", "ACROSS"]
 TRUE = {"POST": 190.0, "H": 2554.0, "ALONG": 3519.0, "ACROSS": 3855.0}

@@ -13,7 +13,7 @@ sampled, not replayed. Its trail (the last 30 s) draws the search. The drones ar
 left where the survey last looked, so the person sees which camera each picture ended on; loading another model
 removes them.
 
-Only for showing. Measuring never reads the person's window (`sensor.look` senses through its own engine or the drone),
+Only for showing. Measuring never reads the person's window (`sensor.look` senses through its own engine or the ray caster),
 the drones are never arbitrated and never in a capture, and a refusal (a drone that would stand inside the model
 or on another drone) skips that one move. Only the newest camera per picture waits to be sent, so a search of
 thousands of cameras costs it nothing. With no app open, or no Datum client to talk to

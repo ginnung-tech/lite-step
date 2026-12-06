@@ -15,10 +15,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.intake import IntakeError, add_source, crop_picture, fit_points_ortho  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
 from tools.survey.shape import Window, compare, drawing_silhouette  # noqa: E402
@@ -61,7 +61,7 @@ def drawing(*rects, gap_px=0, inner_lines=True):
 
 
 def measure(scene, img, **kw):
-    frame = Drone(scene).render(SOUTH)
+    frame = Raycaster(scene).render(SOUTH)
     pic = drawing_silhouette(img, close_px=3)
     return compare(pic, frame.element, frame.depth, SOUTH, [e.label for e in scene.elements], **kw)
 

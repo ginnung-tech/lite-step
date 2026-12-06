@@ -294,7 +294,7 @@ def _rotate_camera(cam: PerspectiveCamera, d_yaw_deg: float, d_pitch_deg: float,
 def refine_perspective_silhouette(cam: PerspectiveCamera, target_outline: np.ndarray, scene, *,
                                   tau_px: float = 15.0, rounds: int = 4, label: str = "refine") -> PerspectiveCamera:
     """Coordinate-descent refinement of `(yaw, pitch, roll, fov)` using chamfer on closed silhouettes.
-    `scene` is a drone Scene or a sensor (`sensor.look`); `label` names the picture to the live view."""
+    `scene` is a `Scene` or a sensor (`sensor.look`); `label` names the picture to the live view."""
     import cv2
     from .sensor import look
 

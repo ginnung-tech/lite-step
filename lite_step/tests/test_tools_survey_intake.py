@@ -14,11 +14,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import PerspectiveCamera  # noqa: E402
 from tools.survey.__main__ import main  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.intake import (  # noqa: E402
     IntakeError, add_source, camera_from_bcfv, camera_to_bcf, fit_points, fit_viewer, write_index,
 )
@@ -47,7 +47,7 @@ CAM = PerspectiveCamera.look_at((14.0, -22.0, 9.0), (0.0, 0.0, 6.0), 45.0, W, H)
 
 def screenshot(tmp: Path, cam=CAM, name="grab.png") -> Path:
     """What our viewer would show: the model in grey on a flat background."""
-    hit = Drone(scene()).render(cam).hit
+    hit = Raycaster(scene()).render(cam).hit
     img = np.full((cam.image_h, cam.image_w, 3), 235, dtype=np.uint8)
     img[hit] = (120, 110, 100)
     p = tmp / name

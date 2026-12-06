@@ -17,10 +17,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera, PerspectiveCamera, agreement  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.ink import INK_OPENING, INK_STRUCTURE, photo_ink  # noqa: E402
 from tools.survey.inspect import load_shots, run_round  # noqa: E402
 from tools.survey.intake import add_partials, add_source, check_points, fit_points  # noqa: E402
@@ -181,7 +181,7 @@ def solid_scene():
 def openings_survey(tmp: Path) -> Path:
     s = tmp / "survey"
     (s / "ink").mkdir(parents=True)
-    hit = Drone(lattice_scene()).render(ORTHO).hit
+    hit = Raycaster(lattice_scene()).render(ORTHO).hit
     ink = photo_ink(np.zeros((400, 400, 3), np.uint8), ~hit, close_px=41)  # the truth is the lattice
     cv2.imwrite(str(s / "ink" / "pl-a.png"), ink)
     (s / "sources.json").write_text(json.dumps({"version": "1.2", "sources": [
@@ -234,7 +234,7 @@ def column_and_beam():
 def test_points_that_agree_on_the_wrong_camera_pass_their_residual_and_fail_on_the_outline(tmp_path):
     # The picture was taken through CAM; the points were read as if through another camera: they agree with
     # each other perfectly (residual 0, no doubt), and only the outline shows the pose is wrong (m13).
-    hit = Drone(column_and_beam()).render(CAM).hit
+    hit = Raycaster(column_and_beam()).render(CAM).hit
     img = np.zeros((300, 400, 3), np.uint8)
     img[...] = (230, 160, 90)  # a clear blue sky (BGR)
     img[hit] = (60, 75, 94)
@@ -258,7 +258,7 @@ TOPIC = "3f2a9c1e-7b4d-4e8a-9c6f-1a2b3c4d5e6f"
 
 
 def photo_of_the_model(tmp_path):
-    hit = Drone(column_and_beam()).render(CAM).hit
+    hit = Raycaster(column_and_beam()).render(CAM).hit
     img = np.zeros((300, 400, 3), np.uint8)
     img[...] = (230, 160, 90)
     img[hit] = (60, 75, 94)

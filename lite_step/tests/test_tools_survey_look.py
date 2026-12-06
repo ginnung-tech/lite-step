@@ -1,6 +1,6 @@
 """The one way the survey sees the model (`look`, tools/survey/sensor.py) and its live view in a Datum app (live.py).
 
-The gates, fits and searches take a drone Scene or a sensor and render through `look`; a watcher (the live view)
+The gates, fits and searches take a `Scene` or a sensor and render through `look`; a watcher (the live view)
 hears every camera sensed. The live view is tested against a fake Datum client: the real app is the person's."""
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ cv2 = pytest.importorskip("cv2")
 
 from tools.survey import live, sensor  # noqa: E402
 from tools.survey.camera import OrthoCamera, PerspectiveCamera  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.intake import add_source, gate_camera  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
-from tools.survey.sensor import DroneSensor  # noqa: E402
+from tools.survey.sensor import RaycastSensor  # noqa: E402
 
 
 def _box(x0, y0, z0, x1, y1, z1):
@@ -36,11 +36,11 @@ def _scene() -> Scene:
 
 
 class CountingSensor:
-    """A sensor that is not a Scene: what a Datum sensor looks like to the survey, drawn by the drone."""
+    """A sensor that is not a Scene: what a Datum sensor looks like to the survey, drawn by the ray caster."""
     backend = "counting"
 
     def __init__(self, scene: Scene):
-        self.scene, self._d, self.cams = scene, Drone(scene), []
+        self.scene, self._d, self.cams = scene, Raycaster(scene), []
 
     def render(self, cam):
         return self.render_many([cam])[0]
@@ -63,7 +63,7 @@ def test_a_scene_and_a_sensor_see_the_same_and_the_scene_is_wrapped_once():
     assert np.array_equal(a.element, b.element)
     assert np.allclose(a.depth, b.depth)
     assert sensor.as_sensor(scene) is sensor.as_sensor(scene)
-    assert isinstance(sensor.as_sensor(scene), DroneSensor)
+    assert isinstance(sensor.as_sensor(scene), RaycastSensor)
     lo, hi = sensor.bounds(scene)
     assert lo == pytest.approx([0, -2, 0])
     assert hi == pytest.approx([4, 0.3, 3])
@@ -96,7 +96,7 @@ def test_watchers_hear_every_camera_and_one_that_fails_stops_nothing(caplog):
 def test_the_gate_senses_through_whatever_sensor_it_is_given(tmp_path):
     scene = _scene()
     s = CountingSensor(scene)
-    pic = (Drone(scene).render(CAM).hit[..., None] * np.array([200, 200, 200]) + 30).astype(np.uint8)
+    pic = (Raycaster(scene).render(CAM).hit[..., None] * np.array([200, 200, 200]) + 30).astype(np.uint8)
     path = tmp_path / "in" / "shot.png"
     path.parent.mkdir()
     cv2.imwrite(str(path), pic)
@@ -104,7 +104,7 @@ def test_the_gate_senses_through_whatever_sensor_it_is_given(tmp_path):
     entry = gate_camera(tmp_path, "shot", CAM.to_contract(), s, method="person", now="2026-12-06T12:00:00Z",
                         reason="test")
     assert entry["gate"] == "passed", entry["reason"]
-    assert len(s.cams) == 1, "the gate rendered through the sensor, not a drone of its own"
+    assert len(s.cams) == 1, "the gate rendered through the sensor, not a ray caster of its own"
 
 
 class FakeError(Exception):

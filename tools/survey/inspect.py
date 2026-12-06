@@ -31,7 +31,7 @@ from typing import Any
 import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
-from .drone import Drone, Frame
+from .raycast import Raycaster, Frame
 from .sensor import tell
 from .scene import Scene
 
@@ -230,7 +230,7 @@ def _scale(cam: OrthoCamera | PerspectiveCamera, depth: np.ndarray, hit: np.ndar
 
 def diff_shot(sensor: Any, shot: ShotContext, out_dir: Path, *, tol_m: float = 0.25, max_shift_m: float = 6.0,
               group_depth: int = -2, min_missing_m2: float = 1.0, frame: Frame | None = None) -> dict:
-    """`sensor`: anything with `render(camera) -> Frame` and `scene` (a Drone, or a sensor from sensor.py).
+    """`sensor`: anything with `render(camera) -> Frame` and `scene` (a Raycaster, or a sensor from sensor.py).
     `frame`: the shot's frame when it was already sensed (Datum senses a round's shots in one call)."""
     import cv2
 
@@ -259,7 +259,7 @@ def diff_shot(sensor: Any, shot: ShotContext, out_dir: Path, *, tol_m: float = 0
 
     # What the model shows in this shot, closest first (Heimdal reads it with the shot's report).
     write_elements_in_view(out_dir / "shots" / f"{shot.id}.elements.json", frame, sensor.scene, cam,
-                           backend="drone" if isinstance(sensor, Drone) else sensor.backend, picture=shot.ink_file and Path(shot.ink_file).name)
+                           backend="raycast" if isinstance(sensor, Raycaster) else sensor.backend, picture=shot.ink_file and Path(shot.ink_file).name)
     ids = frame.element
     model = ids >= 0
     sx, sy = _scale(cam, frame.depth, model)
@@ -532,17 +532,17 @@ def scores(reports: list[dict], found: dict, roots: dict[str, str] | None = None
 
 # -- the round ----------------------------------------------------------------------------------------------
 
-_DRONE: Drone | None = None
+_RAYCASTER: Raycaster | None = None
 
 
 def _init_worker(scene_file: str, nice: int) -> None:
-    global _DRONE
+    global _RAYCASTER
     if nice and hasattr(os, "nice"):  # behind the build: the person's compile and agent stay responsive
         try:
             os.nice(nice)
         except OSError:
             pass
-    _DRONE = Drone(Scene.load(scene_file))
+    _RAYCASTER = Raycaster(Scene.load(scene_file))
 
 
 def _pool_context():
@@ -554,8 +554,8 @@ def _pool_context():
 
 def _run_shot(args: tuple[ShotContext, str, float]) -> dict:
     shot, out_dir, tol_m = args
-    assert _DRONE is not None
-    return diff_shot(_DRONE, shot, Path(out_dir), tol_m=tol_m)
+    assert _RAYCASTER is not None
+    return diff_shot(_RAYCASTER, shot, Path(out_dir), tol_m=tol_m)
 
 
 def _tell_each(shots: list[ShotContext]) -> None:
@@ -577,7 +577,7 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
     round never mixes two. `workers` defaults to one per core but one; `nice` lowers the pool's priority.
 
     `sensor` (sensor.open_sensor): Datum senses every shot in one call and the shots are compared here; the
-    drone renders in a pool of `workers`. A `scene` given is the drone's (tests)."""
+    ray caster renders in a pool of `workers`. A `scene` given is the ray caster's (tests)."""
     workdir = Path(workdir)
     survey = workdir / "survey"
     n = int(request["n"])
@@ -612,7 +612,7 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
                 from .sensor import open_sensor
 
                 eyes = open_sensor(snapshot, sensor, cache_dir=cache)
-                if eyes.backend == "drone":
+                if eyes.backend == "raycast":
                     scene, eyes = eyes.scene, None
         finally:
             snapshot.unlink(missing_ok=True)
@@ -630,8 +630,8 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
                 eyes.close()
         elif workers == 1:
             _tell_each(shots)
-            global _DRONE
-            _DRONE = Drone(scene)
+            global _RAYCASTER
+            _RAYCASTER = Raycaster(scene)
             reports = [_run_shot((s, str(out_dir), tol)) for s in shots]
         else:
             _tell_each(shots)

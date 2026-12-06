@@ -15,10 +15,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.inspect import InspectError, consensus, run_round  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
 
@@ -65,7 +65,7 @@ def request(n=1, **kw):
 
 def model_ink(dx_px=0) -> np.ndarray:
     """The model's own silhouette as structure ink (class 1), optionally moved sideways."""
-    hit = Drone(scene()).render(CAM).hit
+    hit = Raycaster(scene()).render(CAM).hit
     return np.roll(hit, dx_px, axis=1).astype(np.uint8)
 
 
@@ -176,7 +176,7 @@ def _cube(dx=0.0, dy=0.0, dz=0.0, size=2.0):
 
 def _outline(scene: Scene, cam) -> np.ndarray:
     """A line drawing of the scene through `cam`: the silhouette's outline, 2 px wide (drawings are lines)."""
-    hit = Drone(scene).render(cam).hit.astype(np.uint8)
+    hit = Raycaster(scene).render(cam).hit.astype(np.uint8)
     return cv2.morphologyEx(hit, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
 
 
@@ -265,7 +265,7 @@ def test_no_displacement_no_finding_and_views_that_contradict_make_none(tmp_path
 
 def test_missing_ink_sits_at_the_model_depth_not_on_the_origin_plane(tmp_path):
     far = Scene.from_meshes([("G-WALL", "member:wall", "IfcWall", *box(-6, 40, 0, 6, 41, 8))])  # 40 m north
-    ink = Drone(far).render(CAM).hit.astype(np.uint8)
+    ink = Raycaster(far).render(CAM).hit.astype(np.uint8)
     x0, y1 = (int(v) for v in CAM.project([[7.0, 40.5, 1.0]])[0])
     x1, y0 = (int(v) for v in CAM.project([[9.0, 40.5, 5.0]])[0])
     ink[y0:y1, x0:x1] = 1
@@ -284,7 +284,7 @@ def test_the_round_measures_a_snapshot_and_names_it(tmp_path):
 
 
 def test_a_section_sees_only_what_lies_in_its_depth_range():
-    d = Drone(Scene.from_meshes([
+    d = Raycaster(Scene.from_meshes([
         ("FRONT", "front", "IfcWall", *box(-2, -3, 0, 2, -2, 4)),  # 2-3 m in front of the cut
         ("BACK", "back", "IfcWall", *box(-1, 1, 0, 1, 2, 4)),
     ]))
@@ -328,7 +328,7 @@ def test_the_numpy_caster_sees_each_element_at_its_true_depth():
     # STANDOFF_M behind the origin, so a column pixel lies at depth -0.5; a beam pixel likewise. A pixel beside both
     # sees nothing.
     sc = scene()
-    f = Drone(sc, "numpy").render(CAM)
+    f = Raycaster(sc, "numpy").render(CAM)
     col, beam = (sc.elements.index(next(e for e in sc.elements if e.guid == g)) for g in ("G-COL", "G-BEAM"))
     x_col, y_col = CAM.project([[0.0, -0.5, 5.0]])[0]
     x_beam, y_beam = CAM.project([[4.0, -0.5, 10.5]])[0]
@@ -345,39 +345,39 @@ def test_every_ray_caster_sees_the_same_elements_at_the_same_depth(other):
     sc = scene()
     persp = __import__("tools.survey", fromlist=["PerspectiveCamera"]).PerspectiveCamera.look_at((15, -30, 12), (0, 0, 6), 40.0, 320, 240)
     for cam in (CAM, persp):
-        a, b = Drone(sc, "numpy").render(cam), Drone(sc, other).render(cam)
+        a, b = Raycaster(sc, "numpy").render(cam), Raycaster(sc, other).render(cam)
         same = (a.element == b.element).mean()
         assert same > 0.999  # edge pixels may differ by a hair
         both = a.hit & b.hit
         assert np.allclose(a.depth[both], b.depth[both], atol=1e-3)
 
 
-def test_the_drone_says_which_ray_caster_it_uses_and_says_when_it_falls_back(monkeypatch, caplog):
-    import tools.survey.drone as drone_module
+def test_the_ray_caster_says_which_ray_caster_it_uses_and_says_when_it_falls_back(monkeypatch, caplog):
+    import tools.survey.raycast as raycast_module
 
-    d = Drone(scene())
+    d = Raycaster(scene())
     assert d.backend in ("embreex", "open3d", "numpy")
     with pytest.raises(ImportError, match="embreex, open3d or numpy"):
-        Drone(scene(), backend="no-such-caster")
+        Raycaster(scene(), backend="no-such-caster")
 
     class Missing:
         def __init__(self, _scene):
             raise ImportError("not installed here")
 
-    monkeypatch.setitem(drone_module._BACKENDS, "embreex", Missing)
-    monkeypatch.setitem(drone_module._BACKENDS, "open3d", Missing)
-    with caplog.at_level("WARNING", logger="tools.survey.drone"):
-        assert Drone(scene()).backend == "numpy"
+    monkeypatch.setitem(raycast_module._BACKENDS, "embreex", Missing)
+    monkeypatch.setitem(raycast_module._BACKENDS, "open3d", Missing)
+    with caplog.at_level("WARNING", logger="tools.survey.raycast"):
+        assert Raycaster(scene()).backend == "numpy"
     assert "ray casting with numpy" in caplog.text and "embreex: not installed here" in caplog.text
 
 
 class _BatchSensor:
-    """A sensor that senses like Datum (one batch per round) with the drone's eyes; it counts its calls."""
+    """A sensor that senses like Datum (one batch per round) with the ray caster's eyes; it counts its calls."""
     backend = "datum"
 
     def __init__(self, sc):
         self.scene = sc
-        self._d = Drone(sc)
+        self._d = Raycaster(sc)
         self.batches: list[int] = []
         self.closed = False
 
@@ -392,7 +392,7 @@ class _BatchSensor:
         self.closed = True
 
 
-def test_a_batch_sensor_senses_the_round_in_one_call_and_reports_as_the_drone(tmp_path, monkeypatch):
+def test_a_batch_sensor_senses_the_round_in_one_call_and_reports_as_the_ray_caster(tmp_path, monkeypatch):
     from tools.survey import sensor as sensor_mod
 
     a, b = tmp_path / "a", tmp_path / "b"
@@ -421,7 +421,7 @@ def test_a_batch_sensor_senses_the_round_in_one_call_and_reports_as_the_drone(tm
     assert one["scores"] == two["scores"]
     seen = json.loads((b / "survey/rounds/1/shots/pl-a-all.elements.json").read_text())
     assert seen["sensor"] == "datum" and seen["elementsTotal"] == 2  # the column and the beam
-    assert json.loads((a / "survey/rounds/1/shots/pl-a-all.elements.json").read_text())["sensor"] == "drone"
+    assert json.loads((a / "survey/rounds/1/shots/pl-a-all.elements.json").read_text())["sensor"] == "raycast"
 
 
 def test_a_sensor_that_cannot_start_fails_the_round_out_loud(tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-"""The drone: look at the model through any survey camera and get, per pixel, the element it sees.
+"""The ray caster: look at the model through any survey camera and get, per pixel, the element it sees.
 
 Ray casting with Embree on the CPU (embreex, or Open3D where that is what is installed): the same buffers
 in a container and on a desktop, no display. Where neither is installed, a pure-NumPy caster gives the same
@@ -100,7 +100,7 @@ class _Open3D:
 
 
 class _Numpy:
-    """Pure NumPy: Moller-Trumbore under a two-level box hierarchy. No dependency beyond NumPy, so the drone (and its
+    """Pure NumPy: Moller-Trumbore under a two-level box hierarchy. No dependency beyond NumPy, so the ray caster (and its
     tests) work where neither Embree package installs; slow on a large model, which is why it comes last.
 
     Both faces count, as with Embree's default. Triangles are sorted along a Morton curve of their centres and
@@ -208,7 +208,7 @@ def _backend(scene: Scene, prefer: str | None):
     errors = []
     for name in order:
         if name not in _BACKENDS:
-            errors.append(f"{name}: not a ray caster this drone knows")
+            errors.append(f"{name}: not a ray caster this one knows")
             continue
         try:
             b = _BACKENDS[name](scene)
@@ -217,14 +217,14 @@ def _backend(scene: Scene, prefer: str | None):
             continue
         if errors and not prefer:
             # loud: a server that lost its Embree package still renders, many times slower, and the log says why
-            logger.warning("[survey.drone] ray casting with %s (%d triangles): %s", name, len(scene.triangles),
+            logger.warning("[survey.raycast] ray casting with %s (%d triangles): %s", name, len(scene.triangles),
                            "; ".join(errors))
         return b
-    raise ImportError("the drone needs a ray caster: embreex, open3d or numpy (pip install -r "
+    raise ImportError("the ray caster needs a ray caster: embreex, open3d or numpy (pip install -r "
                       "tools/survey/requirements.txt): " + "; ".join(errors))
 
 
-class Drone:
+class Raycaster:
     def __init__(self, scene: Scene, backend: str | None = None) -> None:
         self.scene = scene
         self._b = _backend(scene, backend)

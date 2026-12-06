@@ -15,9 +15,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
-import tools.survey.drone as drone_module  # noqa: E402
+import tools.survey.raycast as raycast_module  # noqa: E402
 from tools.survey import PerspectiveCamera  # noqa: E402
 from tools.survey.intake import (  # noqa: E402
     add_source,
@@ -143,7 +143,7 @@ def test_when_every_candidate_is_refused_the_reason_and_the_question_say_no_plau
     near = PerspectiveCamera.look_at((60.0, -45.0, 18.0), (0.0, 0.0, 5.0), 50.0, W, H)
     img = np.zeros((H, W, 3), np.uint8)
     img[...] = (230, 160, 90)
-    img[drone_module.Drone(scene).render(near).hit] = (60, 75, 94)
+    img[raycast_module.Raycaster(scene).render(near).hit] = (60, 75, 94)
     renders.clear()
     pic = tmp_path / "photo.png"
     cv2.imwrite(str(pic), img)
@@ -171,7 +171,7 @@ def test_a_failed_fit_with_plausible_candidates_does_not_say_no_plausible_pose(t
     near = PerspectiveCamera.look_at((60.0, -45.0, 18.0), (0.0, 0.0, 5.0), 50.0, W, H)
     img = np.zeros((H, W, 3), np.uint8)
     img[...] = (230, 160, 90)
-    img[drone_module.Drone(scene).render(near).hit] = (60, 75, 94)
+    img[raycast_module.Raycaster(scene).render(near).hit] = (60, 75, 94)
     pic = tmp_path / "photo.png"
     cv2.imwrite(str(pic), img)
     src = add_source(tmp_path, pic, kind="photo", title="Photo", now=NOW)

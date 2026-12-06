@@ -10,10 +10,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import PerspectiveCamera, check_vertical_scale, refine_perspective_silhouette  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.intake import (  # noqa: E402
     add_partials,
     add_source,
@@ -46,7 +46,7 @@ def _tower_scene() -> Scene:
 def test_uniform_vertical_shift_into_sky_fails_sky_gate(tmp_path):
     cam = PerspectiveCamera.look_at((-45.0, 0.0, 8.0), (0.0, 0.0, 14.0), 50.0, 300, 500)
     sc = _tower_scene()
-    hit = Drone(sc).render(cam).hit
+    hit = Raycaster(sc).render(cam).hit
     img = np.zeros((500, 300, 3), np.uint8)
     img[...] = (230, 160, 90)  # clear blue sky (BGR)
     img[hit] = (140, 150, 160)
@@ -120,7 +120,7 @@ def test_check_face_rotations_recovers_swapped_rectangular_faces():
 
     sc = _tower_scene()  # wide along X (-4..4), narrow along Y (-2..2)
     cam = PerspectiveCamera.look_at((-45.0, 0.0, 8.0), (0.0, 0.0, 14.0), 50.0, 300, 500)
-    hit = Drone(sc).render(cam).hit
+    hit = Raycaster(sc).render(cam).hit
     img = np.zeros((500, 300, 3), np.uint8)
     img[...] = (230, 160, 90)
     img[hit] = (140, 150, 160)
@@ -142,7 +142,7 @@ def test_refine_perspective_silhouette_preserves_principal_point():
     pp = (148.0, 252.0)
     cam_true = PerspectiveCamera(cam_base.position, cam_base.direction, cam_base.up,
                                  50.0, 300, 500, principal_point=pp)
-    hit = Drone(sc).render(cam_true).hit
+    hit = Raycaster(sc).render(cam_true).hit
     outline = cv2.morphologyEx(hit.astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).astype(bool)
     cam_off = PerspectiveCamera(cam_true.position, cam_true.direction, cam_true.up,
                                 53.0, 300, 500, principal_point=pp)
@@ -157,7 +157,7 @@ def test_sky_overlap_handles_separated_equal_height_towers():
         ("G-T2", "member:t2", "IfcWall", *_box(8.0, -2.0, 0.0, 12.0, 2.0, 24.0)),
     ])
     cam = PerspectiveCamera.look_at((0.0, -45.0, 12.0), (0.0, 0.0, 12.0), 50.0, 400, 300)
-    hit = Drone(sc).render(cam).hit
+    hit = Raycaster(sc).render(cam).hit
     img = np.zeros((300, 400, 3), np.uint8)
     img[...] = (230, 160, 90)
     img[hit] = (140, 150, 160)

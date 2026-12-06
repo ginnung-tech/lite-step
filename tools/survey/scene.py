@@ -1,4 +1,4 @@
-"""The model as triangles, each knowing its element, for the drone to look at.
+"""The model as triangles, each knowing its element, for the ray caster to look at.
 
 Built once per model file (`ifcopenshell.geom`, world coordinates, metres) and cached by the file's sha256,
 because tessellating takes far longer than looking. Left out on purpose: voids (`IfcOpeningElement`),
