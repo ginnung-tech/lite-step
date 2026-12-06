@@ -543,12 +543,11 @@ def unwatch(fn: Watcher) -> None:
 def tell(label: str, cams: Sequence[Camera]) -> None:
     """Tell the watchers these cameras were sensed (also for renders made outside `look`, such as a drone
     round's worker processes)."""
-    for fn in list(_watchers):
+    for fn in _watchers[:]:  # a watcher may unwatch itself
         try:
             fn(label, cams)
         except Exception:  # noqa: BLE001 - showing is never worth a failed measurement; said out loud
-            logger.warning("[survey.sensor] a watcher failed on %d camera(s) of %s; sensing goes on", len(cams), label,
-                           exc_info=True)
+            logger.warning("[survey.sensor] a watcher failed on %d camera(s); sensing goes on", len(cams), exc_info=True)
 
 
 __all__ = ["BACKENDS", "DatumScene", "DatumSensor", "DroneSensor", "ElementTable", "Frame", "Sensor", "SensorError",

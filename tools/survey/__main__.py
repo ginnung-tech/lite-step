@@ -23,6 +23,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+SENSOR_HELP = "what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tools.survey")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -46,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--bcfv", help="the viewer's viewpoint (.bcfv) a viewer_screenshot was taken with")
     add.add_argument("--points", help="a JSON list of control points [{px, world, by}] (four or more)")
     add.add_argument("--model", default="output.ifc", help="the model to fit against (relative to the workdir)")
-    add.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
+    add.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
     add.add_argument("--illustrative", action="store_true")
     add.add_argument("--topic", help="the issue (BCF topic guid) the picture came with: its question names it")
     add.add_argument("--view", help="a drawing's view: south (the south face, looking north), north, east, west, "
@@ -65,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--n", type=int, default=12, help="how many well-spread frames to take in")
     rec.add_argument("--frames", help="these image names instead (comma-separated)")
     rec.add_argument("--model", default="output.ifc")
-    rec.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
+    rec.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
     rec.add_argument("--title", default="reconstruction")
     dep = sub.add_parser("depth", help="per element, how far the model lies in front of or behind a "
                                        "reconstruction's depth map, through that frame's camera")
@@ -96,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     ans.add_argument("--choice", help="a candidate pose the person picked; without it, the camera they set in Datum "
                      "(answer.camera, survey 1.8) is frozen through the gate")
     ans.add_argument("--model", default="output.ifc", help="the model the gate checks a Datum camera against")
-    ans.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
+    ans.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
     cam = sub.add_parser("camera", help="freeze a camera your own script solved (a refined pose) through the gate, as "
                          "method registration; a pose kept anywhere else is a draft nothing reads")
     cam.add_argument("--workdir", default=".")
@@ -106,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     cam.add_argument("--model-version", type=int, required=True, help="the model version it was solved against")
     cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
     cam.add_argument("--model", default="output.ifc")
-    cam.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
+    cam.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
     ans.add_argument("--words")
     idx = sub.add_parser("index", help="write survey/index.json (last, after the files are kept)")
     idx.add_argument("--workdir", default=".")
@@ -183,84 +186,92 @@ _SENSING = ("add", "answer", "camera", "cameras", "inspect")
 
 
 def _dispatch(args, ap: argparse.ArgumentParser) -> int:
-    if args.cmd in ("layer", "scene"):
-        from .layers import main_layer, main_scene
+    handlers = {"layer": _layer, "scene": _layer, "parity": _parity, "add": _add, "plan": _plan, "shape": _shape,
+                "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
+                "partials": _partials, "ink": _partials, "index": _index}
+    handler = handlers.get(args.cmd)
+    return handler(args) if handler else _inspect(args, ap)
 
-        try:
-            print(json.dumps(main_layer(args, _now()) if args.cmd == "layer" else main_scene(args)))
-        except (ValueError, OSError, KeyError) as e:  # LayerError and ReconError are ValueErrors
-            print(json.dumps({"error": str(e)}))
-            return 2
-        return 0
-    if args.cmd == "parity":
-        return _parity(args)
-    if args.cmd == "add":
-        return _add(args)
-    if args.cmd == "plan":
-        return _plan(args)
-    if args.cmd == "shape":
-        return _shape(args)
-    if args.cmd == "cameras":
-        return _cameras(args)
-    if args.cmd == "depth":
-        return _depth(args)
-    if args.cmd == "measure":
-        from .measure import main_measure
 
-        try:
-            return main_measure(args)
-        except (ValueError, OSError) as e:  # MeasureError is a ValueError
-            print(json.dumps({"error": str(e)}))
-            return 2
-    if args.cmd == "answer":
-        from .intake import answer_align, answer_camera
+def _layer(args) -> int:
+    from .layers import main_layer, main_scene
 
-        try:
-            if args.choice:
-                out = answer_align(args.workdir, args.question, args.choice, now=_now(), words=args.words)
-            else:  # survey 1.8: the camera the person set in Datum, through the gate
-                with _eyes(args) as seeing:
-                    out = answer_camera(args.workdir, args.question, seeing, now=_now())
-            print(json.dumps(out))
-        except (ValueError, OSError) as e:
-            print(json.dumps({"error": str(e)}))
-            return 2
-        return 0 if out.get("fit", "passed") == "passed" else 1
-    if args.cmd == "camera":
-        from .intake import confined, gate_camera
+    try:
+        print(json.dumps(main_layer(args, _now()) if args.cmd == "layer" else main_scene(args)))
+    except (ValueError, OSError, KeyError) as e:  # LayerError and ReconError are ValueErrors
+        print(json.dumps({"error": str(e)}))
+        return 2
+    return 0
 
-        try:
-            wd = Path(args.workdir)
-            camd = json.loads(confined(wd, args.camera).read_text(encoding="utf-8"))
-            seed = json.loads(confined(wd, args.seed).read_text(encoding="utf-8"))
+
+def _measure(args) -> int:
+    from .measure import main_measure
+
+    try:
+        return main_measure(args)
+    except (ValueError, OSError) as e:  # MeasureError is a ValueError
+        print(json.dumps({"error": str(e)}))
+        return 2
+
+
+def _answer(args) -> int:
+    from .intake import answer_align, answer_camera
+
+    try:
+        if args.choice:
+            out = answer_align(args.workdir, args.question, args.choice, now=_now(), words=args.words)
+        else:  # survey 1.8: the camera the person set in Datum, through the gate
             with _eyes(args) as seeing:
-                entry = gate_camera(wd, args.source, camd, seeing, method="registration", now=_now(),
-                                    reason=args.reason, model_version=args.model_version, seed=seed)
-        except (ValueError, OSError) as e:
-            print(json.dumps({"error": str(e)}))
-            return 2
-        print(json.dumps({"source": args.source, "cameraVersion": entry["version"], "fit": entry["gate"],
-                          "reason": entry["reason"], "overlay": entry["overlay"], "agreement": entry["agreement"]}))
-        return 0 if entry["gate"] == "passed" else 1
-    if args.cmd in ("partials", "ink"):
-        from .intake import add_partials, confined, write_photo_ink
+                out = answer_camera(args.workdir, args.question, seeing, now=_now())
+        print(json.dumps(out))
+    except (ValueError, OSError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    return 0 if out.get("fit", "passed") == "passed" else 1
 
-        try:
-            if args.cmd == "partials":
-                parts = json.loads(confined(args.workdir, args.parts).read_text(encoding="utf-8"))
-                out = add_partials(args.workdir, args.source, parts, camera_version=args.camera_version)
-                print(json.dumps({"shots": [s["id"] for s in out]}))
-            else:
-                print(json.dumps({"ink": write_photo_ink(args.workdir, args.source)}))
-        except (ValueError, OSError) as e:  # IntakeError is a ValueError
-            print(json.dumps({"error": str(e)}))
-            return 2
-        return 0
-    if args.cmd == "index":
-        from .intake import write_index
 
-        print(json.dumps({"files": len(write_index(args.workdir, now=_now())["files"])}))
-        return 0
+def _camera(args) -> int:
+    from .intake import confined, gate_camera
+
+    try:
+        wd = Path(args.workdir)
+        camd = json.loads(confined(wd, args.camera).read_text(encoding="utf-8"))
+        seed = json.loads(confined(wd, args.seed).read_text(encoding="utf-8"))
+        with _eyes(args) as seeing:
+            entry = gate_camera(wd, args.source, camd, seeing, method="registration", now=_now(),
+                                reason=args.reason, model_version=args.model_version, seed=seed)
+    except (ValueError, OSError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    print(json.dumps({"source": args.source, "cameraVersion": entry["version"], "fit": entry["gate"],
+                      "reason": entry["reason"], "overlay": entry["overlay"], "agreement": entry["agreement"]}))
+    return 0 if entry["gate"] == "passed" else 1
+
+
+def _partials(args) -> int:
+    from .intake import add_partials, confined, write_photo_ink
+
+    try:
+        if args.cmd == "partials":
+            parts = json.loads(confined(args.workdir, args.parts).read_text(encoding="utf-8"))
+            out = add_partials(args.workdir, args.source, parts, camera_version=args.camera_version)
+            print(json.dumps({"shots": [s["id"] for s in out]}))
+        else:
+            print(json.dumps({"ink": write_photo_ink(args.workdir, args.source)}))
+    except (ValueError, OSError) as e:  # IntakeError is a ValueError
+        print(json.dumps({"error": str(e)}))
+        return 2
+    return 0
+
+
+def _index(args) -> int:
+    from .intake import write_index
+
+    print(json.dumps({"files": len(write_index(args.workdir, now=_now())["files"])}))
+    return 0
+
+
+def _inspect(args, ap: argparse.ArgumentParser) -> int:
 
     from .inspect import run_round
 
@@ -391,13 +402,16 @@ def _eyes(args, model: Path | None = None):
     """The model a gate checks a camera against (`--model`, inside the workdir), as a sensor: Datum's `sense`
     when one is chosen, else the drone (tessellated once per IFC); `--sensor` / $LITE_STEP_SENSOR choose."""
     from .intake import IntakeError, confined
-    from .sensor import open_sensor
+    from .sensor import SensorError, open_sensor
 
     wd = Path(args.workdir)
     model = model if model is not None else confined(wd, args.model)
     if not model.exists():
         raise IntakeError(f"no model at {args.model}: a camera is checked against the model it lines up")
-    s = open_sensor(model, getattr(args, "sensor", "auto"), cache_dir=wd / "survey" / ".cache")
+    try:
+        s = open_sensor(model, getattr(args, "sensor", "auto"), cache_dir=wd / "survey" / ".cache")
+    except SensorError as e:  # no Datum here: said like every other intake error, not a traceback
+        raise IntakeError(str(e)) from e
     try:
         yield s
     finally:

@@ -331,9 +331,10 @@ through `look`, never `Drone` directly: `s = open_sensor("output.ifc")` (`tools.
 So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`, `inspect`) see the same model through
 the same engine, and the gates (`intake`, `refine_perspective_silhouette`) take that sensor as their `scene`.
 **When the person has the Datum app open** (port 8765), `live.start()` (`tools.survey.live`; the fixed commands
-do it themselves) flies one drone per picture, labelled with its source id, to every camera you sense: the person
-watches the search and sees where each picture ended. Only for showing; with no app it returns None and nothing
-changes. Label each look with the source id so the person can tell the drones apart. Datum is started over its standard input and
+do it themselves) flies one drone per picture, labelled with its source id, to the newest camera you sensed for it
+(at most ten moves a second): the person watches the search and sees where each picture ended. Only for showing;
+with no app it returns None and nothing changes. Stop it in a `finally` so the last camera is sent:
+`view = live.start()`, `try: ... finally: live.stop(view)` (`stop` takes None). Label each look with the source id so the person can tell the drones apart. Datum is started over its standard input and
 output, no port, so it works in a sandbox; `lite-step datum status` says when the Datum source is too old (pull it). The two agree to 98 % or better per pixel (`python -m tools.survey
 parity`), so a number does not change meaning with the sensor; Datum is faster on a new model version (no
 tessellation) and keeps its precision far from the IFC origin.
