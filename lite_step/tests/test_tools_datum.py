@@ -13,13 +13,14 @@ import sys
 import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from tools.datum import cli, locate  # noqa: E402
+from tools.datum import cli, locate, stdio_engine  # noqa: E402
 from tools.datum.locate import Asset, Datum, DatumError, Release  # noqa: E402
 
 # Read before the fixture clears GODOT_BIN for the other tests.
@@ -35,10 +36,12 @@ def ginnung_home(tmp_path, monkeypatch):
     return tmp_path / "home"
 
 
-def fake_source(root: Path) -> Path:
+def fake_source(root: Path, protocol: str = "0.27") -> Path:
     for m in locate.SOURCE_MARKERS:
         (root / m).parent.mkdir(parents=True, exist_ok=True)
         (root / m).write_text("", encoding="utf-8")
+    (root / "tools" / "ginnung_native" / "client.py").write_text(f'PROTOCOL = "{protocol}"  # the contract\n',
+                                                                 encoding="utf-8")
     return root
 
 
@@ -263,3 +266,81 @@ def test_render_six_views_with_a_datum_source(tmp_path):
         assert distances == sorted(distances), f"{side}: not closest first"
         assert any(e["visibleShare"] for e in listed["elements"]), f"{side}: no pixel shares (no id pass?)"
         assert f"render_{side}.elements.json" in out
+
+
+# ── an agent's Datum: a stale source is named, engines need no port ─────────
+
+
+def test_status_names_a_source_too_old_to_drive_and_says_to_pull_it(tmp_path):
+    old = Datum(kind="source", path=fake_source(tmp_path / "old", "0.25"), godot=fake_godot(tmp_path))
+    problems = cli.usable(old)
+    assert len(problems) == 1 and "0.25" in problems[0] and "0.26" in problems[0] and "pull" in problems[0]
+    fresh = Datum(kind="source", path=fake_source(tmp_path / "new", "0.27"), godot=old.godot)
+    assert cli.usable(fresh) == []
+    # Not imported yet: a note for sandboxes, not a refusal (the first render imports it).
+    assert any("not imported yet" in n for n in cli.notes(fresh))
+    (fresh.path / "engine" / ".godot" / "imported").mkdir(parents=True)
+    assert not any("not imported" in n for n in cli.notes(fresh))
+    assert "0.27" in cli.notes(fresh)[0]
+
+
+def test_a_source_without_a_readable_version_is_not_driven(tmp_path):
+    src = fake_source(tmp_path / "src")
+    (src / "tools" / "ginnung_native" / "client.py").write_text("PROTOCOL = 27\n", encoding="utf-8")
+    assert locate.source_protocol(src) is None
+    assert "unreadable" in cli.usable(Datum(kind="source", path=src, godot=fake_godot(tmp_path)))[0]
+
+
+class _FakeGn:
+    """Datum's client package as stdio_engine sees it: a protocol, a client module, a Client."""
+
+    def __init__(self, protocol: str, client_cls):
+        self.PROTOCOL = protocol
+        self.Client = client_cls
+        self.client = SimpleNamespace(_StdioTransport=lambda proc: SimpleNamespace(proc=proc), CLIENT_NAME="t")
+
+    @staticmethod
+    def parse_protocol(v: str) -> tuple[int, int]:
+        major, minor = v.split(".")
+        return int(major), int(minor)
+
+
+def test_the_engine_is_started_over_stdio_and_a_refused_one_is_stopped(tmp_path, monkeypatch):
+    started: list = []
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kw):
+        started.append(argv)
+        # A stand-in engine: it waits for its standard input to close, as Datum's does.
+        return real_popen([sys.executable, "-c", "import sys; sys.stdin.read()"], **kw)
+    monkeypatch.setattr(stdio_engine.subprocess, "Popen", popen)
+    launch = SimpleNamespace(ensure_imported=lambda: None, godot_bin=lambda: "godot", ENGINE_DIR=tmp_path / "engine",
+                             RENDERERS={"forward_plus": []})
+
+    def refuse(transport, *_a):
+        refuse.proc = transport.proc
+        raise ConnectionError("engine speaks 0.25")
+    with pytest.raises(ConnectionError):
+        stdio_engine.start(_FakeGn("0.27", refuse), launch, out_dir=tmp_path / "out", log_dir=tmp_path / "logs")
+    assert refuse.proc.poll() is not None  # stopped by its own handle, not left running
+    argv = started[0]
+    assert argv[argv.index("--control") + 1] == "stdio" and not any(str(x).startswith("ws:") for x in argv)
+    assert (tmp_path / "logs" / "engine-stderr.log").is_file()
+
+    class Ok:
+        def __init__(self, transport, *_a):
+            self._t = transport
+
+        def close(self):
+            self._t.proc.stdin.close()
+    client = stdio_engine.start(_FakeGn("0.27", Ok), launch, out_dir=tmp_path / "out", log_dir=tmp_path / "logs",
+                                model=tmp_path / "m.glb")
+    assert started[1][-2:] == ["--model", str(tmp_path / "m.glb")]
+    stdio_engine.stop(client)
+    assert client._t.proc.poll() == 0  # it quit because its standard input closed
+
+
+def test_a_stale_source_is_named_before_an_engine_starts():
+    assert stdio_engine.stale_source(_FakeGn("0.27", None), Path("x")) is None
+    said = stdio_engine.stale_source(_FakeGn("0.25", None), Path("datum-src"))
+    assert "0.25" in said and "0.26" in said and "git -C datum-src pull" in said

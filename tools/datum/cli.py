@@ -39,7 +39,7 @@ _REPO = str(Path(__file__).resolve().parents[2])
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from tools.datum import locate  # noqa: E402
+from tools.datum import locate, stdio_engine  # noqa: E402
 from tools.datum.locate import Datum, DatumError  # noqa: E402
 
 SIDES = ("north", "south", "east", "west", "top", "iso")
@@ -190,7 +190,28 @@ def usable(d: Datum) -> list[str]:
     problems = locate.source_problems(d.path)
     if d.godot is None or not d.godot.is_file():
         problems.append(f"no Godot build at {d.godot}")
+    version = locate.source_protocol(d.path)
+    if not problems and (version is None or version < stdio_engine.MIN_PROTOCOL):
+        want = ".".join(map(str, stdio_engine.MIN_PROTOCOL))
+        problems.append(f"the Datum source speaks native-control {_dotted(version)}; Lite-STEP needs {want} or newer: "
+                        f"pull it (git -C {d.path} pull)")
     return problems
+
+
+def _dotted(version) -> str:
+    return "an unreadable version" if version is None else ".".join(map(str, version))
+
+
+def notes(d: Datum) -> list[str]:
+    """What an agent's sandbox should know about this Datum; empty when nothing."""
+    if d.kind != "source" or d.path is None:
+        return []
+    out = [f"native-control {_dotted(locate.source_protocol(d.path))}; Lite-STEP talks to the engines it starts "
+           "over their standard input and output (no network port)"]
+    if not locate.source_imported(d.path):
+        out.append(f"not imported yet: the first render imports it, writing {d.path / 'engine' / '.godot'}; a "
+                   "sandbox that cannot write there needs `lite-step render` run once outside it")
+    return out
 
 
 def _status_cmd(_a: argparse.Namespace) -> int:
@@ -202,6 +223,8 @@ def _status_cmd(_a: argparse.Namespace) -> int:
     problems = usable(d)
     for p in problems:
         print(f"  cannot render: {p}")
+    for n in notes(d):
+        print(f"  note: {n}")
     if not problems:
         print("  ready to render")
     return EXIT_UNAVAILABLE if problems else EXIT_OK

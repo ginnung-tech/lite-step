@@ -6,7 +6,8 @@ It runs in its own process because the Datum source has a ``tools`` package of i
 clash with Lite-STEP's: here the source comes first on ``sys.path``. It
 
 1. bundles the IFC the way Datum opens models (``python -m tools.ifc_bundle``, in the source),
-2. starts Datum's engine in render mode with a window (``tools.ginnung_native.launch``),
+2. starts Datum's engine in render mode with a window, over its standard input and output (no port:
+   ``stdio_engine.py``),
 3. loads the bundle, frames every drawn element from each side and captures the ``rgb`` and ``id``
    passes, and writes the picture and, beside it, what is in it: ``<prefix><side>.elements.json``,
 4. stops only the engine it started.
@@ -31,6 +32,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+import stdio_engine  # this folder's; imports nothing from Lite-STEP (the Datum source owns `tools` here)
 
 # Drawing aids Datum does not draw (native-control: IfcAnnotation, IfcSpace, IfcOpeningElement and its
 # subtype, IfcVirtualElement); framing on them would frame what is not in the picture.
@@ -90,26 +93,27 @@ def main(argv: list[str] | None = None) -> int:
         if not refs:
             raise RuntimeError(f"{ifc.name} has no element Datum draws")
 
-        from tools.ginnung_native import client, launch  # the source's own modules
+        from tools import ginnung_native as gn  # the source's own client
+        from tools.ginnung_native import launch
 
-        launch.ensure_imported()
-        port = launch.free_port()
-        engine = launch.EngineProcess(port, str(work / "captures"), log_path=str(work / "engine.log"))
-        engine.wait_listening(120)
-        with client.connect(port, source="script", timeout=120) as c:
-            loaded = c.call("model.load", path=str(glb), timeout=600)
-            say(f"Datum shows {loaded['elements']} elements, {loaded['triangles']} triangles")
-            views = []
-            for side in a.sides:
-                c.call("camera.frame", refs=refs, side=side, margin=0.08)
-                shot = c.call("capture", w=a.size, h=a.size, passes=["rgb", "id"], timeout=300)
-                target = out / f"{a.prefix}{side}.png"
-                shutil.copy2(shot["files"]["rgb"], target)
-                listed = out / f"{a.prefix}{side}.elements.json"
-                listed.write_text(json.dumps(in_view(side, target.name, a.size, shot), indent=1), encoding="utf-8")
-                views.append({"side": side, "file": str(target), "elementsFile": str(listed),
-                              "elements": len(shot["elements"]), "elementsTotal": shot["elementsTotal"]})
-                say(f"{side}: {target.name}, {len(shot['elements'])} of {shot['elementsTotal']} elements listed")
+        stale = stdio_engine.stale_source(gn, src)
+        if stale:
+            raise RuntimeError(stale)
+        # Over the engine's standard input and output, not a port: sandboxes may refuse loopback sockets.
+        engine = c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work)
+        loaded = c.call("model.load", path=str(glb), timeout=600)
+        say(f"Datum shows {loaded['elements']} elements, {loaded['triangles']} triangles")
+        views = []
+        for side in a.sides:
+            c.call("camera.frame", refs=refs, side=side, margin=0.08)
+            shot = c.call("capture", w=a.size, h=a.size, passes=["rgb", "id"], timeout=300)
+            target = out / f"{a.prefix}{side}.png"
+            shutil.copy2(shot["files"]["rgb"], target)
+            listed = out / f"{a.prefix}{side}.elements.json"
+            listed.write_text(json.dumps(in_view(side, target.name, a.size, shot), indent=1), encoding="utf-8")
+            views.append({"side": side, "file": str(target), "elementsFile": str(listed),
+                          "elements": len(shot["elements"]), "elementsTotal": shot["elementsTotal"]})
+            say(f"{side}: {target.name}, {len(shot['elements'])} of {shot['elementsTotal']} elements listed")
         print(json.dumps({"ok": True, "views": views, "elements": loaded["elements"],
                           "triangles": loaded["triangles"]}), flush=True)
         return 0
@@ -120,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         if engine is not None:
-            engine.stop()
+            stdio_engine.stop(engine)
         shutil.rmtree(work, ignore_errors=True)
 
 
