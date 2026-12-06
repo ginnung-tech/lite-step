@@ -295,10 +295,10 @@ def import_frames(workdir: str | Path, frames: list[Frame], images: str | Path, 
                              f"{fr.width}x{fr.height}: take in the images the reconstruction used")
         hit, agree = None, None
         if scene is not None:
-            from .drone import Drone
+            from .sensor import look
             from .overlay import agreement, outline_agreement
 
-            hit = Drone(scene).render(cam).hit
+            hit = look(scene, cam, label=fr.name).hit
             structure = structure_mask(img)
             a = agreement(structure, hit, tol_px=TOL_PX)
             agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4),

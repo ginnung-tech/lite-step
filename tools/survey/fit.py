@@ -292,17 +292,17 @@ def _rotate_camera(cam: PerspectiveCamera, d_yaw_deg: float, d_pitch_deg: float,
 
 
 def refine_perspective_silhouette(cam: PerspectiveCamera, target_outline: np.ndarray, scene, *,
-                                  tau_px: float = 15.0, rounds: int = 4) -> PerspectiveCamera:
-    """Coordinate-descent refinement of `(yaw, pitch, roll, fov)` using chamfer on closed silhouettes."""
+                                  tau_px: float = 15.0, rounds: int = 4, label: str = "refine") -> PerspectiveCamera:
+    """Coordinate-descent refinement of `(yaw, pitch, roll, fov)` using chamfer on closed silhouettes.
+    `scene` is a drone Scene or a sensor (`sensor.look`); `label` names the picture to the live view."""
     import cv2
-    from .drone import Drone
+    from .sensor import look
 
-    drone = Drone(scene)
     k3 = np.ones((3, 3), np.uint8)
 
     def score(params: Sequence[float]) -> float:
         cand = _rotate_camera(cam, params[0], params[1], params[2], params[3])
-        hit = drone.render(cand).hit
+        hit = look(scene, cand, label=label).hit
         if not hit.any():
             return 2.0
         edge = cv2.morphologyEx(hit.astype(np.uint8), cv2.MORPH_GRADIENT, k3).astype(bool)

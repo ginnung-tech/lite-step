@@ -299,7 +299,8 @@ core; the scene is tessellated once per model file and cached by its hash. Shape
 | --- | --- |
 | `scene` | the model as triangles per element (ifcopenshell), with the aggregation tree; cached |
 | `drone` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
-| `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "drone")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first) |
+| `live` | the survey's drones in the person's open Datum app (port 8765): one per picture, flown to each camera `look` senses; only for showing, `LITE_STEP_LIVE_VIEW=0` turns it off |
+| `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "drone")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first); `look(seeing, cam, label=)` / `look_many` / `bounds`: how every gate, fit and search renders (`seeing` is a sensor or a drone `Scene`; watchers hear each camera sensed) |
 | `parity` | drone against Datum on the same cameras, per pixel by GlobalId |
 | `inspect` | `diff_shot`, `consensus`, `scores`, `run_round` |
 

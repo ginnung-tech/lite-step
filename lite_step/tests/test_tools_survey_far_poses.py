@@ -66,16 +66,18 @@ def _camera_off_the_east_face(size, standoff_m: float) -> PerspectiveCamera:
 
 @pytest.fixture
 def renders(monkeypatch):
-    """The real renderer, counting what it is asked to render."""
+    """The real renderer, counting what it is asked to render: every render goes through `sensor.look`, which tells
+    its watchers each camera sensed."""
+    from tools.survey import sensor
+
     seen: list[PerspectiveCamera] = []
 
-    class CountingDrone(drone_module.Drone):
-        def render(self, cam, *a, **kw):
-            seen.append(cam)
-            return super().render(cam, *a, **kw)
+    def count(_label, cams):
+        seen.extend(cams)
 
-    monkeypatch.setattr(drone_module, "Drone", CountingDrone)
-    return seen
+    sensor.watch(count)
+    yield seen
+    sensor.unwatch(count)
 
 
 def _candidates(tmp_path, size, cam, name):

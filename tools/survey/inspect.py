@@ -32,6 +32,7 @@ import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
 from .drone import Drone, Frame
+from .sensor import look_many, tell
 from .scene import Scene
 
 logger = logging.getLogger(__name__)
@@ -611,17 +612,19 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
         if eyes is not None:
             try:
                 ts = time.monotonic()
-                frames = eyes.render_many([camera_from_contract(s.camera) for s in shots])
+                frames = look_many(eyes, [camera_from_contract(s.camera) for s in shots], label=f"round-{n}")
                 logger.info("[survey.inspect] round %d: %s sensed %d shots in %.2f s", n, eyes.backend, len(shots),
                             time.monotonic() - ts)
                 reports = [diff_shot(eyes, s, out_dir, tol_m=tol, frame=f) for s, f in zip(shots, frames)]
             finally:
                 eyes.close()
         elif workers == 1:
+            tell(f"round-{n}", [camera_from_contract(s.camera) for s in shots])  # the live view, as look_many does
             global _DRONE
             _DRONE = Drone(scene)
             reports = [_run_shot((s, str(out_dir), tol)) for s in shots]
         else:
+            tell(f"round-{n}", [camera_from_contract(s.camera) for s in shots])
             scene.save(scene_file)
             try:
                 with ProcessPoolExecutor(workers, mp_context=_pool_context(), initializer=_init_worker,

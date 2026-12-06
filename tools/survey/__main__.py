@@ -15,6 +15,7 @@ python -m tools.survey plan fields   (the plan's fields and allowed values, as a
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import sys
@@ -45,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--bcfv", help="the viewer's viewpoint (.bcfv) a viewer_screenshot was taken with")
     add.add_argument("--points", help="a JSON list of control points [{px, world, by}] (four or more)")
     add.add_argument("--model", default="output.ifc", help="the model to fit against (relative to the workdir)")
+    add.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
     add.add_argument("--illustrative", action="store_true")
     add.add_argument("--topic", help="the issue (BCF topic guid) the picture came with: its question names it")
     add.add_argument("--view", help="a drawing's view: south (the south face, looking north), north, east, west, "
@@ -63,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--n", type=int, default=12, help="how many well-spread frames to take in")
     rec.add_argument("--frames", help="these image names instead (comma-separated)")
     rec.add_argument("--model", default="output.ifc")
+    rec.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
     rec.add_argument("--title", default="reconstruction")
     dep = sub.add_parser("depth", help="per element, how far the model lies in front of or behind a "
                                        "reconstruction's depth map, through that frame's camera")
@@ -93,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     ans.add_argument("--choice", help="a candidate pose the person picked; without it, the camera they set in Datum "
                      "(answer.camera, survey 1.8) is frozen through the gate")
     ans.add_argument("--model", default="output.ifc", help="the model the gate checks a Datum camera against")
+    ans.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
     cam = sub.add_parser("camera", help="freeze a camera your own script solved (a refined pose) through the gate, as "
                          "method registration; a pose kept anywhere else is a draft nothing reads")
     cam.add_argument("--workdir", default=".")
@@ -102,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     cam.add_argument("--model-version", type=int, required=True, help="the model version it was solved against")
     cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
     cam.add_argument("--model", default="output.ifc")
+    cam.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help="what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone")
     ans.add_argument("--words")
     idx = sub.add_parser("index", help="write survey/index.json (last, after the files are kept)")
     idx.add_argument("--workdir", default=".")
@@ -164,6 +169,20 @@ def main(argv: list[str] | None = None) -> int:
     par2.add_argument("--out", help="write the report here too")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    from . import live
+
+    view = live.start() if args.cmd in _SENSING else None
+    try:
+        return _dispatch(args, ap)
+    finally:
+        live.stop(view)
+
+
+#: the commands that sense the model, so the open Datum app is shown where they look (`live.py`)
+_SENSING = ("add", "answer", "camera", "cameras", "inspect")
+
+
+def _dispatch(args, ap: argparse.ArgumentParser) -> int:
     if args.cmd in ("layer", "scene"):
         from .layers import main_layer, main_scene
 
@@ -200,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.choice:
                 out = answer_align(args.workdir, args.question, args.choice, now=_now(), words=args.words)
             else:  # survey 1.8: the camera the person set in Datum, through the gate
-                out = answer_camera(args.workdir, args.question, _scene_of(args), now=_now())
+                with _eyes(args) as seeing:
+                    out = answer_camera(args.workdir, args.question, seeing, now=_now())
             print(json.dumps(out))
         except (ValueError, OSError) as e:
             print(json.dumps({"error": str(e)}))
@@ -213,8 +233,9 @@ def main(argv: list[str] | None = None) -> int:
             wd = Path(args.workdir)
             camd = json.loads(confined(wd, args.camera).read_text(encoding="utf-8"))
             seed = json.loads(confined(wd, args.seed).read_text(encoding="utf-8"))
-            entry = gate_camera(wd, args.source, camd, _scene_of(args), method="registration", now=_now(),
-                                reason=args.reason, model_version=args.model_version, seed=seed)
+            with _eyes(args) as seeing:
+                entry = gate_camera(wd, args.source, camd, seeing, method="registration", now=_now(),
+                                    reason=args.reason, model_version=args.model_version, seed=seed)
         except (ValueError, OSError) as e:
             print(json.dumps({"error": str(e)}))
             return 2
@@ -300,14 +321,14 @@ def _cameras(args) -> int:
         frames = read_colmap(confined(wd, args.colmap)) if args.colmap else read_transforms(confined(wd, args.transforms))
         align = json.loads(confined(wd, args.align).read_text(encoding="utf-8")) if args.align else None
         model = confined(wd, args.model)
-        scene = None
+        names = [s.strip() for s in args.frames.split(",")] if args.frames else None
         if model.exists():
-            from .scene import Scene
-
-            scene = Scene.from_ifc(model, cache_dir=wd / "survey" / ".cache")
-        r = import_frames(wd, frames, args.images, align, now=_now(), n=args.n,
-                          names=[s.strip() for s in args.frames.split(",")] if args.frames else None, scene=scene,
-                          title=args.title)
+            with _eyes(args, model) as scene:
+                r = import_frames(wd, frames, args.images, align, now=_now(), n=args.n, names=names, scene=scene,
+                                  title=args.title)
+        else:
+            r = import_frames(wd, frames, args.images, align, now=_now(), n=args.n, names=names, scene=None,
+                              title=args.title)
     except (ReconError, ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
@@ -365,16 +386,22 @@ def _shape(args) -> int:
     return 0
 
 
-def _scene_of(args):
-    """The model the gate checks a camera against (`--model`, inside the workdir), tessellated once per IFC."""
+@contextlib.contextmanager
+def _eyes(args, model: Path | None = None):
+    """The model a gate checks a camera against (`--model`, inside the workdir), as a sensor: Datum's `sense`
+    when one is chosen, else the drone (tessellated once per IFC); `--sensor` / $LITE_STEP_SENSOR choose."""
     from .intake import IntakeError, confined
-    from .scene import Scene
+    from .sensor import open_sensor
 
     wd = Path(args.workdir)
-    model = confined(wd, args.model)
+    model = model if model is not None else confined(wd, args.model)
     if not model.exists():
         raise IntakeError(f"no model at {args.model}: a camera is checked against the model it lines up")
-    return Scene.from_ifc(model, cache_dir=wd / "survey" / ".cache")
+    s = open_sensor(model, getattr(args, "sensor", "auto"), cache_dir=wd / "survey" / ".cache")
+    try:
+        yield s
+    finally:
+        s.close()
 
 
 def _now() -> str:
@@ -459,18 +486,16 @@ def _fit(wd: Path, src: dict, args, now: str) -> dict:
     if src["kind"] != "viewer_screenshot" and not args.points:
         ask_align(wd, src["id"], now=now, topic=args.topic)
         return {"id": src["id"], "sha256": src["sha256"], "fit": "failed"}
-    from .scene import Scene
+    with _eyes(args, model) as scene:
+        if src["kind"] == "viewer_screenshot":
+            return fit_viewer(wd, src["id"], scene, now=now, topic=args.topic)
+        pts = json.loads(confined(wd, args.points).read_text(encoding="utf-8"))
+        if args.view:
+            from .intake import fit_points_ortho
 
-    scene = Scene.from_ifc(model)
-    if src["kind"] == "viewer_screenshot":
-        return fit_viewer(wd, src["id"], scene, now=now, topic=args.topic)
-    pts = json.loads(confined(wd, args.points).read_text(encoding="utf-8"))
-    if args.view:
-        from .intake import fit_points_ortho
-
-        return fit_points_ortho(wd, src["id"], pts, view=args.view, now=now, scene=scene,
-                                px_per_m=args.px_per_m, topic=args.topic)
-    return fit_points(wd, src["id"], pts, now=now, scene=scene, topic=args.topic)
+            return fit_points_ortho(wd, src["id"], pts, view=args.view, now=now, scene=scene,
+                                    px_per_m=args.px_per_m, topic=args.topic)
+        return fit_points(wd, src["id"], pts, now=now, scene=scene, topic=args.topic)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,8 @@ import pytest
 # The survey senses with the drone in tests, even where a Datum is chosen (`lite-step datum setup`): a unit
 # test never starts an engine window. The real-Datum tests pass their Datum explicitly.
 os.environ.setdefault("LITE_STEP_SENSOR", "drone")
+# Nor does a test fly drones in a Datum app the person has open on this PC (tools/survey/live.py).
+os.environ.setdefault("LITE_STEP_LIVE_VIEW", "0")
 
 try:
     import ifcopenshell
