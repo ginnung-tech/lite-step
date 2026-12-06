@@ -226,6 +226,27 @@ def test_a_dithered_viewer_background_is_background_and_a_thin_line_is_not():
     assert outline_agreement(m, shape) > 0.9
 
 
+def test_a_viewer_sky_gradient_is_background_and_draws_no_edge():
+    # Step 8 QA 2026-12-06: Datum's sky darkens smoothly below the horizon. Compared with the corners alone, the
+    # gradient crossed the tolerance and drew an edge across the picture: a right camera measured 67 % outline.
+    from tools.survey.overlay import outline_agreement
+
+    h, w = 160, 240
+    rows = np.linspace(110, 20, h)[:, None].repeat(w, axis=1)  # light at the top, dark below: 90 levels, smoothly
+    img = np.stack([rows + 10, rows + 5, rows], axis=2)
+    img[70:110, 80:160] = (230, 230, 235)  # the model, drawn lighter than the sky behind it
+    img[70:110, 80] = img[70:110, 159] = img[70, 80:160] = img[109, 80:160] = (20, 20, 20)  # its ink edge
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    m = background_mask(img)
+    assert not m[:60].any() and not m[120:].any(), "the gradient above and below is background"
+    assert m[90, 120] and m[70, 100], "the model is structure"
+    shape = np.zeros_like(m)
+    shape[70:110, 80:160] = True
+    assert outline_agreement(m, shape) > 0.9
+    # Given a background colour, only that colour is background: the gradient is structure again.
+    assert background_mask(img, background_bgr=img[-1, 0])[:40].all()
+
+
 def test_with_no_model_a_picture_is_kept_and_nothing_is_asked(tmp_path, capsys):
     # Staging 2026-11-26: a carport to build from a picture, no model yet, and the person was told to mark four
     # points on the model. With nothing to line up with, the picture waits for a model; no question is written.

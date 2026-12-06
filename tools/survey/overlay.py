@@ -48,20 +48,46 @@ def agreement(source_mask: np.ndarray, model_mask: np.ndarray, tol_px: float = 2
     return Agreement(img, m, s)
 
 
-def background_mask(image_bgr: np.ndarray, background_bgr=None, tol: int = 24) -> np.ndarray:
-    """Everything that is not the flat background of a viewer screenshot (taken from the corners if not given).
+#: the step, per channel (0-255), between neighbouring pixels that a viewer's background may change by: a sky's
+#: gradient changes this little from pixel to pixel; a model's drawn edge or shading changes more
+GRADIENT_STEP = 4
 
-    The picture is averaged over 3x3 pixels first: a viewer's gradient background is dithered (Datum's is), and
-    near `tol` the dither is a checkerboard that the outline's closing fills into one block the size of the
-    picture (step 8 QA, 2026-12-06: a right camera measured 0 % outline). A 1-px line of real contrast survives."""
+
+def background_mask(image_bgr: np.ndarray, background_bgr=None, tol: int = 24) -> np.ndarray:
+    """Everything that is not the background of a viewer screenshot.
+
+    The background is (a) every pixel within `tol` (summed over the channels) of the corners' median colour, or of
+    `background_bgr` when given, and, with no `background_bgr`, (b) everything reached through steps of at most
+    `GRADIENT_STEP` per channel from a corner whose colour another corner shares (within `tol`): a viewer's sky is a smooth gradient, never one
+    colour. Datum's sky darkens below the horizon; compared with the corners alone its gradient crossed `tol`
+    somewhere and drew an edge the model could not have, which held a right camera at 67 % outline (step 8 QA,
+    2026-12-06; the flood gives 97 %, a wrong camera 15 %). (a) still holds background the flood cannot reach,
+    such as sky seen through an arch.
+
+    The picture is averaged over 3x3 pixels first: Datum's gradient is dithered, and near `tol` the dither is a
+    checkerboard that the outline's closing fills into one block the size of the picture (the same QA: 0 %
+    outline). A 1-px line of real contrast survives."""
     import cv2
 
     image_bgr = cv2.blur(image_bgr, (3, 3))
-    if background_bgr is None:
-        corners = np.array([image_bgr[0, 0], image_bgr[0, -1], image_bgr[-1, 0], image_bgr[-1, -1]], dtype=np.int32)
+    given = background_bgr is not None
+    h, w = image_bgr.shape[:2]
+    corners_at = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+    if not given:
+        corners = np.array([image_bgr[y, x] for x, y in corners_at], dtype=np.int32)
         background_bgr = np.median(corners, axis=0)
     diff = np.abs(image_bgr.astype(np.int32) - np.asarray(background_bgr, dtype=np.int32)).sum(axis=2)
-    return diff > tol
+    background = diff <= tol
+    if not given:
+        reached = np.zeros((h + 2, w + 2), np.uint8)
+        step = (GRADIENT_STEP,) * 3
+        for i, (x, y) in enumerate(corners_at):
+            # a corner another corner shares its colour with is background; a lone odd corner is likely the model
+            paired = any(j != i and int(np.abs(corners[i] - corners[j]).sum()) <= tol for j in range(4))
+            if paired and not reached[y + 1, x + 1]:
+                cv2.floodFill(image_bgr, reached, (x, y), 0, step, step, 4 | cv2.FLOODFILL_MASK_ONLY | (1 << 8))
+        background |= reached[1:-1, 1:-1].astype(bool)
+    return ~background
 
 
 def outline(mask: np.ndarray, close_px: int = 31) -> np.ndarray:
