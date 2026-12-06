@@ -120,3 +120,21 @@ def test_without_the_reconstructions_scale_it_refuses(tmp_path, model_is):
     with pytest.raises(ValueError, match="scale"):
         run_depth(tmp_path, sid, dm)
     assert run_depth(tmp_path, sid, dm, scale=S)["findings"] == []
+
+
+def test_depth_and_shape_write_what_their_frame_shows_closest_first(tmp_path, model_is):
+    from tools.survey.shape import run_shape
+
+    model_is(facade())
+    sid, dm = survey(tmp_path, facade(), facade())
+    run_depth(tmp_path, sid, dm)
+    run_shape(tmp_path, sid)  # end to end through the sensor: the report, its overlay and the list
+    for tool in ("depth", "shape"):
+        seen = json.loads((tmp_path / "survey" / tool / f"{sid}-v1.elements.json").read_text())
+        assert seen["sensor"] == "drone" and seen["distanceFrom"] == "eye"
+        assert seen["camera"] == CAM.to_contract() and (seen["imageW"], seen["imageH"]) == (W, H)
+        names = [e["label"] for e in seen["elements"]]
+        # the balcony's front edge (1.5 m out) is nearer the eye than the facade behind it
+        assert set(names) == {"wall:facade", "slab:balcony", "wall:return"}
+        assert names.index("slab:balcony") < names.index("wall:facade")
+        assert (tmp_path / "survey" / tool / f"{sid}-v1.json").exists()

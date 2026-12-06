@@ -9,6 +9,7 @@ python -m tools.survey cameras --workdir DIR (--colmap DIR | --transforms FILE) 
 python -m tools.survey depth --workdir DIR --source ID --depth-map FILE [--scale S] [--ray]
 python -m tools.survey shape --workdir DIR --source ID [--elements A,B] [--window u0,u1,v0,v1]
 python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)
+python -m tools.survey parity --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
 
 from __future__ import annotations
@@ -139,6 +140,15 @@ def main(argv: list[str] | None = None) -> int:
     scn.add_argument("--frames", help="source ids (comma-separated), at most 4")
     scn.add_argument("--model-commit", help="the model commit the claim was measured on (default: the workdir's HEAD)")
     scn.add_argument("--out", help="default: <workdir>/model/evidence/<id>")
+    par2 = sub.add_parser("parity", help="drone vs Datum: render the same cameras with both and compare per pixel")
+    par2.add_argument("--model", required=True)
+    par2.add_argument("--cameras", help="JSON: a list (or a {name: camera} object) of survey cameras; default: eight "
+                                        "around the model")
+    par2.add_argument("--size", default="640x400", help="WxH of the default cameras")
+    par2.add_argument("--datum", help="a Datum source (default: the one chosen with `lite-step datum setup`)")
+    par2.add_argument("--godot", help="the Godot build that source runs on")
+    par2.add_argument("--cache-dir")
+    par2.add_argument("--out", help="write the report here too")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.cmd in ("layer", "scene"):
@@ -150,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": str(e)}))
             return 2
         return 0
+    if args.cmd == "parity":
+        return _parity(args)
     if args.cmd == "add":
         return _add(args)
     if args.cmd == "plan":
@@ -363,6 +375,23 @@ def _viewer_camera(bcfv: Path, picture: Path) -> dict:
     if img is None:
         raise IntakeError(f"{picture.name} is not a picture OpenCV can read")
     return camera_from_bcfv(bcfv.read_text(encoding="utf-8"), img.shape[1], img.shape[0])
+
+
+def _parity(args) -> int:
+    from . import parity
+
+    w, h = (int(v) for v in args.size.lower().split("x"))
+    cams = parity.load_cameras(args.cameras) if args.cameras else None
+    if bool(args.datum) != bool(args.godot):
+        print(json.dumps({"error": "--datum and --godot go together"}))
+        return 2
+    report = parity.run(args.model, cams, (w, h), cache_dir=args.cache_dir,
+                        source=Path(args.datum) if args.datum else None, godot=Path(args.godot) if args.godot else None)
+    text = json.dumps(report, indent=1)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(text)
+    return 0 if report["passes"] else 1
 
 
 def _fit(wd: Path, src: dict, args, now: str) -> dict:

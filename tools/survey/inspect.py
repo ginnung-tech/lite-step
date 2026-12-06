@@ -31,7 +31,7 @@ from typing import Any
 import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
-from .drone import Drone
+from .drone import Drone, Frame
 from .scene import Scene
 
 logger = logging.getLogger(__name__)
@@ -227,8 +227,10 @@ def _scale(cam: OrthoCamera | PerspectiveCamera, depth: np.ndarray, hit: np.ndar
     return f, f
 
 
-def diff_shot(drone: Drone, shot: ShotContext, out_dir: Path, *, tol_m: float = 0.25, max_shift_m: float = 6.0,
-              group_depth: int = -2, min_missing_m2: float = 1.0) -> dict:
+def diff_shot(sensor: Any, shot: ShotContext, out_dir: Path, *, tol_m: float = 0.25, max_shift_m: float = 6.0,
+              group_depth: int = -2, min_missing_m2: float = 1.0, frame: Frame | None = None) -> dict:
+    """`sensor`: anything with `render(camera) -> Frame` and `scene` (a Drone, or a sensor from sensor.py).
+    `frame`: the shot's frame when it was already sensed (Datum senses a round's shots in one call)."""
     import cv2
 
     cam = camera_from_contract(shot.camera)
@@ -250,7 +252,13 @@ def diff_shot(drone: Drone, shot: ShotContext, out_dir: Path, *, tol_m: float = 
         ink[b:d, a:c] = False
         openings_ink[b:d, a:c] = False
 
-    frame = drone.render(cam)
+    if frame is None:
+        frame = sensor.render(cam)
+    from .sensor import write_elements_in_view
+
+    # What the model shows in this shot, closest first (Heimdal reads it with the shot's report).
+    write_elements_in_view(out_dir / "shots" / f"{shot.id}.elements.json", frame, sensor.scene, cam,
+                           backend="drone" if isinstance(sensor, Drone) else sensor.backend, picture=shot.ink_file and Path(shot.ink_file).name)
     ids = frame.element
     model = ids >= 0
     sx, sy = _scale(cam, frame.depth, model)
@@ -263,7 +271,7 @@ def diff_shot(drone: Drone, shot: ShotContext, out_dir: Path, *, tol_m: float = 
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     openings = _openings(model, openings_ink, region, tol, max(3, int(OPENING_CLOSE_M * min(sx, sy))))
 
-    scene = drone.scene
+    scene = sensor.scene
     near_ink = d_ink <= tol
     right, up_v, _ = basis(cam.direction, cam.up)
     groups: dict[int, list[int]] = defaultdict(list)
@@ -296,10 +304,9 @@ def diff_shot(drone: Drone, shot: ShotContext, out_dir: Path, *, tol_m: float = 
                 row["supportShifted"] = round(shifted, 4)
                 world = (dx / sx) * right - (dy / sy) * up_v  # metres, in the world
                 row["shiftWorldMm"] = [int(round(v * 1000)) for v in world]
-        tri = np.isin(scene.tri_element, np.asarray(members, dtype=np.int32))
-        pts = scene.vertices[np.unique(scene.triangles[tri])]
-        row["worldMin"] = [round(float(v), 3) for v in pts.min(axis=0)]
-        row["worldMax"] = [round(float(v), 3) for v in pts.max(axis=0)]
+        lo, hi = scene.bounds_of(members)
+        row["worldMin"] = [round(float(v), 3) for v in lo]
+        row["worldMax"] = [round(float(v), 3) for v in hi]
         measured.append(row)
     measured.sort(key=lambda r: -r["pixels"] * (1 - r["support"]))
 
@@ -551,12 +558,16 @@ def _run_shot(args: tuple[ShotContext, str, float]) -> dict:
 
 
 def run_round(workdir: str | Path, request: dict, workers: int | None = None,
-              cache_dir: str | Path | None = None, scene: Scene | None = None, nice: int = 10) -> dict:
+              cache_dir: str | Path | None = None, scene: Scene | None = None, nice: int = 10,
+              sensor: str = "auto") -> dict:
     """Run the round a `roundRequest` asks for and return its `round.json`. Raises nothing for a bad round:
     a failure is written as `round.json` with `status: failed` and its error, and returned.
 
     The model is measured from a SNAPSHOT taken first: a build may write a newer version meanwhile, and a
-    round never mixes two. `workers` defaults to one per core but one; `nice` lowers the pool's priority."""
+    round never mixes two. `workers` defaults to one per core but one; `nice` lowers the pool's priority.
+
+    `sensor` (sensor.open_sensor): Datum senses every shot in one call and the shots are compared here; the
+    drone renders in a pool of `workers`. A `scene` given is the drone's (tests)."""
     workdir = Path(workdir)
     survey = workdir / "survey"
     n = int(request["n"])
@@ -581,15 +592,29 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
         cache.mkdir(parents=True, exist_ok=True)
         snapshot = cache / f"model-{os.getpid()}-{n}.ifc"
         shutil.copyfile(model, snapshot)
+        eyes = None
         try:
             base["modelSha256"] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
             if scene is None:
-                scene = Scene.from_ifc(snapshot, cache_dir=cache)
+                from .sensor import open_sensor
+
+                eyes = open_sensor(snapshot, sensor, cache_dir=cache)
+                if eyes.backend == "drone":
+                    scene, eyes = eyes.scene, None
         finally:
             snapshot.unlink(missing_ok=True)
         scene_file = cache / f"round-{os.getpid()}-{n}.npz"
         workers = max(1, min(workers or max(1, (os.cpu_count() or 2) - 1), len(shots)))
-        if workers == 1:
+        if eyes is not None:
+            try:
+                ts = time.monotonic()
+                frames = eyes.render_many([camera_from_contract(s.camera) for s in shots])
+                logger.info("[survey.inspect] round %d: %s sensed %d shots in %.2f s", n, eyes.backend, len(shots),
+                            time.monotonic() - ts)
+                reports = [diff_shot(eyes, s, out_dir, tol_m=tol, frame=f) for s, f in zip(shots, frames)]
+            finally:
+                eyes.close()
+        elif workers == 1:
             global _DRONE
             _DRONE = Drone(scene)
             reports = [_run_shot((s, str(out_dir), tol)) for s in shots]
