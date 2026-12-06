@@ -403,9 +403,18 @@ def test_a_batch_sensor_senses_the_round_in_one_call_and_reports_as_the_drone(tm
     eyes = _BatchSensor(scene())
     asked = []
     monkeypatch.setattr(sensor_mod, "open_sensor", lambda path, backend="auto", **kw: asked.append(backend) or eyes)
-    two = run_round(b, request(), workers=1, sensor="datum")
+    heard: list[tuple[str, int]] = []
+
+    def hear(label, cams):
+        heard.append((label, len(cams)))
+    sensor_mod.watch(hear)
+    try:
+        two = run_round(b, request(), workers=1, sensor="datum")
+    finally:
+        sensor_mod.unwatch(hear)
     assert two["status"] == "done", two.get("error")
     assert asked == ["datum"] and eyes.batches == [2] and eyes.closed
+    assert sorted(heard) == [("pl-a", 1), ("pl-b", 1)], "the live view hears each shot under its picture"
     for shot in ("pl-a-all", "pl-b-all"):
         assert json.loads((a / f"survey/rounds/1/shots/{shot}.json").read_text()) == \
             json.loads((b / f"survey/rounds/1/shots/{shot}.json").read_text())

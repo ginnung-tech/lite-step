@@ -32,6 +32,7 @@ import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera, basis, camera_from_contract
 from .drone import Drone, Frame
+from .sensor import tell
 from .scene import Scene
 
 logger = logging.getLogger(__name__)
@@ -557,6 +558,15 @@ def _run_shot(args: tuple[ShotContext, str, float]) -> dict:
     return diff_shot(_DRONE, shot, Path(out_dir), tol_m=tol_m)
 
 
+def _tell_each(shots: list[ShotContext]) -> None:
+    """Tell the watchers (the live view) a round's cameras, each under its picture's source id."""
+    by_source: dict[str, list] = {}
+    for s in shots:
+        by_source.setdefault(s.source, []).append(camera_from_contract(s.camera))
+    for source, cams in by_source.items():
+        tell(source, cams)
+
+
 def run_round(workdir: str | Path, request: dict, workers: int | None = None,
               cache_dir: str | Path | None = None, scene: Scene | None = None, nice: int = 10,
               sensor: str = "auto") -> dict:
@@ -612,16 +622,19 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
             try:
                 ts = time.monotonic()
                 frames = eyes.render_many([camera_from_contract(s.camera) for s in shots])
+                _tell_each(shots)
                 logger.info("[survey.inspect] round %d: %s sensed %d shots in %.2f s", n, eyes.backend, len(shots),
                             time.monotonic() - ts)
                 reports = [diff_shot(eyes, s, out_dir, tol_m=tol, frame=f) for s, f in zip(shots, frames)]
             finally:
                 eyes.close()
         elif workers == 1:
+            _tell_each(shots)
             global _DRONE
             _DRONE = Drone(scene)
             reports = [_run_shot((s, str(out_dir), tol)) for s in shots]
         else:
+            _tell_each(shots)
             scene.save(scene_file)
             try:
                 with ProcessPoolExecutor(workers, mp_context=_pool_context(), initializer=_init_worker,

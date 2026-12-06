@@ -327,7 +327,9 @@ def test_a_pose_heimdals_script_solved_is_frozen_as_registration_only_through_th
     import tools.survey.__main__ as cli
 
     add_source(tmp_path, screenshot(tmp_path), kind="photo", title="Site", now=NOW, source_id="site")
-    monkeypatch.setattr(cli, "_scene_of", lambda args: scene())
+    import contextlib
+
+    monkeypatch.setattr(cli, "_eyes", lambda args, model=None: contextlib.nullcontext(scene()))
     scripts = tmp_path / "survey" / "scripts"
     scripts.mkdir(parents=True)
     (scripts / "solved.json").write_text(json.dumps(CAM.to_contract()), encoding="utf-8")

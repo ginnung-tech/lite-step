@@ -277,3 +277,36 @@ class RealDatum(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BundlePath(unittest.TestCase):
+    """The bundler runs in the Datum source: the bundle's path must not depend on the caller's folder."""
+
+    def test_a_relative_cache_is_made_absolute_before_the_bundler_runs(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ifc = tmp / "m.ifc"
+            ifc.write_bytes(b"ISO-10303-21;")
+            s = sensor.DatumSensor.__new__(sensor.DatumSensor)
+            s.ifc, s.source = ifc, tmp / "datum-source"
+            seen: list[list[str]] = []
+
+            def fake_run(argv, cwd=None, **kw):
+                seen.append(argv)
+                out = Path(argv[argv.index("-o") + 1])
+                self.assertTrue(out.is_absolute(), out)
+                out.write_bytes(b"glb")
+                out.with_suffix(".meta.json").write_text("{}", encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="")
+
+            here = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(sensor.subprocess, "run", fake_run):
+                    glb = s._bundle(Path("survey/.cache"))
+            finally:
+                os.chdir(here)
+            self.assertTrue(glb.is_absolute() and glb.exists(), glb)
+            self.assertEqual(len(seen), 1)

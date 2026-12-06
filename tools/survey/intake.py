@@ -32,6 +32,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from .camera import OrthoCamera, PerspectiveCamera
+from .sensor import bounds, look
 from .fit import FitError, fit_perspective
 from .plan import REQUEST_SOURCE
 
@@ -396,9 +397,7 @@ def fit_points_ortho(workdir: str | Path, source_id: str, points: list[dict], *,
             doubt = rest <= gate_px and err > DISAGREE_PX and f.residual_px > gate_px
     hit = None
     if scene is not None:
-        from .drone import Drone
-
-        hit = Drone(scene).render(cam).hit
+        hit = look(scene, cam, label=source_id).hit
     cams = _read(survey_dir(wd) / CAMERAS, "cameras")
     version = _next_version(cams, source_id)
     passed = f.residual_px <= gate_px and not doubt
@@ -570,7 +569,6 @@ def fit_viewer(workdir: str | Path, source_id: str, scene, *, now: str, gate: fl
                topic: str | None = None) -> dict:
     """Fit a viewer screenshot by its own camera. The camera is never changed here: if the model does not lie
     on the picture, the gate fails and an `align` question is asked."""
-    from .drone import Drone
     from .overlay import agreement, background_mask, outline_agreement
 
     wd = Path(workdir)
@@ -581,7 +579,7 @@ def fit_viewer(workdir: str | Path, source_id: str, scene, *, now: str, gate: fl
     h, w = img.shape[:2]
     camd = dict(src["viewerCamera"], imageW=w, imageH=h)  # the picture's pixels are the truth about its size
     cam = PerspectiveCamera.from_contract(camd)
-    hit = Drone(scene).render(cam).hit
+    hit = look(scene, cam, label=source_id).hit
     a = agreement(background_mask(img), hit, tol_px=TOL_PX)
     cams = _read(survey_dir(wd) / CAMERAS, "cameras")
     version = _next_version(cams, source_id)
@@ -638,11 +636,10 @@ def fit_points(workdir: str | Path, source_id: str, points: list[dict], *, now: 
     sky_info = None
     sky_bad = False
     if scene is not None:
-        from .drone import Drone
         from .ink import sky_mask
         from .overlay import agreement, outline_agreement
 
-        hit = Drone(scene).render(cam).hit
+        hit = look(scene, cam, label=source_id).hit
         structure = structure_mask(img)
         a = agreement(structure, hit, tol_px=TOL_PX)
         agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4),
@@ -753,12 +750,9 @@ def pose_warnings(camera: dict) -> list[str]:
 
 
 def scene_box(scene) -> tuple[np.ndarray, np.ndarray] | None:
-    """The scene's axis-aligned bounding box (lo, hi), or None when it has no geometry."""
-    verts = getattr(scene, "vertices", None)
-    if verts is None or not len(verts):
-        return None
-    v = np.asarray(verts, dtype=np.float64)
-    return v.min(axis=0), v.max(axis=0)
+    """The model's axis-aligned bounding box (lo, hi), or None when it has no geometry (a drone Scene or a
+    sensor, `sensor.bounds`)."""
+    return bounds(scene)
 
 
 def far_pose_margin(box: tuple[np.ndarray, np.ndarray]) -> float:
@@ -811,21 +805,17 @@ def _rotate_xy_world(world: np.ndarray, deg: int, center_xy: tuple[float, float]
 
 
 def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_h: int,
-                         scene, img: np.ndarray, *, refused: list[dict] | None = None) -> list[dict]:
+                         scene, img: np.ndarray, *, refused: list[dict] | None = None,
+                         label: str = "survey") -> list[dict]:
     """Test 90/180/270 deg XY rotations around the model XY center to recover face-swapped fits. A rotation
-    whose camera stands too far from the model (`far_pose_margin`) is not rendered; it is appended to `refused`."""
-    from .drone import Drone
+    whose camera stands too far from the model (`far_pose_margin`) is not rendered; it is appended to `refused`.
+    `scene` is a drone Scene or a sensor (`sensor.look`)."""
     from .overlay import outline_agreement
 
     structure = structure_mask(img)
-    verts = getattr(scene, "vertices", None)
-    center_xy = (
-        (float((verts[:, 0].min() + verts[:, 0].max()) / 2.0),
-         float((verts[:, 1].min() + verts[:, 1].max()) / 2.0))
-        if verts is not None and len(verts) else None
-    )
-    out = []
     box = scene_box(scene)
+    center_xy = (float((box[0][0] + box[1][0]) / 2.0), float((box[0][1] + box[1][1]) / 2.0)) if box else None
+    out = []
     refused = [] if refused is None else refused
     for deg in (90, 180, 270):
         w_rot = _rotate_xy_world(world, deg, center_xy=center_xy)
@@ -838,7 +828,7 @@ def check_face_rotations(world: np.ndarray, px: np.ndarray, image_w: int, image_
         cam = fit.camera
         if _refuse_far(cam, box, refused, f"rotated {deg} deg"):
             continue
-        hit = Drone(scene).render(cam).hit
+        hit = look(scene, cam, label=label).hit
         outline = outline_agreement(structure, hit, TOL_PX)
         in_sky, _ = sky_overlap(img, hit)
         fwd = np.asarray(cam.direction) / np.linalg.norm(cam.direction)
@@ -892,17 +882,16 @@ def candidate_poses(workdir: Path, source_id: str, img: np.ndarray, points: list
         sky = 0.0
         hit = None
         if scene is not None:
-            from .drone import Drone
             from .overlay import outline_agreement
 
-            hit = Drone(scene).render(cam).hit
+            hit = look(scene, cam, label=source_id).hit
             outline = outline_agreement(structure_mask(img), hit, TOL_PX)
             sky, _ = sky_overlap(img, hit)
         found.append({"cam": cam, "fwd": fwd, "world": world, "keep": keep, "residual": fit.residual_px,
                       "outline": outline, "sky": sky, "hit": hit, "rotDeg": 0})
     if scene is not None and len(points) >= 4:
         base_score = (found[0]["outline"] or 0.0) - 0.5 * found[0]["sky"] if found else -1.0
-        for rc in check_face_rotations(world, px, w, h, scene, img, refused=refused):
+        for rc in check_face_rotations(world, px, w, h, scene, img, refused=refused, label=source_id):
             if rc["outline"] - 0.5 * rc["sky"] > base_score + 0.05 and not _is_dup(rc["cam"], rc["fwd"]):
                 found.append(rc)
     found.sort(key=lambda c: (-((c["outline"] or 0.0) - 0.5 * c["sky"]), c["residual"]))
@@ -992,7 +981,6 @@ def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, metho
     in clear sky. Any other picture: the model's pixels on its structure (`VIEWER_GATE`) and the outline. The camera
     is recorded passed or failed, with the gate it missed in `reason`; returns the camera entry."""
     from .camera import camera_from_contract
-    from .drone import Drone
     from .ink import sky_mask
     from .overlay import agreement, outline_agreement
 
@@ -1009,7 +997,7 @@ def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, metho
     if int(camd.get("imageW", -1)) != w or int(camd.get("imageH", -1)) != h:
         raise IntakeError(f"{source_id}: the camera is {camd.get('imageW')}x{camd.get('imageH')}, the picture {w}x{h}")
     cam = camera_from_contract(camd)
-    hit = Drone(scene).render(cam).hit
+    hit = look(scene, cam, label=source_id).hit
     structure = structure_mask(img)
     a = agreement(structure, hit, tol_px=TOL_PX)
     agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4), "sourceWithinPx": round(a.source_within_px, 4),

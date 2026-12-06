@@ -1,4 +1,5 @@
-"""The survey's eyes: one seam, two backends (INTERFACES.md E, step 3).
+"""How the survey sees the model: one seam, two backends (INTERFACES.md E, step 3), and `look`, which every
+gate, fit and search renders through (the end of this file).
 
     sensor = open_sensor(ifc, backend="datum" | "drone" | "auto")
     frame = sensor.render(camera)            # Frame(element int32, -1 = nothing; depth float32, inf = nothing)
@@ -34,7 +35,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterable, Protocol, Sequence
+from typing import Any, Callable, Iterable, Protocol, Sequence
 
 import numpy as np
 
@@ -207,7 +208,9 @@ class DatumSensor:
     def _bundle(self, cache: Path) -> Path:
         """Datum's bundle of this IFC, cached by its bytes (a round's snapshot is a new path every time)."""
         sha = _file_sha(self.ifc)
-        glb = cache / f"datum-bundle-{sha[:24]}" / "model.glb"
+        # Absolute: the bundler runs in the Datum source, so a relative cache (`survey/.cache` from the CLI) would
+        # be written there and not found here (trial 4b, 2026-12-06: Datum fell back to the drone).
+        glb = Path(cache).resolve() / f"datum-bundle-{sha[:24]}" / "model.glb"
         if glb.exists() and glb.with_suffix(".meta.json").exists():
             return glb
         glb.parent.mkdir(parents=True, exist_ok=True)
@@ -455,5 +458,98 @@ def open_sensor(ifc: str | Path, backend: str = "auto", cache_dir: str | Path | 
     return DroneSensor(scene) if scene is not None else DroneSensor.from_ifc(ifc, cache_dir=cache_dir)
 
 
+# --- looking: how every gate, fit and search renders --------------------------------------------------------
+#
+#     hit = look(seeing, cam, label="ext-01").hit          # one camera
+#     frames = look_many(seeing, cams, label="ext-01")      # many: one call to Datum per 64 cameras
+#     lo, hi = bounds(seeing)                               # the model's box, or None
+#
+# `seeing` is a sensor (`open_sensor`) or a drone `Scene`, wrapped in a DroneSensor once and kept with it. Only
+# "which element is at this pixel, and how far" is asked of the engine; everything read off the photo (sky,
+# structure, ink), the fits, the gates and the evidence stay in Python. Watchers (`watch`) hear every camera
+# sensed, under its label (the survey source or the round): the live view (`live.py`) is one. A watcher that fails
+# is logged and never stops sensing.
+
+Watcher = Callable[[str, Sequence[Camera]], None]
+
+_watchers: list[Watcher] = []
+
+
+def as_sensor(seeing):
+    """The sensor behind `seeing`: itself when it is one, else a drone sensor over the Scene (made once)."""
+    if hasattr(seeing, "render_many") and hasattr(seeing, "backend"):
+        return seeing
+    kept = getattr(seeing, "_eyes_sensor", None)
+    if kept is not None:
+        return kept
+    s = DroneSensor(seeing)
+    try:
+        object.__setattr__(seeing, "_eyes_sensor", s)  # kept with the scene: its BVH is built once
+    except (AttributeError, TypeError):  # a scene with slots is wrapped again each time (still correct)
+        pass
+    return s
+
+
+def table_of(seeing):
+    """The element table: a Scene's own, or the sensor's (`elements`, `ancestors`, `group_of`, `bounds_of`)."""
+    return seeing.scene if hasattr(seeing, "render_many") and hasattr(seeing, "backend") else seeing
+
+
+def look(seeing, cam: Camera, *, label: str = "survey") -> Frame:
+    return look_many(seeing, [cam], label=label)[0]
+
+
+def look_many(seeing, cams: Sequence[Camera], *, label: str = "survey") -> list[Frame]:
+    cams = list(cams)
+    if not cams:
+        return []
+    frames = as_sensor(seeing).render_many(cams)
+    tell(label, cams)
+    return frames
+
+
+def bounds(seeing) -> tuple[np.ndarray, np.ndarray] | None:
+    """The model's axis-aligned box (lo, hi) in the model's frame, or None when it has no geometry.
+    A drone Scene has its vertices; Datum's table has a box per element."""
+    table = table_of(seeing)
+    verts = getattr(table, "vertices", None)
+    if verts is not None:
+        if not len(verts):
+            return None
+        v = np.asarray(verts, dtype=np.float64)
+        return v.min(axis=0), v.max(axis=0)
+    elements = getattr(table, "elements", None)
+    if elements is None or not len(elements):
+        return None
+    try:
+        lo, hi = table.bounds_of(range(len(elements)))
+    except (ValueError, KeyError) as exc:
+        logger.warning("[survey.sensor] the model's box could not be read from %s: %s", type(table).__name__, exc)
+        return None
+    lo, hi = np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)
+    return None if not np.all(np.isfinite(lo)) or not np.all(np.isfinite(hi)) else (lo, hi)
+
+
+def watch(fn: Watcher) -> None:
+    if fn not in _watchers:
+        _watchers.append(fn)
+
+
+def unwatch(fn: Watcher) -> None:
+    if fn in _watchers:
+        _watchers.remove(fn)
+
+
+def tell(label: str, cams: Sequence[Camera]) -> None:
+    """Tell the watchers these cameras were sensed (also for renders made outside `look`, such as a drone
+    round's worker processes)."""
+    for fn in _watchers[:]:  # a watcher may unwatch itself
+        try:
+            fn(label, cams)
+        except Exception:  # noqa: BLE001 - showing is never worth a failed measurement; said out loud
+            logger.warning("[survey.sensor] a watcher failed on %d camera(s); sensing goes on", len(cams), exc_info=True)
+
+
 __all__ = ["BACKENDS", "DatumScene", "DatumSensor", "DroneSensor", "ElementTable", "Frame", "Sensor", "SensorError",
-           "SKIPPED_CLASSES", "datum_choice", "elements_in_view", "open_sensor", "write_elements_in_view"]
+           "SKIPPED_CLASSES", "as_sensor", "bounds", "datum_choice", "elements_in_view", "look", "look_many", "open_sensor",
+           "table_of", "tell", "unwatch", "watch", "write_elements_in_view"]

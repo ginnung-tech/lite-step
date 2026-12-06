@@ -325,9 +325,16 @@ element at all (it is in the picture and not in the list: missing, or hidden beh
 Hidden elements are not listed; a frame shows only what it sees.
 
 Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the drone (a CPU ray caster)
-otherwise; `sensor` in each list says which. **Your scripts sense the same way:** `from tools.survey.sensor import
-open_sensor` (`with open_sensor("output.ifc") as s: frame = s.render(cam)`), never `Drone` directly, so a script
-and the fixed commands see the same model through the same eyes. Datum is started over its standard input and
+otherwise; `sensor` in each list says which. **Your scripts sense the same way:** open one sensor and render
+through `look`, never `Drone` directly: `s = open_sensor("output.ifc")` (`tools.survey.sensor`), then
+`look(s, cam, label="ext-01")` or `look_many(s, cams, label="ext-01")` (also `tools.survey.sensor`), and `s.close()`.
+So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`, `inspect`) see the same model through
+the same engine, and the gates (`intake`, `refine_perspective_silhouette`) take that sensor as their `scene`.
+**When the person has the Datum app open** (port 8765), `live.start()` (`tools.survey.live`; the fixed commands
+do it themselves) flies one drone per picture, labelled with its source id, to the newest camera you sensed for it
+(at most ten moves a second): the person watches the search and sees where each picture ended. Only for showing;
+with no app it returns None and nothing changes. Stop it in a `finally` so the last camera is sent:
+`view = live.start()`, `try: ... finally: live.stop(view)` (`stop` takes None). Label each look with the source id so the person can tell the drones apart. Datum is started over its standard input and
 output, no port, so it works in a sandbox; `lite-step datum status` says when the Datum source is too old (pull it). The two agree to 98 % or better per pixel (`python -m tools.survey
 parity`), so a number does not change meaning with the sensor; Datum is faster on a new model version (no
 tessellation) and keeps its precision far from the IFC origin.
