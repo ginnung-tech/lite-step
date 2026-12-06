@@ -254,7 +254,7 @@ def _same_as(survey: Path, sources: list[dict], dest: Path, digest: str) -> dict
             continue
         old = thumbnail(confined(survey, e["file"]), e["sha256"])
         if old is None:
-            logger.warning("[survey.intake] %s could not be read to compare with the new picture", e["file"])
+            logger.warning("[survey.intake] %s could not be read to compare with the new picture", _one_line(e["file"]))
             continue
         r = relate(new, old)
         if r is not None:
@@ -263,9 +263,15 @@ def _same_as(survey: Path, sources: list[dict], dest: Path, digest: str) -> dict
         return None
     found.sort(key=lambda t: (t[0], t[1]))
     same = found[0][2]
-    logger.info("[survey.intake] %s is a %s of %s (diff %s)%s", dest.name, same["how"], same["source"], same["diff"],
-             f"; also like {', '.join(f[2]['source'] for f in found[1:4])}" if len(found) > 1 else "")
+    also = f"; also like {', '.join(str(f[2]['source']) for f in found[1:4])}" if len(found) > 1 else ""
+    logger.info("[survey.intake] %s is a %s of %s (diff %s)%s", _one_line(dest.name), same["how"],
+                _one_line(same["source"]), same["diff"], _one_line(also))
     return same
+
+
+def _one_line(value: object) -> str:
+    """A value read from the survey's files, safe to log: one line, at most 200 characters."""
+    return str(value).replace(chr(13), " ").replace(chr(10), " ")[:200]
 
 
 def _unique_id(taken: set[str], base: str) -> str:
