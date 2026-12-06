@@ -25,7 +25,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-ROUND_FOLDER = re.compile(r"[1-9][0-9]*")
+ROUND_FOLDER = re.compile(r"[1-9]\d*")
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 
@@ -75,7 +75,9 @@ def _boxes(reports: Sequence[dict]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
 def _perspective_sources(workdir: Path) -> set[str]:
     """Sources whose latest passed camera is perspective: the ones a scene can show as frames."""
-    path = Path(workdir) / "survey" / "cameras.json"
+    from .layers import _inside
+
+    path = _inside(Path(workdir), "survey/cameras.json")  # never outside the working directory
     if not path.exists():
         return set()
     latest: dict[str, dict] = {}
@@ -85,11 +87,25 @@ def _perspective_sources(workdir: Path) -> set[str]:
     return {s for s, c in latest.items() if c["camera"].get("kind") == "perspective"}
 
 
+def _frames(workdir: Path, out: Path, shown: list[str], n: int, sid: str) -> bool:
+    """The shown sources' pictures as the scene's frames; False (said) when there are none or they fail."""
+    from .layers import LayerError, frames_from_survey
+
+    if not shown:
+        return False
+    try:
+        frames_from_survey(workdir, out, shown)
+        return True
+    except (LayerError, OSError, KeyError) as e:
+        logger.warning("[survey.rounds] round %d, %s: frames left out (%s)", n, sid, e)
+        return False
+
+
 def finding_scenes(workdir: Path, out_dir: Path, n: int, found: dict, reports: Sequence[dict], *, tol_m: float,
                    model_commit: Optional[str] = None) -> list[str]:
     """Write one evidence scene per consensus shift under `out_dir/evidence/` and return their ids. Nothing is
     written, and the reason is logged, when the model's commit is unknown (a scene names what it measured)."""
-    from .layers import SCENE_MAX_FRAMES, LayerError, _head_commit, frames_from_survey, view_onto, write_scene
+    from .layers import SCENE_MAX_FRAMES, LayerError, _head_commit, view_onto, write_scene
 
     shifts = found.get("shifts", [])
     if not shifts:
@@ -117,13 +133,7 @@ def finding_scenes(workdir: Path, out_dir: Path, n: int, found: dict, reports: S
         sid = scene_id(n, element, taken)
         out = out_dir / "evidence" / sid
         shown = [s for s in f.get("seenBy", f.get("sources", [])) if s in pictures][:SCENE_MAX_FRAMES]
-        frames = False
-        if shown:
-            try:
-                frames_from_survey(workdir, out, shown)
-                frames = True
-            except (LayerError, OSError, KeyError) as e:
-                logger.warning("[survey.rounds] round %d, %s: frames left out (%s)", n, sid, e)
+        frames = _frames(workdir, out, shown, n, sid)
         dx, dy, dz = (int(round(v)) for v in d)
         unknown = f.get("unknownAxes") or []
         claim = {
