@@ -13,7 +13,8 @@ element table: an element's index points into `sensor.scene.elements` and means 
   the first round of every model version pays the tessellation (88 to 252 s on the cabin).
 - **datum**: Ginnung Datum's `sense` (native-control 0.26) through the Datum chosen with
   `lite-step datum setup` (a local source today). The IFC is bundled by Datum's own bundler (seconds), an
-  engine of its own is started (a window: render mode needs one) and stopped by `close()`. The element table
+  engine of its own is started (a window: render mode needs one) over its standard input and output, no
+  port (`tools/datum/stdio_engine.py`), and stopped by `close()`. The element table
   comes from the bundle (`meta.json`) and the IFC's aggregation, read without geometry; bounds come from
   Datum's per-element boxes (`element.query`). A camera with lens distortion is rendered as its pinhole
   picture, large enough to cover the distorted one, and remapped here (nearest pixel): the survey owns the lens.
@@ -36,6 +37,8 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol, Sequence
 
 import numpy as np
+
+from tools.datum import stdio_engine
 
 from .camera import OrthoCamera, PerspectiveCamera
 from .drone import Drone, Frame
@@ -181,14 +184,15 @@ class DatumSensor:
         cache = Path(cache_dir) if cache_dir else Path(tempfile.gettempdir()) / "survey-scene-cache"
         self.glb = self._bundle(cache)
         meta = json.loads(self.glb.with_suffix(".meta.json").read_text(encoding="utf-8"))
-        self._launch.ensure_imported()
-        port = self._launch.free_port()
-        self._engine = self._launch.EngineProcess(port, str(self._work / "out"), log_path=str(self._work / "engine.log"),
-                                                  model=str(self.glb), renderer=renderer)
+        stale = stdio_engine.stale_source(self._gn, self.source)
+        if stale:
+            self.close()
+            raise SensorError(stale)
         try:
-            self._engine.wait_listening(180)
-            # The client refuses an engine older than its own protocol (0.26: sense).
-            self._client = self._gn.connect(port, source="script", timeout=600)
+            # Over the engine's standard input and output, not a port: sandboxes may refuse loopback sockets.
+            # The client refuses an engine older than its own protocol.
+            self._client = stdio_engine.start(self._gn, self._launch, out_dir=self._work / "out", log_dir=self._work,
+                                              model=self.glb, renderer=renderer)
         except Exception:
             self.close()
             raise
@@ -284,14 +288,10 @@ class DatumSensor:
         client = getattr(self, "_client", None)
         if client is not None:
             try:
-                client.close()
-            except Exception:  # noqa: BLE001
-                pass
+                stdio_engine.stop(client)
+            except Exception as exc:  # noqa: BLE001 - closing must not hide what went wrong before it
+                logger.warning("[survey.sensor] stopping the Datum engine failed: %s", exc)
             self._client = None
-        engine = getattr(self, "_engine", None)
-        if engine is not None:
-            engine.stop()
-            self._engine = None
         shutil.rmtree(getattr(self, "_work", ""), ignore_errors=True)
 
     def __enter__(self) -> DatumSensor:

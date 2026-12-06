@@ -196,6 +196,25 @@ def source_problems(path: Path) -> list[str]:
     return [f"no {m}" for m in SOURCE_MARKERS if not (path / m).is_file()]
 
 
+_PROTOCOL_LINE = re.compile(r'^PROTOCOL\s*=\s*"(\d+)\.(\d+)"', re.MULTILINE)
+
+
+def source_protocol(path: Path) -> Optional[tuple[int, int]]:
+    """The native-control version a Datum source's client speaks (its ``PROTOCOL`` line), read without
+    importing it; None when the line is not there."""
+    try:
+        text = (path / "tools" / "ginnung_native" / "client.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = _PROTOCOL_LINE.search(text)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def source_imported(path: Path) -> bool:
+    """Whether Godot has imported the source's engine (``engine/.godot/imported``)."""
+    return (path / "engine" / ".godot" / "imported").is_dir()
+
+
 def source_guesses(start: Path) -> list[Path]:
     """Datum sources that sit beside this Lite-STEP checkout (or one level up), as people clone them."""
     names = ("datum-source", "datum", "ginnung-native")
