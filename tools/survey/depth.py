@@ -100,9 +100,8 @@ def run_depth(workdir: str | Path, source_id: str, depth_map: str, *, model_file
               tol_mm: float = TOL_MM) -> dict[str, Any]:
     import cv2
 
-    from .drone import Drone
     from .intake import CAMERAS, IntakeError, _read, _source, confined, survey_dir
-    from .scene import Scene
+    from .sensor import open_sensor, write_elements_in_view
 
     wd = Path(workdir).resolve()
     _source(wd, source_id)
@@ -122,8 +121,12 @@ def run_depth(workdir: str | Path, source_id: str, depth_map: str, *, model_file
                               "alignment carries the scale) or pass --scale (metres per reconstruction unit)")
         scale = float(al["scale"])
     measured = read_depth_map(confined(wd, depth_map)) * float(scale)
-    scene = Scene.from_ifc(confined(wd, model_file), cache_dir=survey_dir(wd) / ".cache")
-    frame = Drone(scene).render(cam)
+    eyes = open_sensor(confined(wd, model_file), cache_dir=survey_dir(wd) / ".cache")
+    try:
+        frame = eyes.render(cam)
+    finally:
+        eyes.close()
+    scene = eyes.scene
     r = compare_depth(frame.depth, frame.element, measured, cam, [e.label for e in scene.elements], ray=ray,
                       tol_mm=tol_mm)
     err = r.pop("_err")
@@ -141,6 +144,9 @@ def run_depth(workdir: str | Path, source_id: str, depth_map: str, *, model_file
     png = confined(survey_dir(wd), rel + ".png")
     png.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(png), vis)
+    # What the model shows in this frame, closest first: the elements the report's rows name, and the rest.
+    write_elements_in_view(survey_dir(wd) / (rel + ".elements.json"), frame, scene, cam, backend=eyes.backend,
+                           picture=rel + ".png")
     report = {"version": "1.0", "source": source_id, "cameraVersion": entry["version"], "model": model_file,
               "depthMap": depth_map, "scale": scale, "along": "ray" if ray else "z", "overlay": rel + ".png", **r}
     (survey_dir(wd) / (rel + ".json")).write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")

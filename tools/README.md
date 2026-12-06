@@ -296,7 +296,37 @@ core; the scene is tessellated once per model file and cached by its hash. Shape
 | --- | --- |
 | `scene` | the model as triangles per element (ifcopenshell), with the aggregation tree; cached |
 | `drone` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
+| `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "drone")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first) |
+| `parity` | drone against Datum on the same cameras, per pixel by GlobalId |
 | `inspect` | `diff_shot`, `consensus`, `scores`, `run_round` |
+
+**Sensing: Datum or the drone.** `inspect`, `shape` and `depth` sense through `tools/survey/sensor.py`.
+With a Datum chosen (`lite-step datum setup`, a local source) they use Datum's `sense` (native-control 0.26):
+the IFC is bundled by Datum's bundler (cached by its bytes), an engine of their own starts (a window: rendering
+needs one) and stops when the tool ends, and a round's shots are sensed in one call (64 cameras per batch);
+there is no tessellation. Without one, or when Datum cannot start (said as a warning), the drone senses.
+`$LITE_STEP_SENSOR` (`datum` or `drone`) overrides the choice; tests run on the drone. Lens distortion is
+the survey's: a distorted camera is sensed as a pinhole picture twice its resolution, large enough to cover
+it, and remapped (element: nearest pixel; depth: interpolated inside an element). Every frame measured writes
+`*.elements.json` next to its report (`rounds/N/shots/{shot}.elements.json`, `shape/...`, `depth/...`):
+the elements seen, closest first, with `depthM`, `visibleShare`, `screenBox` and `sensor`. `intake`, `fit`
+and `recon` keep the drone: they fit against the triangles anyway, so the scene is built regardless.
+
+```bash
+python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
+```
+
+renders eight cameras around the model (four perspective corners, one with lens distortion, a plan, a front
+elevation, a section) through both and compares them by GlobalId: same element (a pixel's neighbours count:
+the two rasterise an edge a pixel apart), same group, depth within 1 mm + 0.1 %, and hit. Each must reach
+98 %. At 640 x 400 (2026-12-06, Forward+): the log cabin (05b, 457k triangles) 99.9-100 % element and
+99.4-100 % depth; the villa (08) 99.2-100 % element and 99.35-100 % depth, the distorted camera and the section
+lowest. Opening Datum on a model takes 5.8-7.0 s once its bundle is cached, against the drone's first tessellation
+of a model version (the cabin: 88-252 s); the eight renders take 1.0-2.2 s through Datum against 0.8-1.1 s
+through the drone with Embree, so the gain is the tessellation, not the pixels. The drone keeps float32 world coordinates: geometry placed thousands of kilometres from the
+IFC origin (an import with UTM coordinates in its vertices) is resolved to half a metre; Datum subtracts the
+bundle's origin offset first. A face lying exactly on a section's cut plane is seen by the drone and clipped
+by Datum. Tests: `test_tools_survey_sensor.py` (a real Datum with `LITE_STEP_TEST_DATUM` and `GODOT_BIN`).
 
 On the Eiffel run (306 shots, v12) it reproduces the earlier minion's ink-weighted F (0.7995 against 0.7996,
 median shot within 0.002) in 36 s on 10 processes once the scene is cached; tessellating the 4.9 MB model is

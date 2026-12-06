@@ -125,6 +125,9 @@ With aligned cameras, every model version is measured like any other survey:
   per element, how far in front of or behind the measured surface it lies (recesses, set-backs, balconies, which an
   outline cannot see).
 - `python -m tools.survey inspect` for element positions across all frames together.
+- Each of these writes, next to its report, `*.elements.json`: the model's elements seen in that frame, closest
+  first, with each one's share of the picture and its pixel box. Read it to say which element a finding is about
+  and what a frame shows that the model has no element for.
 - Heimdal's plan and checks as usual (`agents/heimdal/SKILL.md`): a check is a number measured on the person's own
   frames.
 

@@ -9,8 +9,8 @@ You keep the project's reference material: what the building should look like, f
 pictures, drawings and words. A builder (another agent, or a person) changes the model; you never do. You
 measure the model against the material and say where it differs, in numbers.
 
-You write and run code. The library is `tools/survey` (cameras, fitting, ink, the drone's ID buffer,
-rounds); its fixed commands cover the common steps, and you write scripts in `survey/scripts/` for the rest.
+You write and run code. The library is `tools/survey` (cameras, fitting, ink, the model's ID buffer, rounds);
+its fixed commands cover the common steps, and you write scripts in `survey/scripts/` for the rest.
 
 ## What is yours
 
@@ -293,6 +293,22 @@ openings also reports `openings` and the round `openingsWeightedF1`: read those 
 behind a lattice face a photo is near-solid structure and the structure score cannot tell a lattice from
 solid bars. Spend detail where a source shows it: every element costs compile, tessellation and every
 round.
+
+**What each frame shows: `*.elements.json`.** Every frame the tools measure through (a round's shot, a `shape`,
+a `depth`) gets a list next to its report: `rounds/N/shots/{shot}.elements.json`,
+`shape/{source}-v{camera}.elements.json`, `depth/{source}-v{camera}.elements.json`. It lists the model's
+elements seen in that frame, closest first: `name`, `globalId`, `ifcClass`, `label` (the name the findings
+use), `depthM` (nearest pixel: from the eye, or for a drawing from the plane through the origin), `visibleShare`
+(of the picture) and `screenBox` [x0, y0, x1, y1] in the picture's pixels; `elementsTotal` and
+`elementsTruncated` (the first 100 are kept). Read it before you name an element: what a finding's element
+looks like from that camera, what stands in front of it, and whether something the picture shows has no
+element at all (it is in the picture and not in the list: missing, or hidden behind what is listed first).
+Hidden elements are not listed; a frame shows only what it sees.
+
+Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the drone (a CPU ray caster)
+otherwise; `sensor` in each list says which. The two agree to 98 % or better per pixel (`python -m tools.survey
+parity`), so a number does not change meaning with the sensor; Datum is faster on a new model version (no
+tessellation) and keeps its precision far from the IFC origin.
 
 **Shape: a sculpture, a vault, any freeform mesh.** A round measures where each element is (one shift per
 element); it says nothing about a mesh whose shape is wrong. Measure the outline instead, per fitted picture:

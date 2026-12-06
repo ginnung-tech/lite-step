@@ -15,9 +15,14 @@ of hiding behind this shim.
 """
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
+
+# The survey senses with the drone in tests, even where a Datum is chosen (`lite-step datum setup`): a unit
+# test never starts an engine window. The real-Datum tests pass their Datum explicitly.
+os.environ.setdefault("LITE_STEP_SENSOR", "drone")
 
 try:
     import ifcopenshell

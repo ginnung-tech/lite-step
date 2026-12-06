@@ -363,9 +363,8 @@ def run_shape(workdir: str | Path, source_id: str, *, model_file: str = "output.
     overlay `.png`, and returns the report."""
     import cv2
 
-    from .drone import Drone
     from .intake import CAMERAS, DRAWING_KINDS, IntakeError, _read, _read_image, _source, confined, survey_dir
-    from .scene import Scene
+    from .sensor import open_sensor
 
     wd = Path(workdir).resolve()
     src = _source(wd, source_id)
@@ -384,8 +383,23 @@ def run_shape(workdir: str | Path, source_id: str, *, model_file: str = "output.
                                      close_px=max(1, int(round(close_m * ppm))))
     else:
         picture = photo_silhouette(img)
-    scene = Scene.from_ifc(confined(wd, model_file), cache_dir=survey_dir(wd) / ".cache")
-    frame = Drone(scene).render(cam)
+    eyes = open_sensor(confined(wd, model_file), cache_dir=survey_dir(wd) / ".cache")
+    try:
+        return _shape_with(eyes, wd, src, entry, cam, img, picture, model_file=model_file, source_id=source_id,
+                           elements=elements, window=window, band_m=band_m, tol_mm=tol_mm)
+    finally:
+        eyes.close()
+
+
+def _shape_with(eyes, wd: Path, src: dict, entry: dict, cam, img, picture, *, model_file: str, source_id: str,
+                elements: list[str] | None, window: Window | None, band_m: float, tol_mm: float) -> dict[str, Any]:
+    import cv2
+
+    from .intake import IntakeError, confined, survey_dir
+    from .sensor import write_elements_in_view
+
+    scene = eyes.scene
+    frame = eyes.render(cam)
     labels = [e.label for e in scene.elements]
     selected = None
     if elements:
@@ -399,14 +413,15 @@ def run_shape(workdir: str | Path, source_id: str, *, model_file: str = "output.
     report = compare(picture, frame.element, frame.depth, cam, labels, selected=selected, window=window,
                      band_m=band_m, tol_mm=tol_mm)
     if isinstance(cam, OrthoCamera):
-        drone = Drone(scene)
-        report["viewCheck"] = view_check(picture, drone, cam, labels, report["iou"], selected=selected, window=window)
+        report["viewCheck"] = view_check(picture, eyes, cam, labels, report["iou"], selected=selected, window=window)
     model = frame.element >= 0 if selected is None else (frame.element >= 0) & selected[np.clip(frame.element, 0, None)]
     win = _window_mask(cam, picture.shape, window or Window())
     rel = f"shape/{source_id}-v{entry['version']}"
     png = confined(survey_dir(wd), rel + ".png")
     png.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(png), overlay(img, picture & win, model & win))
+    write_elements_in_view(survey_dir(wd) / (rel + ".elements.json"), frame, scene, cam, backend=eyes.backend,
+                           picture=src["file"])
     report = {"version": "1.0", "source": source_id, "cameraVersion": entry["version"], "model": model_file,
               "elements": elements or [], "overlay": rel + ".png", **report}
     (survey_dir(wd) / (rel + ".json")).write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")

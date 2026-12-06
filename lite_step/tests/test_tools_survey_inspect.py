@@ -349,3 +349,59 @@ def test_the_drone_says_which_ray_caster_it_uses_and_says_when_it_falls_back(mon
     with caplog.at_level("WARNING", logger="tools.survey.drone"):
         assert Drone(scene()).backend == "numpy"
     assert "ray casting with numpy" in caplog.text and "embreex: not installed here" in caplog.text
+
+
+class _BatchSensor:
+    """A sensor that senses like Datum (one batch per round) with the drone's eyes; it counts its calls."""
+    backend = "datum"
+
+    def __init__(self, sc):
+        self.scene = sc
+        self._d = Drone(sc)
+        self.batches: list[int] = []
+        self.closed = False
+
+    def render(self, cam):
+        raise AssertionError("a batch sensor is asked once per round, not per shot")
+
+    def render_many(self, cams):
+        self.batches.append(len(cams))
+        return [self._d.render(c) for c in cams]
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_batch_sensor_senses_the_round_in_one_call_and_reports_as_the_drone(tmp_path, monkeypatch):
+    from tools.survey import sensor as sensor_mod
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for wd in (a, b):
+        wd.mkdir()
+        make_survey(wd, model_ink(dx_px=10), sources=("pl-a", "pl-b"))
+    one = run_round(a, request(), workers=1, scene=scene())
+    eyes = _BatchSensor(scene())
+    asked = []
+    monkeypatch.setattr(sensor_mod, "open_sensor", lambda path, backend="auto", **kw: asked.append(backend) or eyes)
+    two = run_round(b, request(), workers=1, sensor="datum")
+    assert two["status"] == "done", two.get("error")
+    assert asked == ["datum"] and eyes.batches == [2] and eyes.closed
+    for shot in ("pl-a-all", "pl-b-all"):
+        assert json.loads((a / f"survey/rounds/1/shots/{shot}.json").read_text()) == \
+            json.loads((b / f"survey/rounds/1/shots/{shot}.json").read_text())
+    assert one["scores"] == two["scores"]
+    seen = json.loads((b / "survey/rounds/1/shots/pl-a-all.elements.json").read_text())
+    assert seen["sensor"] == "datum" and seen["elementsTotal"] == 2  # the column and the beam
+    assert json.loads((a / "survey/rounds/1/shots/pl-a-all.elements.json").read_text())["sensor"] == "drone"
+
+
+def test_a_sensor_that_cannot_start_fails_the_round_out_loud(tmp_path, monkeypatch):
+    from tools.survey import sensor as sensor_mod
+
+    make_survey(tmp_path, model_ink())
+
+    def refuse(*a, **kw):
+        raise sensor_mod.SensorError("no Datum to sense with")
+    monkeypatch.setattr(sensor_mod, "open_sensor", refuse)
+    r = run_round(tmp_path, request(), workers=1, sensor="datum")
+    assert r["status"] == "failed" and "no Datum to sense with" in r["error"]
