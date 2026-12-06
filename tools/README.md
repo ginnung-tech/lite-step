@@ -262,7 +262,7 @@ python -m tools.survey shape --workdir . --source ID [--elements statue] [--wind
 The minions measure where an element is; a sculpture is one element whose shape is wrong. `shape` compares
 outlines through a source's passed camera: the picture's silhouette (a drawing's ink grown by `--close-m`,
 flooded from the border, shrunk back, so its edge stays where it is drawn; a photo's not-sky) against the
-drone's (only `--elements`, by canonical-name suffix, and their parts, when given). Per band of height it
+ray caster's (only `--elements`, by canonical-name suffix, and their parts, when given). Per band of height it
 writes each side's edge error in millimetres; runs off the same way become findings with the side in world
 terms, the height range, the mean and largest error and the elements at the model's edge there; `missing` and
 `extra` are heights one of them lacks entirely. Overall: `iou` and `contour` (mean, p90, max mm). Picture parts
@@ -298,23 +298,23 @@ core; the scene is tessellated once per model file and cached by its hash. Shape
 | Module | What it does |
 | --- | --- |
 | `scene` | the model as triangles per element (ifcopenshell), with the aggregation tree; cached |
-| `drone` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
+| `raycast` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
 | `live` | the survey's drones in the person's open Datum app (port 8765): one per picture, flown to the newest camera `look` sensed for it (at most every 0.1 s; `live.stop(view)` in a `finally` sends the last); only for showing, `LITE_STEP_LIVE_VIEW=0` turns it off |
-| `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "drone")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first); `look(seeing, cam, label=)` / `look_many` / `bounds`: how every gate, fit and search renders (`seeing` is a sensor or a drone `Scene`; watchers hear each camera sensed) |
-| `parity` | drone against Datum on the same cameras, per pixel by GlobalId |
+| `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "raycast")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first); `look(seeing, cam, label=)` / `look_many` / `bounds`: how every gate, fit and search renders (`seeing` is a sensor or a `Scene`; watchers hear each camera sensed) |
+| `parity` | the ray caster against Datum on the same cameras, per pixel by GlobalId |
 | `inspect` | `diff_shot`, `consensus`, `scores`, `run_round` |
 
-**Sensing: Datum or the drone.** `inspect`, `shape` and `depth` sense through `tools/survey/sensor.py`.
+**Sensing: Datum or the ray caster.** `inspect`, `shape` and `depth` sense through `tools/survey/sensor.py`.
 With a Datum chosen (`lite-step datum setup`, a local source) they use Datum's `sense` (native-control 0.26):
 the IFC is bundled by Datum's bundler (cached by its bytes), an engine of their own starts (a window: rendering
 needs one) and stops when the tool ends, and a round's shots are sensed in one call (64 cameras per batch);
-there is no tessellation. Without one, or when Datum cannot start (said as a warning), the drone senses.
-`$LITE_STEP_SENSOR` (`datum` or `drone`) overrides the choice; tests run on the drone. Lens distortion is
+there is no tessellation. Without one, or when Datum cannot start (said as a warning), the ray caster senses.
+`$LITE_STEP_SENSOR` (`datum` or `raycast`; `drone`, its old name, still works for one release) overrides the choice; tests run on the ray caster. Lens distortion is
 the survey's: a distorted camera is sensed as a pinhole picture twice its resolution, large enough to cover
 it, and remapped (element: nearest pixel; depth: interpolated inside an element). Every frame measured writes
 `*.elements.json` next to its report (`rounds/N/shots/{shot}.elements.json`, `shape/...`, `depth/...`):
 the elements seen, closest first, with `depthM`, `visibleShare`, `screenBox` and `sensor`. `intake`, `fit`
-and `recon` keep the drone: they fit against the triangles anyway, so the scene is built regardless.
+and `recon` keep the ray caster: they fit against the triangles anyway, so the scene is built regardless.
 
 ```bash
 python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
@@ -325,11 +325,11 @@ elevation, a section) through both and compares them by GlobalId: same element (
 the two rasterise an edge a pixel apart), same group, depth within 1 mm + 0.1 %, and hit. Each must reach
 98 %. At 640 x 400 (2026-12-06, Forward+): the log cabin (05b, 457k triangles) 99.9-100 % element and
 99.4-100 % depth; the villa (08) 99.2-100 % element and 99.35-100 % depth, the distorted camera and the section
-lowest. Opening Datum on a model takes 5.8-7.0 s once its bundle is cached, against the drone's first tessellation
+lowest. Opening Datum on a model takes 5.8-7.0 s once its bundle is cached, against the ray caster's first tessellation
 of a model version (the cabin: 88-252 s); the eight renders take 1.0-2.2 s through Datum against 0.8-1.1 s
-through the drone with Embree, so the gain is the tessellation, not the pixels. The drone keeps float32 world coordinates: geometry placed thousands of kilometres from the
+through the ray caster with Embree, so the gain is the tessellation, not the pixels. The ray caster keeps float32 world coordinates: geometry placed thousands of kilometres from the
 IFC origin (an import with UTM coordinates in its vertices) is resolved to half a metre; Datum subtracts the
-bundle's origin offset first. A face lying exactly on a section's cut plane is seen by the drone and clipped
+bundle's origin offset first. A face lying exactly on a section's cut plane is seen by the ray caster and clipped
 by Datum. Tests: `test_tools_survey_sensor.py` (a real Datum with `LITE_STEP_TEST_DATUM` and `GODOT_BIN`).
 
 On the Eiffel run (306 shots, v12) it reproduces the earlier minion's ink-weighted F (0.7995 against 0.7996,

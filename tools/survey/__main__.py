@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-SENSOR_HELP = "what senses the model: Datum when one is chosen (`lite-step datum setup`), else the drone"
+SENSOR_HELP = "what senses the model: Datum when one is chosen (`lite-step datum setup`), else the ray caster"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--bcfv", help="the viewer's viewpoint (.bcfv) a viewer_screenshot was taken with")
     add.add_argument("--points", help="a JSON list of control points [{px, world, by}] (four or more)")
     add.add_argument("--model", default="output.ifc", help="the model to fit against (relative to the workdir)")
-    add.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
+    add.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
     add.add_argument("--illustrative", action="store_true")
     add.add_argument("--topic", help="the issue (BCF topic guid) the picture came with: its question names it")
     add.add_argument("--view", help="a drawing's view: south (the south face, looking north), north, east, west, "
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--n", type=int, default=12, help="how many well-spread frames to take in")
     rec.add_argument("--frames", help="these image names instead (comma-separated)")
     rec.add_argument("--model", default="output.ifc")
-    rec.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
+    rec.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
     rec.add_argument("--title", default="reconstruction")
     dep = sub.add_parser("depth", help="per element, how far the model lies in front of or behind a "
                                        "reconstruction's depth map, through that frame's camera")
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     ans.add_argument("--choice", help="a candidate pose the person picked; without it, the camera they set in Datum "
                      "(answer.camera, survey 1.8) is frozen through the gate")
     ans.add_argument("--model", default="output.ifc", help="the model the gate checks a Datum camera against")
-    ans.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
+    ans.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
     cam = sub.add_parser("camera", help="freeze a camera your own script solved (a refined pose) through the gate, as "
                          "method registration; a pose kept anywhere else is a draft nothing reads")
     cam.add_argument("--workdir", default=".")
@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     cam.add_argument("--model-version", type=int, required=True, help="the model version it was solved against")
     cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
     cam.add_argument("--model", default="output.ifc")
-    cam.add_argument("--sensor", choices=("auto", "datum", "drone"), default="auto", help=SENSOR_HELP)
+    cam.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
     ans.add_argument("--words")
     idx = sub.add_parser("index", help="write survey/index.json (last, after the files are kept)")
     idx.add_argument("--workdir", default=".")
@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     scn.add_argument("--frames", help="source ids (comma-separated), at most 4")
     scn.add_argument("--model-commit", help="the model commit the claim was measured on (default: the workdir's HEAD)")
     scn.add_argument("--out", help="default: <workdir>/model/evidence/<id>")
-    par2 = sub.add_parser("parity", help="drone vs Datum: render the same cameras with both and compare per pixel")
+    par2 = sub.add_parser("parity", help="raycast vs Datum: render the same cameras with both and compare per pixel")
     par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
     par2.add_argument("--cameras", help="JSON: a list (or a {name: camera} object) of survey cameras; default: eight "
@@ -400,7 +400,7 @@ def _shape(args) -> int:
 @contextlib.contextmanager
 def _eyes(args, model: Path | None = None):
     """The model a gate checks a camera against (`--model`, inside the workdir), as a sensor: Datum's `sense`
-    when one is chosen, else the drone (tessellated once per IFC); `--sensor` / $LITE_STEP_SENSOR choose."""
+    when one is chosen, else the ray caster (tessellated once per IFC); `--sensor` / $LITE_STEP_SENSOR choose."""
     from .intake import IntakeError, confined
     from .sensor import SensorError, open_sensor
 

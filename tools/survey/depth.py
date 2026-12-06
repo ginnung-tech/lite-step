@@ -2,7 +2,7 @@
 
 An outline (`shape`) cannot see a recessed window, a set-back storey, a courtyard or a balcony that sticks out too
 far: they all sit inside the silhouette. A reconstruction's depth map can. Through the same aligned camera, the
-drone gives the model's depth at every pixel and which element it hits; the depth map gives the measured depth
+ray caster gives the model's depth at every pixel and which element it hits; the depth map gives the measured depth
 there. Their difference, collected per element, says "this element is 140 mm behind where the footage puts its
 surface".
 
@@ -46,10 +46,10 @@ def read_depth_map(path: Path) -> np.ndarray:
 def compare_depth(model_t: np.ndarray, ids: np.ndarray, measured: np.ndarray, cam: PerspectiveCamera,
                   labels: list[str], *, ray: bool = False, tol_mm: float = TOL_MM,
                   min_px: int = MIN_PX) -> dict[str, Any]:
-    """`model_t` is the drone's distance along each ray, `measured` the reconstruction's depth in metres (z along
+    """`model_t` is the ray caster's distance along each ray, `measured` the reconstruction's depth in metres (z along
     the camera's axis, or along the ray with `ray`). Positive error: the model's surface is BEHIND the measured
     one (too far back, recessed too deep); negative: in FRONT of it (sticks out)."""
-    from .drone import rays
+    from .raycast import rays
 
     h, w = ids.shape
     if measured.shape != (h, w):

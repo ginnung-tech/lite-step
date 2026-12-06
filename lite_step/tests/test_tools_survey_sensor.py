@@ -1,7 +1,7 @@
 """The survey's sensor seam (tools/survey/sensor.py) and the parity measure (tools/survey/parity.py).
 
-Datum itself is exercised by `test_datum_sensor_matches_drone` only when $LITE_STEP_TEST_DATUM names a Datum
-source and $GODOT_BIN a Godot build; everything else runs on the drone and fakes."""
+Datum itself is exercised by `test_datum_sensor_matches_the_ray_caster` only when $LITE_STEP_TEST_DATUM names a Datum
+source and $GODOT_BIN a Godot build; everything else runs on the ray caster and fakes."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,7 @@ import numpy as np
 
 from tools.survey import parity, sensor
 from tools.survey.camera import OrthoCamera, PerspectiveCamera
-from tools.survey.drone import Drone, Frame
+from tools.survey.raycast import Raycaster, Frame
 from tools.survey.scene import Element, Scene
 
 
@@ -31,12 +31,12 @@ def _scene() -> Scene:
 
 
 class LensRemap(unittest.TestCase):
-    """A distorted camera is sensed as a larger pinhole picture, remapped: the drone, which casts the distorted
+    """A distorted camera is sensed as a larger pinhole picture, remapped: the ray caster, which casts the distorted
     rays itself, must see the same thing pixel for pixel (bar the nearest-pixel rounding at edges)."""
 
     def test_remap_matches_casting_distorted_rays(self):
         scene = _scene()
-        drone = Drone(scene)
+        caster = Raycaster(scene)
         base = PerspectiveCamera.look_at((6, -7, 4), (2, 0, 1), 55.0, 160, 100)
         cam = PerspectiveCamera(base.position, base.direction, base.up, base.fov_v_deg, 160, 100, (83.0, 47.5),
                                 (-0.15, 0.04, 0.001, -0.0005, 0.0))
@@ -45,8 +45,8 @@ class LensRemap(unittest.TestCase):
         self.assertNotIn("distortion", plan.wire)
         pin = PerspectiveCamera.from_contract(plan.wire)
         self.assertGreaterEqual(pin.image_w, 2 * 160)  # oversampled, and barrel distortion makes it larger still
-        got = plan.finish(drone.render(pin))
-        want = drone.render(cam)
+        got = plan.finish(caster.render(pin))
+        want = caster.render(cam)
         self.assertEqual(got.element.shape, (100, 160))
         same = (got.element == want.element).mean()
         self.assertGreater(same, 0.98)
@@ -129,11 +129,18 @@ class DatumTable(unittest.TestCase):
 
 
 class Choosing(unittest.TestCase):
-    def test_auto_without_datum_is_the_drone(self):
+    def test_auto_without_datum_is_the_ray_caster(self):
         with mock.patch.object(sensor, "datum_choice", return_value=None), mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LITE_STEP_SENSOR", None)
             s = sensor.open_sensor("x.ifc", "auto", scene=_scene())
-        self.assertEqual(s.backend, "drone")
+        self.assertEqual(s.backend, "raycast")
+
+    def test_the_old_name_drone_still_means_the_ray_caster(self):
+        with mock.patch.object(sensor, "datum_choice", return_value=(Path("s"), Path("g"))), \
+                mock.patch.object(sensor, "DatumSensor", side_effect=AssertionError("Datum must not be asked")):
+            self.assertEqual(sensor.open_sensor("x.ifc", "drone", scene=_scene()).backend, "raycast")
+            with mock.patch.dict(os.environ, {"LITE_STEP_SENSOR": "drone"}):
+                self.assertEqual(sensor.open_sensor("x.ifc", "auto", scene=_scene()).backend, "raycast")
 
     def test_datum_asked_without_datum_is_an_error(self):
         with mock.patch.object(sensor, "datum_choice", return_value=None):
@@ -146,7 +153,7 @@ class Choosing(unittest.TestCase):
                 self.assertLogs("tools.survey.sensor", "WARNING") as logs:
             os.environ.pop("LITE_STEP_SENSOR", None)
             s = sensor.open_sensor("x.ifc", "auto", scene=_scene())
-        self.assertEqual(s.backend, "drone")
+        self.assertEqual(s.backend, "raycast")
         self.assertIn("no GPU", "".join(logs.output))
 
     def test_env_overrides_auto(self):
@@ -167,7 +174,7 @@ class InView(unittest.TestCase):
         scene = _scene()
         # Looking north: the slab's edge (y -3), the column (y -2..-1.6), the wall (y 0..0.3).
         cam = OrthoCamera((0, 1, 0), (0, 0, 1), 20.0, 1.0, 40.0, 70.0, 120, 80)
-        f = Drone(scene).render(cam)
+        f = Raycaster(scene).render(cam)
         r = sensor.elements_in_view(f, scene, cam)
         names = [e["name"] for e in r["elements"]]
         self.assertEqual(names, ["slab", "column", "wall"])
@@ -182,7 +189,7 @@ class InView(unittest.TestCase):
     def test_cut_at_max_and_empty(self):
         scene = _scene()
         cam = OrthoCamera((0, 1, 0), (0, 0, 1), 20.0, 1.0, 40.0, 70.0, 120, 80)
-        f = Drone(scene).render(cam)
+        f = Raycaster(scene).render(cam)
         r = sensor.elements_in_view(f, scene, cam, max_elements=1)
         self.assertEqual(len(r["elements"]), 1)
         self.assertTrue(r["elementsTruncated"])
@@ -198,9 +205,9 @@ class ParityMeasure(unittest.TestCase):
         cams = parity.default_cameras(scene.vertices.min(0).astype(float), scene.vertices.max(0).astype(float), 96, 64)
         self.assertEqual([n for n, _ in cams], ["corner0", "corner1", "corner2", "corner3", "distorted", "plan",
                                                 "front", "section"])
-        drone = Drone(scene)
+        caster = Raycaster(scene)
         for name, cam in cams:
-            f = drone.render(cam)
+            f = caster.render(cam)
             self.assertGreater(f.hit.mean(), 0.05, name)  # every default camera sees the model
             r = parity.compare(name, f, scene, f, scene)
             self.assertTrue(r.passes, r)
@@ -210,13 +217,13 @@ class ParityMeasure(unittest.TestCase):
 
     def test_a_wrong_element_fails(self):
         scene = _scene()
-        f = Drone(scene).render(PerspectiveCamera.look_at((6, -7, 4), (2, 0, 1), 55.0, 64, 40))
+        f = Raycaster(scene).render(PerspectiveCamera.look_at((6, -7, 4), (2, 0, 1), 55.0, 64, 40))
         wrong = Frame(np.where(f.element >= 0, (f.element + 1) % 3, -1).astype(np.int32), f.depth)
         self.assertFalse(parity.compare("x", f, scene, wrong, scene).passes)
 
     def test_depth_off_by_a_centimetre_fails(self):
         scene = _scene()
-        f = Drone(scene).render(PerspectiveCamera.look_at((6, -7, 4), (2, 0, 1), 55.0, 64, 40))
+        f = Raycaster(scene).render(PerspectiveCamera.look_at((6, -7, 4), (2, 0, 1), 55.0, 64, 40))
         r = parity.compare("x", f, scene, Frame(f.element, f.depth + 0.01), scene)
         self.assertLess(r.depth_agree, 0.5)
         self.assertFalse(r.passes)
@@ -243,9 +250,9 @@ class ParityCommand(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("LITE_STEP_TEST_DATUM") and os.environ.get("GODOT_BIN"),
                      "set LITE_STEP_TEST_DATUM (a Datum source) and GODOT_BIN to sense with Datum")
 class RealDatum(unittest.TestCase):
-    def test_datum_sensor_matches_drone(self):
+    def test_datum_sensor_matches_the_ray_caster(self):
         """A compiled Lite-STEP model 3.6 km from the IFC origin (past the bundler's 1 km, so Datum subtracts an
-        originOffset): every default camera agrees to the parity threshold. Not at UTM distances: the drone
+        originOffset): every default camera agrees to the parity threshold. Not at UTM distances: the ray caster
         keeps float32 world coordinates, which resolve 0.5 m at 6000 km (Datum, offset first, does not)."""
         import tempfile
 

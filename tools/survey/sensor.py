@@ -1,7 +1,7 @@
 """How the survey sees the model: one seam, two backends (INTERFACES.md E, step 3), and `look`, which every
 gate, fit and search renders through (the end of this file).
 
-    sensor = open_sensor(ifc, backend="datum" | "drone" | "auto")
+    sensor = open_sensor(ifc, backend="datum" | "raycast" | "auto")
     frame = sensor.render(camera)            # Frame(element int32, -1 = nothing; depth float32, inf = nothing)
     frames = sensor.render_many(cameras)     # one call to Datum per 64 cameras
     sensor.scene                             # elements, parent, ancestors, group_of, bounds_of
@@ -10,7 +10,7 @@ gate, fit and search renders through (the end of this file).
 Both give the same Frame for the same camera (the parity numbers in `parity.py` say how close), and the same
 element table: an element's index points into `sensor.scene.elements` and means the same IFC product in both.
 
-- **drone**: the CPU ray caster over an ifcopenshell tessellation (`drone.py`, `scene.py`). Needs no Datum;
+- **raycast**: the CPU ray caster over an ifcopenshell tessellation (`raycast.py`, `scene.py`). Needs no Datum;
   the first round of every model version pays the tessellation (88 to 252 s on the cabin).
 - **datum**: Ginnung Datum's `sense` (native-control 0.26) through the Datum chosen with
   `lite-step datum setup` (a local source today). The IFC is bundled by Datum's own bundler (seconds), an
@@ -20,7 +20,7 @@ element table: an element's index points into `sensor.scene.elements` and means 
   Datum's per-element boxes (`element.query`). A camera with lens distortion is rendered as its pinhole
   picture, large enough to cover the distorted one, and remapped here (nearest pixel): the survey owns the lens.
 
-`auto` takes Datum when one is chosen and usable here, else the drone, and says which in the log.
+`auto` takes Datum when one is chosen and usable here, else the ray caster, and says which in the log.
 """
 from __future__ import annotations
 
@@ -42,12 +42,15 @@ import numpy as np
 from tools.datum import stdio_engine
 
 from .camera import OrthoCamera, PerspectiveCamera
-from .drone import Drone, Frame
+from .raycast import Raycaster, Frame
 from .scene import SKIPPED_CLASSES, Element, Scene, _aggregation_parent
 
 logger = logging.getLogger(__name__)
 
-BACKENDS = ("auto", "datum", "drone")
+BACKENDS = ("auto", "datum", "raycast")
+#: the ray caster's name before 2026-12-06 ("drone" now means a camera flying in Datum, `live.py`); kept for one
+#: release so a `--sensor drone` or $LITE_STEP_SENSOR=drone already written still works
+_OLD_NAMES = {"drone": "raycast"}
 SENSE_BATCH = 64  # native-control 0.26: at most 64 cameras per sense
 MAX_SIDE = 8192
 LENS_OVERSAMPLE = 2.0
@@ -80,24 +83,24 @@ class Sensor(Protocol):
     def close(self) -> None: ...
 
 
-# --- drone ----------------------------------------------------------------------------------------------
+# --- raycast --------------------------------------------------------------------------------------------
 
-class DroneSensor:
-    backend = "drone"
+class RaycastSensor:
+    backend = "raycast"
 
     def __init__(self, scene: Scene):
         self.scene = scene
-        self._drone = Drone(scene)
+        self._caster = Raycaster(scene)
 
     @classmethod
-    def from_ifc(cls, ifc: str | Path, cache_dir: str | Path | None = None) -> DroneSensor:
+    def from_ifc(cls, ifc: str | Path, cache_dir: str | Path | None = None) -> RaycastSensor:
         return cls(Scene.from_ifc(ifc, cache_dir=cache_dir))
 
     def render(self, cam: Camera) -> Frame:
-        return self._drone.render(cam)
+        return self._caster.render(cam)
 
     def render_many(self, cams: Sequence[Camera]) -> list[Frame]:
-        return [self._drone.render(c) for c in cams]
+        return [self._caster.render(c) for c in cams]
 
     def close(self) -> None:
         pass
@@ -209,7 +212,7 @@ class DatumSensor:
         """Datum's bundle of this IFC, cached by its bytes (a round's snapshot is a new path every time)."""
         sha = _file_sha(self.ifc)
         # Absolute: the bundler runs in the Datum source, so a relative cache (`survey/.cache` from the CLI) would
-        # be written there and not found here (trial 4b, 2026-12-06: Datum fell back to the drone).
+        # be written there and not found here (trial 4b, 2026-12-06: Datum fell back to the ray caster).
         glb = Path(cache).resolve() / f"datum-bundle-{sha[:24]}" / "model.glb"
         if glb.exists() and glb.with_suffix(".meta.json").exists():
             return glb
@@ -226,7 +229,7 @@ class DatumSensor:
         els = [Element(i, e["globalId"] or f"#{i}", e.get("name"), e["ifcClass"]) for i, e in enumerate(meta["elements"])]
         drawn = len(els)
         parent = [-1] * drawn
-        # Parents come from the IFC's aggregation, walked as the drone's Scene walks it, never from meta.groups:
+        # Parents come from the IFC's aggregation, walked as the ray caster's Scene walks it, never from meta.groups:
         # a group there lists every descendant part, so a rebar of a wall inside a wall would be claimed by
         # whichever group came first (the villa: 517 parents differed).
         # Every aggregation level above, from the IFC without geometry (as Scene.attach_parents).
@@ -422,27 +425,29 @@ def datum_choice() -> tuple[Path, Path] | None:
     try:
         from tools.datum import locate  # noqa: PLC0415
         d = locate.read_config()
-    except Exception as exc:  # noqa: BLE001 - a broken choice is said, then the drone senses
-        logger.warning("[survey.sensor] the Datum choice cannot be read (%s); sensing with the drone", exc)
+    except Exception as exc:  # noqa: BLE001 - a broken choice is said, then the ray caster senses
+        logger.warning("[survey.sensor] the Datum choice cannot be read (%s); sensing with the ray caster", exc)
         return None
     if d is None or d.kind != "source" or d.path is None or d.godot is None:
         return None
     if not (Path(d.path) / "tools" / "ginnung_native").is_dir() or not Path(d.godot).is_file():
-        logger.warning("[survey.sensor] the chosen Datum (%s) is not a usable source here; sensing with the drone", d.path)
+        logger.warning("[survey.sensor] the chosen Datum (%s) is not a usable source here; sensing with the ray caster", d.path)
         return None
     return Path(d.path), Path(d.godot)
 
 
 def open_sensor(ifc: str | Path, backend: str = "auto", cache_dir: str | Path | None = None,
-                scene: Scene | None = None) -> DroneSensor | DatumSensor:
-    """A sensor for this IFC. `backend` auto: Datum when one is chosen and usable, else the drone.
-    $LITE_STEP_SENSOR overrides `auto` (datum or drone). A drone `scene` already built is reused."""
+                scene: Scene | None = None) -> RaycastSensor | DatumSensor:
+    """A sensor for this IFC. `backend` auto: Datum when one is chosen and usable, else the ray caster.
+    $LITE_STEP_SENSOR overrides `auto` (datum or raycast). A ray caster's `scene` already built is reused."""
+    backend = _OLD_NAMES.get(backend, backend)
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
     if backend == "auto":
         backend = os.environ.get("LITE_STEP_SENSOR", "auto")
+        backend = _OLD_NAMES.get(backend, backend)
         if backend not in BACKENDS:
-            raise ValueError(f"$LITE_STEP_SENSOR must be datum or drone, not {backend!r}")
+            raise ValueError(f"$LITE_STEP_SENSOR must be datum or raycast, not {backend!r}")
     if backend in ("auto", "datum"):
         choice = datum_choice()
         if choice is not None:
@@ -451,11 +456,11 @@ def open_sensor(ifc: str | Path, backend: str = "auto", cache_dir: str | Path | 
             except Exception as exc:
                 if backend == "datum":
                     raise SensorError(f"Datum cannot sense {Path(ifc).name}: {exc}") from exc
-                logger.warning("[survey.sensor] Datum cannot sense %s (%s); sensing with the drone", Path(ifc).name, exc)
+                logger.warning("[survey.sensor] Datum cannot sense %s (%s); sensing with the ray caster", Path(ifc).name, exc)
         elif backend == "datum":
             raise SensorError("no Datum to sense with: choose a local Datum source with `lite-step datum setup`")
-    logger.info("[survey.sensor] sensing %s with the drone", Path(ifc).name)
-    return DroneSensor(scene) if scene is not None else DroneSensor.from_ifc(ifc, cache_dir=cache_dir)
+    logger.info("[survey.sensor] sensing %s with the ray caster", Path(ifc).name)
+    return RaycastSensor(scene) if scene is not None else RaycastSensor.from_ifc(ifc, cache_dir=cache_dir)
 
 
 # --- looking: how every gate, fit and search renders --------------------------------------------------------
@@ -464,7 +469,7 @@ def open_sensor(ifc: str | Path, backend: str = "auto", cache_dir: str | Path | 
 #     frames = look_many(seeing, cams, label="ext-01")      # many: one call to Datum per 64 cameras
 #     lo, hi = bounds(seeing)                               # the model's box, or None
 #
-# `seeing` is a sensor (`open_sensor`) or a drone `Scene`, wrapped in a DroneSensor once and kept with it. Only
+# `seeing` is a sensor (`open_sensor`) or a `Scene`, wrapped in a RaycastSensor once and kept with it. Only
 # "which element is at this pixel, and how far" is asked of the engine; everything read off the photo (sky,
 # structure, ink), the fits, the gates and the evidence stay in Python. Watchers (`watch`) hear every camera
 # sensed, under its label (the survey source or the round): the live view (`live.py`) is one. A watcher that fails
@@ -476,13 +481,13 @@ _watchers: list[Watcher] = []
 
 
 def as_sensor(seeing):
-    """The sensor behind `seeing`: itself when it is one, else a drone sensor over the Scene (made once)."""
+    """The sensor behind `seeing`: itself when it is one, else a raycast sensor over the Scene (made once)."""
     if hasattr(seeing, "render_many") and hasattr(seeing, "backend"):
         return seeing
     kept = getattr(seeing, "_eyes_sensor", None)
     if kept is not None:
         return kept
-    s = DroneSensor(seeing)
+    s = RaycastSensor(seeing)
     try:
         object.__setattr__(seeing, "_eyes_sensor", s)  # kept with the scene: its BVH is built once
     except (AttributeError, TypeError):  # a scene with slots is wrapped again each time (still correct)
@@ -510,7 +515,7 @@ def look_many(seeing, cams: Sequence[Camera], *, label: str = "survey") -> list[
 
 def bounds(seeing) -> tuple[np.ndarray, np.ndarray] | None:
     """The model's axis-aligned box (lo, hi) in the model's frame, or None when it has no geometry.
-    A drone Scene has its vertices; Datum's table has a box per element."""
+    A `Scene` has its vertices; Datum's table has a box per element."""
     table = table_of(seeing)
     verts = getattr(table, "vertices", None)
     if verts is not None:
@@ -541,7 +546,7 @@ def unwatch(fn: Watcher) -> None:
 
 
 def tell(label: str, cams: Sequence[Camera]) -> None:
-    """Tell the watchers these cameras were sensed (also for renders made outside `look`, such as a drone
+    """Tell the watchers these cameras were sensed (also for renders made outside `look`, such as a ray caster
     round's worker processes)."""
     for fn in _watchers[:]:  # a watcher may unwatch itself
         try:
@@ -550,6 +555,6 @@ def tell(label: str, cams: Sequence[Camera]) -> None:
             logger.warning("[survey.sensor] a watcher failed on %d camera(s); sensing goes on", len(cams), exc_info=True)
 
 
-__all__ = ["BACKENDS", "DatumScene", "DatumSensor", "DroneSensor", "ElementTable", "Frame", "Sensor", "SensorError",
+__all__ = ["BACKENDS", "DatumScene", "DatumSensor", "RaycastSensor", "ElementTable", "Frame", "Sensor", "SensorError",
            "SKIPPED_CLASSES", "as_sensor", "bounds", "datum_choice", "elements_in_view", "look", "look_many", "open_sensor",
            "table_of", "tell", "unwatch", "watch", "write_elements_in_view"]

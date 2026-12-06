@@ -16,12 +16,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import PerspectiveCamera  # noqa: E402
 from tools.survey.camera import basis  # noqa: E402
 from tools.survey.depth import read_depth_map, run_depth  # noqa: E402
-from tools.survey.drone import Drone, rays  # noqa: E402
+from tools.survey.raycast import Raycaster, rays  # noqa: E402
 from tools.survey.intake import _record, add_source  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
 
@@ -47,7 +47,7 @@ CAM = PerspectiveCamera.look_at((0.0, -20.0, 6.0), (0.0, 0.0, 3.5), 50.0, W, H)
 
 
 def measured_z(scene) -> np.ndarray:
-    f = Drone(scene).render(CAM)
+    f = Raycaster(scene).render(CAM)
     _, _, fwd = basis(CAM.direction, CAM.up)
     z = f.depth * (rays(CAM)[..., 3:].astype(np.float64) @ fwd)
     return np.where(np.isfinite(z), z, 0.0).astype(np.float32) / S  # reconstruction units; 0 = no measurement
@@ -131,7 +131,7 @@ def test_depth_and_shape_write_what_their_frame_shows_closest_first(tmp_path, mo
     run_shape(tmp_path, sid)  # end to end through the sensor: the report, its overlay and the list
     for tool in ("depth", "shape"):
         seen = json.loads((tmp_path / "survey" / tool / f"{sid}-v1.elements.json").read_text())
-        assert seen["sensor"] == "drone" and seen["distanceFrom"] == "eye"
+        assert seen["sensor"] == "raycast" and seen["distanceFrom"] == "eye"
         assert seen["camera"] == CAM.to_contract() and (seen["imageW"], seen["imageH"]) == (W, H)
         names = [e["label"] for e in seen["elements"]]
         # the balcony's front edge (1.5 m out) is nearer the eye than the facade behind it

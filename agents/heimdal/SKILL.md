@@ -324,9 +324,9 @@ looks like from that camera, what stands in front of it, and whether something t
 element at all (it is in the picture and not in the list: missing, or hidden behind what is listed first).
 Hidden elements are not listed; a frame shows only what it sees.
 
-Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the drone (a CPU ray caster)
+Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the ray caster (a CPU ray caster)
 otherwise; `sensor` in each list says which. **Your scripts sense the same way:** open one sensor and render
-through `look`, never `Drone` directly: `s = open_sensor("output.ifc")` (`tools.survey.sensor`), then
+through `look`, never `Raycaster` directly: `s = open_sensor("output.ifc")` (`tools.survey.sensor`), then
 `look(s, cam, label="ext-01")` or `look_many(s, cams, label="ext-01")` (also `tools.survey.sensor`), and `s.close()`.
 So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`, `inspect`) see the same model through
 the same engine, and the gates (`intake`, `refine_perspective_silhouette`) take that sensor as their `scene`.

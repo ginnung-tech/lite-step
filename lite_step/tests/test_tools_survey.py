@@ -250,7 +250,7 @@ def test_a_viewer_sky_gradient_is_background_and_draws_no_edge():
 def test_with_no_model_a_picture_is_kept_and_nothing_is_asked(tmp_path, capsys):
     # Staging 2026-11-26: a carport to build from a picture, no model yet, and the person was told to mark four
     # points on the model. With nothing to line up with, the picture waits for a model; no question is written.
-    # Nothing here ray casts: no model, so no drone.
+    # Nothing here ray casts: no model, so no ray caster.
     import json
 
     from tools.survey.__main__ import main

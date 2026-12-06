@@ -20,9 +20,9 @@ import sys
 
 import pytest
 
-# The survey senses with the drone in tests, even where a Datum is chosen (`lite-step datum setup`): a unit
+# The survey senses with the ray caster in tests, even where a Datum is chosen (`lite-step datum setup`): a unit
 # test never starts an engine window. The real-Datum tests pass their Datum explicitly.
-os.environ.setdefault("LITE_STEP_SENSOR", "drone")
+os.environ.setdefault("LITE_STEP_SENSOR", "raycast")
 # Nor does a test fly drones in a Datum app the person has open on this PC (tools/survey/live.py).
 os.environ.setdefault("LITE_STEP_LIVE_VIEW", "0")
 

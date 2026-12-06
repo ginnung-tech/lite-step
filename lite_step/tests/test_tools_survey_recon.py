@@ -17,11 +17,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
-# the drone needs no extra package: without embreex or Open3D it casts rays with NumPy
+# the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
 from tools.survey import OrthoCamera, PerspectiveCamera  # noqa: E402
 from tools.survey.camera import basis  # noqa: E402
-from tools.survey.drone import Drone  # noqa: E402
+from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.recon import ReconError, import_frames, read_colmap, read_transforms, umeyama  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
 from tools.survey.shape import view_check  # noqa: E402
@@ -77,10 +77,10 @@ def _reconstruction(tmp_path):
     """images/ rendered from CAMS, and a COLMAP text model of them in the reconstruction's frame."""
     img_dir = tmp_path / "images"
     img_dir.mkdir()
-    drone = Drone(SCENE)
+    caster = Raycaster(SCENE)
     imgs, cams_txt = [], ["1 PINHOLE %d %d %.6f %.6f %.1f %.1f" % (W, H, CAMS[0].focal_px, CAMS[0].focal_px, W / 2, H / 2)]
     for i, cam in enumerate(CAMS):
-        hit = drone.render(cam).hit
+        hit = caster.render(cam).hit
         img = np.full((H, W, 3), 235, np.uint8)
         img[hit] = (60, 60, 60)
         cv2.imwrite(str(img_dir / f"f{i:03d}.png"), img)
@@ -169,20 +169,20 @@ def test_a_transforms_json_in_the_opengl_convention_reads_the_same_cameras(tmp_p
 
 def test_a_drawing_fitted_to_the_wrong_side_of_the_model_is_flagged_and_the_right_side_is_not():
     south = OrthoCamera((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 15.0, 1.0, 130.0, 220.0, W, H)
-    drone = Drone(SCENE)
-    picture = drone.render(south).hit  # the true south elevation, as a drawing would show it
+    caster = Raycaster(SCENE)
+    picture = caster.render(south).hit  # the true south elevation, as a drawing would show it
     labels = [e.label for e in SCENE.elements]
     from tools.survey.shape import compare
 
-    ok = view_check(picture, drone, south, labels, compare(picture, *_frame(drone, south), south, labels)["iou"])
+    ok = view_check(picture, caster, south, labels, compare(picture, *_frame(caster, south), south, labels)["iou"])
     assert "warning" not in ok
     north = OrthoCamera((0.0, -1.0, 0.0), (0.0, 0.0, 1.0), 15.0, 1.0, 130.0, 220.0, W, H)  # the title said north
-    iou = compare(picture, *_frame(drone, north), north, labels)["iou"]
-    bad = view_check(picture, drone, north, labels, iou)
+    iou = compare(picture, *_frame(caster, north), north, labels)["iou"]
+    bad = view_check(picture, caster, north, labels, iou)
     assert "warning" in bad and "--view north is likely the wrong view" in bad["warning"]
     assert max(bad["alternatives"], key=lambda a: a["iou"])["view"] == "south"
 
 
-def _frame(drone, cam):
-    f = drone.render(cam)
+def _frame(caster, cam):
+    f = caster.render(cam)
     return f.element, f.depth
