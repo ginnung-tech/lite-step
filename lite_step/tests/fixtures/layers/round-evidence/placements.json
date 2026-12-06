@@ -1,0 +1,83 @@
+{
+  "note": "Where a record lives decides whether it may say `round` (layers 1.5). Each case puts a record (`base`, changed by `set` / `delete` as in invalid.json) at `at`, a path from the project's root. `refusedAt` is the path a reader names, or null when it reads the record. `alsoLoaded` is a record already loaded from another folder.",
+  "cases": [
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "at": "survey/rounds/3/evidence/r3-box-top/scene.json",
+      "refusedAt": null,
+      "why": "a round's scene in its round's folder"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "at": "survey/rounds/4/evidence/r3-box-top/scene.json",
+      "refusedAt": "round",
+      "why": "round differs from its folder"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "delete": [
+        "round"
+      ],
+      "at": "survey/rounds/3/evidence/r3-box-top/scene.json",
+      "refusedAt": "round",
+      "why": "a record in a round's folder without round"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "at": "model/evidence/r3-box-top/scene.json",
+      "refusedAt": "round",
+      "why": "a kept scene is not a round's"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "delete": [
+        "round"
+      ],
+      "at": "model/evidence/r3-box-top/scene.json",
+      "refusedAt": null,
+      "why": "a 1.1 scene kept under model/ without round"
+    },
+    {
+      "base": "box-layer/layer.json",
+      "set": {
+        "layers": "1.5",
+        "round": 3
+      },
+      "at": "survey/rounds/3/layers/box-layer/layer.json",
+      "refusedAt": null,
+      "why": "a round's layer"
+    },
+    {
+      "base": "box-layer/layer.json",
+      "set": {
+        "layers": "1.5",
+        "round": 3
+      },
+      "at": "model/layers/box-layer/layer.json",
+      "refusedAt": "round",
+      "why": "a kept layer is not a round's"
+    },
+    {
+      "base": "box-layer/layer.json",
+      "at": "survey/rounds/3/layers/box-layer/layer.json",
+      "refusedAt": "round",
+      "why": "a round's folder holds a layer without round"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "delete": [
+        "round"
+      ],
+      "at": "model/evidence/r3-box-top/scene.json",
+      "alsoLoaded": "survey/rounds/3/evidence/r3-box-top/scene.json",
+      "refusedAt": "id",
+      "why": "an id already loaded from another folder"
+    },
+    {
+      "base": "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json",
+      "at": "survey/rounds/03/evidence/r3-box-top/scene.json",
+      "refusedAt": "round",
+      "why": "a round folder with a leading zero is not round 3"
+    }
+  ]
+}

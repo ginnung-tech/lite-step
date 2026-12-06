@@ -284,7 +284,10 @@ Reads only the working directory (the model, and `survey/` with `sources.json`, 
 and the ink masks `ink/{source}.png`, class 1 = structure) and writes only `survey/rounds/{n}/`: per shot a
 report (precision, recall, per element group its support, the axes it was measured along and the shift that
 would line it up, ink the model lacks as world boxes at the model's depth) and a WebP overlay, then
-`consensus.json` and `round.json` last. Consensus solves each element's shifts from all views together in 3D
+`consensus.json`, one evidence scene per consensus shift in `rounds/{n}/evidence/r{n}-<element>/` (layers
+1.5, `round: n`, for Datum; none, with a warning, when the working directory has no git commit to name), and
+`round.json` last. Before it runs, a round deletes every earlier round's folder (survey 1.7: round assets are
+temporary; git history keeps them). Consensus solves each element's shifts from all views together in 3D
 (views at right angles share one axis), counts sources by their root plate, says `two_sources` only when two
 sources see the displacement's direction, and reports directions no view sees as unknown, never zero. The
 model is measured from a snapshot (its sha256 is in `round.json`); the pool starts processes fresh (never

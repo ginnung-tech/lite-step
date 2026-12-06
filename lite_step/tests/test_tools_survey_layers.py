@@ -52,13 +52,31 @@ def _change(doc: dict, path: str, value=None, delete: bool = False) -> None:
 # ------------------------------------------------------------------ the contract
 
 @pytest.mark.parametrize("rel", ["box-layer/layer.json", "box-layer/cloud/points.json", "box-layer/frames.json",
-                                 "box-evidence/scene.json", "box-evidence/cloud/points.json", "box-evidence/frames.json"])
+                                 "box-evidence/scene.json", "box-evidence/cloud/points.json", "box-evidence/frames.json",
+                                 "round-evidence/survey/rounds/3/evidence/r3-box-top/scene.json"])
 def test_the_contracts_records_are_accepted(rel):
     assert CHECKS[Path(rel).name](_load(rel)) is None
 
 
+LATER_LAYERS = ("1.1", "1.2", "1.3", "1.4", "1.5")
+
+
+def _not_read_here(case: dict) -> str | None:
+    """Lite-STEP writes and reads layer records 1.0 (and evidence scenes 1.0 and 1.1): a case about a later layer
+    record (its base is not vendored, or it sets a later `layers`) is the engine's to check, not this reader's."""
+    if not (FIXTURES / case["base"]).is_file():
+        return f"{case['base']} is a later layer record (not vendored here)"
+    version = case.get("set", {}).get("layers")
+    if version in LATER_LAYERS:  # an unknown version (2.0) is still this reader's to refuse
+        return f"a layers {version} record"
+    return None
+
+
 @pytest.mark.parametrize("case", _load("invalid.json")["cases"], ids=lambda c: c["why"])
 def test_each_refusal_names_its_field(case):
+    why_not = _not_read_here(case)
+    if why_not:
+        pytest.skip(why_not)
     doc = _load(case["base"])
     for key, value in case.get("set", {}).items():
         _change(doc, key, value)

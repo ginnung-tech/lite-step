@@ -204,9 +204,9 @@ def request(n):
 def test_only_the_openings_tell_a_lattice_from_solid_bars(tmp_path):
     wd = openings_survey(tmp_path)
     lat = run_round(wd, request(1), workers=1, scene=lattice_scene())
+    rep_l = json.loads((wd / "survey/rounds/1/shots/a-all.json").read_text())  # round 2 deletes round 1 (survey 1.7)
     sol = run_round(wd, request(2), workers=1, scene=solid_scene())
     assert lat["status"] == "done" and sol["status"] == "done", (lat.get("error"), sol.get("error"))
-    rep_l = json.loads((wd / "survey/rounds/1/shots/a-all.json").read_text())
     rep_s = json.loads((wd / "survey/rounds/2/shots/a-all.json").read_text())
     # the structure score cannot tell them apart: every ink pixel lies on the solid block too
     assert rep_s["recall"] == pytest.approx(1.0) and rep_l["recall"] == pytest.approx(1.0)

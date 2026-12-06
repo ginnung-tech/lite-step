@@ -294,6 +294,12 @@ behind a lattice face a photo is near-solid structure and the structure score ca
 solid bars. Spend detail where a source shows it: every element costs compile, tessellation and every
 round.
 
+**A round lives until the next one** (survey 1.7). `inspect` for round N deletes `survey/rounds/<m>/` for every
+m < N before it runs, so commit what you need from a round (its numbers in your BCF comment) before asking for
+the next. Each consensus shift also becomes an evidence scene, `rounds/N/evidence/r<N>-<element>/scene.json`
+(layers 1.5): the element's box, the displacement as a measurement, and the perspective sources' pictures as
+frames. Datum lists it with its round, so the person can open the finding and look; it goes with the round.
+
 **What each frame shows: `*.elements.json`.** Every frame the tools measure through (a round's shot, a `shape`,
 a `depth`) gets a list next to its report: `rounds/N/shots/{shot}.elements.json`,
 `shape/{source}-v{camera}.elements.json`, `depth/{source}-v{camera}.elements.json`. It lists the model's
