@@ -313,7 +313,7 @@ the elements seen, closest first, with `depthM`, `visibleShare`, `screenBox` and
 and `recon` keep the drone: they fit against the triangles anyway, so the scene is built regardless.
 
 ```bash
-python -m tools.survey parity --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN]
+python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 ```
 
 renders eight cameras around the model (four perspective corners, one with lens distortion, a plan, a front

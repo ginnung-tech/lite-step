@@ -222,6 +222,24 @@ class ParityMeasure(unittest.TestCase):
         self.assertFalse(r.passes)
 
 
+class ParityCommand(unittest.TestCase):
+    def test_paths_stay_inside_the_working_directory(self):
+        import contextlib
+        import io
+        import tempfile
+
+        from tools.survey.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp:
+            for extra in (["--model", "../m.ifc"], ["--model", "m.ifc", "--cameras", "../c.json"],
+                          ["--model", "m.ifc", "--out", "../r.json"]):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), mock.patch.object(parity, "run") as run:
+                    code = main(["parity", "--workdir", tmp, *extra])
+                self.assertEqual(code, 2, extra)
+                self.assertIn("outside", buf.getvalue())
+                run.assert_not_called()
+
+
 @unittest.skipUnless(os.environ.get("LITE_STEP_TEST_DATUM") and os.environ.get("GODOT_BIN"),
                      "set LITE_STEP_TEST_DATUM (a Datum source) and GODOT_BIN to sense with Datum")
 class RealDatum(unittest.TestCase):

@@ -9,7 +9,7 @@ python -m tools.survey cameras --workdir DIR (--colmap DIR | --transforms FILE) 
 python -m tools.survey depth --workdir DIR --source ID --depth-map FILE [--scale S] [--ray]
 python -m tools.survey shape --workdir DIR --source ID [--elements A,B] [--window u0,u1,v0,v1]
 python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)
-python -m tools.survey parity --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
+python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
 
 from __future__ import annotations
@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     scn.add_argument("--model-commit", help="the model commit the claim was measured on (default: the workdir's HEAD)")
     scn.add_argument("--out", help="default: <workdir>/model/evidence/<id>")
     par2 = sub.add_parser("parity", help="drone vs Datum: render the same cameras with both and compare per pixel")
+    par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
     par2.add_argument("--cameras", help="JSON: a list (or a {name: camera} object) of survey cameras; default: eight "
                                         "around the model")
@@ -379,17 +380,25 @@ def _viewer_camera(bcfv: Path, picture: Path) -> dict:
 
 def _parity(args) -> int:
     from . import parity
+    from .intake import IntakeError, confined
 
     w, h = (int(v) for v in args.size.lower().split("x"))
-    cams = parity.load_cameras(args.cameras) if args.cameras else None
     if bool(args.datum) != bool(args.godot):
         print(json.dumps({"error": "--datum and --godot go together"}))
         return 2
-    report = parity.run(args.model, cams, (w, h), cache_dir=args.cache_dir,
+    try:  # every path read or written stays inside the working directory, as in the other commands
+        model = confined(args.workdir, args.model)
+        cams = parity.load_cameras(confined(args.workdir, args.cameras)) if args.cameras else None
+        out = confined(args.workdir, args.out) if args.out else None
+        cache = confined(args.workdir, args.cache_dir) if args.cache_dir else None
+    except IntakeError as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    report = parity.run(model, cams, (w, h), cache_dir=cache,
                         source=Path(args.datum) if args.datum else None, godot=Path(args.godot) if args.godot else None)
     text = json.dumps(report, indent=1)
-    if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
+    if out is not None:
+        out.write_text(text, encoding="utf-8")
     print(text)
     return 0 if report["passes"] else 1
 
