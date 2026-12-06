@@ -3,13 +3,17 @@
     lite-step datum setup [--source DIR --godot FILE | --none]   choose the Datum to use (asks when no flags)
     lite-step datum status                              which Datum is chosen, and whether it works
     lite-step render output.ifc [--out DIR] [--size N] [--sides north south ...]
-    lite-step datum open [PROJECT | model.py | model.ifc] [--evidence ID] [--play RUN]   show it to the person
+    lite-step datum open [PROJECT | model.py | model.ifc] [--evidence ID] [--play RUN] [--align QUESTION]
 
 ``setup`` looks, in this order, for an installed Datum (the installer is coming), then asks for a local
 Datum source (a clone of ``ginnung-tech/datum-source``), then offers to download the headless renderer
 or the full app for this platform from ``ginnung-tech/datum``'s releases (coming). The choice is kept in
 ``~/.ginnung/datum.json``. No Datum is a choice too (``--none``, or Enter to every question): it is
 kept, nothing asks again, and the workflows that need Datum refuse with exit 2 and say so.
+
+``open --align QUESTION`` then lays an ``align`` question's picture over the view: the person flies the camera
+until the model sits on it and presses Use this camera, which writes their camera into the question (Heimdal
+freezes it through its gate: ``python -m tools.survey answer --question QUESTION``).
 
 ``open`` puts a model in front of the person, in the Datum window: a project (the Git clone holding
 ``model/output.py``; the default is the one around this folder) opens with its layers, evidence scenes
@@ -368,6 +372,12 @@ def _open_cmd(a: argparse.Namespace) -> int:
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED
+    if a.align:
+        if steps[0][0] != "open":
+            print("error: --align needs a project (the question and its picture are the project's survey/): "
+                  "name the project folder, not a model file", file=sys.stderr)
+            return EXIT_UNAVAILABLE
+        steps.append(["align", "open", a.align])
     if a.evidence:
         steps.append(["evidence", "open", a.evidence])
     if a.play:
@@ -425,6 +435,8 @@ def main(argv: list[str]) -> int:
     o = sub.add_parser("open", help="show a project or a model in the Datum window")
     o.add_argument("target", nargs="?", help="a project folder (default: the one around here), a .py model or a .ifc")
     o.add_argument("--evidence", metavar="ID", help="then open this evidence scene (model/evidence/<ID>)")
+    o.add_argument("--align", metavar="QUESTION", help="then lay this align question's picture over the view, for the "
+                   "person to fly the camera onto it (survey/questions/<QUESTION>.json; Datum native-control 0.28)")
     o.add_argument("--play", metavar="RUN", help="then play this simulation result (its run id)")
     o.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
     o.set_defaults(fn=_open_cmd)

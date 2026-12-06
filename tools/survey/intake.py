@@ -226,10 +226,53 @@ def add_source(workdir: str | Path, picture: str | Path, *, kind: str, title: st
         "title": (title or pic.name)[:300], "addedBy": added_by, "addedAt": now,
     }
     entry.update(_optional(origin, viewer_camera, illustrative))
+    if kind in RELATABLE_KINDS and not illustrative:
+        same = _same_as(s, table["sources"], dest, digest)
+        if same is not None:
+            entry["sameAs"] = same
     table["version"] = VERSION
     table["sources"].append(entry)
     _write(s / SOURCES, table)
     return entry
+
+
+#: pictures of the building that may be copies of each other (survey 1.8 `sameAs`); drawings and text are not
+RELATABLE_KINDS = ("photo", "screenshot", "perspective", "sketch")
+
+
+def _same_as(survey: Path, sources: list[dict], dest: Path, digest: str) -> dict | None:
+    """The earlier source this picture is a copy, crop or mirror of (the closest), or None."""
+    from .relate import relate, thumbnail
+
+    new = thumbnail(dest, digest)
+    if new is None:
+        return None
+    found: list[tuple[int, float, dict, int]] = []
+    rank = {"copy": 0, "mirror": 1, "crop": 2, "uncropped": 3}
+    unread: list[int] = []
+    for at, e in enumerate(sources):
+        if e.get("kind") not in RELATABLE_KINDS or e.get("illustrative"):
+            continue
+        old = thumbnail(confined(survey, e["file"]), e["sha256"])
+        if old is None:
+            unread.append(at)
+            continue
+        r = relate(new, old)
+        if r is not None:
+            found.append((rank[r["how"]], float(r["diff"]), {"source": e["id"], **r, "by": "heimdal"}, at))
+    # Logged by position in sources.json (0-based), never by a name read from it: what a file holds is not
+    # written into the log (Sonar S5145).
+    if unread:
+        logger.warning("[survey.intake] %d earlier picture(s) could not be read to compare with the new one: "
+                       "sources.json positions %s", len(unread), [int(i) for i in unread])
+    if not found:
+        return None
+    found.sort(key=lambda t: (t[0], t[1]))
+    same = found[0][2]
+    logger.info("[survey.intake] the new picture is a %s of sources.json position %d (diff %.4f); %d other match(es)",
+                ("copy", "mirror", "crop", "uncropped")[found[0][0]], int(found[0][3]), float(found[0][1]),
+                len(found) - 1)
+    return same
 
 
 def _unique_id(taken: set[str], base: str) -> str:
@@ -940,6 +983,105 @@ def answer_align(workdir: str | Path, question_id: str, choice: str, *, now: str
     return out
 
 
+def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, method: str, now: str, reason: str,
+                model_version: int | None = None, seed: dict | None = None) -> dict:
+    """Freeze a camera that came with no control points (survey 1.8): the person's, set in Datum (`person`), or
+    one Heimdal's own script solved (`registration`, from `seed`), through the same gate as any other camera.
+
+    The gate is the picture's. A photo (it has sky): its outline on the model's (`OUTLINE_GATE`) and the model not
+    in clear sky. Any other picture: the model's pixels on its structure (`VIEWER_GATE`) and the outline. The camera
+    is recorded passed or failed, with the gate it missed in `reason`; returns the camera entry."""
+    from .camera import camera_from_contract
+    from .drone import Drone
+    from .ink import sky_mask
+    from .overlay import agreement, outline_agreement
+
+    if method not in ("person", "registration"):
+        raise IntakeError(f"gate_camera freezes a person's or a solved camera, not {method!r}")
+    if method == "registration" and (seed is None or model_version is None):
+        raise IntakeError("a solved camera (registration) needs the camera it started from (seed) and the model version")
+    wd = Path(workdir)
+    src = _source(wd, source_id)
+    if src["kind"] == "text" or src.get("illustrative"):
+        raise IntakeError(f"{source_id} is not a picture to fit")
+    img = _read_image(confined(survey_dir(wd), src["file"]))
+    h, w = img.shape[:2]
+    if int(camd.get("imageW", -1)) != w or int(camd.get("imageH", -1)) != h:
+        raise IntakeError(f"{source_id}: the camera is {camd.get('imageW')}x{camd.get('imageH')}, the picture {w}x{h}")
+    cam = camera_from_contract(camd)
+    hit = Drone(scene).render(cam).hit
+    structure = structure_mask(img)
+    a = agreement(structure, hit, tol_px=TOL_PX)
+    agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4), "sourceWithinPx": round(a.source_within_px, 4),
+             "outlineWithinPx": round(outline_agreement(structure, hit, TOL_PX), 4)}
+    sky_info = None
+    missed: list[str] = []
+    if not hit.any():
+        missed.append("the camera sees none of the model")
+    else:
+        if agree["outlineWithinPx"] < OUTLINE_GATE:
+            missed.append(f"{agree['outlineWithinPx']:.0%} of the picture's outline lies on the model's, under the "
+                          f"{OUTLINE_GATE:.0%} gate")
+        if sky_mask(img).mean() >= SKY_SHARE:
+            in_sky, apex_gap = sky_overlap(img, hit)
+            sky_info = {"modelInSky": round(in_sky, 4), "apexGapPx": round(apex_gap, 1)}
+            if in_sky > MODEL_IN_SKY_GATE or apex_gap > APEX_SKY_GAP_PX:
+                missed.append(f"{in_sky:.0%} of the model lands in clear sky (apex gap {apex_gap:.0f} px)")
+        elif agree["modelWithinPx"] < VIEWER_GATE:
+            missed.append(f"{agree['modelWithinPx']:.0%} of the model's pixels lie on the picture's structure, under "
+                          f"the {VIEWER_GATE:.0%} gate")
+    passed = not missed
+    cams = _read(survey_dir(wd) / CAMERAS, "cameras")
+    version = _next_version(cams, source_id)
+    said = reason if passed else f"{'; '.join(missed)}. {reason}"
+    entry: dict[str, Any] = {
+        "source": source_id, "version": version, "camera": camd, "method": method, "residualMm": 0.0,
+        "gate": "passed" if passed else "failed", "frozenAt": now, "reason": said[:500],
+        "overlay": _save_overlay(wd, source_id, version, img, hit), "agreement": agree,
+    }
+    if sky_info is not None:
+        entry["skyOverlap"] = sky_info
+    if method == "registration":
+        entry["modelVersion"] = int(model_version)
+        entry["seed"] = seed
+    _record(wd, entry)
+    return entry
+
+
+def answer_camera(workdir: str | Path, question_id: str, scene, *, now: str) -> dict:
+    """The person set the camera in Datum (survey-question 1.6, `answer.camera`, `cameraFrom: "datum"`): freeze it
+    as the source's next camera (method `person`) through the gate. A camera that fails is kept as failed, and the
+    person is asked again, told why. Run again on the same answer, it reports the camera already frozen."""
+    wd = Path(workdir)
+    qpath = confined(survey_dir(wd), f"questions/{_check_id(question_id)}.json")
+    if not qpath.exists():
+        raise IntakeError(f"no question {question_id}")
+    q = json.loads(qpath.read_text(encoding="utf-8"))
+    ans = q.get("answer") or {}
+    if q.get("kind") != "align" or not isinstance(ans.get("camera"), dict) or ans.get("cameraFrom") != "datum":
+        raise IntakeError(f"question {question_id} has no camera set in Datum to freeze (answer.camera, cameraFrom datum)")
+    src = _source(wd, q["source"])
+    marker = f"({question_id}, datum {ans.get('at', '')})"
+    cams = _read(survey_dir(wd) / CAMERAS, "cameras")
+    done = [c for c in cams["cameras"] if c["source"] == src["id"] and c.get("reason", "").endswith(marker)]
+    if done:
+        entry = done[-1]
+    else:
+        words = " ".join(str(ans.get("words", "")).split())[:300]
+        entry = gate_camera(wd, src["id"], ans["camera"], scene, method="person", now=now,
+                            reason=f"set by the person in Datum: \"{words}\" {marker}")
+        if entry["gate"] != "passed":
+            cut = entry["reason"].rfind(". set by the person")
+            why = entry["reason"][:cut] if cut > 0 else entry["reason"]
+            ask_align(wd, src["id"], now=now, topic=q.get("bcfTopic"),
+                      question=(f"The camera you set in Datum does not line the model up with this picture yet: {why}. "
+                                "Could you try again, or click points on the picture and the model?"))
+    out = _result(src, entry)
+    out["question"] = question_id
+    out["outlineWithin2px"] = entry["agreement"]["outlineWithinPx"]
+    return out
+
+
 def _latest_passed_camera_version(survey: Path, source_id: str) -> int:
     cams = _read(survey / CAMERAS, "cameras")["cameras"]
     passed = [int(c["version"]) for c in cams if c["source"] == source_id and c.get("gate") == "passed"]
@@ -1029,7 +1171,7 @@ def write_index(workdir: str | Path, *, now: str) -> dict:
 
 
 __all__ = ["FAR_POSE_DIAGONALS", "FAR_POSE_FLOOR_M", "NO_PLAUSIBLE_POSE", "IntakeError", "add_partials",
-           "answer_align", "candidate_poses", "check_face_rotations", "distance_to_box", "far_pose_margin",
+           "answer_align", "answer_camera", "gate_camera", "candidate_poses", "check_face_rotations", "distance_to_box", "far_pose_margin",
            "pose_label", "pose_warnings", "scene_box", "sky_overlap", "add_source", "ask_align", "camera_from_bcfv", "camera_to_bcf",
            "check_points", "fit_points", "fit_viewer", "no_fit", "structure_mask", "survey_dir", "write_index",
            "write_photo_ink"]

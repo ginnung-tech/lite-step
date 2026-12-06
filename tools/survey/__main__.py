@@ -86,10 +86,22 @@ def main(argv: list[str] | None = None) -> int:
     shp.add_argument("--tol-mm", type=float, default=100.0)
     shp.add_argument("--threshold", type=int, default=200, help="a drawing's ink: darker than this")
     shp.add_argument("--close-m", type=float, default=0.3, help="gaps in a drawing's outline up to this close")
-    ans = sub.add_parser("answer", help="the person picked a candidate pose: freeze it")
+    ans = sub.add_parser("answer", help="the person answered an align question: freeze the pose they picked, or the "
+                         "camera they set in Datum")
     ans.add_argument("--workdir", default=".")
     ans.add_argument("--question", required=True)
-    ans.add_argument("--choice", required=True)
+    ans.add_argument("--choice", help="a candidate pose the person picked; without it, the camera they set in Datum "
+                     "(answer.camera, survey 1.8) is frozen through the gate")
+    ans.add_argument("--model", default="output.ifc", help="the model the gate checks a Datum camera against")
+    cam = sub.add_parser("camera", help="freeze a camera your own script solved (a refined pose) through the gate, as "
+                         "method registration; a pose kept anywhere else is a draft nothing reads")
+    cam.add_argument("--workdir", default=".")
+    cam.add_argument("--source", required=True)
+    cam.add_argument("--camera", required=True, help="the solved camera (a survey camera JSON, the picture's size)")
+    cam.add_argument("--seed", required=True, help="the camera the solve started from (JSON)")
+    cam.add_argument("--model-version", type=int, required=True, help="the model version it was solved against")
+    cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
+    cam.add_argument("--model", default="output.ifc")
     ans.add_argument("--words")
     idx = sub.add_parser("index", help="write survey/index.json (last, after the files are kept)")
     idx.add_argument("--workdir", default=".")
@@ -182,14 +194,33 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": str(e)}))
             return 2
     if args.cmd == "answer":
-        from .intake import answer_align
+        from .intake import answer_align, answer_camera
 
         try:
-            print(json.dumps(answer_align(args.workdir, args.question, args.choice, now=_now(), words=args.words)))
+            if args.choice:
+                out = answer_align(args.workdir, args.question, args.choice, now=_now(), words=args.words)
+            else:  # survey 1.8: the camera the person set in Datum, through the gate
+                out = answer_camera(args.workdir, args.question, _scene_of(args), now=_now())
+            print(json.dumps(out))
         except (ValueError, OSError) as e:
             print(json.dumps({"error": str(e)}))
             return 2
-        return 0
+        return 0 if out.get("fit", "passed") == "passed" else 1
+    if args.cmd == "camera":
+        from .intake import confined, gate_camera
+
+        try:
+            wd = Path(args.workdir)
+            camd = json.loads(confined(wd, args.camera).read_text(encoding="utf-8"))
+            seed = json.loads(confined(wd, args.seed).read_text(encoding="utf-8"))
+            entry = gate_camera(wd, args.source, camd, _scene_of(args), method="registration", now=_now(),
+                                reason=args.reason, model_version=args.model_version, seed=seed)
+        except (ValueError, OSError) as e:
+            print(json.dumps({"error": str(e)}))
+            return 2
+        print(json.dumps({"source": args.source, "cameraVersion": entry["version"], "fit": entry["gate"],
+                          "reason": entry["reason"], "overlay": entry["overlay"], "agreement": entry["agreement"]}))
+        return 0 if entry["gate"] == "passed" else 1
     if args.cmd in ("partials", "ink"):
         from .intake import add_partials, confined, write_photo_ink
 
@@ -332,6 +363,18 @@ def _shape(args) -> int:
     if len(r["findings"]) > 12:
         print(f"- ... {len(r['findings']) - 12} more in survey/shape/{args.source}-v{r['cameraVersion']}.json")
     return 0
+
+
+def _scene_of(args):
+    """The model the gate checks a camera against (`--model`, inside the workdir), tessellated once per IFC."""
+    from .intake import IntakeError, confined
+    from .scene import Scene
+
+    wd = Path(args.workdir)
+    model = confined(wd, args.model)
+    if not model.exists():
+        raise IntakeError(f"no model at {args.model}: a camera is checked against the model it lines up")
+    return Scene.from_ifc(model, cache_dir=wd / "survey" / ".cache")
 
 
 def _now() -> str:

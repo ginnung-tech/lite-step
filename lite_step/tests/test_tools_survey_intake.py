@@ -260,3 +260,88 @@ def test_a_subset_the_check_cannot_fit_is_named_in_the_log_not_skipped_silently(
     with caplog.at_level("WARNING", logger="tools.survey.intake"):
         check_points(pts, W, H)
     assert "without point 5" in caplog.text and "one straight line" in caplog.text
+
+
+# --- survey 1.8: a camera with no control points, through the same gate -------------------------------------
+
+
+def _datum_answer(tmp: Path, camd: dict, qid: str = "q-align-site", at: str = "2026-12-06T10:00:00Z") -> None:
+    """What Datum writes when the person presses Use this camera (survey-question 1.6)."""
+    q = {"version": "1.6", "id": qid, "kind": "align", "blocking": False, "askedAt": NOW, "source": "site", "points": 4,
+         "question": "Line it up?", "status": "answered",
+         "answer": {"words": "the beam  on the beam", "camera": camd, "cameraFrom": "datum", "at": at}}
+    d = tmp / "survey" / "questions"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{qid}.json").write_text(json.dumps(q), encoding="utf-8")
+
+
+def test_the_camera_the_person_set_in_datum_is_frozen_through_the_gate_once(tmp_path):
+    from tools.survey.intake import answer_camera
+
+    add_source(tmp_path, screenshot(tmp_path), kind="photo", title="Site", now=NOW, source_id="site")
+    _datum_answer(tmp_path, CAM.to_contract())
+    r = answer_camera(tmp_path, "q-align-site", scene(), now=NOW)
+    assert r["fit"] == "passed" and r["cameraVersion"] == 1 and r["question"] == "q-align-site"
+    cam = table(tmp_path, "cameras.json")["cameras"][0]
+    assert cam["method"] == "person" and cam["gate"] == "passed" and cam["residualMm"] == 0.0
+    assert cam["camera"] == CAM.to_contract() and cam["agreement"]["outlineWithinPx"] >= 0.85
+    assert '"the beam on the beam"' in cam["reason"] and cam["reason"].endswith("(q-align-site, datum 2026-12-06T10:00:00Z)")
+    again = answer_camera(tmp_path, "q-align-site", scene(), now=NOW)
+    assert again["cameraVersion"] == 1 and len(table(tmp_path, "cameras.json")["cameras"]) == 1  # once per answer
+
+
+def test_a_datum_camera_that_misses_is_kept_failed_and_the_person_is_asked_again_with_the_reason(tmp_path):
+    from tools.survey.intake import answer_camera
+
+    add_source(tmp_path, screenshot(tmp_path), kind="photo", title="Site", now=NOW, source_id="site")
+    off = PerspectiveCamera.look_at((14.0, -22.0, 9.0), (5.0, 0.0, 6.0), 45.0, W, H)  # turned away from the photo's
+    _datum_answer(tmp_path, off.to_contract())
+    r = answer_camera(tmp_path, "q-align-site", scene(), now=NOW)
+    assert r["fit"] == "failed"
+    cam = table(tmp_path, "cameras.json")["cameras"][0]
+    assert cam["gate"] == "failed" and cam["method"] == "person" and "gate" in cam["reason"]
+    q = json.loads((tmp_path / "survey/questions/q-align-site.json").read_text(encoding="utf-8"))
+    assert q.get("status", "open") == "open" and "answer" not in q  # asked again
+    assert "does not line the model up" in q["question"] and "gate" in q["question"]
+
+
+def test_an_answer_without_a_datum_camera_is_refused_by_name(tmp_path):
+    from tools.survey.intake import answer_camera
+
+    add_source(tmp_path, screenshot(tmp_path), kind="photo", title="Site", now=NOW, source_id="site")
+    _datum_answer(tmp_path, CAM.to_contract())
+    q = tmp_path / "survey/questions/q-align-site.json"
+    doc = json.loads(q.read_text(encoding="utf-8"))
+    doc["answer"].pop("cameraFrom")
+    q.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(IntakeError, match="no camera set in Datum"):
+        answer_camera(tmp_path, "q-align-site", scene(), now=NOW)
+    smaller = CAM.to_contract() | {"imageW": W // 2}
+    _datum_answer(tmp_path, smaller)
+    with pytest.raises(IntakeError, match="the picture 320x240"):
+        answer_camera(tmp_path, "q-align-site", scene(), now=NOW)
+    assert not (tmp_path / "survey/cameras.json").exists() or not table(tmp_path, "cameras.json")["cameras"]
+
+
+def test_a_pose_heimdals_script_solved_is_frozen_as_registration_only_through_the_gate(tmp_path, monkeypatch, capsys):
+    import tools.survey.__main__ as cli
+
+    add_source(tmp_path, screenshot(tmp_path), kind="photo", title="Site", now=NOW, source_id="site")
+    monkeypatch.setattr(cli, "_scene_of", lambda args: scene())
+    scripts = tmp_path / "survey" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "solved.json").write_text(json.dumps(CAM.to_contract()), encoding="utf-8")
+    seed = PerspectiveCamera.look_at((15.0, -21.0, 8.0), (0.0, 0.0, 6.0), 48.0, W, H)
+    (scripts / "seed.json").write_text(json.dumps(seed.to_contract()), encoding="utf-8")
+    argv = ["camera", "--workdir", str(tmp_path), "--source", "site", "--camera", "survey/scripts/solved.json",
+            "--seed", "survey/scripts/seed.json", "--model-version", "3", "--reason", "outline refined from the seed"]
+    assert main(argv) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["fit"] == "passed" and out["cameraVersion"] == 1
+    cam = table(tmp_path, "cameras.json")["cameras"][0]
+    assert cam["method"] == "registration" and cam["modelVersion"] == 3 and cam["seed"] == seed.to_contract()
+    (scripts / "solved.json").write_text(json.dumps(seed.to_contract()), encoding="utf-8")  # the seed itself misses
+    assert main(argv) == 1
+    assert table(tmp_path, "cameras.json")["cameras"][1]["gate"] == "failed"
+    assert main(argv[:5] + ["--camera", "survey/scripts/solved.json", "--seed", "../../outside.json",
+                            "--model-version", "3", "--reason", "x"]) == 2  # nothing outside the workdir
