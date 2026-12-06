@@ -574,6 +574,9 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
     out_dir = survey / "rounds" / str(n)
     if (out_dir / "round.json").exists():
         raise InspectError(f"round {n} already ran: rounds are never rewritten, ask for round {n + 1}")
+    from .round_items import finding_scenes, forget_earlier_rounds
+
+    forget_earlier_rounds(survey / "rounds", n)  # survey 1.7: a round lives until the next one
     t0 = time.monotonic()
     base: dict[str, Any] = {"n": n, "modelVersion": int(request["modelVersion"]), "cameraVersions": {}, "at": _now(),
                             "scores": []}
@@ -631,6 +634,10 @@ def run_round(workdir: str | Path, request: dict, workers: int | None = None,
         roots = source_roots(survey)
         found = consensus(reports, roots)
         _write_json(out_dir / "consensus.json", found)
+        try:  # layers 1.5: one evidence scene per finding, in the round's folder, for Datum
+            finding_scenes(workdir, out_dir, n, found, reports, tol_m=tol)
+        except Exception:  # noqa: BLE001 - the round's numbers stand without its scenes; said out loud
+            logger.exception("[survey.inspect] round %d: its findings' evidence scenes could not be written", n)
         ink = sum(r["inkPx"] for r in reports)
         result = {**base, "scores": scores(reports, found, roots), "status": "done", "shotCount": len(reports),
                   "durationS": round(time.monotonic() - t0, 2),

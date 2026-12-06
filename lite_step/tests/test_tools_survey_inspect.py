@@ -212,6 +212,26 @@ def test_a_known_3d_displacement_is_recovered_from_two_views_at_right_angles(tmp
     assert shifts[0]["unknownAxes"] == [] and shifts[0]["seenAxes"] == 3
 
 
+def test_a_finding_becomes_its_rounds_evidence_scene_and_the_next_round_takes_it_away(tmp_path):
+    import subprocess
+
+    from tools.survey import layers as L
+
+    wd = _two_view_survey(tmp_path, _cube(0.5, 0.3, 0.4))
+    git = {"cwd": str(wd), "check": True, "capture_output": True}
+    subprocess.run(["git", "init", "-q"], **git)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m"], **git)
+    assert run_round(wd, request(), workers=1, scene=_cube())["status"] == "done"
+    scene_path = wd / "survey/rounds/1/evidence/r1-member-cube/scene.json"
+    doc = json.loads(scene_path.read_text(encoding="utf-8"))
+    assert L.check_scene(doc) is None and doc["round"] == 1 and doc["source"]["kind"] == "survey"
+    assert doc["measurements"][0]["evidenceMm"] == pytest.approx(float(np.linalg.norm([500, 300, 400])), abs=100)
+    assert not (scene_path.parent / "frames.json").exists(), "drawings' ortho cameras give no frames"
+    assert (wd / "survey/rounds/1/shots/front-all.elements.json").exists(), "each shot lists what it saw"
+    assert run_round(wd, request(n=2), workers=1, scene=_cube())["status"] == "done"
+    assert not (wd / "survey/rounds/1").exists() and (wd / "survey/rounds/2/round.json").exists()
+
+
 def test_along_a_member_the_shift_is_unknown_not_zero(tmp_path):
     # A tall thin post drawn 0.5 m east and 1.0 m higher. Both views measure only ACROSS it, so its
     # vertical shift is not seen by either: reported as an unknown axis, never as "0 mm". The side view

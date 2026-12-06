@@ -42,6 +42,12 @@ UNKNOWN_DEVIATION = -32768
 MAX_ARRAY_BYTES = 256 * 1024 * 1024
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 CLAIM_TOOLS = ("survey depth", "survey shape", "survey inspect", "manual")
+#: layers 1.2: bounds on a transform, for records of every version
+SCALE_MIN, SCALE_MAX = 0.0001, 10000.0
+TRANSLATION_MAX_M = 10_000_000.0
+#: layers 1.5: a round's evidence scene says "1.1", its `round`, and may say source.kind "survey"
+EVIDENCE_VERSIONS = ("1.0", "1.1")
+ROUND_EVIDENCE = "1.1"
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 
 
@@ -375,6 +381,9 @@ def check_transform(t: Any, path: str = "transform") -> Optional[dict]:
         return bad
     if not _num(t["scale"]) or t["scale"] <= 0:
         return _no(f"{path}.scale", "must be a positive number")
+    # layers 1.2: bounds for records of every version (Datum refuses a record past them)
+    if not SCALE_MIN <= t["scale"] <= SCALE_MAX:
+        return _no(f"{path}.scale", f"must be {SCALE_MIN} to {SCALE_MAX:g}")
     rot = t["rotation"]
     if not isinstance(rot, list) or len(rot) != 3 or any(_vec3(r, "") for r in rot):
         return _no(f"{path}.rotation", "must be three rows of three numbers")
@@ -384,6 +393,8 @@ def check_transform(t: Any, path: str = "transform") -> Optional[dict]:
     bad = _vec3(t["translation"], f"{path}.translation")
     if bad:
         return bad
+    if any(abs(float(v)) > TRANSLATION_MAX_M for v in t["translation"]):
+        return _no(f"{path}.translation", f"each component is within +-{TRANSLATION_MAX_M:,.0f} m")
     if t["to"] != "ifc":
         return _no(f"{path}.to", "must be 'ifc'")
     if t["units"] != "m":
@@ -520,11 +531,16 @@ def check_layer(doc: Any) -> Optional[dict]:
 
 def check_scene(doc: Any) -> Optional[dict]:
     bad = _keys(doc, ["evidence", "id", "title", "claim", "source", "modelCommit", "transform", "alignment", "box",
-                      "cloud", "frames", "measurements", "section", "view"], [], "")
+                      "cloud", "frames", "measurements", "section", "view"], ["round"], "")
     if bad:
         return bad
-    if doc["evidence"] != VERSION:
-        return _no("evidence", f"this tool reads evidence {VERSION}")
+    if doc["evidence"] not in EVIDENCE_VERSIONS:
+        return _no("evidence", f"this tool reads evidence {' and '.join(EVIDENCE_VERSIONS)}")
+    if "round" in doc:
+        if doc["evidence"] != ROUND_EVIDENCE:
+            return _no("round", f"round needs an evidence {ROUND_EVIDENCE} scene")
+        if not _whole(doc["round"]) or doc["round"] < 1:
+            return _no("round", "must be a whole number of 1 or more")
     if not isinstance(doc["id"], str) or not _ID.fullmatch(doc["id"]):
         return _no("id", "must match [a-z0-9][a-z0-9-]{0,62}")
     bad = _keys(doc["claim"], ["text", "refs", "valueMm", "toleranceMm", "method", "from"], [], "claim")
@@ -542,8 +558,9 @@ def check_scene(doc: Any) -> Optional[dict]:
     bad = _keys(doc["source"], ["kind", "layer"], [], "source")
     if bad:
         return bad
-    if doc["source"]["kind"] not in ("video", "lidar", "photos"):
-        return _no("source.kind", "must be video, lidar or photos")
+    kinds = ("video", "lidar", "photos", "survey") if doc["evidence"] == ROUND_EVIDENCE else ("video", "lidar", "photos")
+    if doc["source"]["kind"] not in kinds:
+        return _no("source.kind", "must be " + ", ".join(kinds))
     if not re.fullmatch(r"[0-9a-f]{40}", str(doc["modelCommit"])):
         return _no("modelCommit", "must be a 40-character commit id")
     bad = check_transform(doc["transform"]) or check_alignment(doc["alignment"]) or _box(doc["box"], "box")
@@ -687,9 +704,11 @@ def write_layer(out_dir: Path, *, layer_id: str, title: str, source: dict, trans
 
 def write_scene(out_dir: Path, *, scene_id: str, title: str, claim: dict, source: dict, model_commit: str,
                 transform: dict, alignment: dict, box: dict, view: dict, measurements: Sequence[dict],
-                cloud: Optional[Cloud] = None, frames: bool = False, section: Optional[dict] = None) -> dict:
-    """Write ``scene.json`` under ``out_dir`` (``model/evidence/<id>/``). ``cloud`` is cropped to ``box``
-    (the model's frame) through ``transform``; more than 250,000 points left is refused with the count."""
+                cloud: Optional[Cloud] = None, frames: bool = False, section: Optional[dict] = None,
+                round_n: Optional[int] = None) -> dict:
+    """Write ``scene.json`` under ``out_dir`` (``model/evidence/<id>/``, or a round's
+    ``survey/rounds/<n>/evidence/<id>/`` with ``round_n``: layers 1.5, evidence 1.1). ``cloud`` is cropped to
+    ``box`` (the model's frame) through ``transform``; more than 250,000 points left is refused with the count."""
     out_dir = Path(out_dir)
     kept = 0
     if cloud is not None:
@@ -706,7 +725,9 @@ def write_scene(out_dir: Path, *, scene_id: str, title: str, claim: dict, source
     for m in measurements:
         if "differenceMm" not in m:
             m["differenceMm"] = m["evidenceMm"] - m["modelMm"]
-    doc = {"evidence": VERSION, "id": scene_id, "title": title, "claim": claim, "source": source,
+    newer = round_n is not None or source.get("kind") == "survey"
+    doc = {"evidence": ROUND_EVIDENCE if newer else VERSION, "id": scene_id,
+           **({"round": int(round_n)} if round_n is not None else {}), "title": title, "claim": claim, "source": source,
            "modelCommit": model_commit, "transform": transform, "alignment": alignment, "box": box,
            "cloud": {"index": "cloud/points.json"} if cloud is not None else None,
            "frames": "frames.json" if frames else None, "measurements": list(measurements),
