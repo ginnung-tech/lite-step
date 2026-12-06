@@ -58,7 +58,7 @@ A person's material is short and incomplete: a one-line request, a photo or thre
 2. **Can the picture be placed?** It needs reference context in the model (step 4 above). If the context is
    missing, ask Gróa for it in the plan's instruction; if the picture shows none, or where it was taken from is unclear,
    ask the person.
-3. **Measure.** Then `measure` (5b) and the minions' rounds.
+3. **Measure.** Then `measure` (5c) and the minions' rounds.
 
 A picture of our own viewer (the issue's snapshot) lines up with the model by construction: it is taken in
 and fitted, but it measures nothing about the building and is never reported as agreement.
@@ -230,7 +230,20 @@ they know it was understood.
    reason. Without it the command refuses. Workflows and the why: `agents/reconstruction/SKILL.md`.
 5. A failed fit leaves an `align` question in `questions/` and says why in its `cameras.json` `reason` (the gate
    it missed and by how much). Say so plainly, with that reason; never pass a fit you made up.
-5b. **When the model is a first build from this very picture, measure it instead of fitting to it.** Its
+5a. **When neither the candidates nor two clicks line it up, the person aligns it in Datum** (a local task with
+   Datum): `lite-step datum open <project> --align <question id>` lays the picture over the model; they fly the
+   camera onto it and press Use this camera, which writes their camera into the question (`survey-question` 1.6).
+   Then `python -m tools.survey answer --workdir . --question <id>` (no `--choice`) freezes it as method `person`
+   **through the same gate**: a camera that fails is kept as failed and the person is asked again, told why. Their
+   eye is not a pass; the gate is.
+5b. **A pose your own script solves counts only through the gate.** Refining a pose against the outline, a search
+   over bearings, a solve of several pictures together: write the result as a survey camera JSON and freeze it with
+   `python -m tools.survey camera --workdir . --source <id> --camera survey/scripts/<id>-solved.json --seed
+   survey/scripts/<id>-seed.json --model-version N --reason "..."` (method `registration`). A pose kept anywhere
+   else (`survey/scripts/locked-poses.json`) is a draft: rounds, `measure`, `depth` and `shape` read
+   `cameras.json` only, and only its passed cameras. A Codex trial (2026-12-06) refined seven photo poses in its
+   own file; none of them reached a round.
+5c. **When the model is a first build from this very picture, measure it instead of fitting to it.** Its
    sizes are Gróa's guesses, so even correctly labelled points disagree and the fit can only fail (a carport
    built from one photo, 2026-11-26: 150 mm posts on a 3 m grid against ~300 mm posts in the picture).
    `python -m tools.survey measure --workdir . --script output.py --picture survey/scripts/<id>-points.json:W:H
@@ -312,7 +325,10 @@ element at all (it is in the picture and not in the list: missing, or hidden beh
 Hidden elements are not listed; a frame shows only what it sees.
 
 Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the drone (a CPU ray caster)
-otherwise; `sensor` in each list says which. The two agree to 98 % or better per pixel (`python -m tools.survey
+otherwise; `sensor` in each list says which. **Your scripts sense the same way:** `from tools.survey.sensor import
+open_sensor` (`with open_sensor("output.ifc") as s: frame = s.render(cam)`), never `Drone` directly, so a script
+and the fixed commands see the same model through the same eyes. Datum is started over its standard input and
+output, no port, so it works in a sandbox; `lite-step datum status` says when the Datum source is too old (pull it). The two agree to 98 % or better per pixel (`python -m tools.survey
 parity`), so a number does not change meaning with the sensor; Datum is faster on a new model version (no
 tessellation) and keeps its precision far from the IFC origin.
 

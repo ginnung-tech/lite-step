@@ -244,6 +244,29 @@ def test_open_sends_the_project_then_the_scene_and_the_result(tmp_path, monkeypa
                     ["sim", "play", "egress-01", "--port", "8765"]]
 
 
+def test_open_lays_an_align_questions_picture_over_a_project_and_refuses_a_bare_model(tmp_path, monkeypatch):
+    proj = tmp_path / "P0002"
+    (proj / "model").mkdir(parents=True)
+    (proj / "model" / "output.py").write_text("", encoding="utf-8")
+    locate.write_config(Datum(kind="source", path=fake_source(tmp_path / "src"), godot=fake_godot(tmp_path)))
+    sent: list[list[str]] = []
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(cli, "listening", lambda port: True)
+    monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: sent.append(args) or Done())
+    code, out, _err = run(["open", str(proj), "--align", "q-align-front"])
+    assert code == cli.EXIT_OK, out
+    assert sent == [["open", str(proj), "--port", "8765"], ["align", "open", "q-align-front", "--port", "8765"]]
+    ifc = tmp_path / "m.ifc"
+    ifc.write_text("ISO-10303-21;", encoding="utf-8")
+    monkeypatch.setattr(cli, "bundle_for", lambda d, path: tmp_path / "m.glb")
+    sent.clear()
+    code, _out, err = run(["open", str(ifc), "--align", "q-align-front"])
+    assert code == cli.EXIT_UNAVAILABLE and "needs a project" in err and sent == []
+
+
 @pytest.mark.skipif(not (REAL_DATUM and REAL_GODOT),
                     reason="needs LITE_STEP_TEST_DATUM (a Datum source) and GODOT_BIN")
 def test_render_six_views_with_a_datum_source(tmp_path):

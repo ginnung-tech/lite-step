@@ -205,6 +205,27 @@ def test_background_mask_and_polyline_draw_where_the_camera_says():
     assert tuple(img[70, 45]) == (38, 35, 34)  # and nowhere else
 
 
+def test_a_dithered_viewer_background_is_background_and_a_thin_line_is_not():
+    # Step 8 QA 2026-12-06: Datum's gradient background is dithered; at the tolerance its checkerboard became
+    # "structure", the outline's closing filled the picture and a right camera measured 0 % outline.
+    from tools.survey.overlay import outline_agreement
+
+    yy, xx = np.mgrid[0:120, 0:160]
+    img = np.full((120, 160, 3), (40, 34, 30), np.int32)
+    img += (((yy + xx) % 2) * 18)[..., None]  # 1-px dither, 18 per channel (54 summed) above the corners' grey
+    img[0, 0] = img[0, -1] = img[-1, 0] = img[-1, -1] = (49, 43, 39)
+    img[50:70, 60:100] = (200, 200, 200)
+    img[100, 10:150] = (230, 230, 230)  # a 1-px line of real contrast
+    img = img.astype(np.uint8)
+    m = background_mask(img)
+    assert not m[20:40, 10:50].any(), "the dither is background"
+    assert m[60, 80] and m[100, 20:140].all(), "the block and the thin line are structure"
+    shape = np.zeros_like(m)
+    shape[50:70, 60:100] = True
+    shape[100, 10:150] = True
+    assert outline_agreement(m, shape) > 0.9
+
+
 def test_with_no_model_a_picture_is_kept_and_nothing_is_asked(tmp_path, capsys):
     # Staging 2026-11-26: a carport to build from a picture, no model yet, and the person was told to mark four
     # points on the model. With nothing to line up with, the picture waits for a model; no question is written.

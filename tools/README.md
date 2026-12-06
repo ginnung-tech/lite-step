@@ -172,7 +172,7 @@ answer for that picture as one JSON line. A photo also gates on its outline lyin
 (`outlineWithinPx`, holes closed, 85 %), and five or more control points are checked against each other first: one
 that disagrees fails the fit and the question names it. A failed fit's `align` question carries up to three candidate poses (contract
 survey-question 1.2: each a camera, its control points and an overlay, ranked by outline); `answer --question Q --choice
-pose-k` freezes the one the person picked as the next camera version. `partials` writes one cropped shot per detail (a perspective
+pose-k` freezes the one the person picked as the next camera version. Without `--choice` it freezes the camera the person set in Datum (`lite-step datum open --align Q`, survey-question 1.6) as method `person`, through the picture's gate (survey 1.8): outline and sky for a photo, the model's pixels on the structure otherwise; a camera that fails is kept failed and the question is asked again with the reason. `camera --source S --camera solved.json --seed seed.json --model-version N --reason ...` freezes a pose Heimdal's own script solved, as method `registration`, through the same gate. `partials` writes one cropped shot per detail (a perspective
 camera follows the crop: principal point; lens distortion is in the camera too), `ink` a photo's structure and
 openings (class 5, sky seen through the structure; rounds score them as `openings`). `index` writes `survey/index.json` (every file but `rounds/`, with
 size and sha256): last, after the files are kept. Heimdal's instructions: `agents/heimdal/SKILL.md`.

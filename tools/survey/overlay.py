@@ -49,7 +49,14 @@ def agreement(source_mask: np.ndarray, model_mask: np.ndarray, tol_px: float = 2
 
 
 def background_mask(image_bgr: np.ndarray, background_bgr=None, tol: int = 24) -> np.ndarray:
-    """Everything that is not the flat background of a viewer screenshot (taken from the corners if not given)."""
+    """Everything that is not the flat background of a viewer screenshot (taken from the corners if not given).
+
+    The picture is averaged over 3x3 pixels first: a viewer's gradient background is dithered (Datum's is), and
+    near `tol` the dither is a checkerboard that the outline's closing fills into one block the size of the
+    picture (step 8 QA, 2026-12-06: a right camera measured 0 % outline). A 1-px line of real contrast survives."""
+    import cv2
+
+    image_bgr = cv2.blur(image_bgr, (3, 3))
     if background_bgr is None:
         corners = np.array([image_bgr[0, 0], image_bgr[0, -1], image_bgr[-1, 0], image_bgr[-1, -1]], dtype=np.int32)
         background_bgr = np.median(corners, axis=0)
