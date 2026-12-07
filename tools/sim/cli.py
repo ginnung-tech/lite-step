@@ -5,7 +5,7 @@
                       [--builtin-only] [--runs DIR]
     lite-step sim check RESULT_DIR
     lite-step sim keep RUN_DIR --project DIR [--name NAME]
-    lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels] [--cell 0.25] [--floor Z]
+    lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels materials] [--cell 0.25] [--floor Z] [--owners]
 
 A scenario is ``model/simulations/<name>.json``; a kept result is ``model/simulations/results/<name>/``,
 which the Ginnung native app lists and plays when the project is opened. Contract: ``sim-solver``.
@@ -149,7 +149,8 @@ def _cmd_keep(a: argparse.Namespace) -> int:
 
 def _cmd_export(a: argparse.Namespace) -> int:
     model = sim_model.load(Path(a.ifc).resolve())
-    needs = [{"export": n, **({"cellM": a.cell} if n in ("walkable", "voxels") and a.cell else {})} for n in a.needs]
+    needs = [{"export": n, **({"cellM": a.cell} if n in ("walkable", "voxels") and a.cell else {}),
+              **({"owners": True} if n == "voxels" and a.owners else {})} for n in a.needs]
     floor = a.floor if a.floor is not None else None
     written = sim_model.write_exports(model, needs, Path(a.out).resolve(), floor_m=floor)
     print(json.dumps({"written": written, "folder": str(Path(a.out).resolve())}) if a.json
@@ -208,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--needs", nargs="+", default=["spaces", "openings", "walkable"], choices=list(sim_model.BUILT_EXPORTS))
     p.add_argument("--cell", type=float, help="cell size in metres for walkable and voxels")
     p.add_argument("--floor", type=float, help="floor level in metres for walkable (default: the lowest storey)")
+    p.add_argument("--owners", action="store_true", help="voxels: also say whose surface each cell is (voxel-owners.npy)")
     p.set_defaults(fn=_cmd_export)
 
     a = ap.parse_args(argv)

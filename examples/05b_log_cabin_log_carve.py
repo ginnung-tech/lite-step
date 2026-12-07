@@ -607,7 +607,8 @@ def build_moss_meshes(
         else:
             faces.extend([(0, 2, 1), (0, 3, 2), (last, last + 2, last + 3), (last, last + 1, last + 2)])
 
-        moss_meshes.append(Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=MOSS_COLOR))
+        moss_meshes.append(Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=MOSS_COLOR,
+                                material="Moss_Chinking"))
 
     return moss_meshes
 

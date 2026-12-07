@@ -387,6 +387,7 @@ lite-step sim new --lang rust --id acme.air-day         # a solver of your own, 
 lite-step sim run model/simulations/evacuation.json --keep    # run, check, keep in model/simulations/results/evacuation/
 lite-step sim check model/simulations/results/evacuation      # check a result somebody else made
 lite-step sim export --ifc model/output.ifc --out inputs/ --needs spaces openings walkable voxels --cell 0.25
+lite-step sim export --ifc model/output.ifc --out inputs/ --needs voxels materials --cell 0.1 --owners   # what each element is made of
 ```
 
 - **The model** is `model/output.ifc` of the project the scenario is in, or `--ifc`. Compile first (`lite-step model/output.py`). Any IFC serves, not only Lite-STEP's.
@@ -638,6 +639,7 @@ An adapter is a solver folder we wrote for somebody else's solver. `lite-step si
 | `opensees.frame` | [OpenSees](https://opensees.berkeley.edu) 3.8 through [OpenSeesPy](https://github.com/zhuminjie/OpenSeesPy) (its own licence: see below) | `ginnung.frame` |
 | `calculix.frame` | [CalculiX](https://www.calculix.de) `ccx` 2.21 or later (GPL 2 or later), a program you install | `ginnung.frame` |
 | `energyplus.heat-year` | [EnergyPlus](https://energyplus.net) 24.1 or later (its own BSD-style licence), a program you install | `ginnung.heat-year` |
+| `fds.fire` | NIST's [Fire Dynamics Simulator](https://pages.nist.gov/fds-smv/) 6.11 or later (public domain), a program you install | none: a fire on an element, its own scenario |
 
 Whether each may ever run on Ginnung's own machines, by its licence (today none does: Ginnung's machines run `--builtin-only`, and an adapter is a project's own solver):
 
@@ -647,6 +649,7 @@ Whether each may ever run on Ginnung's own machines, by its licence (today none 
 | `opensees.frame` | OpenSeesPy's own: commercial use as a service needs its author's licence | never without that licence: IDE only |
 | `calculix.frame` | GPL 2 or later | may run the unchanged `ccx` as a program of its own; shipping it (in an image we hand out) brings the GPL's duties: its source and licence beside it. A build linked to Intel MKL (conda-forge's) is not one to ship: use one built with SPOOLES or PaStiX |
 | `energyplus.heat-year` | EnergyPlus licence (BSD-3-Clause with a fourth clause: a changed EnergyPlus may not be called EnergyPlus) | may, also as a service |
+| `fds.fire` | public domain (a work of the U.S. government) | may, also as a service |
 
 To run a scenario with one, change the scenario's `"solver"` to the adapter's id; nothing else in the file changes, and the app plays the result with the same looks as the built-in solver's (for a frame: the bent members, the force diagrams, the reactions, the load cases; for a year: the rooms' air and heat, hour by hour).
 
@@ -685,6 +688,26 @@ lite-step sim add energyplus.heat-year    # then "solver": "energyplus.heat-year
 - **How it solves.** The same scenario as `ginnung.heat-year`, the same `thermal` export, the same items back (`air`, `heating`, `cooling` when asked, `weather`, `events`). Each room is an EnergyPlus zone; each wall, roof and floor one layer that has its U-value (less the films of EN ISO 6946, since EnergyPlus adds its own) and the heat it stores; a window is EnergyPlus' simple glazing (its U-value, its g-value times its glazed share), set in a wall of its room facing its way (or a sliver of wall of its own, said by name); the ground is the scenario's temperature all year; the export's shade on each window is given hour by hour (`Schedule:File`); an ideal heater, and an ideal cooler where asked, holds each room. A wall between two rooms of the run is written once (EnergyPlus makes its other side). EnergyPlus' hours (4 steps an hour, warm-up days left out) are read from its SQLite output.
 - **What EnergyPlus counts that `ginnung.heat-year` does not, and the other way round.** EnergyPlus puts the sun on walls and roofs; its ideal heater warms the air alone, which reaches a wall by convection (about 2.5 W/m2K), where EN ISO 6946's inside film of 0.13 m2K/W (7.7 W/m2K) counts radiation from warmer surfaces too. On a thin, heavy wall the film is much of its resistance, so EnergyPlus needs less heat: the 6 x 4 m concrete box of `test_a_closed_box_loses_what_the_hand_calculation_says` at -12 °C needs 5,651 W in EnergyPlus against 10,341 W by hand. Given the standard's films as fixed coefficients, the same document needs 10,377 W (0.3 % over the hand value, which takes air at 0.34 Wh/m3K): the export is the hand calculation's, the difference is EnergyPlus' physics.
 - **On the examples** (Chicago O'Hare TMY3, the weather file EnergyPlus ships; `ginnung.heat-year` 0.6.0 against EnergyPlus 26.2): the villa needs 39,925 kWh in EnergyPlus against 64,538 kWh (-38 %), its peak 14.6 kW against 20.0 kW; room by room -23 % to -47 %, the hours of each room correlated 0.965 to 0.996, the months the same shape. Without the sun on walls and roofs EnergyPlus' year is 45,477 kWh (-30 %): about 8 points are the sun, most of the rest the inside films on its 180 mm concrete walls (U 3.85). Its roof room gets warmer in EnergyPlus (36.0 °C at most against 32.7 °C; 933 hours over 26 °C against 605). The villa's export has no roofs and no ceilings between storeys, and 19 windows without a g-value (the scenario's is taken, by name). The cabin has no room in its model; with one added (a scratch copy, not the example) only its windows and door have U-values: 885 kWh against 844 kWh (+5 %), its peak 471 W against 447 W, 39.6 °C at most against 41.6 °C. EnergyPlus took 4 s for the villa's year, 1 s for the cabin's; `ginnung.heat-year` 97 s for the villa (most of it reading the model).
+
+#### `fds.fire`
+
+```bash
+lite-step sim add fds.fire                # then a scenario with "solver": "fds.fire"; fds on PATH or in LITE_STEP_PROGRAM_FDS
+```
+
+```json
+{ "scenario": "1.0", "name": "window-fire", "title": "The south window's frame on fire, a cold day", "solver": "fds.fire",
+  "inputs": { "burning": ["sweep:frame_sill:window:win_south:wall:log_wall_south", "…the frame's other three members"],
+              "peak_kw": 500, "growth_s": 75, "duration_s": 120, "frame_s": 5, "outside_c": -15, "inside_c": 20,
+              "cell_m": 0.1, "processes": 8 } }
+```
+
+- **Licence and install.** FDS is public domain. You install it (the Windows bundle from NIST; its installer is a zip that unpacks anywhere: point `LITE_STEP_PROGRAM_FDS` at `FDS6/bin/fds.exe`, and the adapter finds Intel MPI in `bin/mpi/` beside it). The first run with more than one process makes Windows ask whether `mpiexec`/`hydra_service` may use the network: the processes only talk to each other on this computer, so private networks only (or no) is enough.
+- **Every property of matter is the model's.** FDS' `MATL` (density, conductivity, heat capacity, emissivity) and `REAC` (fuel formula, heat of combustion, soot and CO yields) are written from the `materials` export, which reads the IFC's material property sets: in a Lite-STEP model, the material library (`lite_step/materials/dk.py`), where solid wood carries `Pset_MaterialOptical` and `DK_Burning` with their sources (the FDS User's Guide and the SFPE Handbook). Nothing is filled in by the adapter: an element whose material states less is a surface that passes no heat (`ADIABATIC`), named in the result's events; a burning element whose material does not say how it burns is refused by name.
+- **How it solves.** The voxels (with their owners) are FDS' grid, cell for cell, with 0.5 m of air around the model and 1 m above, open to the outside there. A solid is every cell inside the surfaces (what neither the outside air nor a room's air reaches); each element is boxes of one surface: its material, as thick as the element (per cell the shortest run of the element's cells along x, y and z; the median over its cells), conducting heat in one dimension through each face to the outside temperature behind. The burning elements are a burner (`HRRPUA`, t-squared to the peak) of their own material.
+- **What you see.** A `cloud`: the rooms' air temperature, smoke thickness and visibility on a lattice; every element that conducts heat, temperature on its faces and, where it is at least three cells thick and not burning, halfway in (Datum grades an element from its nearest points, so a point that shares the face's voxel would pale the face). A burning element's faces show the flame on them (the gas half a cell out): FDS prescribes a burner's burning and keeps its own surface cool (the fuel gas leaves it cold), so its surface temperature would show a burning frame as cool. `hrr` is FDS' heat release, frame by frame.
+- **Time.** At 0.1 m FDS takes about half a second per step with four processes on the cabin; a step is a few hundredths of a second of fire. Two minutes of fire is about an hour on eight processes. `cell_m` 0.2 is eight times fewer cells and a quick look.
+- **Measured (cabin 05b, south window frame, 500 kW, 2 minutes, 0.1 m):** 8 meshes of 10 × 72 × 48 cells (276,480), 2,016 boxes, 6,011 FDS devices; 69 minutes on eight processes of a six-core desktop. The cloud holds 5,687 points over 97 owners: the room's air 324, each log 88–448, each moss strip 0–24, each frame or cladding member 6–21. The frame's faces peak at 805 °C, the log above the window at 320 °C, the room's air at 78 °C with 2.8 m visibility.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 

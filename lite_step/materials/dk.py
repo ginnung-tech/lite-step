@@ -290,6 +290,25 @@ from lite_step.models.material import Material  # noqa: E402
 
 # ------------------------------------------------------------------- registry
 
+#: How solid wood burns and radiates, for a fire simulation (``tools/sim/adapters/fds.fire``).
+#: Generic wood, the same for every solid-wood key here: no source separates pine from spruce.
+#:   * ThermalIrEmissivity 0.9 and EffectiveHeatOfCombustion 14.5 MJ/kg (of the gas wood gives
+#:     off, not of the wood: 18 % stays as char): FDS User's Guide (NIST SP 1019, 6th ed., FDS
+#:     6.11), the wood MATL example in its section on solid-phase reactions.
+#:   * FuelFormula CH1.7O0.74N0.002, SootYield 0.015 and COYield 0.004 (kg per kg of fuel burnt,
+#:     well-ventilated): FDS User's Guide, section 13.3.4, from Khan, Tewarson and Chaos, SFPE
+#:     Handbook of Fire Protection Engineering, 5th ed. (2016), "Combustion Characteristics of
+#:     Materials and Generation of Fire Products".
+_WOOD_OPTICAL: dict[str, PsetValue] = {"ThermalIrEmissivityFront": 0.9, "ThermalIrEmissivityBack": 0.9}
+_WOOD_BURNING: dict[str, PsetValue] = {
+    "FuelFormula": "CH1.7O0.74N0.002",
+    "EffectiveHeatOfCombustion": 14.5e6,   # J/kg
+    "CharYield": 0.18,
+    "SootYield": 0.015,
+    "COYield": 0.004,
+    "DataSource": "FDS User's Guide (NIST SP 1019) wood examples; SFPE Handbook 5th ed. ch. 36",
+}
+
 MATERIALS: dict[str, MaterialDef] = {
 
     # Concrete — DS/EN 206 + DK NA
@@ -392,6 +411,8 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialWood":    {"Species": "Spruce/Pine", "StrengthGrade": "C24",
                                      "MoistureContent": 12},
             "Pset_MaterialThermal": {"ThermalConductivity": 0.12, "SpecificHeatCapacity": 1600},
+            "Pset_MaterialOptical": _WOOD_OPTICAL,
+            "DK_Burning": _WOOD_BURNING,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 60,
                        "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
         },
@@ -413,6 +434,8 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialWood":    {"Species": "Spruce", "StrengthGrade": "GL24h",
                                      "MoistureContent": 12},
             "Pset_MaterialThermal": {"ThermalConductivity": 0.13, "SpecificHeatCapacity": 1600},
+            "Pset_MaterialOptical": _WOOD_OPTICAL,
+            "DK_Burning": _WOOD_BURNING,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 100,
                        "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
         },
@@ -451,6 +474,8 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialWood":    {"Species": "Spruce", "StrengthGrade": "GL28h",
                                      "MoistureContent": 12},
             "Pset_MaterialThermal": {"ThermalConductivity": 0.13, "SpecificHeatCapacity": 1600},
+            "Pset_MaterialOptical": _WOOD_OPTICAL,
+            "DK_Burning": _WOOD_BURNING,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 100,
                        "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
         },
@@ -475,6 +500,8 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialCommon":  {"MassDensity": 500},
             "Pset_MaterialWood":    {"Species": "Pine", "MoistureContent": 18},
             "Pset_MaterialThermal": {"ThermalConductivity": 0.12, "SpecificHeatCapacity": 1600},
+            "Pset_MaterialOptical": _WOOD_OPTICAL,
+            "DK_Burning": _WOOD_BURNING,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 40,
                        "Note": "fossil only, excl. biogenic", "DataSource": "generic"},
         },
@@ -496,6 +523,29 @@ MATERIALS: dict[str, MaterialDef] = {
                         repeat=Repeat(kind="stochastic"),
                         maps=("diff", "nor_gl", "arm"),
                         vary=Vary(offset="uv", flip="uv")),
+    ),
+
+    # Moss chinking — dried moss packed between the logs of a log wall. Measured on moss: density and
+    # conductivity, sphagnum mats at their best density (Production and Physical-Mechanical
+    # Characterization of Peat Moss (Sphagnum) Insulation Panels, Materials 14(21) 6601, 2021: lowest
+    # lambda 0.04 W/(m.K) at 50 kg/m3; 0.036-0.041 over 40-140 kg/m3). Nobody has measured moss's heat
+    # capacity or emissivity, so these two are the nearest measured materials and are named as such:
+    # heat capacity of drained peat at 0 degC (Applied Sciences 12(3) 1579, 2022: mean 1202 J/(kg.K),
+    # its moss samples the lowest), emissivity of living leaves, 8-14 um (broadleaf species, mean 0.958).
+    # How it burns is not stated: no source gives moss's fuel, so a moss fire is refused, not guessed.
+    "Moss_Chinking": MaterialDef(
+        category="insulation",
+        function="Insulation",
+        psets={
+            "Pset_MaterialCommon":  {"MassDensity": 50},
+            "Pset_MaterialThermal": {"ThermalConductivity": 0.04, "SpecificHeatCapacity": 1202},
+            "Pset_MaterialOptical": {"ThermalIrEmissivityFront": 0.958, "ThermalIrEmissivityBack": 0.958},
+            "DK_Source": {"DataSource": "density, conductivity: sphagnum mats, Materials 14(21) 6601 (2021); "
+                                        "heat capacity: drained peat (proxy), Applied Sciences 12(3) 1579 (2022); "
+                                        "emissivity: broadleaf leaves 8-14 um (proxy)"},
+        },
+        render=Render(rgb="#4A7C3B", alpha=1.0, finish="matt"),
+        geometry=MassGeometry(form="mass"),
     ),
 
     # Floor panels — DS/EN 312 P6 gulvspaanplade, tongue & groove
