@@ -33,10 +33,10 @@ from lite_step.compiler.executor import (
 # ---------------------------------------------------------------------------
 
 class TestDkRegistry:
-    def test_registry_loads_with_29_materials(self):
+    def test_registry_loads_with_30_materials(self):
         from lite_step.materials.dk import MATERIALS
 
-        assert len(MATERIALS) == 29
+        assert len(MATERIALS) == 30
 
     def test_registry_covers_all_seven_forms(self):
         from lite_step.materials.dk import MATERIALS
@@ -61,6 +61,7 @@ class TestDkRegistry:
             "Cavity_Ventilated", "Cavity_Unventilated",
             "Zinc_Titanium_EN988", "Steel_Stainless_304",
             "Timber_Log_Pine",
+            "Moss_Chinking",
         }
         assert set(MATERIALS) == spec_keys
 
@@ -68,7 +69,7 @@ class TestDkRegistry:
         """The dk module's __main__ block is a runnable self-test."""
         runpy.run_module("lite_step.materials.dk", run_name="__main__")
         out = capsys.readouterr().out
-        assert "OK — 29 materials validated at import" in out
+        assert "OK — 30 materials validated at import" in out
 
     def test_glass_keys_carry_alpha(self):
         from lite_step.materials.dk import MATERIALS

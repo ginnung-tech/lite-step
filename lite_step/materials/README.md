@@ -53,6 +53,12 @@ them looks harmless and breaks both consumers at once.
    `DataSource: "generic"` and replace with product EPDs at detail stage.
    Timber GWP is **fossil-only** — biogenic carbon is reported separately and
    never netted out.
+   Simulations read their physics from here and nowhere else (the `materials`
+   export of `tools/sim`): emissivity is `Pset_MaterialOptical.ThermalIrEmissivityFront`
+   (and `Back`); how a material burns is `DK_Burning` (`FuelFormula`,
+   `EffectiveHeatOfCombustion` in J/kg, `CharYield`, `SootYield`, `COYield`,
+   `DataSource`). Add them with their source; a value you cannot source stays
+   out — a solver then says it is missing instead of using a guess.
 
 ## Minimum viable entry
 

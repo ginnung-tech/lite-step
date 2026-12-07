@@ -37,14 +37,14 @@ NOT_SOLID = ("IfcSpace", "IfcOpeningElement", "IfcAnnotation", "IfcVirtualElemen
 #: Not read at all: no solver needs them, and reinforcement (inside the concrete) is slow to mesh.
 NOT_READ = ("IfcReinforcingElement", "IfcAnnotation", "IfcVirtualElement", "IfcGrid")
 #: The read model is kept per IFC file content, under this version: bump it when what is kept changes.
-CACHE_VERSION = "8"
+CACHE_VERSION = "10"
 #: A cell is blocked by anything solid between these heights above the floor (metres): a step of
 #: 0.3 m is walked over, a ceiling at 1.8 m is walked under.
 BAND_M = (0.3, 1.8)
 #: A door's or a window's footprint reaches this far either side of its plane, to pass the wall.
 THROUGH_M = 0.35
 MAX_CELLS = 16_000_000
-BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal")
+BUILT_EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal", "materials")
 _CHUNK_POINTS = 2_000_000
 
 
@@ -102,6 +102,8 @@ class Model:
     north: Optional[list[float]] = None
     #: stairs and ramps, each with its flights and landings as one: {ref, globalId, ifcClass, meshIds}
     stairs: list[dict] = field(default_factory=list)
+    #: product id -> what that piece of geometry is made of, as IFC states it (``tools/sim/materials.py``)
+    materials: dict[int, list[dict]] = field(default_factory=dict)
 
     def solid_triangles(self, *, doors_open: bool = True) -> np.ndarray:
         """Every solid triangle as (n, 3, 3)."""
@@ -154,6 +156,7 @@ def _pack(model: Model, target: Path) -> None:
              "doorParts": sorted(model.door_parts), "spaces": model.spaces, "storeys": model.storeys,
              "refs": sorted(model.refs), "structural": model.structural, "thermal": model.thermal, "north": model.north,
              "stairs": model.stairs,
+             "materials": {str(k): v for k, v in model.materials.items()},
              "named": {str(k): list(v) for k, v in model.named.items()},
              "openings": [{"ref": o.ref, "globalId": o.global_id, "ifcClass": o.ifc_class, "origin": o.origin.tolist(),
                            "along": o.along.tolist(), "through": o.through.tolist(), "width": o.width, "height": o.height,
@@ -184,6 +187,7 @@ def _unpack(source: Path) -> Model:
     model.thermal = facts["thermal"]
     model.north = facts["north"]
     model.stairs = facts["stairs"]
+    model.materials = {int(k): v for k, v in facts["materials"].items()}
     model.named = {int(k): (v[0], v[1]) for k, v in facts["named"].items()}
     model.openings = [Opening(ref=o["ref"], global_id=o["globalId"], ifc_class=o["ifcClass"], origin=np.array(o["origin"]),
                               along=np.array(o["along"]), through=np.array(o["through"]), width=o["width"],
@@ -235,9 +239,12 @@ def _load(path: Path) -> Model:
             model.refs.add(p.Name.strip())
         model.refs.add(p.GlobalId)
 
+    from tools.sim import materials as sim_materials
     for pid in model.meshes:
         product = ifc.by_id(pid)
         model.named[pid] = (_ref(product, names), product.GlobalId)
+        if pid not in model.not_solid:
+            model.materials[pid] = sim_materials.of_product(ifc, element, product, scale)
 
     for cls in ("IfcDoor", "IfcWindow"):
         for product in ifc.by_type(cls):
@@ -749,6 +756,10 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
             from tools.sim import frame as sim_frame
             write_json(out_dir / "frame.json", sim_frame.export(model.structural, model.meshes))
             written.append("frame.json")
+        elif kind == "materials":
+            from tools.sim import materials as sim_materials
+            write_json(out_dir / "materials.json", sim_materials.export(model, need.get("psets")))
+            written.append("materials.json")
         elif kind == "thermal":
             from tools.sim import heat as sim_heat
             write_json(out_dir / "thermal.json", sim_heat.export(model))

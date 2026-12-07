@@ -247,6 +247,9 @@ def check_solver(doc: Any) -> dict:
         kind = _one_of(need["export"], EXPORTS, f"needs[{i}].export")
         extra = {"voxels": ("cellM", "owners"), "walkable": ("cellM", "floors"), "materials": ("psets",), "terminals": ("ifcClass",)}.get(kind, ())
         _keys(need, ("export",), extra, f"needs[{i}]")
+        if "psets" in need and (not isinstance(need["psets"], list) or not need["psets"]
+                                or not all(isinstance(n, str) and n for n in need["psets"])):
+            raise SimError(f"needs[{i}].psets", "must be a list of property set names")
         if "floors" in need and need["floors"] != "all":
             raise SimError(f"needs[{i}].floors", "must be \"all\" when given")
         if "cellM" in need and not isinstance(need["cellM"], dict):

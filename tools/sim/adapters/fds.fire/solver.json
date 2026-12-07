@@ -1,0 +1,157 @@
+{
+  "simSolver": "1.0",
+  "id": "fds.fire",
+  "version": "0.1.0",
+  "title": "A fire on an element (FDS)",
+  "author": "Ginnung (adapter); Fire Dynamics Simulator by the U.S. National Institute of Standards and Technology (NIST) and VTT",
+  "licence": "FDS: public domain (a work of the U.S. government; NIST's own statement); this adapter MIT. On Ginnung's machines: may run",
+  "source": "project",
+  "method": {
+    "summary": "Fire Dynamics Simulator (large-eddy simulation of the air, version as found) on the model's own voxels: the named elements burn on every face that sees air at a heat release that grows as t-squared to a peak, the gas burning by one-step chemistry from the burning material's fuel, heat of combustion and soot and CO yields; every solid conducts heat in one dimension through its faces with its material's density, conductivity, heat capacity and emissivity, all read from the model",
+    "validFor": "A picture of how hot the air, the smoke and the nearby elements get around a fire of a given size on given elements, and how thick the smoke gets. Nothing but the named elements burns; no wind, no sun, no glass breaking; heat through a solid in one dimension per face. Not a fire-safety design"
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "voxels",
+      "owners": true,
+      "cellM": {
+        "from": "inputs.cell_m"
+      }
+    },
+    {
+      "export": "materials"
+    },
+    {
+      "export": "spaces"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "burning"
+    ],
+    "properties": {
+      "burning": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "title": "The elements on fire",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcMember",
+              "IfcBeam",
+              "IfcColumn",
+              "IfcPlate",
+              "IfcWall",
+              "IfcSlab",
+              "IfcRoof",
+              "IfcCovering",
+              "IfcWindow",
+              "IfcDoor",
+              "IfcFurnishingElement",
+              "IfcBuildingElementProxy"
+            ]
+          }
+        }
+      },
+      "peak_kw": {
+        "type": "number",
+        "minimum": 10,
+        "maximum": 20000,
+        "default": 500,
+        "title": "The fire's largest heat release"
+      },
+      "growth_s": {
+        "type": "number",
+        "minimum": 30,
+        "maximum": 1200,
+        "default": 150,
+        "x-unit": "s",
+        "title": "Seconds the fire takes to reach 1 MW (t-squared: fast 150, medium 300, slow 600)"
+      },
+      "duration_s": {
+        "type": "number",
+        "minimum": 10,
+        "maximum": 3600,
+        "default": 300,
+        "x-unit": "s",
+        "title": "How long to simulate"
+      },
+      "frame_s": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 60,
+        "default": 10,
+        "x-unit": "s",
+        "title": "Seconds between pictures"
+      },
+      "outside_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "default": -15,
+        "x-unit": "degC",
+        "title": "The air outside"
+      },
+      "inside_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "default": 20,
+        "x-unit": "degC",
+        "title": "The rooms' air at the start"
+      },
+      "cell_m": {
+        "type": "number",
+        "minimum": 0.05,
+        "maximum": 0.5,
+        "default": 0.1,
+        "x-unit": "m",
+        "title": "FDS' cell size"
+      },
+      "processes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16,
+        "default": 4,
+        "title": "FDS processes (one mesh each, side by side along x)"
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "fire",
+      "kind": "cloud"
+    },
+    {
+      "id": "hrr",
+      "kind": "series"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "requires": [
+    {
+      "program": "fds",
+      "get": "https://pages.nist.gov/fds-smv/downloads.html"
+    }
+  ],
+  "budget": null,
+  "run": {
+    "env": "uv",
+    "argv": [
+      "python",
+      "{solver}/solve.py",
+      "--fds",
+      "{program:fds}"
+    ],
+    "gpu": "none",
+    "timeoutS": 21600
+  }
+}
