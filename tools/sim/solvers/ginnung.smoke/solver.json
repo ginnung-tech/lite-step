@@ -1,0 +1,48 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.smoke",
+  "version": "0.1.0",
+  "title": "Smoke from a fire",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "Two zones per room: a smoke layer under the ceiling over clear air. The fire's plume carries air up into its room's layer (Zukoski), the layer deepens, and once it is below a door's top smoke spills through the door into the next room or out; soot sets how thick the smoke is and how far one sees; steps of 0.5 s",
+    "validFor": "A first picture of where smoke goes from one fire and how soon a room fills. No sprinklers, no mechanical ventilation, windows shut and whole, no smoke in the clear air under a layer, none up stairs or through floors, one temperature and one soot load per layer. Not a fire-safety design",
+    "validation": [
+      {
+        "case": "one-room-filling",
+        "report": "tools/README.md#checked-by-hand-smoke"
+      }
+    ]
+  },
+  "level": "experimental",
+  "needs": [
+    { "export": "spaces" },
+    { "export": "openings" }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["fire_room"],
+    "properties": {
+      "fire_room": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] }, "title": "The room the fire is in" },
+      "peak_kw": { "type": "number", "minimum": 50, "maximum": 20000, "default": 1000, "title": "The fire's largest heat release (kW)" },
+      "growth_s": { "type": "number", "minimum": 75, "maximum": 1200, "default": 300, "x-unit": "s", "title": "Seconds the fire takes to reach 1 MW (fast 150, medium 300, slow 600)" },
+      "duration_s": { "type": "number", "minimum": 30, "maximum": 3600, "default": 600, "x-unit": "s", "title": "How long to follow the smoke" },
+      "frame_s": { "type": "number", "minimum": 1, "maximum": 60, "default": 5, "x-unit": "s", "title": "Seconds between pictures" },
+      "closed": {
+        "type": "array",
+        "default": [],
+        "title": "Doors that are shut (all others stand open)",
+        "items": { "type": "string", "x-ref": { "ifcClass": ["IfcDoor"] } }
+      }
+    }
+  },
+  "outputs": [
+    { "id": "smoke", "kind": "cloud" },
+    { "id": "events", "kind": "events" }
+  ],
+  "budget": { "maxRooms": 500, "maxSimulatedS": 3600 },
+  "run": { "env": "builtin", "gpu": "none", "timeoutS": 600 }
+}

@@ -23,12 +23,12 @@ VERSION = "1.0"
 LEVELS = ("experimental", "preview", "full")
 EXPORTS = ("spaces", "openings", "walkable", "voxels", "frame", "thermal", "materials", "terminals", "surfaces")
 ENVS = ("builtin", "uv", "cargo", "dotnet", "none")
-KINDS = ("field", "vectors", "displacement", "diagram", "fracture", "samples", "paths", "states", "series", "events")
+KINDS = ("field", "vectors", "displacement", "diagram", "fracture", "samples", "cloud", "paths", "states", "series", "events")
 MEANS = ("walk", "queue", "wait", "stairs_down", "stairs_up", "ramp", "door", "window", "ladder", "chute",
          "lift", "wheelchair", "assisted", "refuge", "out")
 QUANTITIES = ("air_temperature", "surface_temperature", "air_velocity", "pressure", "co2", "smoke_density",
               "visibility", "occupant_density", "utilisation", "displacement", "count", "wait_time", "speed",
-              "air_flow", "area", "heat_flow", "force", "moment", "irradiance")
+              "air_flow", "area", "heat_flow", "force", "moment", "irradiance", "temperature")
 UNITS = ("m", "s", "m/s", "degC", "K", "W", "W/m2", "l/s", "Pa", "persons", "1")
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
 SCHEMA_KEYS = ("type", "properties", "required", "items", "minItems", "maxItems", "enum", "const", "minimum",
@@ -862,6 +862,122 @@ def _check_samples(ctx: _Reading, item: dict, p: str) -> None:
                 raise SimError(f"{at}.range", f"frame {frame} holds {held.min():g} to {held.max():g}, outside {lo:g} to {hi:g}")
 
 
+#: A cloud (1.11) has at most this many owners (an owner index is ``<u2``) and values.
+CLOUD_OWNERS = 65_535
+CLOUD_VALUES = 8
+#: A cloud's value may not be named as one of its own files.
+CLOUD_FILES = ("points", "owner")
+#: A room's outline in a cloud holds this many points at most.
+CLOUD_OUTLINE = 1024
+
+
+def _cloud_owners(ctx: _Reading, item: dict, p: str) -> list[dict]:
+    """A cloud's owners (1.11): rooms and elements, each a box in the model's frame; a room may carry its outline."""
+    owners = _json_file(_file(ctx.root, item["owners"], f"{p}.owners"), f"{p}.owners")
+    if not isinstance(owners, list) or not owners:
+        raise SimError(f"{p}.owners", "must list the rooms and elements the points belong to")
+    if len(owners) > CLOUD_OWNERS:
+        raise SimError(f"{p}.owners", f"holds {len(owners)} owners; at most {CLOUD_OWNERS}")
+    for i, owner in enumerate(owners):
+        at = f"{p}.owners[{i}]"
+        _keys(owner, ("ref", "globalId", "in", "origin", "axes", "sizeM"), ("outline",), at)
+        _text(owner["ref"], f"{at}.ref")
+        if owner["globalId"] is not None:
+            _text(owner["globalId"], f"{at}.globalId")
+        if owner["in"] == "model":
+            raise SimError(f"{at}.in", "the whole model as an owner comes in a later version: rooms and elements only")
+        kind = _one_of(owner["in"], ("space", "element"), f"{at}.in")
+        if not (isinstance(owner["origin"], list) and len(owner["origin"]) == 3):
+            raise SimError(f"{at}.origin", "must hold three numbers")
+        for v in owner["origin"]:
+            _num(v, f"{at}.origin")
+        if not (isinstance(owner["sizeM"], list) and len(owner["sizeM"]) == 3):
+            raise SimError(f"{at}.sizeM", "must hold three numbers")
+        for v in owner["sizeM"]:
+            if _num(v, f"{at}.sizeM") <= 0:
+                raise SimError(f"{at}.sizeM", MUST_BE_ABOVE_0)
+        if not (isinstance(owner["axes"], list) and len(owner["axes"]) == 3):
+            raise SimError(f"{at}.axes", "must hold three directions")
+        axes = np.array([_unit_vector(a, f"{at}.axes[{k}]") for k, a in enumerate(owner["axes"])])
+        if np.abs(axes @ axes.T - np.eye(3)).max() > 1e-3:
+            raise SimError(f"{at}.axes", "must be square to each other")
+        if "outline" in owner:
+            if kind != "space":
+                raise SimError(f"{at}.outline", "only a room has an outline")
+            outline = owner["outline"]
+            if not isinstance(outline, list) or not 3 <= len(outline) <= CLOUD_OUTLINE:
+                raise SimError(f"{at}.outline", f"must hold 3 to {CLOUD_OUTLINE} points [x, y]")
+            for k, pt in enumerate(outline):
+                if not (isinstance(pt, list) and len(pt) == 2):
+                    raise SimError(f"{at}.outline[{k}]", "must be [x, y]")
+                for v in pt:
+                    _num(v, f"{at}.outline[{k}]")
+        ctx.refs.append(owner["ref"])
+    return owners
+
+
+def _check_cloud(ctx: _Reading, item: dict, p: str) -> None:
+    """Points per frame with values, for a picture (1.11). A frame with none of its files repeats the one before."""
+    _keys(item, ("id", "kind", "owners", "values"), (), p)
+    owners = _cloud_owners(ctx, item, p)
+    if not isinstance(item["values"], list) or not item["values"]:
+        raise SimError(f"{p}.values", MUST_BE_FULL_LIST)
+    if len(item["values"]) > CLOUD_VALUES:
+        raise SimError(f"{p}.values", f"holds {len(item['values'])} values; at most {CLOUD_VALUES}")
+    values, seen = [], set()
+    for n, value in enumerate(item["values"]):
+        at = f"{p}.values[{n}]"
+        _keys(value, ("id", "quantity", "unit", "range", "tolerance"), (), at)
+        name = _match(value["id"], _ITEM_ID, f"{at}.id", "a value id")
+        if name in CLOUD_FILES:
+            raise SimError(f"{at}.id", f"'{name}' names one of the cloud's own files")
+        if name in seen:
+            raise SimError(f"{at}.id", USED_TWICE)
+        seen.add(name)
+        _one_of(value["quantity"], QUANTITIES, f"{at}.quantity")
+        _text(value["unit"], f"{at}.unit")
+        if not isinstance(value["range"], list) or len(value["range"]) != 2:
+            raise SimError(f"{at}.range", "must be [min, max]")
+        lo, hi = _num(value["range"][0], f"{at}.range[0]"), _num(value["range"][1], f"{at}.range[1]")
+        if hi < lo:
+            raise SimError(f"{at}.range", "must be [min, max] with min at most max")
+        if _num(value["tolerance"], f"{at}.tolerance") < 0:
+            raise SimError(f"{at}.tolerance", "must not be negative")
+        values.append((name, lo, hi, at))
+    base = item["id"]
+    for frame in range(ctx.frames):
+        names = ["points", "owner", *(v[0] for v in values)]
+        rels = [f"{base}/{name}/{frame:05d}{ctx.suffix}" for name in names]
+        there = [(ctx.root / rel).is_file() for rel in rels]
+        if not any(there):
+            if frame == 0:
+                raise SimError(f"{p} frame 0", f"no such file: {rels[0]} (frame 0 always has its files)")
+            continue                               # repeats the frame before it
+        if not all(there):
+            missing = [rel for rel, ok in zip(rels, there) if not ok]
+            raise SimError(f"{p} frame {frame}", f"has some of its files but not {missing[0]}: a frame has all or none")
+        points = read_npy(ctx.root / rels[0])
+        if points.ndim != 2 or points.shape[1:] != (3,) or points.dtype != np.dtype("<u2"):
+            raise SimError(rels[0], f"is {points.dtype.str} {points.shape}; the contract says <u2 (N, 3)")
+        count = points.shape[0]
+        owner = read_npy(ctx.root / rels[1])
+        if owner.shape != (count,) or owner.dtype != np.dtype("<u2"):
+            raise SimError(rels[1], f"is {owner.dtype.str} {owner.shape}; the points say <u2 {(count,)}")
+        if count and int(owner.max()) >= len(owners):
+            raise SimError(rels[1], f"names owner {int(owner.max())}; owners.json holds {len(owners)}")
+        for (name, lo, hi, at), rel in zip(values, rels[2:]):
+            data = read_npy(ctx.root / rel)
+            if data.shape != (count,) or data.dtype != np.dtype("<f4"):
+                raise SimError(rel, f"is {data.dtype.str} {data.shape}; the points say <f4 {(count,)}")
+            held = data.astype(np.float64)
+            if np.isinf(held).any():
+                raise SimError(rel, "holds an infinite value (no data is NaN)")
+            held = held[np.isfinite(held)]
+            tol = 1e-5 * max(1.0, abs(lo), abs(hi))
+            if len(held) and (held.min() < lo - tol or held.max() > hi + tol):
+                raise SimError(f"{at}.range", f"frame {frame} holds {held.min():g} to {held.max():g}, outside {lo:g} to {hi:g}")
+
+
 def _bent_elements(ctx: _Reading, item: dict, p: str) -> int:
     """The elements a displacement names, each with its rest axis; how many there are."""
     elements = _json_file(_file(ctx.root, item["elements"], f"{p}.elements"), f"{p}.elements")
@@ -1071,6 +1187,6 @@ def _check_fracture(ctx: _Reading, item: dict, p: str) -> None:
 
 _ITEM_CHECKS = {"field": _check_field, "vectors": _check_field, "displacement": _check_displacement,
                 "diagram": _check_diagram, "fracture": _check_fracture,
-                "samples": _check_samples,
+                "samples": _check_samples, "cloud": _check_cloud,
                 "paths": _check_paths, "states": _check_states,
                 "series": _check_series, "events": _check_events}

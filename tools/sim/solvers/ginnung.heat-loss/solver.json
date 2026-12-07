@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-loss",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "Heat loss",
   "author": "Ginnung",
   "licence": "MIT",
@@ -42,6 +42,7 @@
         "title": "Rooms with no heater (none when empty)",
         "items": { "type": "string", "x-ref": { "ifcClass": ["IfcSpace"] } }
       },
+      "volume": { "type": "boolean", "title": "Also hand over the temperatures in the rooms and through their walls, for a picture" },
       "room_c": {
         "type": "array",
         "default": [],
@@ -61,6 +62,7 @@
   "outputs": [
     { "id": "loss", "kind": "field" },
     { "id": "surfaces", "kind": "samples" },
+    { "id": "volume", "kind": "cloud", "when": "volume" },
     { "id": "rooms", "kind": "series" },
     { "id": "events", "kind": "events" }
   ],

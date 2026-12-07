@@ -302,7 +302,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak"], "the built-in solvers are still listed"
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak", "ginnung.smoke"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 
@@ -1710,6 +1710,65 @@ def test_a_closed_box_loses_what_the_hand_calculation_says(heat_box, tmp_path):
     assert _room_totals(warmer)["space_room"] == pytest.approx(mild, rel=1e-5), "the ground stays at its own temperature"
 
 
+
+def _cloud_frame(folder: Path, item: str = "volume", frame: int = 0) -> tuple[list, np.ndarray, np.ndarray, np.ndarray]:
+    """A cloud's owners and one frame's points (in the model's frame), owners and first value."""
+    from tools.sim.cloud import Box
+    owners = json.loads((folder / item / "owners.json").read_text(encoding="utf-8"))
+    raw = read_npy(folder / item / "points" / f"{frame:05d}.npy")
+    own = read_npy(folder / item / "owner" / f"{frame:05d}.npy").astype(int)
+    values = read_npy(folder / item / "t" / f"{frame:05d}.npy").astype(float)
+    boxes = [Box(np.array(o["origin"]), np.array(o["axes"]), np.array(o["sizeM"])) for o in owners]
+    places = np.array([boxes[o].place(r) for r, o in zip(raw, own)]).reshape(-1, 3)
+    return owners, places, own, values
+
+
+def test_the_volume_lays_the_temperature_through_each_wall_and_in_the_room(heat_box, tmp_path):
+    """Checked by hand (sim-solver 1.11, heat-loss 0.5.0 volume). The south wall is 200 mm of concrete,
+    U = 3.704 W/m2K, at 20 °C inside and -12 °C outside: q = 3.704 x 32 = 118.5 W/m2, so its room face is
+    20 - 118.5 x 0.13 = 4.59 °C, its outside face -12 + 118.5 x 0.04 = -7.26 °C and its middle -1.33 °C."""
+    plain = run_heat(heat_box, tmp_path, "box-plain", {})
+    plain_items = json.loads((Path(plain["folder"]) / "result.json").read_text(encoding="utf-8"))["items"]
+    assert "volume" not in [i["id"] for i in plain_items], "no picture unless asked: a result is 0.4.0's"
+    assert not (Path(plain["folder"]) / "volume").exists()
+    s = run_heat(heat_box, tmp_path, "box-volume", {"volume": True})
+    folder = Path(s["folder"])
+    record = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    item = next(i for i in record["items"] if i["id"] == "volume")
+    assert item["kind"] == "cloud" and item["values"][0]["quantity"] == "temperature" and item["values"][0]["tolerance"] == 0.25
+    owners, places, own, values = _cloud_frame(folder)
+    kinds = {o["ref"]: o["in"] for o in owners}
+    assert kinds["space:room"] == "space" and kinds["wall:south"] == "element" and kinds["slab:lid"] == "element"
+    room = next(o for o in owners if o["ref"] == "space:room")
+    assert room["outline"], "a room carries its outline, so its volume keeps its shape"
+
+    q = U_WALL * 32
+    face, far = 20 - q * 0.13, -12 + q * 0.04
+    south = [i for i, o in enumerate(owners) if o["ref"] == "wall:south"][0]
+    mine = own == south
+    through = places[mine]
+    # The south wall lies at y in [-0.2, 0]; its points run from the room's face (y = 0) out to y = -0.2.
+    assert through[:, 1].max() == pytest.approx(0.0, abs=2e-3) and through[:, 1].min() == pytest.approx(-0.2, abs=2e-3)
+    at_face = np.isclose(through[:, 1], 0.0, atol=2e-3)
+    at_far = np.isclose(through[:, 1], -0.2, atol=2e-3)
+    assert values[mine][at_face] == pytest.approx(face, abs=1e-3)
+    assert values[mine][at_far] == pytest.approx(far, abs=1e-3)
+    assert values[mine][~at_face & ~at_far] == pytest.approx((face + far) / 2, abs=1e-3)
+    axes = np.array(owners[south]["axes"])
+    assert abs(axes[1] @ np.array([0.0, -1.0, 0.0])) == pytest.approx(1.0), "the wall's box lies square to its face"
+    assert owners[south]["sizeM"][1] == pytest.approx(0.2, abs=1e-3), "and is as thick as the wall"
+
+    in_room = own == [i for i, o in enumerate(owners) if o["ref"] == "space:room"][0]
+    air = values[in_room]
+    assert air.max() == pytest.approx(20.0), "nothing in the room is warmer than its air"
+    assert air.min() == pytest.approx(face, abs=1e-3), "the coldest air is beside a wall, at its face (4.59; the roof's is 6.67)"
+    middle = np.linalg.norm(places[in_room] - np.array([3.0, 2.0, 1.25]), axis=1) < 1.0
+    assert middle.any() and values[in_room][middle] == pytest.approx(20.0), "the room's middle reads as its air"
+    near_south = in_room & np.isclose(places[:, 1], 0.02, atol=2e-3)
+    assert values[near_south] == pytest.approx(face, abs=1e-3), "2 cm from the wall the air is as warm as its face"
+    assert item["values"][0]["range"][0] <= far and item["values"][0]["range"][1] >= 20.0
+
+
 def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms_unsaid, tmp_path):
     two_rooms = two_rooms_unsaid
     """Checked by hand. Two rooms 2.5 m high, a living room of 4 x 3 m and a long bedroom of 12 x 3 m, with
@@ -2308,7 +2367,7 @@ def test_the_export_casts_a_shade_for_every_window_to_the_outside(two_rooms, tmp
     _epw(tmp_path / "inputs" / "weather.epw", direct=lambda h: 400.0 if 10 <= h % 24 < 14 else 0.0)
     s = run_year(two_rooms, tmp_path, "shade", {})
     thermal = json.loads((Path(s["folder"]).parent / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
-    assert thermal["thermal"] == "1.5"
+    assert thermal["thermal"] == "1.6"
     windows = [x for z in thermal["zones"] for x in z["surfaces"] if x["kind"] == "window"]
     assert windows and all(len(w["shade"]["sunlit"]) == 324 and 0.0 <= w["shade"]["skyView"] <= 1.0 for w in windows)
     assert all(x["shade"] is None for z in thermal["zones"] for x in z["surfaces"] if x["kind"] != "window")

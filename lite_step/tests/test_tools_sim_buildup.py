@@ -92,7 +92,7 @@ def room(tmp_path_factory) -> dict:
                           env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     thermal = heat.export(sim_model.load(root / "output.ifc", cache_dir=root / "cache"))
-    assert thermal["thermal"] == "1.5"
+    assert thermal["thermal"] == "1.6"
     (zone,) = thermal["zones"]
     return {s["ref"]: s for s in zone["surfaces"]}
 

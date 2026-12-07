@@ -79,6 +79,14 @@
     { "base": "broken-beam/result.json", "why": "unknown key on a fracture", "set": { "items[0].stations": 5 }, "path": "items[0].stations" },
     { "base": "broken-beam/result.json", "why": "a fracture without its elements", "delete": ["items[0].elements"], "path": "items[0].elements" },
     { "base": "broken-beam/result.json", "why": "a piece count the elements do not hold (checked against the elements)", "set": { "items[0].pieces": 3 }, "path": "items[0].pieces" },
-    { "base": "broken-beam/result.json", "why": "a fracture range below the pieces' moves from their appear frame on (checked against the arrays)", "set": { "items[0].range": [0.0, 0.5] }, "path": "items[0].range" }
+    { "base": "broken-beam/result.json", "why": "a fracture range below the pieces' moves from their appear frame on (checked against the arrays)", "set": { "items[0].range": [0.0, 0.5] }, "path": "items[0].range" },
+    { "base": "warm-wall/result.json", "why": "a cloud without its owners", "delete": ["items[0].owners"], "path": "items[0].owners" },
+    { "base": "warm-wall/result.json", "why": "unknown key on a cloud", "set": { "items[0].count": 9 }, "path": "items[0].count" },
+    { "base": "warm-wall/result.json", "why": "a cloud value named as one of its own files", "set": { "items[0].values[0].id": "points" }, "path": "items[0].values[0].id" },
+    { "base": "warm-wall/result.json", "why": "a cloud value with a negative tolerance", "set": { "items[0].values[0].tolerance": -0.1 }, "path": "items[0].values[0].tolerance" },
+    { "base": "warm-wall/result.json", "why": "a cloud value without a tolerance", "delete": ["items[0].values[0].tolerance"], "path": "items[0].values[0].tolerance" },
+    { "base": "warm-wall/result.json", "why": "a cloud of no values", "set": { "items[0].values": [] }, "path": "items[0].values" },
+    { "base": "warm-wall/result.json", "why": "a cloud value of an unknown quantity", "set": { "items[0].values[0].quantity": "warmth" }, "path": "items[0].values[0].quantity" },
+    { "base": "warm-wall/result.json", "why": "a cloud range below its points (checked against the arrays)", "set": { "items[0].values[0].range": [0.0, 10.0] }, "path": "items[0].values[0].range" }
   ]
 }
