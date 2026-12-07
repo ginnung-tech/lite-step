@@ -202,6 +202,34 @@ def element_thicknesses(whose: np.ndarray, cell: float) -> dict[int, float]:
     return out
 
 
+def open_rooms(surface: np.ndarray, room_boxes: list[tuple[np.ndarray, np.ndarray]]) -> list[bool]:
+    """Per room box: whether its air is one with the outside air (what reaches the grid's edge), through an
+    opening this grid sees (a missing roof, a window without a pane, a door standing open)."""
+    labels, _n = ndimage.label(surface == 0)
+    outside = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
+                                            labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist()) - {0}
+    out = []
+    for lo, hi in room_boxes:
+        inside = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        found, counts = np.unique(inside[inside > 0], return_counts=True)
+        out.append(any(lab in outside and c >= ROOM_AIR_SHARE * inside.size
+                       for lab, c in zip(found.tolist(), counts.tolist())))
+    return out
+
+
+def covered_faces(solid: np.ndarray, mask: np.ndarray, reach: int = 3) -> tuple[list[tuple[np.ndarray, int]], int]:
+    """The faces to air of an element, or, for one that lies under others at this grid (moss between two
+    logs), the faces of what covers it nearest: the element grown cell by cell through the solid, at most
+    ``reach`` cells. Returns the faces and how many cells it was grown (0: its own faces)."""
+    grown = mask
+    for n in range(reach + 1):
+        faces = faces_to_air(solid, grown)
+        if any(len(c) for c, _ior in faces):
+            return faces, n
+        grown = ndimage.binary_dilation(grown) & solid
+    return faces, reach
+
+
 def faces_to_air(solid: np.ndarray, mask: np.ndarray) -> list[tuple[np.ndarray, int]]:
     """Per direction the cells of ``mask`` whose neighbour that way is air: [(cells (n, 3), ior)].
     ``ior`` is FDS' orientation of the face, pointing into the gas (+-1, +-2, +-3)."""
@@ -330,6 +358,14 @@ def solve(run: Path, fds: str) -> None:
         rooms.append({"ref": s["ref"], "globalId": s["globalId"], "outline": outline, "lo": lo, "hi": hi})
     room_cells = [(np.clip(cell_of(r["lo"]), 0, [nx, ny, nz]), np.clip(cell_of(r["hi"]) + 1, 0, [nx, ny, nz])) for r in rooms]
     solid, whose = solids(grid_s, grid_o, room_cells)
+    opened = [r["ref"] for r, is_open in zip(rooms, open_rooms(grid_s, room_cells)) if is_open]
+    if opened:
+        say = (f"{', '.join(opened)}: the air is one with the outside air (an opening this grid sees: a missing "
+               f"roof, a window without a pane, a door standing open); it starts at {_g(inside_c)} °C but becomes "
+               f"outside air within seconds")
+        print(f"fds.fire: WARNING {say}", flush=True)
+        events.append({"t": 0.0, "kind": "warning", "text": say})
+        assumptions.append(say)
 
     # --- materials and surfaces
     used = sorted(set(np.unique(whose).tolist()) - {0})
@@ -421,6 +457,7 @@ def solve(run: Path, fds: str) -> None:
     # --- devices: the elements, on their faces, at the face and halfway through
     # Every element that conducts heat is pictured, near the fire or not: a person reads the whole building.
     pictured = [o for o in used if surf_of.get(o) != "INSULATED"]
+    covered: list[str] = []          # elements under others at this grid, shown at the faces of what covers them
     solid_devices: list[tuple[np.ndarray, int, float, bool]] = []    # face point, ior, depth, flame (a burning face)
     for o in pictured:
         mask = whose == o
@@ -434,7 +471,10 @@ def solve(run: Path, fds: str) -> None:
         # face's voxel), and not in a burner (FDS keeps a burner's inside cool; the number would mean nothing).
         # Datum grades an element from its nearest samples, so a meaningless cold sample would pale its face.
         depths = (0.0, half) if thick[o] >= 3 * cell - 1e-9 and o not in burning else (0.0,)
-        for cells, ior in faces_to_air(solid, mask):
+        faces, grown = covered_faces(solid, mask)
+        if grown:
+            covered.append(f"{elements[o - 1]['ref']} ({grown} cell{'s' if grown > 1 else ''} in)")
+        for cells, ior in faces:
             if not len(cells):
                 continue
             axis, sign = abs(ior) - 1, 1 if ior > 0 else -1
@@ -450,6 +490,9 @@ def solve(run: Path, fds: str) -> None:
                     points.append(p - normal * max(d, 0.005))
                     point_owner.append(len(owner_rows) - 1)
                     kinds.append("solid")
+    if covered:
+        assumptions.append("under other elements at this grid, so shown at the faces of what covers them nearest: "
+                           + ", ".join(covered))
     for n, (p, kind) in enumerate(zip(points, kinds)):
         if kind == "gas":
             devices.append(f"&DEVC ID='T{n}', XYZ={_g(p[0])},{_g(p[1])},{_g(p[2])}, QUANTITY='TEMPERATURE' /")

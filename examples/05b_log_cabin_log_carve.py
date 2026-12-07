@@ -23,7 +23,6 @@ logs (jagged joints, teardrop log ends).
 """
 from pathlib import Path
 import sys
-import time
 import math
 import numpy as np
 
@@ -37,7 +36,8 @@ from lite_step.optimization import jit_compile, solve_sequence
 
 I = lambda x: int(round(x))  # noqa: E731
 
-RANDOM_SEED = int(time.time())
+# One cabin per seed: the same model on every compile, so a simulation of it can be run again and compared.
+RANDOM_SEED = 2026
 
 CABIN_LENGTH = param(6000, "mm", "Cabin length")
 CABIN_WIDTH = param(4000, "mm", "Cabin width")
@@ -74,7 +74,7 @@ OVALITY = (0.09, 0.165)
 MOSS_WIDTH = 50.0
 MOSS_COLOR = "#4A7C3B"
 
-# The entrance: a stone stoop in front of the door, and one step down to the ground.
+# The entrance: a cast concrete stoop in front of the door, and one step down to the ground.
 # Each rise is at most STOOP_MAX_RISER, which a person climbs without thinking about it.
 STOOP_MAX_RISER = 220.0
 STOOP_DEPTH = 700.0          # the landing in front of the door, out from the wall
@@ -614,12 +614,12 @@ def build_moss_meshes(
 
 
 def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: float) -> Element:
-    """The stone stoop in front of the door: a landing level with the door sill and as
+    """The concrete stoop in front of the door: a landing level with the door sill and as
     many equal steps down to the ground as keep every rise <= STOOP_MAX_RISER.
 
     It stands against the south wall: the logs' outermost point (-y) over the stoop's
     width and below the sill, read off the logs themselves so a knob or a bow never pokes
-    into the stone, or the door frame's outer face, whichever is further out. The frame
+    into the concrete, or the door frame's outer face, whichever is further out. The frame
     sits FRAME_Y into the opening from the wall's outer face (the outermost log point)."""
     x0, x1 = door_x0 - STOOP_SIDE, door_x1 + STOOP_SIDE
     logs_face = min(v.y for m in wall_logs for v in m.vertices if x0 <= v.x <= x1 and v.z <= sill_z)
@@ -636,13 +636,13 @@ def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: fl
     y_in = wall_face_y
     y_out = wall_face_y - STOOP_DEPTH
     stoop.add(Box(name="landing", start=Point(x=I(x0), y=I(y_out), z=I(ground)),
-                  end=Point(x=I(x1), y=I(y_in), z=I(sill_z)), color=STOOP_COLOR))
+                  end=Point(x=I(x1), y=I(y_in), z=I(sill_z)), color=STOOP_COLOR, material="Concrete_C25-30"))
     for k in range(1, n):
         top = sill_z - k * riser
         stoop.add(Box(name=f"step_{k}",
                       start=Point(x=I(x0), y=I(y_out - k * STOOP_STEP_GOING), z=I(ground)),
                       end=Point(x=I(x1), y=I(y_out - (k - 1) * STOOP_STEP_GOING), z=I(top)),
-                      color=STOOP_COLOR))
+                      color=STOOP_COLOR, material="Concrete_C25-30"))
     return stoop
 
 
@@ -662,7 +662,8 @@ def build_foundation_slab_mesh() -> Mesh:
         (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
         (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
     ]
-    return Mesh(name="foundation_slab_body", vertices=verts, faces=faces, is_watertight=True, color=SLAB_COLOR)
+    return Mesh(name="foundation_slab_body", vertices=verts, faces=faces, is_watertight=True, color=SLAB_COLOR,
+                material="Concrete_C30-37")
 
 
 def build_site_block() -> Site:

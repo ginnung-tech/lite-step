@@ -309,6 +309,9 @@ _WOOD_BURNING: dict[str, PsetValue] = {
     "DataSource": "FDS User's Guide (NIST SP 1019) wood examples; SFPE Handbook 5th ed. ch. 36",
 }
 
+#: A concrete surface's emissivity in fire, 0.7: EN 1992-1-2:2004 §2.2(2) (and EN 1991-1-2 §3.1(6)).
+_CONCRETE_OPTICAL: dict[str, PsetValue] = {"ThermalIrEmissivityFront": 0.7, "ThermalIrEmissivityBack": 0.7}
+
 MATERIALS: dict[str, MaterialDef] = {
 
     # Concrete — DS/EN 206 + DK NA
@@ -320,6 +323,7 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialCommon":   {"MassDensity": 2400},
             "Pset_MaterialConcrete": {"CompressiveStrength": "C30/37", "MaxAggregateSize": 32},
             "Pset_MaterialThermal":  {"ThermalConductivity": 2.0, "SpecificHeatCapacity": 880},
+            "Pset_MaterialOptical":  _CONCRETE_OPTICAL,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 150,
                        "Note": "low-carbon mix (FUTURECEM-class)", "DataSource": "generic"},
         },
@@ -337,6 +341,7 @@ MATERIALS: dict[str, MaterialDef] = {
             "Pset_MaterialCommon":   {"MassDensity": 2400},
             "Pset_MaterialConcrete": {"CompressiveStrength": "C25/30", "MaxAggregateSize": 32},
             "Pset_MaterialThermal":  {"ThermalConductivity": 2.0, "SpecificHeatCapacity": 880},
+            "Pset_MaterialOptical":  _CONCRETE_OPTICAL,
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_m3": 140, "DataSource": "generic"},
         },
         render=Render(rgb="#BBBBB6", alpha=1.0, finish="matt"),
