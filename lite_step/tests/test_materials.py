@@ -483,5 +483,6 @@ def test_concrete_can_take_heat_in_a_fire():
     from lite_step.materials.dk import MATERIALS
     for key in ("Concrete_C30-37", "Concrete_C25-30"):
         p = MATERIALS[key].psets
-        assert p["Pset_MaterialCommon"]["MassDensity"] > 0 and p["Pset_MaterialThermal"]["SpecificHeatCapacity"] > 0
+        assert p["Pset_MaterialCommon"]["MassDensity"] > 0
+        assert p["Pset_MaterialThermal"]["SpecificHeatCapacity"] > 0
         assert p["Pset_MaterialOptical"]["ThermalIrEmissivityFront"] == pytest.approx(0.7), "EN 1992-1-2 §2.2(2)"

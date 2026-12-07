@@ -128,20 +128,25 @@ def complete(material: dict) -> bool:
     return all(material.get(k) is not None for k in ("densityKgPerM3", "conductivityWPerMK", "specificHeatJPerKgK", "emissivity"))
 
 
-def solids(surface: np.ndarray, owners: np.ndarray, room_boxes: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
-    """The solid cells and their owners. ``surface`` and ``owners`` are padded grids; ``room_boxes`` are
-    (lo, hi) cell indices. Air is what reaches the grid's edge or fills a room's box; the rest is solid."""
-    empty = surface == 0
-    labels, _n = ndimage.label(empty)
-    air_labels = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
-                                               labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist())
+def _air_labels(surface: np.ndarray, room_boxes: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, set[int], list[set[int]]]:
+    """The empty cells' labels, those that reach the grid's edge (the outside), and per room box those that
+    fill it (at least ``ROOM_AIR_SHARE`` of the box)."""
+    labels, _n = ndimage.label(surface == 0)
+    outside = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
+                                            labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist()) - {0}
+    rooms = []
     for lo, hi in room_boxes:
         inside = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
         found, counts = np.unique(inside[inside > 0], return_counts=True)
-        for lab, c in zip(found.tolist(), counts.tolist()):
-            if c >= ROOM_AIR_SHARE * inside.size:
-                air_labels.add(lab)
-    air_labels.discard(0)
+        rooms.append({lab for lab, c in zip(found.tolist(), counts.tolist()) if c >= ROOM_AIR_SHARE * inside.size})
+    return labels, outside, rooms
+
+
+def solids(surface: np.ndarray, owners: np.ndarray, room_boxes: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
+    """The solid cells and their owners. ``surface`` and ``owners`` are padded grids; ``room_boxes`` are
+    (lo, hi) cell indices. Air is what reaches the grid's edge or fills a room's box; the rest is solid."""
+    labels, outside, rooms = _air_labels(surface, room_boxes)
+    air_labels = outside.union(*rooms)
     air = np.isin(labels, list(air_labels))
     solid = ~air
     owned = owners > 0
@@ -205,16 +210,8 @@ def element_thicknesses(whose: np.ndarray, cell: float) -> dict[int, float]:
 def open_rooms(surface: np.ndarray, room_boxes: list[tuple[np.ndarray, np.ndarray]]) -> list[bool]:
     """Per room box: whether its air is one with the outside air (what reaches the grid's edge), through an
     opening this grid sees (a missing roof, a window without a pane, a door standing open)."""
-    labels, _n = ndimage.label(surface == 0)
-    outside = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
-                                            labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist()) - {0}
-    out = []
-    for lo, hi in room_boxes:
-        inside = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
-        found, counts = np.unique(inside[inside > 0], return_counts=True)
-        out.append(any(lab in outside and c >= ROOM_AIR_SHARE * inside.size
-                       for lab, c in zip(found.tolist(), counts.tolist())))
-    return out
+    _labels, outside, rooms = _air_labels(surface, room_boxes)
+    return [bool(found & outside) for found in rooms]
 
 
 def covered_faces(solid: np.ndarray, mask: np.ndarray, reach: int = 3) -> tuple[list[tuple[np.ndarray, int]], int]:
