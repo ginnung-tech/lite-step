@@ -800,7 +800,10 @@ def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list
              "uWPerM2K": u, "uFrom": u_from, "places": s["places"], "azimuthDeg": azimuth, "tiltDeg": tilt,
              "capacityJPerM2K": stored, "capacityFrom": stored_from,
              "gValue": entry.get("gStated") if s["kind"] == "window" or (s["kind"] == "door" and glazed) else None,
-             "glazedShare": glazed, "glassEdgeM": glass_edge(entry, s) if u is not None else None}, assumed)
+             "glazedShare": glazed, "glassEdgeM": glass_edge(entry, s) if u is not None else None,
+             # thermal 1.6: where the surface is, for a picture through it (sim-solver 1.11, cloud)
+             "normal": [round(float(c), 6) for c in np.asarray(s["n"], dtype=float) / max(float(np.linalg.norm(s["n"])), 1e-12)],
+             "thicknessM": round(float(s["thicknessM"]), 4) if s.get("thicknessM") else None}, assumed)
 
 
 # ---------------------------------------------------------------------------------- what shades a window
@@ -968,7 +971,7 @@ def export(model: Any) -> dict:
         assumptions.append(f"what shades a window or a glazed door is cast from its places toward the middle of every "
                            f"{SHADE_STEP_DEG}° bin of the sun's direction, against every triangle of the model and the site but its own; "
                            "the light what stands in the way throws back is not counted")
-    return {"thermal": "1.5", "units": "m", "zones": zones, "assumptions": assumptions}
+    return {"thermal": "1.6", "units": "m", "zones": zones, "assumptions": assumptions}
 
 
 # --------------------------------------------------------------------------------------- the solver
@@ -1120,6 +1123,111 @@ def _surface_samples(zones: list[dict], inside: float, outside: float, ground: f
                        "first": first, "count": len(points) - first})
     raw = np.round(np.array(points).reshape(-1, 3) * 65535.0).astype("<u2")
     return owners, raw, np.array(temps, dtype="<f4"), coldest
+
+
+# ------------------------------------------------------------------ the temperatures in walls and rooms
+
+#: The air of a room is laid on a lattice of points about this far apart (m), so its middle reads as its air
+#: and only the air near a surface leans to the surface's temperature.
+AIR_STEP_M = 1.5
+#: At most this many air points per room along each side.
+AIR_POINTS = 6
+#: What the volume's picture is good to (degC): the steady profile through a construction is drawn straight
+#: between its faces, whatever its layers.
+VOLUME_TOLERANCE_C = 0.25
+
+
+def _far_rse(surface: dict) -> float:
+    """The surface resistance on a surface's far side: outside, the ground (none), or the other room's."""
+    if surface["to"] == "ground":
+        return 0.0
+    if surface["to"] in ("zone", "unheated"):
+        return far_rsi(surface["kind"])
+    return RSE
+
+
+def in_outline(xy: np.ndarray, outline: list) -> np.ndarray:
+    """Which plan points lie inside a polygon (even-odd rule; a point on the edge may go either way)."""
+    poly = np.asarray(outline, dtype=float)
+    x, y = xy[:, 0][:, None], xy[:, 1][:, None]
+    x0, y0 = poly[:, 0][None, :], poly[:, 1][None, :]
+    x1, y1 = np.roll(poly[:, 0], -1)[None, :], np.roll(poly[:, 1], -1)[None, :]
+    crosses = (y0 > y) != (y1 > y)
+    at = x0 + (y - y0) * (x1 - x0) / np.where(y1 != y0, y1 - y0, 1.0)
+    return (crosses & (x < at)).sum(axis=1) % 2 == 1
+
+def _air_lattice(low: np.ndarray, high: np.ndarray, outline: Optional[list]) -> np.ndarray:
+    """Points through a room's air: a lattice inside its box, kept within its outline when it has one."""
+    size = np.maximum(high - low, 1e-6)
+    counts = np.clip(np.round(size / AIR_STEP_M), 1, AIR_POINTS).astype(int)
+    axes = [low[k] + (np.arange(counts[k]) + 0.5) * size[k] / counts[k] for k in range(3)]
+    grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    if outline is not None and len(outline) >= 3:
+        kept = grid[in_outline(grid[:, :2], outline)]
+        grid = kept if len(kept) else ((low + high) / 2)[None, :]
+    return grid
+
+
+def volume_cloud(zones: list[dict], spaces: dict, inside: float, outside: float, ground: float,
+                 cold: Optional[dict] = None, every: Optional[dict] = None) -> tuple[Any, dict]:
+    """The temperatures in the rooms and through what bounds them, as a ``cloud`` of one frame (sim-solver 1.11).
+
+    A room: a lattice of points through its air at its temperature, and one at every place of its surfaces
+    (2 cm into the room) at that surface's inside temperature, so the air near a cold window reads colder and
+    room and wall meet at one temperature. An element: at every place of a surface with a U-value and a
+    measured thickness, three points along the surface's normal through the construction (room face, middle,
+    far face), the steady profile drawn straight between the faces. ``spaces`` maps a room's ref to its
+    ``spaces.json`` item (for its outline). Returns the cloud and what was left out, by element ref."""
+    from tools.sim.cloud import Cloud, Value, box_around, upright_axes   # noqa: PLC0415
+    cloud = Cloud("volume", [Value("t", "temperature", "degC", tolerance=VOLUME_TOLERANCE_C)])
+    cold = cold or {}
+    points: list[np.ndarray] = []
+    owner: list[np.ndarray] = []
+    temps: list[np.ndarray] = []
+    walls: dict[str, dict] = {}       # globalId -> {ref, normal, points, temps}
+    unmeasured: set[str] = set()
+    for zone in zones:
+        own = (every or {}).get(zone["ref"], cold.get(zone["ref"], inside))
+        beside = every if every is not None else cold if zone["ref"] not in cold else {
+            s["toZone"]: cold.get(s["toZone"], inside) for s in zone["surfaces"] if s["to"] == "zone"}
+        low, high = np.array(zone["boxM"]["min"], dtype=float), np.array(zone["boxM"]["max"], dtype=float)
+        outline = (spaces.get(zone["ref"]) or {}).get("outline")
+        room = cloud.room(zone["ref"], zone["globalId"], low, high, outline)
+        air = _air_lattice(low, high, outline)
+        points.append(air)
+        owner.append(np.full(len(air), room))
+        temps.append(np.full(len(air), own))
+        for surface in zone["surfaces"]:
+            face = inside_surface_c(surface, own, outside, ground, beside)
+            if face is None or not surface["places"]:
+                continue
+            places = np.asarray(surface["places"], dtype=float).reshape(-1, 3)
+            points.append(places)
+            owner.append(np.full(len(places), room))
+            temps.append(np.full(len(places), face))
+            normal, thick = surface.get("normal"), surface.get("thicknessM")
+            if normal is None or not thick:
+                unmeasured.add(surface["ref"])
+                continue
+            n = np.asarray(normal, dtype=float)
+            other = other_side_c(surface, own, outside, ground, beside)
+            u = surface["uWPerM2K"]
+            far = other if u is None else other + u * (own - other) * _far_rse(surface)
+            if u is None:                      # as warm on both sides (inside_surface_c said so): no flow
+                far = face
+            on_face = places + n * PLACE_INSIDE_M
+            wall = walls.setdefault(surface["globalId"], {"ref": surface["ref"], "normal": n, "points": [], "temps": []})
+            for depth, value in ((0.0, face), (thick / 2, (face + far) / 2), (thick, far)):
+                wall["points"].append(on_face + n * depth)
+                wall["temps"].append(np.full(len(places), value))
+    for gid, wall in walls.items():
+        pts = np.concatenate(wall["points"])
+        index = cloud.element(wall["ref"], gid, box_around(pts, upright_axes(wall["normal"])))
+        points.append(pts)
+        owner.append(np.full(len(pts), index))
+        temps.append(np.concatenate(wall["temps"]))
+    cloud.frame(np.concatenate(points), np.concatenate(owner), {"t": np.concatenate(temps)})
+    return cloud, {"unmeasured": sorted(unmeasured)}
 
 
 def _bound(colder_by: list[float]) -> str:
@@ -1327,5 +1435,15 @@ def solve(run: Path) -> dict:
                    "values": [{"id": "temperature", "quantity": "surface_temperature", "unit": "degC", "range": span}]},
                   {"id": "rooms", "kind": "series", "file": "rooms.json"},
                   {"id": "events", "kind": "events", "file": "events.jsonl"}]}
+    if inputs.get("volume") is not None:               # sim-solver 1.11: a picture of the temperatures, when asked
+        spaces_file = run / "in" / "model" / "spaces.json"
+        spaces = {item["ref"]: item for item in json.loads(spaces_file.read_text(encoding="utf-8"))["items"]} if spaces_file.is_file() else {}
+        cloud, left = volume_cloud(every, spaces, inside, outside, float(inputs["ground_c"]), cold, at)
+        record["items"].insert(2, cloud.write(out))
+        if left["unmeasured"]:
+            with (out / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"t": 0.0, "kind": "assumed", "text":
+                                     f"{len(left['unmeasured'])} element(s) have no measured thickness, so the picture shows their "
+                                     f"room side only, not through them: " + ", ".join(left["unmeasured"][:12])}, ensure_ascii=False) + "\n")
     write_json(out / "result.json", record)
     return record

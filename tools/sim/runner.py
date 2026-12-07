@@ -37,8 +37,9 @@ ADAPTER_DIR = Path(__file__).resolve().parent / "adapters"
 BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
             "ginnung.frame": ("tools.sim.frame", ("frame.py",)),
             "ginnung.leak": ("tools.sim.leak", ("leak.py",)),
-            "ginnung.heat-loss": ("tools.sim.heat", ("heat.py",)),
-            "ginnung.heat-year": ("tools.sim.heat_year", ("heat_year.py", "heat.py"))}
+            "ginnung.heat-loss": ("tools.sim.heat", ("heat.py", "cloud.py")),
+            "ginnung.heat-year": ("tools.sim.heat_year", ("heat_year.py", "heat.py")),
+            "ginnung.smoke": ("tools.sim.smoke", ("smoke.py", "cloud.py", "heat.py"))}
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.

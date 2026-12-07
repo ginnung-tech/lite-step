@@ -532,6 +532,7 @@ What each room loses on a cold day (`tools/sim/heat.py`): steady heat loss at a 
 - **A room with no heater** (a garage, a porch, an attic) is named in the scenario: `"unheated": ["space:garage"]`. It is given the temperature at which what comes in from the rooms beside it equals what it loses to the outside, the ground and with the air; rooms with no heater that adjoin are solved together. The heated room beside it loses `U x A x (inside - that temperature)` through the wall between them, which then needs a U-value. An event `unheated` says how cold the room is; only heated rooms have a total. IFC has no plain statement of which rooms are heated, so the scenario says it.
 - **The result** (one frame): `loss`, what each element lets out in watts, summed over the rooms it faces, which the app colours the elements by; `rooms`, each room's total with the air; and events: a line per room ("space:living loses at least 5,296 W at -12 °C outside: walls 3,089, roof 1,600, floor 444, air 163"), every `missing` surface, **every assumption made** (each derived U-value with its thickness, material and resistances) and the total.
 - **Where the cold is** (`surfaces`): every surface is given places about a metre apart, and each place holds how warm the surface is on the room's side, `inside - U x Rsi x (inside - other side)`. The app draws them as cells, so the cold walls and windows of a room show where they are. An event names the coldest surface. In the concrete box the walls are 4.6 °C on the inside, the roof 6.7 °C and the floor 13.7 °C. A surface with no U-value has no temperature either.
+- **The temperatures in the rooms and through their walls, for a picture** (0.5.0, `"volume": true`): the result also holds `volume`, a `cloud` (sim-solver 1.11, below). Through every wall, roof and floor whose U-value and thickness are known, three points along the surface's normal at each of its places: the room's face, the middle and the far face, the steady profile drawn straight between the faces. Through every room, a lattice of points at its temperature about 1.5 m apart, and one 2 cm in front of every surface at that surface's temperature, so the air reads colder beside a cold window and the room meets its wall at one temperature. The app shows the walls `graded` and the rooms `tint`ed. In the concrete box the south wall runs from 4.59 °C on the room's side through -1.33 °C to -7.26 °C outside. An element whose thickness was not measured shows its room side only, and an assumption names it. A Python engine for now: a run of 0.5.0 goes through the builder even where the app has the C++ engine.
 - **What it is not:** no solar gains, no thermal bridges other than the edge of the glass, no internal gains, no dynamics, no moisture. It is level `experimental` and not a design calculation.
 
 #### Checked by hand (heat loss)
@@ -573,6 +574,45 @@ A year of hours from a weather file: what each room's air temperature is and wha
 - Cooling (0.6.0). The same concrete box in weather that is 35 °C every hour, with the ground at 35 °C and no sun, cooled to 26 °C: every surface and the air change have 9 K across them, so the cooler takes out the steady loss reversed, `(50 x 3.704 + 24 x 4.167 + 24 x 3.704 + 0.34 x 0.5 x 60) x 9` = 384.27 W/K x 9 K = 3,458.5 W every hour, to 0.1 W (30,296 kWh over the year), and nothing is heated.
 - A room with no losses whose air holds 240,000 J/K and gets 1,000 W from people and equipment, starting at 20 °C and cooled to 26 °C: the cooler takes out `1,000 - 240,000 x 6 / 3,600` = 600 W in the first hour and 1,000 W in every hour after.
 - The shaded window of the shading check, in weather at 24 °C all year and cooled to 24 °C: window and air change have nothing across them, so the cooler takes out exactly the sun that comes through the glass, hour by hour, and the shade that halves the sun and the sky halves the cooling but for the ground's light.
+
+### Values in a volume: a `cloud`
+
+A solver that finds something in a volume (smoke and heat in a room, temperature or moisture through a wall) hands it to the app as a `cloud` (sim-solver 1.11): **points per frame with a value**, each owned by a room or an element. The points are for the eye: as few as the picture needs, with no identity from frame to frame, and nothing in a report is read from them. `tools/sim/cloud.py` writes one:
+
+```python
+from tools.sim.cloud import Cloud, Value, box_around, upright_axes
+
+cloud = Cloud("smoke", [Value("thickness", "smoke_density", "1", tolerance=0.02)])
+room = cloud.room("space:hall", global_id, low, high, outline)                     # its box and its shadow on the floor
+wall = cloud.element("wall:north", global_id, box_around(points, upright_axes(normal)))
+for each_frame:
+    cloud.frame(points, owner_of_each_point, {"thickness": values})                 # a frame within tolerance repeats
+item = cloud.write(run / "out")                                                    # the item for result.json
+```
+
+- **A frame within every value's `tolerance` of the last one written is not written**: the app repeats the frame before it. A slow field costs only the frames where the picture changes.
+- **The app smooths among an owner's points**: each place takes the weighted mean of its owner's 8 nearest points, `1 / d²`, with `d` measured in the owner's box scaled to a unit cube. So the three points through a wall 0.3 m thick and 10 m long stay three layers, and a point never colours another room or element.
+- **Gaps are the solver's job.** Every part of an owner needs a point of its own nearer than any point across a gap in it (the two arms of an L-shaped room's box). The writer cannot see gaps and does not check.
+- How the app draws it (native-control 0.30): `graded` on an element's own faces; `tint`, see-through colour in a room (heat); `mist`, smoke as thick as the value (smoke). A room keeps to its outline.
+
+### The built-in solver: `ginnung.smoke`
+
+Smoke filling the rooms from one fire (`tools/sim/smoke.py`), for a picture of where it goes and how soon a room fills. A two-zone model: a smoke layer under each ceiling over clear air.
+
+```json
+{ "scenario": "1.0", "name": "kitchen-fire", "title": "A fire in the kitchen", "solver": "ginnung.smoke",
+  "inputs": { "fire_room": "space:kitchen", "peak_kw": 1000, "growth_s": 300, "duration_s": 600, "closed": ["door:hall:wall:inner"] } }
+```
+
+- **The fire** grows as `1000 x (t / growth_s)²` kW to `peak_kw`, at the middle of `fire_room`'s floor. Its plume carries air up into the room's layer, `m = 0.071 Qc^(1/3) z^(5/3) + 0.0018 Qc` kg/s (Zukoski, CIBSE Guide E; `Qc` the convective 70 %, `z` the clear height). 60 % of the convective heat goes into the walls and ceiling.
+- **A door** lets smoke through once the layer is below its top, into the next room's layer or out of the building: `m = 2/3 x 0.7 x width x 1.2 x sqrt(2 g dT / T) x (top - layer bottom)^1.5`. Every door stands open but those in `closed`. Which rooms a door joins comes from the rooms' outlines, 0.3 m beyond its faces.
+- **How thick**: 0.05 kg of soot per kg of fuel, 20 MJ per kg; light falls off by 8,700 m² per kg of soot; visibility is `3 / K` m, at most 30.
+- **The result** (`frame_s` apart, default 5 s): `smoke`, a `cloud` with `thickness` (the share of light one metre stops), `visibility` (m) and `t` (°C) on a lattice through every room, clear under the layer and passing smoothly across 0.3 m about its bottom; and events: when the fire peaks, when smoke first goes through each door, when a room's layer is down to 1.8 m above its floor and when one sees less than 10 m there, and each room's layer at the end. The app shows it as `mist`.
+- **What it is not:** no sprinklers, no mechanical ventilation, windows shut and whole, no smoke in the clear air under a layer, none up stairs or through floors, one fire. Level `experimental`; not a fire-safety design.
+
+#### Checked by hand (smoke)
+
+A 1 MW fire under 2.5 m of clear air entrains `0.071 x 700^(1/3) x 2.5^(5/3) + 0.0018 x 700` = 4.163 kg/s. A door 0.9 m wide with a layer 200 K warmer 0.5 m below its top lets through `2/3 x 0.7 x 0.9 x 1.2 x sqrt(2 x 9.81 x 200 / 493.15) x 0.5^1.5` = 0.503 kg/s. In two rooms of 4 x 3 x 2.5 m joined by an open door, smoke from a medium fire in the first goes through the door (top 2.1 m) before the first room's layer is down to 1.8 m, and reaches the second; with the door shut the second stays clear (`lite_step/tests/test_tools_sim_smoke.py`).
 
 ### Your own solver
 

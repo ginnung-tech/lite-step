@@ -1,0 +1,47 @@
+{
+  "result": "1.0",
+  "runId": "run-c10ad0000001",
+  "title": "A warm room behind a cold wall",
+  "sim": {
+    "solver": "ginnung.heat-loss",
+    "version": "0.5.0",
+    "solverSha256": "000000000000000000000000000000000000000000000000000000000000000c",
+    "level": "experimental",
+    "method": "Steady heat loss at a design temperature, U x A x temperature difference per surface",
+    "scenario": "warm-wall",
+    "scenarioSha256": "000000000000000000000000000000000000000000000000000000000000000d",
+    "modelCommit": "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "inputsSha256": "000000000000000000000000000000000000000000000000000000000000000e",
+    "device": "cpu",
+    "wallS": 0.1
+  },
+  "frame": "z-up",
+  "units": "m",
+  "time": {
+    "t0": 0.0,
+    "dt": 3600.0,
+    "frames": 3,
+    "complete": true
+  },
+  "compression": "none",
+  "grid": null,
+  "items": [
+    {
+      "id": "volume",
+      "kind": "cloud",
+      "owners": "volume/owners.json",
+      "values": [
+        {
+          "id": "t",
+          "quantity": "temperature",
+          "unit": "degC",
+          "range": [
+            -10,
+            20
+          ],
+          "tolerance": 0.25
+        }
+      ]
+    }
+  ]
+}
