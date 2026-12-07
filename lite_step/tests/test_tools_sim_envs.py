@@ -276,7 +276,7 @@ def test_a_uv_solver_runs_with_the_packages_it_names(project, tmp_path):
 def test_an_adapter_is_added_to_a_project_as_its_own_solver_once(tmp_path, capsys):
     project_dir = tmp_path / "house"
     (project_dir / "model").mkdir(parents=True)
-    assert [a.id for a in runner.adapters()] == ["calculix.frame", "energyplus.heat-year", "opensees.frame", "pynite.frame"]
+    assert [a.id for a in runner.adapters()] == ["calculix.frame", "energyplus.heat-year", "fds.fire", "opensees.frame", "pynite.frame"]
     assert cli.main(["solvers", "--project", str(project_dir)]) == 0
     assert "can be added (lite-step sim add pynite.frame)" in capsys.readouterr().out
     assert cli.main(["add", "pynite.frame", "--project", str(project_dir)]) == 0
