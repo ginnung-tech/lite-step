@@ -475,3 +475,14 @@ class TestGlassPalette:
         assert "IFCSURFACESTYLERENDERING" in content
         assert ",0.6," in content  # TRANSPARENT_TYPES["glass"]
         assert "IFCMATERIAL(" not in content  # sketch stage: no material data
+
+
+def test_concrete_can_take_heat_in_a_fire():
+    # A fire solver passes heat only through a material that states density, conductivity, heat capacity and
+    # emissivity; concrete lacked the last, so a foundation stayed adiabatic next to a fire.
+    from lite_step.materials.dk import MATERIALS
+    for key in ("Concrete_C30-37", "Concrete_C25-30"):
+        p = MATERIALS[key].psets
+        assert p["Pset_MaterialCommon"]["MassDensity"] > 0
+        assert p["Pset_MaterialThermal"]["SpecificHeatCapacity"] > 0
+        assert p["Pset_MaterialOptical"]["ThermalIrEmissivityFront"] == pytest.approx(0.7), "EN 1992-1-2 §2.2(2)"

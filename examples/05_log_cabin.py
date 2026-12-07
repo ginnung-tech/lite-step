@@ -1,6 +1,5 @@
 from pathlib import Path
 import sys
-import time
 import math
 import numpy as np
 
@@ -14,7 +13,8 @@ from lite_step.optimization import jit_compile, solve_sequence
 
 I = lambda x: int(round(x))  # noqa: E731
 
-RANDOM_SEED = int(time.time())
+# One cabin per seed: the same model on every compile, so a simulation of it can be run again and compared.
+RANDOM_SEED = 2026
 
 CABIN_LENGTH = param(6000, "mm", "Cabin length")
 CABIN_WIDTH = param(4000, "mm", "Cabin width")

@@ -169,6 +169,36 @@ def test_the_burners_faces_are_those_that_see_air():
     assert {ior: len(c) for c, ior in faces} == {1: 3, -1: 3, 2: 3, -2: 3, 3: 1, -3: 0}, "four sides and the top; the floor hides its foot"
 
 
+def test_moss_between_two_logs_is_shown_at_the_logs_faces_next_to_it():
+    # At 0.1 m a strip of moss between two logs touches no air. It must still be pictured (Datum leaves an
+    # owner with no points textured), at the nearest faces of what covers it, and say how far it reached.
+    solve = _solve()
+    solid = np.zeros((7, 7, 7), dtype=bool)
+    solid[1:6, 2:5, 1:6] = True        # two logs and the moss, one block
+    moss = np.zeros_like(solid)
+    moss[1:6, 3, 3] = True             # the moss, wholly inside
+    moss[1, 3, 3] = moss[5, 3, 3] = False
+    faces, grown = solve.covered_faces(solid, moss)
+    assert grown == 1, "one cell out, the logs' faces"
+    assert sum(len(c) for c, _ior in faces) > 0
+    own, n0 = solve.covered_faces(solid, solid)
+    assert n0 == 0, "an element that sees air keeps its own faces"
+    assert sum(len(c) for c, _ior in own) == sum(len(c) for c, _ior in solve.faces_to_air(solid, solid))
+
+
+def test_a_room_with_no_roof_is_open_and_a_closed_one_is_not():
+    solve = _solve()
+    surface = np.zeros((10, 10, 8), dtype=np.uint8)
+    surface[2:8, 2, 1:6] = surface[2:8, 7, 1:6] = surface[2, 2:8, 1:6] = surface[7, 2:8, 1:6] = 1
+    surface[2:8, 2:8, 1] = 1
+    room = (np.array([3, 3, 2]), np.array([7, 7, 5]))
+    assert solve.open_rooms(surface, [room]) == [True], "no roof: the room's air is the outside's"
+    surface[2:8, 2:8, 5] = 1
+    assert solve.open_rooms(surface, [room]) == [False], "a roof closes it"
+    surface[4, 2, 3] = 0
+    assert solve.open_rooms(surface, [room]) == [True], "one hole in a wall opens it again"
+
+
 def test_a_fuel_of_more_than_carbon_hydrogen_oxygen_and_nitrogen_is_refused():
     solve = _solve()
     assert solve.formula_atoms("CH1.7O0.74N0.002") == {"C": 1.0, "H": 1.7, "O": 0.74, "N": 0.002}
