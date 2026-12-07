@@ -275,6 +275,8 @@ def solve(run: Path, fds: str) -> None:
     peak, growth = float(inputs["peak_kw"]), float(inputs["growth_s"])
     duration, frame_s = float(inputs["duration_s"]), float(inputs["frame_s"])
     processes = int(inputs["processes"])
+    if not 1 <= processes <= 16:
+        raise Refused("inputs.processes", f"{processes} processes: from 1 to 16")
     events: list[dict] = []
     assumptions: list[str] = []
 
@@ -443,8 +445,8 @@ def solve(run: Path, fds: str) -> None:
             normal = np.zeros(3)
             normal[axis] = sign
             for p in face[np.sort(first)]:
-                for d in depths:
-                    solid_devices.append((p, ior, d, d == 0.0 and o in burning))
+                for k, d in enumerate(depths):
+                    solid_devices.append((p, ior, d, k == 0 and o in burning))   # depths[0] is the face
                     points.append(p - normal * max(d, 0.005))
                     point_owner.append(len(owner_rows) - 1)
                     kinds.append("solid")
@@ -467,7 +469,8 @@ def solve(run: Path, fds: str) -> None:
     work = run / "work"
     work.mkdir(parents=True, exist_ok=True)
     chid = "fire"
-    lines = [f"&HEAD CHID='{chid}', TITLE='{scenario['name']}' /"]
+    title = re.sub(r"[^A-Za-z0-9 ._-]", "_", str(scenario["name"]))[:60]   # FDS reads a quote as the end of the title
+    lines = [f"&HEAD CHID='{chid}', TITLE='{title}' /"]
     step = nx // processes
     for p in range(processes):
         x0, x1 = origin[0] + p * step * cell, origin[0] + (p + 1) * step * cell
@@ -509,7 +512,7 @@ def solve(run: Path, fds: str) -> None:
     argv = ([str(mpiexec), "-localonly", "-n", str(processes), str(fds), f"{chid}.fds"] if mpiexec and processes > 1
             else [str(fds), f"{chid}.fds"])
     with (work / "fds.log").open("w", encoding="utf-8", errors="replace") as log:
-        done = subprocess.run(argv, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
+        done = subprocess.run(argv, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)  # NOSONAR: an argv list, no shell; the program is the person's FDS, processes checked above
     tail = (work / "fds.log").read_text(encoding="utf-8", errors="replace")[-2000:]
     if done.returncode != 0 or "FDS completed successfully" not in tail:
         raise Refused("fds", f"FDS stopped (exit {done.returncode}): {tail[-600:]}")
