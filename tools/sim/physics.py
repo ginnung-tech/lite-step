@@ -153,6 +153,59 @@ class Lattice:
     fire: Optional[Fire] = None
 
 
+MG_SWEEPS = 2          # damped Jacobi sweeps before and after each coarse correction (even: ping-pong buffers)
+MG_COARSEST = 24       # sweeps on the coarsest level (even)
+MG_OMEGA = 0.8
+MG_SMALLEST = 4        # stop coarsening once a side would drop below this many cells
+
+
+def mg_levels(air: np.ndarray, sides_open: bool) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """The multigrid hierarchy for the pressure operator on ``air``: per level the face weights ``wx`` (nx+1,
+    ny, nz), ``wy``, ``wz`` (a face between two cells of the level: how many fine faces between air cells cross
+    it) and ``open`` (per cell: how many of its fine faces open onto ambient pressure). Level 0 is the
+    operator ``laplace`` applies; each next level is blocks of 2 x 2 x 2 (Galerkin, piecewise constant)."""
+    nx, ny, nz = air.shape
+    f = np.float32
+    wx = np.zeros((nx + 1, ny, nz), f)
+    wx[1:nx] = air[1:] & air[:-1]
+    wy = np.zeros((nx, ny + 1, nz), f)
+    wy[:, 1:ny] = air[:, 1:] & air[:, :-1]
+    wz = np.zeros((nx, ny, nz + 1), f)
+    wz[:, :, 1:nz] = air[:, :, 1:] & air[:, :, :-1]
+    op = np.zeros(air.shape, f)
+    op[:, :, -1] += air[:, :, -1]
+    if sides_open:
+        op[0] += air[0]
+        op[-1] += air[-1]
+        op[:, 0] += air[:, 0]
+        op[:, -1] += air[:, -1]
+    levels = [(wx, wy, wz, op)]
+
+    def pad(a, axes):
+        widths = [(0, (a.shape[ax] % 2) if ax in axes else 0) for ax in range(3)]
+        return np.pad(a, widths)
+
+    def pairs(a, axes):
+        a = pad(a, axes)
+        for ax in axes:
+            a = a.take(range(0, a.shape[ax], 2), axis=ax) + a.take(range(1, a.shape[ax], 2), axis=ax)
+        return a
+
+    while min(op.shape) >= 2 * MG_SMALLEST:
+        cx, cy, cz = ((n + 1) // 2 for n in op.shape)
+        # a coarse face is every other fine face across, summed over the 2 x 2 fine faces in it
+        fx = wx[0::2]
+        fx = np.pad(fx, ((0, cx + 1 - fx.shape[0]), (0, 0), (0, 0)))
+        fy = wy[:, 0::2]
+        fy = np.pad(fy, ((0, 0), (0, cy + 1 - fy.shape[1]), (0, 0)))
+        fz = wz[:, :, 0::2]
+        fz = np.pad(fz, ((0, 0), (0, 0), (0, cz + 1 - fz.shape[2])))
+        wx, wy, wz = pairs(fx, (1, 2)), pairs(fy, (0, 2)), pairs(fz, (0, 1))
+        op = pairs(op, (0, 1, 2))
+        levels.append((wx, wy, wz, op))
+    return levels
+
+
 class Simulation:
     def __init__(self, lat: Lattice, device: Optional[str] = None, low_mach: bool = True):
         wp = self.wp = _wp()
@@ -201,6 +254,18 @@ class Simulation:
         self.s2 = wp.zeros(1, dtype=wp.float64, device=dev)
         self.s3 = wp.zeros(1, dtype=wp.float64, device=dev)
         wp.launch(K.diagonal, self.shape, [self.kind, self.sides_open, self.diag], device=dev)
+        # the multigrid that preconditions the CG: per level its weights, diagonal, unknowns and right side
+        self.mg = []
+        for wx_, wy_, wz_, op_ in mg_levels(lat.kind == 0, self.sides_open == 1):
+            dg = op_ + wx_[:-1] + wx_[1:] + wy_[:, :-1] + wy_[:, 1:] + wz_[:, :, :-1] + wz_[:, :, 1:]
+            arr = lambda a: wp.array(np.ascontiguousarray(a, np.float32), dtype=float, device=dev)
+            self.mg.append({"wx": arr(wx_), "wy": arr(wy_), "wz": arr(wz_), "diag": arr(dg),
+                            "x": wp.zeros(dg.shape, dtype=float, device=dev),
+                            "b": wp.zeros(dg.shape, dtype=float, device=dev),
+                            "tmp": wp.zeros(dg.shape, dtype=float, device=dev)})
+        self.mg[0]["x"] = self.z
+        self.mg[0]["b"] = self.r
+        self.use_mg = True
         self.sbb = wp.zeros(1, dtype=wp.float64, device=dev)
         self.srr = wp.zeros(1, dtype=wp.float64, device=dev)
         self.cg_count = wp.zeros(1, dtype=int, device=dev)
@@ -365,7 +430,8 @@ class Simulation:
                              block_dim=self.K.TILE, device=self.device)
 
     def project(self):
-        """Make the velocities divergence-free: solve ``A phi = b`` by Jacobi-preconditioned CG, warm-started.
+        """Make the velocities divergence-free: solve ``A phi = b`` by CG preconditioned
+        with a multigrid V-cycle (``mg_levels``), warm-started.
 
         On CUDA the whole solve is one CUDA graph, captured on the first call and replayed after: the loop runs
         on the device (``wp.capture_while``), testing the residual every iteration, with no read by the host. At
@@ -384,6 +450,35 @@ class Simulation:
         """How many CG iterations the last pressure solve took (reads the device)."""
         return int(self.cg_count.numpy()[0])
 
+    def _precondition(self):
+        """``z = M r``: a multigrid V-cycle, or the diagonal (``use_mg`` False)."""
+        if self.use_mg:
+            self._vcycle(0)
+        else:
+            self.wp.launch(self.K.precondition, self.shape, [self.r, self.diag, self.z], device=self.device)
+
+    def _smooth(self, lv, sweeps, from_zero):
+        """``sweeps`` damped Jacobi sweeps on level ``lv`` (an even number: x -> tmp -> x)."""
+        wp, K, L = self.wp, self.K, self.mg[lv]
+        shape = L["diag"].shape
+        for s in range(sweeps):
+            src, dst = (L["x"], L["tmp"]) if s % 2 == 0 else (L["tmp"], L["x"])
+            wp.launch(K.mg_smooth, shape, [src, L["b"], L["wx"], L["wy"], L["wz"], L["diag"], MG_OMEGA,
+                                           1 if (from_zero and s == 0) else 0, dst], device=self.device)
+
+    def _vcycle(self, lv):
+        wp, K, L = self.wp, self.K, self.mg[lv]
+        if lv == len(self.mg) - 1:
+            self._smooth(lv, MG_COARSEST, True)
+            return
+        self._smooth(lv, MG_SWEEPS, True)
+        C = self.mg[lv + 1]
+        wp.launch(K.mg_restrict, C["diag"].shape, [L["x"], L["b"], L["wx"], L["wy"], L["wz"], L["diag"], C["b"]],
+                  device=self.device)
+        self._vcycle(lv + 1)
+        wp.launch(K.mg_prolong, L["diag"].shape, [C["x"], L["diag"], L["x"]], device=self.device)
+        self._smooth(lv, MG_SWEEPS, False)
+
     def _project_body(self):
         wp, K = self.wp, self.K
         dev, h = self.device, self.lat.h
@@ -393,7 +488,7 @@ class Simulation:
         wp.launch(K.laplace, self.shape, [self.phi, self.kind, self.sides_open, self.ap], device=dev)
         wp.copy(self.r, self.b)
         wp.launch(K.subtract, self.shape, [self.r, self.ap], device=dev)
-        wp.launch(K.precondition, self.shape, [self.r, self.diag, self.z], device=dev)
+        self._precondition()
         wp.copy(self.p, self.z)
         self.s1.zero_()
         self._dot(self.r, self.z, self.s1)      # rz
@@ -413,7 +508,7 @@ class Simulation:
         self.s2.zero_()
         self._dot(self.p, self.ap, self.s2)
         wp.launch(K.axpy_pair, self.shape, [self.s1, self.s2, self.p, self.ap, self.phi, self.r], device=dev)
-        wp.launch(K.precondition, self.shape, [self.r, self.diag, self.z], device=dev)
+        self._precondition()
         self.s3.zero_()
         self._dot(self.r, self.z, self.s3)      # rz new
         wp.launch(K.new_direction, self.shape, [self.s3, self.s1, self.z, self.p], device=dev)

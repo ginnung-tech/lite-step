@@ -550,6 +550,84 @@ def new_direction(beta_num: wp.array(dtype=wp.float64), beta_den: wp.array(dtype
     p[i, j, k] = z[i, j, k] + beta * p[i, j, k]
 
 
+# ------------------------------------------------------------------------------------------ multigrid
+# A V-cycle that preconditions the pressure CG. Each level is the one below in blocks of 2 x 2 x 2 cells; its
+# operator is the Galerkin one for piecewise-constant interpolation: a face of a block weighs as many fine faces
+# between air cells as cross it (0 to 4), and ``open`` counts the faces onto the open outside (pressure 0).
+# A cell with nothing (no air) has no unknown. The same sweeps before and after keep the cycle symmetric.
+
+@wp.func
+def mg_ax(x: wp.array3d(dtype=float), wx: wp.array3d(dtype=float), wy: wp.array3d(dtype=float),
+          wz: wp.array3d(dtype=float), i: int, j: int, k: int) -> float:
+    """The off-diagonal part of ``A x`` at a cell: the weighted sum of its neighbours' values."""
+    nx = x.shape[0]
+    ny = x.shape[1]
+    nz = x.shape[2]
+    s = float(0.0)
+    if i > 0:
+        s += wx[i, j, k] * x[i - 1, j, k]
+    if i < nx - 1:
+        s += wx[i + 1, j, k] * x[i + 1, j, k]
+    if j > 0:
+        s += wy[i, j, k] * x[i, j - 1, k]
+    if j < ny - 1:
+        s += wy[i, j + 1, k] * x[i, j + 1, k]
+    if k > 0:
+        s += wz[i, j, k] * x[i, j, k - 1]
+    if k < nz - 1:
+        s += wz[i, j, k + 1] * x[i, j, k + 1]
+    return s
+
+
+@wp.kernel
+def mg_smooth(x: wp.array3d(dtype=float), b: wp.array3d(dtype=float), wx: wp.array3d(dtype=float),
+              wy: wp.array3d(dtype=float), wz: wp.array3d(dtype=float), diag: wp.array3d(dtype=float),
+              omega: float, first: int, out: wp.array3d(dtype=float)):
+    """One damped Jacobi sweep ``x + omega (b - A x) / diag`` (``first``: from x = 0, so ``omega b / diag``)."""
+    i, j, k = wp.tid()
+    d = diag[i, j, k]
+    if d <= 0.0:
+        out[i, j, k] = 0.0
+        return
+    if first == 1:
+        out[i, j, k] = omega * b[i, j, k] / d
+        return
+    xi = x[i, j, k]
+    ax = d * xi - mg_ax(x, wx, wy, wz, i, j, k)
+    out[i, j, k] = xi + omega * (b[i, j, k] - ax) / d
+
+
+@wp.kernel
+def mg_restrict(x: wp.array3d(dtype=float), b: wp.array3d(dtype=float), wx: wp.array3d(dtype=float),
+                wy: wp.array3d(dtype=float), wz: wp.array3d(dtype=float), diag: wp.array3d(dtype=float),
+                coarse: wp.array3d(dtype=float)):
+    """The coarse right side: each block's sum of its cells' residuals ``b - A x`` (launched over the blocks)."""
+    I, J, K = wp.tid()
+    nx = x.shape[0]
+    ny = x.shape[1]
+    nz = x.shape[2]
+    s = float(0.0)
+    for a in range(2):
+        for c in range(2):
+            for e in range(2):
+                i = 2 * I + a
+                j = 2 * J + c
+                k = 2 * K + e
+                if i < nx and j < ny and k < nz:
+                    d = diag[i, j, k]
+                    if d > 0.0:
+                        s += b[i, j, k] - (d * x[i, j, k] - mg_ax(x, wx, wy, wz, i, j, k))
+    coarse[I, J, K] = s
+
+
+@wp.kernel
+def mg_prolong(coarse: wp.array3d(dtype=float), diag: wp.array3d(dtype=float), x: wp.array3d(dtype=float)):
+    """Each cell takes its block's correction (launched over the fine cells)."""
+    i, j, k = wp.tid()
+    if diag[i, j, k] > 0.0:
+        x[i, j, k] = x[i, j, k] + coarse[i // 2, j // 2, k // 2]
+
+
 @wp.kernel
 def subtract_gradient(a: wp.array3d(dtype=float), phi: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
                       fixed: wp.array3d(dtype=wp.int8), axis: int, sides_open: int):

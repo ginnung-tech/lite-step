@@ -21,7 +21,7 @@ warp = pytest.importorskip("warp", reason="ginnung.physics needs NVIDIA Warp (pi
 
 from lite_step.tests.test_tools_sim import REPO, runs, scenario  # noqa: E402,F401  (fixtures)
 from tools.sim import runner  # noqa: E402
-from tools.sim.physics import Fire, Lattice, Simulation, layer_gaps  # noqa: E402
+from tools.sim.physics import Fire, Lattice, Simulation, layer_gaps, mg_levels  # noqa: E402
 from tools.sim.records import check_result  # noqa: E402
 
 SIGMA = 5.670374419e-8
@@ -219,6 +219,68 @@ def house(tmp_path_factory) -> Path:
                           env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     return root
+
+
+def _apply(level, x):
+    """``A x`` on one multigrid level, from its face weights, in numpy."""
+    wx, wy, wz, op = level
+    y = (op + wx[:-1] + wx[1:] + wy[:, :-1] + wy[:, 1:] + wz[:, :, :-1] + wz[:, :, 1:]) * x
+    y[1:] -= wx[1:-1] * x[:-1]
+    y[:-1] -= wx[1:-1] * x[1:]
+    y[:, 1:] -= wy[:, 1:-1] * x[:, :-1]
+    y[:, :-1] -= wy[:, 1:-1] * x[:, 1:]
+    y[:, :, 1:] -= wz[:, :, 1:-1] * x[:, :, :-1]
+    y[:, :, :-1] -= wz[:, :, 1:-1] * x[:, :, 1:]
+    return y
+
+
+@pytest.mark.parametrize("shape, sides_open", [((19, 14, 17), True), ((24, 16, 11), False)])
+def test_each_multigrid_level_is_the_finer_one_seen_in_blocks_of_two(shape, sides_open):
+    # The V-cycle that preconditions the pressure solve (2026-12-08) is only right if its finest level is the
+    # operator the CG solves and each coarser one is that operator on block-constant values, summed per block
+    # (Galerkin). Odd sides leave half blocks; scattered solids leave faces partly open.
+    from tools.sim import physics_kernels as K
+    rng = np.random.default_rng(7)
+    kind = (rng.random(shape) < 0.3).astype(np.int8)
+    levels = mg_levels(kind == 0, sides_open)
+    assert len(levels) >= 2
+    x = rng.random(shape).astype(np.float32)
+    x[kind != 0] = 0.0
+    out = warp.zeros(shape, dtype=float, device="cpu")
+    warp.launch(K.laplace, shape, [warp.array(x, dtype=float, device="cpu"),
+                                   warp.array(kind, dtype=warp.int8, device="cpu"), int(sides_open), out], device="cpu")
+    assert np.abs(_apply(levels[0], x) - out.numpy()).max() < 1e-4
+    for fine, coarse in zip(levels, levels[1:]):
+        fs, cs = fine[3].shape, coarse[3].shape
+        xc = rng.random(cs)
+        up = np.repeat(np.repeat(np.repeat(xc, 2, 0), 2, 1), 2, 2)[:fs[0], :fs[1], :fs[2]]
+        down = np.pad(_apply(fine, up), [(0, n % 2) for n in fs]).reshape(cs[0], 2, cs[1], 2, cs[2], 2).sum((1, 3, 5))
+        assert np.abs(down - _apply(coarse, xc)).max() < 1e-9
+
+
+def test_the_multigrid_solves_the_pressure_as_the_plain_one_does_in_a_fraction_of_the_iterations():
+    # A sealed box in open air (its own closed pocket, a singular block of the operator) and air moving at
+    # random: projected with the multigrid and with the diagonal alone the flow left is the same, divergence-free.
+    kind, k, rhoc, eps, _inside = _box(40)
+    rng = np.random.default_rng(3)
+    sims = []
+    for mg in (False, True):
+        sim = Simulation(Lattice(kind, k, rhoc, eps, np.full(kind.shape, 20.0), 0.1))
+        sim.use_mg = mg
+        for axis, a in enumerate(sim.vel):
+            free = sim.fixed[axis].numpy() == 0
+            a.assign((rng.standard_normal(a.shape) * free).astype(np.float32) if not sims else sims[0][1][axis])
+        start = [a.numpy().copy() for a in sim.vel]
+        sim.project()
+        sims.append((sim, start))
+    (plain, _), (multi, _) = sims
+    b = warp.zeros(plain.shape, dtype=float, device=plain.device)
+    u, v, w = multi.vel
+    warp.launch(multi.K.divergence, multi.shape, [u, v, w, multi.kind, multi.expand, multi.lat.h, b], device=multi.device)
+    assert np.abs(b.numpy()).max() < 0.02 * np.abs(sims[0][1][0]).max(), "the flow left is divergence-free"
+    for a, c in zip(plain.vel, multi.vel):
+        assert np.abs(a.numpy() - c.numpy()).max() < 0.02
+    assert multi.cg_last() * 4 < plain.cg_last(), (multi.cg_last(), plain.cg_last())
 
 
 def test_a_fire_in_a_small_house_through_the_runner(house, tmp_path, runs):
