@@ -576,6 +576,8 @@ MATERIALS: dict[str, MaterialDef] = {
         psets={
             "Pset_MaterialCommon":  {"MassDensity": 2500},
             "Pset_MaterialThermal": {"ThermalConductivity": 1.0, "SpecificHeatCapacity": 840},
+            # uncoated soda-lime glass, normal emissivity 0.837: EN 673:2011 §5.3 / EN 12898
+            "Pset_MaterialOptical": {"ThermalIrEmissivityFront": 0.837, "ThermalIrEmissivityBack": 0.837},
             "DK_EPD": {"GWP_A1A3_kgCO2e_per_kg": 1.4, "DataSource": "generic"},
         },
         render=Render(rgb="#B8D4DA", alpha=0.30, finish="gloss"),

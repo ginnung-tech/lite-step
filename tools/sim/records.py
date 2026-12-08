@@ -209,6 +209,13 @@ def check_schema(schema: Any, path: str = "inputs", in_list: bool = False) -> No
         _one_of(schema["x-unit"], UNITS, f"{path}.x-unit")
     if "x-ui" in schema:
         _one_of(schema["x-ui"], ("slider", "choice", "curve"), f"{path}.x-ui")
+        if schema["x-ui"] == "curve":
+            # a curve is points [x, y] (1.16): an array of arrays of exactly two numbers
+            pair = schema.get("items") if kind == "array" else None
+            if not (isinstance(pair, dict) and pair.get("type") == "array" and pair.get("minItems") == 2
+                    and pair.get("maxItems") == 2 and isinstance(pair.get("items"), dict)
+                    and pair["items"].get("type") in ("number", "integer")):
+                raise SimError(f"{path}.x-ui", "a curve is an array of [x, y] pairs: items an array of exactly 2 numbers")
     if "x-file" in schema:
         if kind != "string" or in_list or "default" in schema:
             raise SimError(f"{path}.x-file", "belongs to a string that is not in a list and has no default")
@@ -256,9 +263,12 @@ def check_solver(doc: Any) -> dict:
             if _num(need["cellM"], f"needs[{i}].cellM") <= 0:
                 raise SimError(f"needs[{i}].cellM", MUST_BE_ABOVE_0)
         elif isinstance(need.get("cellM"), dict):
-            src = _keys(need["cellM"], ("from",), (), f"needs[{i}].cellM")
+            src = _keys(need["cellM"], ("from",), ("divide",), f"needs[{i}].cellM")
             if not isinstance(src["from"], str) or not src["from"].startswith("inputs."):
                 raise SimError(f"needs[{i}].cellM.from", "must be \"inputs.<key>\"")
+            div = src.get("divide", 1)
+            if isinstance(div, bool) or not isinstance(div, int) or not 1 <= div <= 8:
+                raise SimError(f"needs[{i}].cellM.divide", "must be a whole number from 1 to 8")
     check_schema(d["inputs"])
     if d["inputs"].get("type") != "object":
         raise SimError("inputs.type", "must be \"object\"")
@@ -377,6 +387,10 @@ def check_value(schema: dict, value: Any, path: str) -> None:
             raise SimError(path, f"takes at most {schema['maxItems']} item(s)")
         for i, v in enumerate(value):
             check_value(schema["items"], v, f"{path}[{i}]")
+        if schema.get("x-ui") == "curve":
+            for i in range(1, len(value)):
+                if not value[i][0] > value[i - 1][0]:
+                    raise SimError(f"{path}[{i}][0]", "a curve's x rises from point to point")
     elif kind in ("number", "integer"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise SimError(path, "must be a number")
@@ -664,7 +678,8 @@ def _check_field(ctx: _Reading, item: dict, p: str) -> None:
         return
     on_element = not vectors and item.get("on") == "element"
     required = ["id", "kind", "on", "quantity", "unit", "dtype", "range"] + ([] if vectors else ["scale", "offset"])
-    _keys(item, required + (["elements"] if on_element else []), () if on_element else ("tiers",), p)
+    _keys(item, required + (["elements"] if on_element else []), () if on_element else (("tiers",) if vectors else ("tiers", "partition", "tolerance")), p)
+    partitioned = "partition" in item or "tolerance" in item
     _one_of(item["on"], ("grid",) if vectors else ("grid", "element", "space"), f"{p}.on")
     _one_of(item["quantity"], QUANTITIES, f"{p}.quantity")
     _text(item["unit"], f"{p}.unit")
@@ -684,6 +699,22 @@ def _check_field(ctx: _Reading, item: dict, p: str) -> None:
         raise SimError("grid", "is required by an item on the grid")
     else:
         shape = ctx.grid_shape + ((3,) if vectors else ())
+    if partitioned:
+        # 1.15: regions once (<u4, the grid's shape, 4294967295 = no data), each frame one <f4 value per region
+        if "partition" not in item or "tolerance" not in item:
+            raise SimError(f"{p}.{'tolerance' if 'partition' in item else 'partition'}", "a partitioned field gives both partition and tolerance")
+        if _num(item["tolerance"], f"{p}.tolerance") <= 0:
+            raise SimError(f"{p}.tolerance", MUST_BE_ABOVE_0)
+        if dtype != "<f4" or not math.isclose(scale, 1.0, rel_tol=0.0, abs_tol=1e-12) or not math.isclose(offset, 0.0, abs_tol=1e-12):
+            raise SimError(f"{p}.dtype", "a partitioned field is <f4 with scale 1 and offset 0")
+        regions = read_npy(_file(ctx.root, item["partition"], f"{p}.partition"))
+        if regions.shape != shape or regions.dtype != np.dtype("<u4"):
+            raise SimError(item["partition"], f"is {regions.dtype.str} {regions.shape}; regions are <u4 {shape}")
+        known = regions[regions != 4294967295]
+        count = int(known.max()) + 1 if len(known) else 0
+        if len(known) and len(np.unique(known)) != count:
+            raise SimError(item["partition"], "the regions are not numbered 0 to R - 1, each used")
+        shape = (count,)
     tol = 1e-6 * max(1.0, abs(lo), abs(hi)) + (1e-3 if dtype == "<f2" else 0.0)
     for frame in range(ctx.frames):
         rel = f"{item['id']}/{frame:05d}{ctx.suffix}"

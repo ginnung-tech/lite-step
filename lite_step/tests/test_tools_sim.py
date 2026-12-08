@@ -302,7 +302,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak", "ginnung.smoke"], "the built-in solvers are still listed"
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak", "ginnung.physics", "ginnung.smoke"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 
@@ -3084,3 +3084,20 @@ def test_surface_points_are_the_einsum_points_to_the_bit():
     assert len(got) == len(want)
     for g, w in zip(got, want):
         assert g.tobytes() == w.tobytes()
+
+
+def test_a_curve_input_is_points_whose_x_rises():
+    from tools.sim.records import check_schema, check_value
+    curve = {"type": "array", "minItems": 2, "maxItems": 64, "x-ui": "curve",
+             "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}
+    check_schema(curve, "inputs")
+    check_value(curve, [[0, 0.0], [60, 500.0], [600, 500.0]], "inputs.fire")
+    with pytest.raises(SimError) as e:
+        check_value(curve, [[0, 0.0], [60, 500.0], [60, 400.0]], "inputs.fire")
+    assert e.value.path == "inputs.fire[2][0]"
+    for wrong in ({"type": "number", "x-ui": "curve"},
+                  {"type": "array", "x-ui": "curve", "items": {"type": "number"}},
+                  {"type": "array", "x-ui": "curve", "items": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "number"}}}):
+        with pytest.raises(SimError) as e:
+            check_schema(wrong, "inputs")
+        assert e.value.path == "inputs.x-ui"

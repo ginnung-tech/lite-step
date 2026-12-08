@@ -673,6 +673,22 @@ def _sunk(tris: np.ndarray, depth: float) -> np.ndarray:
     return tris + inward / np.where(reach > 0, reach, 1.0) * np.minimum(depth, reach * 0.5)         - (normals / np.where(lengths > 0, lengths, 1.0) * depth)[:, None, :]
 
 
+def _thickness(tris: np.ndarray) -> Optional[float]:
+    """The element's smallest extent across its own principal axes (metres): the shortest side of the box
+    that holds it, turned with it. Exact for a plate or a block at any angle; an L or a ring is taken by its
+    box, so never thinner than it is."""
+    if not len(tris):
+        return None
+    pts = np.unique(np.round(tris.reshape(-1, 3), 9), axis=0)
+    if len(pts) < 4:
+        return None
+    centred = pts - pts.mean(axis=0)
+    _w, axes = np.linalg.eigh(centred.T @ centred)
+    local = centred @ axes
+    extent = local.max(axis=0) - local.min(axis=0)
+    return round(float(extent.min()), 6)
+
+
 def voxels(model: Model, cell_m: float, owners: bool = False) -> tuple[dict, np.ndarray, Optional[np.ndarray]]:
     """The surfaces of everything solid as a grid: 1 where a surface passes through the cell.
     Doors are shut here (their parts are solid). The inside of a solid is not filled.
@@ -703,7 +719,7 @@ def voxels(model: Model, cell_m: float, owners: bool = False) -> tuple[dict, np.
         if len(elements) >= 65535:
             raise SimError("voxels", "more than 65,535 elements have geometry: owners cannot be numbered")
         ref, global_id = model.named.get(pid, (str(pid), ""))
-        elements.append({"ref": ref, "globalId": global_id, "ifcClass": cls})
+        elements.append({"ref": ref, "globalId": global_id, "ifcClass": cls, "thicknessM": _thickness(verts[faces])})
         for pts in _surface_points(_sunk(verts[faces], cell_m * 1e-3), cell_m / 2):
             idx = np.floor((pts - origin) / cell_m).astype(np.int64)
             grid[idx[:, 0], idx[:, 1], idx[:, 2]] = 1
@@ -784,7 +800,7 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
                 key = str(cell.get("from", "")).removeprefix("inputs.")
                 if not inputs or not isinstance(inputs.get(key), (int, float)):
                     raise SimError(f"needs[{i}].cellM", f"the scenario has no number at inputs.{key}")
-                cell = inputs[key]
+                cell = inputs[key] / int(need["cellM"].get("divide", 1))   # 1.15: finer than the solver's cells
             record, grid, whose = voxels(model, float(cell), owners=bool(need.get("owners")))
             write_json(out_dir / "voxels.json", record)
             (out_dir / "voxels.npy").write_bytes(npy_bytes(grid, "|u1"))
