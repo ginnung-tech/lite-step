@@ -269,6 +269,34 @@ def test_project_uses_the_signed_in_token_and_the_environment_wins(tmp_path, key
     assert project_cli.client_token(home=tmp_path, auth=auth)[0] == "from-ci"
 
 
+def test_a_token_ginnung_refuses_is_forgotten_here_only_when_it_is_the_signed_in_one(tmp_path, keyring, net, clock):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    signed = keyring.get(API)
+
+    def refusing(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}"))
+
+    with pytest.raises(project_cli.ProjectError) as caught:
+        project_cli.git_token("P0001", "read", token=signed, api=API, opener=refusing)
+    assert caught.value.refused
+    # A token from the environment or the file is not this computer's sign-in: nothing is dropped.
+    assert project_cli._forget_refused("from-ci", API, auth=auth) is False
+    assert keyring.get(API) == signed and auth.status(API) is not None
+    assert project_cli._forget_refused(signed, API, auth=auth) is True
+    assert keyring.get(API) is None and auth.status(API) is None
+    assert project_cli._forget_refused(signed, API, auth=auth) is False
+
+
+def test_other_git_token_failures_are_not_a_refusal():
+    def forbidden(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b"{}"))
+
+    with pytest.raises(project_cli.ProjectError) as caught:
+        project_cli.git_token("P0001", "write", token="t", api=API, opener=forbidden)
+    assert not caught.value.refused
+
+
 def test_project_without_a_sign_in_says_how(tmp_path, keyring, net, clock):
     with pytest.raises(project_cli.ProjectError, match="lite-step auth login"):
         project_cli.client_token(home=tmp_path, auth=make(tmp_path, keyring, net, clock))

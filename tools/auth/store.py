@@ -611,6 +611,17 @@ class Auth:
         self.record.drop(api)
         return session is not None or bool(token), problem
 
+    def refused(self, api: str, token: str) -> bool:
+        """Ginnung refused ``token`` (401: revoked in Connected apps, or expired). When it is this computer's
+        signed-in token, forget it here, so `status` stops saying signed in. True when it was."""
+        session = self.record.session(api)
+        keyring = self.keyring_for(session) if session else None
+        if not keyring or not token or keyring.get(api) != token:
+            return False
+        keyring.delete(api)
+        self.record.drop(api)
+        return True
+
     def token(self, api: str, *, warn=lambda msg: print(msg, file=sys.stderr)) -> str | None:
         """The signed-in device token for ``api``, renewed when older than a day; None when not signed in.
         Raises SignedOut when Ginnung has revoked it (the local copy is then removed)."""
