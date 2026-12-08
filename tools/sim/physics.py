@@ -146,17 +146,22 @@ def closed_pockets(air: np.ndarray, sides_open: bool, open_: Optional[tuple] = N
 
 @dataclass
 class Fire:
-    """A fire over the cells ``lo`` to ``hi`` (exclusive), its largest heat release ``kw``, growing as
-    ``1000 (t / growth_s)^2`` kW (``growth_s`` 0: at full heat from the start)."""
+    """A fire over the cells ``lo`` to ``hi`` (exclusive), its largest heat release ``kw``, lit at ``start_s``
+    and put out at ``end_s`` (None: burns to the end), growing from when it is lit as ``1000 (t / growth_s)^2``
+    kW (``growth_s`` 0: at full heat at once). Fuel given off before it is put out still burns after."""
     lo: tuple[int, int, int]
     hi: tuple[int, int, int]
     kw: float
     growth_s: float = 0.0
+    start_s: float = 0.0
+    end_s: Optional[float] = None
 
     def wanted_w(self, t: float) -> float:
+        if t <= self.start_s or (self.end_s is not None and t > self.end_s):
+            return 0.0
         if self.growth_s <= 0:
             return self.kw * 1000.0
-        return min(self.kw, 1000.0 * (t / self.growth_s) ** 2) * 1000.0
+        return min(self.kw, 1000.0 * ((t - self.start_s) / self.growth_s) ** 2) * 1000.0
 
 
 RADIANT = 0.3
@@ -1203,7 +1208,11 @@ def solve(run: Path) -> None:
             raise SimError("inputs.fire_at", "the fire's cube does not fit inside the domain")
         if np.all(kind[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] != 0):
             raise SimError("inputs.fire_at", "the fire's cube holds no air: it stands inside a solid")
-        fire = Fire(lo, hi, kw=fire_kw, growth_s=float(inputs.get("fire_growth_s", 0.0)))
+        start_s = float(inputs.get("fire_start_s", 0.0))
+        end_s = float(inputs["fire_end_s"]) if "fire_end_s" in inputs else None
+        if end_s is not None and end_s <= start_s:
+            raise SimError("inputs.fire_end_s", f"the fire is put out at {end_s:g} s, not after it is lit at {start_s:g} s")
+        fire = Fire(lo, hi, kw=fire_kw, growth_s=float(inputs.get("fire_growth_s", 0.0)), start_s=start_s, end_s=end_s)
 
     wind_ms, wind_from = float(inputs.get("wind_ms", 0.0)), float(inputs.get("wind_from_deg", 270.0))
     to = math.radians(wind_from + 180.0)
@@ -1363,7 +1372,8 @@ def solve(run: Path) -> None:
     if hot:
         assumptions.append(", ".join(elements[o - 1]["ref"] for o in hot[:8]) + f" held at {hot_c:g} °C on every face")
     if fire is not None:
-        assumptions.append(f"a fire of {fire_kw:g} kW" + (f" growing as 1000 (t / {fire.growth_s:g})² kW" if fire.growth_s else " from the start")
+        lit = (f"lit at {fire.start_s:g} s" if fire.start_s else "lit at the start") + (f", put out at {fire.end_s:g} s (the fuel already given off still burns)" if fire.end_s is not None else "")
+        assumptions.append(f"a fire of {fire_kw:g} kW, {lit}," + (f" growing as 1000 (t / {fire.growth_s:g})² kW" if fire.growth_s else " at full heat at once")
                            + f" gives off fuel over a cube of {(fire.hi[0] - fire.lo[0]) * cell:g} m; the fuel burns where it meets oxygen above 0.15 (20 MJ/kg, 13.1 MJ per kg of oxygen); "
                            "30 % of the heat is radiated from the cube's middle as from a point, 70 % stays in the air; soot 0.05 kg per kg of fuel; the smoke does not radiate")
     if thin:

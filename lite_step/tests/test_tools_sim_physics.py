@@ -413,3 +413,13 @@ def test_a_sliver_of_air_beside_a_surface_joins_the_volume_it_opens_into():
     assert sorted(v["cells"] for v in g["volumes"]) == [27, 217]
     assert len(g["passages"]) == 1
     assert g["passages"][0]["areaM2"] == pytest.approx(0.003)
+
+
+def test_a_fire_burns_only_between_when_it_is_lit_and_put_out_and_grows_from_when_it_is_lit():
+    from tools.sim.physics import Fire
+    fire = Fire((0, 0, 0), (1, 1, 1), kw=500, growth_s=10, start_s=5, end_s=95)
+    assert fire.wanted_w(4.9) == 0
+    assert fire.wanted_w(10) == pytest.approx(1000.0 * 0.25 * 1000)      # 5 s after lighting: 250 kW
+    assert fire.wanted_w(60) == pytest.approx(500_000)
+    assert fire.wanted_w(95.1) == 0
+    assert Fire((0, 0, 0), (1, 1, 1), kw=500).wanted_w(1000) == pytest.approx(500_000)

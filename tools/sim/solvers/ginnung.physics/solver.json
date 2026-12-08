@@ -175,7 +175,22 @@
         "maximum": 1200,
         "default": 0,
         "x-unit": "s",
-        "title": "Seconds to reach 1 MW (0: at full heat from the start)"
+        "title": "Seconds from when it is lit to reach 1 MW (0: at full heat at once)"
+      },
+      "fire_start_s": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 86400,
+        "default": 0,
+        "x-unit": "s",
+        "title": "When the fire is lit"
+      },
+      "fire_end_s": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 86400,
+        "x-unit": "s",
+        "title": "When the fire is put out (leave out: it burns to the end); fuel already given off still burns"
       }
     }
   },
