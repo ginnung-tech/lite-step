@@ -209,6 +209,13 @@ def check_schema(schema: Any, path: str = "inputs", in_list: bool = False) -> No
         _one_of(schema["x-unit"], UNITS, f"{path}.x-unit")
     if "x-ui" in schema:
         _one_of(schema["x-ui"], ("slider", "choice", "curve"), f"{path}.x-ui")
+        if schema["x-ui"] == "curve":
+            # a curve is points [x, y] (1.16): an array of arrays of exactly two numbers
+            pair = schema.get("items") if kind == "array" else None
+            if not (isinstance(pair, dict) and pair.get("type") == "array" and pair.get("minItems") == 2
+                    and pair.get("maxItems") == 2 and isinstance(pair.get("items"), dict)
+                    and pair["items"].get("type") in ("number", "integer")):
+                raise SimError(f"{path}.x-ui", "a curve is an array of [x, y] pairs: items an array of exactly 2 numbers")
     if "x-file" in schema:
         if kind != "string" or in_list or "default" in schema:
             raise SimError(f"{path}.x-file", "belongs to a string that is not in a list and has no default")
@@ -380,6 +387,10 @@ def check_value(schema: dict, value: Any, path: str) -> None:
             raise SimError(path, f"takes at most {schema['maxItems']} item(s)")
         for i, v in enumerate(value):
             check_value(schema["items"], v, f"{path}[{i}]")
+        if schema.get("x-ui") == "curve":
+            for i in range(1, len(value)):
+                if not value[i][0] > value[i - 1][0]:
+                    raise SimError(f"{path}[{i}][0]", "a curve's x rises from point to point")
     elif kind in ("number", "integer"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise SimError(path, "must be a number")

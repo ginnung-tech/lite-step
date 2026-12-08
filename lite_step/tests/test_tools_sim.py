@@ -3084,3 +3084,20 @@ def test_surface_points_are_the_einsum_points_to_the_bit():
     assert len(got) == len(want)
     for g, w in zip(got, want):
         assert g.tobytes() == w.tobytes()
+
+
+def test_a_curve_input_is_points_whose_x_rises():
+    from tools.sim.records import check_schema, check_value
+    curve = {"type": "array", "minItems": 2, "maxItems": 64, "x-ui": "curve",
+             "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}
+    check_schema(curve, "inputs")
+    check_value(curve, [[0, 0.0], [60, 500.0], [600, 500.0]], "inputs.fire")
+    with pytest.raises(SimError) as e:
+        check_value(curve, [[0, 0.0], [60, 500.0], [60, 400.0]], "inputs.fire")
+    assert e.value.path == "inputs.fire[2][0]"
+    for wrong in ({"type": "number", "x-ui": "curve"},
+                  {"type": "array", "x-ui": "curve", "items": {"type": "number"}},
+                  {"type": "array", "x-ui": "curve", "items": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "number"}}}):
+        with pytest.raises(SimError) as e:
+            check_schema(wrong, "inputs")
+        assert e.value.path == "inputs.x-ui"
