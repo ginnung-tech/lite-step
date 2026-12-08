@@ -3,7 +3,7 @@ name: sim-tests
 # The simulation suites (tools/sim, lite_step/tests/test_tools_sim*.py): the
 # built-in solvers, the thermal / spaces / frame exports, the recorded
 # CalculiX run, the EnergyPlus adapter's input file, the starters' schema
-# checks. Nothing outside this repository is installed: the tests that run
+# checks, ginnung.physics on Warp's CPU backend (the same kernels as on a GPU). Nothing outside this repository is installed: the tests that run
 # EnergyPlus, CalculiX, cargo or dotnet skip by name when the program is
 # missing, and the ones that reach the package index need
 # LITE_STEP_TEST_NETWORK, which this job does not set.
@@ -29,7 +29,7 @@ jobs:
   sim:
     name: sim suites
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20   # ginnung.physics compiles its Warp kernels for the CPU on a cold runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,3 +58,4 @@ jobs:
           lite_step/tests/test_tools_sim_envs.py
           lite_step/tests/test_tools_sim_opensees.py
           lite_step/tests/test_tools_sim_starters.py
+          lite_step/tests/test_tools_sim_physics.py
