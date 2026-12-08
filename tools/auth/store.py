@@ -390,7 +390,7 @@ def normalize_api(api: str) -> str:
         if not staging:
             raise AuthError(f"`staging` needs {STAGING_ENV} set to its API address (or give the https:// address itself)")
         return normalize_api(staging)
-    if not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", api) and not re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:\d+)?", api):
+    if not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", api):
         raise AuthError(f"'{api}' is not a Ginnung API address (https://..., or `staging` / `production`)")
     return api
 

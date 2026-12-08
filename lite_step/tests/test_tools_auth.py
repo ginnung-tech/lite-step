@@ -296,7 +296,7 @@ def test_names_and_addresses_are_checked(tmp_path, keyring, net, clock):
     for bad in ("", "x" * 41, "A\x07B"):
         with pytest.raises(store.AuthError, match="device name"):
             auth.login(API, name=bad, show=lambda m: None)
-    for bad in ("http://example.com", "ftp://x", "https://x/path"):
+    for bad in ("http://example.com", "http://localhost:8080", "ftp://x", "https://x/path"):
         with pytest.raises(store.AuthError):
             store.normalize_api(bad)
     assert store.normalize_api("staging") == API and store.normalize_api("production") == store.PRODUCTION_API
