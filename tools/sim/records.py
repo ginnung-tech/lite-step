@@ -694,7 +694,7 @@ def _check_field(ctx: _Reading, item: dict, p: str) -> None:
             raise SimError(f"{p}.{'tolerance' if 'partition' in item else 'partition'}", "a partitioned field gives both partition and tolerance")
         if _num(item["tolerance"], f"{p}.tolerance") <= 0:
             raise SimError(f"{p}.tolerance", MUST_BE_ABOVE_0)
-        if dtype != "<f4" or scale != 1.0 or offset != 0.0:
+        if dtype != "<f4" or not math.isclose(scale, 1.0, rel_tol=0.0, abs_tol=1e-12) or not math.isclose(offset, 0.0, abs_tol=1e-12):
             raise SimError(f"{p}.dtype", "a partitioned field is <f4 with scale 1 and offset 0")
         regions = read_npy(_file(ctx.root, item["partition"], f"{p}.partition"))
         if regions.shape != shape or regions.dtype != np.dtype("<u4"):

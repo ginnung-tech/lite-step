@@ -126,7 +126,7 @@ def face_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), vel: 
     ``courant`` is the sub-step over the cell size (s/m)."""
     i, j, k = wp.tid()
     uf = vel[i, j, k] * open_[i, j, k]
-    if uf == 0.0:
+    if wp.abs(uf) < 1.0e-30:        # no flow through the face (a shut face, or still air)
         flux[i, j, k] = 0.0
         return
     nx = c.shape[0]
@@ -827,7 +827,7 @@ def air_from_faces(t: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), 
     if kind[i, j, k] != wp.int8(0):
         return
     ha = air_ha[i, j, k]
-    if ha == 0.0:
+    if ha <= 0.0:                   # no face on the air
         return
     cap = rho[i, j, k] * 1005.0 * volume / dt
     t[i, j, k] = (cap * t[i, j, k] + air_hat[i, j, k]) / (cap + ha)
