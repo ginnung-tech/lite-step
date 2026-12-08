@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -75,6 +76,21 @@ def test_cell_zones_list_every_cell_once_in_openfoams_order():
     assert "m1\n{\n    type cellZone;\ncellLabels      List<label>\n1\n(\n11\n)" in text
 
 
+def test_an_element_shows_every_face_cell_next_to_the_heat_and_few_elsewhere():
+    solve = _solve()
+    wall = np.zeros((40, 3, 10), dtype=bool)
+    wall[:, 1, :] = True                         # a wall 40 cells long, one thick
+    sparse = solve.cloud_cells(wall, np.zeros_like(wall), 3)
+    near = np.zeros_like(wall)
+    near[:4] = True                              # the hot frame stands at its end
+    dense = solve.cloud_cells(wall, np.zeros_like(wall), 3, near)
+    assert len(sparse) < 60, "one point per 3-cell bin"
+    assert {tuple(c) for c in np.argwhere(wall & near)} <= {tuple(c) for c in dense}, "every cell by the heat"
+    assert len(dense) - len(sparse) < 40 + 1, "and no more"
+    far = [c for c in dense if c[0] >= 4]
+    assert len(far) == len([c for c in sparse if c[0] >= 4]), "the rest as sparse as before"
+
+
 def test_fields_are_read_whether_listed_or_uniform(tmp_path):
     solve = _solve()
     (tmp_path / "T").write_text("FoamFile\n{\n}\ninternalField   nonuniform List<scalar> \n3\n(\n293.15\n300\n1173.15\n)\n;\nboundaryField\n{\n}\n")
@@ -104,6 +120,14 @@ def test_the_case_holds_the_hot_elements_at_their_temperature_and_solves_only_wh
     wood_t = (tmp_path / "0.pending" / "m1" / "T").read_text(encoding="utf-8")
     assert "m1_to_hot\n    {\n        type            fixedValue;\n        value           uniform 1173.15;" in wood_t
     assert "thermalInertia  true;" in wood_t, "a wood face next to a hot one would jump to thousands of kelvin without it"
+    alphat = (tmp_path / "0.pending" / "air" / "alphat").read_text(encoding="utf-8")
+    h = solve.h_natural(1173.15 - 263.15)
+    assert h == pytest.approx(12.7, abs=0.1), "Nu = 0.1 Ra^(1/3) for 910 K"
+    a_hot = solve.wall_alphat(h, 0.1)
+    assert 1005.0 * (1.8e-5 / 0.7 + a_hot) / 0.05 == pytest.approx(h), "the wall passes h across the half cell"
+    assert f"air_to_hot\n    {{\n        type            fixedValue;\n        value           uniform {solve._g(a_hot)};" in alphat
+    a_wall = solve._g(solve.wall_alphat(2.5, 0.1))
+    assert f'"air_to_.*"\n    {{\n        type            fixedValue;\n        value           uniform {a_wall};' in alphat
     thermo = (tmp_path / "constant" / "m1" / "thermophysicalProperties").read_text(encoding="utf-8")
     assert "kappa 0.13;" in thermo and "Cp 1600;" in thermo and "rho 500;" in thermo, "the material's own numbers"
 
@@ -147,8 +171,25 @@ def test_a_hot_post_warms_the_air_above_it_and_the_air_rises(hut, tmp_path, runs
     assert last[i, j, k] > 21.0, f"the air above the hot post warms ({last[i, j, k]:.1f} °C)"
     assert v[i, j, k, 2] > 0.01, f"and rises ({v[i, j, k, 2]:.3f} m/s up)"
     assert np.all(np.isnan(last[np.isnan(first)])), "a solid cell has no air temperature"
-    owners = json.loads((folder / "solids" / "owners.json").read_text(encoding="utf-8"))
-    assert not any("post" in o["ref"] for o in owners), "a hot element is held, not solved"
+    # The heat the air holds after 20 s, against what natural convection from the post's faces gives at
+    # h about 8.6 W/m2K and 280 K. The faces are the grid's: the 0.2 m post takes 2 x 2 x 6 cells of 0.2 m.
+    # Plain conduction across the half cell would give a thirtieth of it.
     texts = " ".join(e["text"] for e in s["events"])
+    area = float(re.search(r"([0-9.]+) m² of their faces touch the air", texts).group(1))
+    assert area == pytest.approx(2.08), "52 faces of the post's 24 cells touch the air"
+    rho = 1e5 * 28.96e-3 / 8.314 / (last + 273.15)
+    held = np.nansum(rho * 1005.0 * (last - 20.0)) * cell ** 3
+    given = 1.31 * 280 ** (1 / 3) * area * 280 * 20
+    assert 0.7 * given < held < 1.4 * given, f"the post gives its heat to the air ({held / given:.2f} of h A dT t)"
+    owners = json.loads((folder / "solids" / "owners.json").read_text(encoding="utf-8"))
+    # A hot element is held, not solved, but it is part of the result at the temperature it is held at: left
+    # out, Datum drew it in its own colours (arbirk 2026-12-08: the 900 °C frame looked "textured").
+    hot_owner = [n for n, o in enumerate(owners) if "post" in o["ref"]]
+    assert len(hot_owner) == 1, "the hot post has points in the solids cloud"
+    for f in range(3):
+        own, t = (np.load(folder / "solids" / name / f"{f:05d}.npy") for name in ("owner", "t"))
+        mine = t[own == hot_owner[0]]
+        assert len(mine) and np.allclose(mine, 300.0), f"frame {f}: the post reads 300 °C at every point"
+        assert np.all(t[own != hot_owner[0]] < 300.0), "the solved elements stay below it"
     assert "block" in texts and "pass no heat" in texts, "the block of no material is named"
     assert "every property of a solid is the model's" in texts

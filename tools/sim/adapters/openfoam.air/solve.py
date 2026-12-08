@@ -39,13 +39,15 @@ OPENFOAM = "OpenFOAM v2406 (ESI-OpenCFD), Docker image " + IMAGE
 #: The air: a perfect gas (the adapter's, not the model's).
 AIR = {"molWeight": 28.96, "Cp": 1005.0, "mu": 1.8e-5, "Pr": 0.7}
 P0 = 1.0e5
-#: About this far apart (m) the points of an element's cloud lie.
+#: About this far apart (m) the points of an element's cloud lie; within this of a hot element, every face cell.
 POINT_STEP_M = 0.3
 #: A room's air is the air the room's box holds most of.
 ROOM_AIR_SHARE = 0.05
 TOLERANCE_T = 2.0
 #: Turbulence at rest (k-omega SST): small, so the flow starts still.
 K0, OMEGA0 = 1.0e-5, 0.1
+#: Convection between an element and the air, W/m2K: EN ISO 6946 h_c for horizontal heat flow.
+H_WALL = 2.5
 
 
 class Refused(Exception):
@@ -125,9 +127,9 @@ def one_material(mats: list[dict]) -> Optional[dict]:
             "eps": mats[0]["emissivity"]}
 
 
-def cloud_cells(mask: np.ndarray, others: np.ndarray, step: int) -> np.ndarray:
-    """An element's cells to show: those facing air or another element, one per ``step``-cell bin, and the
-    one deepest inside it. Returns cell indices (n, 3)."""
+def cloud_cells(mask: np.ndarray, others: np.ndarray, step: int, near: np.ndarray | None = None) -> np.ndarray:
+    """An element's cells to show: those facing air or another element, one per ``step``-cell bin, every
+    one inside ``near`` (where the heat is steep), and the one deepest inside it. Returns cell indices (n, 3)."""
     inner = ndimage.binary_erosion(mask, structure=ndimage.generate_binary_structure(3, 1), border_value=1)
     face = mask & ~(inner & ~others)
     face = mask & ~inner if face.sum() == 0 else face
@@ -135,6 +137,10 @@ def cloud_cells(mask: np.ndarray, others: np.ndarray, step: int) -> np.ndarray:
     bins = cells // max(1, step)
     _u, first = np.unique(bins, axis=0, return_index=True)
     picked = cells[np.sort(first)]
+    if near is not None:
+        close = cells[near[tuple(cells.T)]]
+        if len(close):
+            picked = np.unique(np.vstack([picked, close]), axis=0)
     depth = ndimage.distance_transform_edt(mask)
     deepest = np.array(np.unravel_index(int(np.argmax(depth)), mask.shape))
     if not (picked == deepest).all(axis=1).any():
@@ -195,6 +201,28 @@ def cell_zones(zone_of_cell: np.ndarray, names: list[str]) -> str:
         out.append(f"{name}\n{{\n    type cellZone;\ncellLabels      List<label>\n{len(cells)}\n(\n{listed}\n)\n;\n}}")
     out.append(")")
     return _foam("regIOobject", "cellZones", "\n".join(out), "constant/polyMesh")
+
+
+def h_natural(dt: float) -> float:
+    """Turbulent natural convection from a hot surface to air, W/m2K: Nu = 0.1 Ra^(1/3) gives 1.31 dT^(1/3)."""
+    return 1.31 * abs(dt) ** (1 / 3)
+
+
+def wall_alphat(h: float, cell: float) -> float:
+    """The alphat that makes the wall's heat flow h (W/m2K) across the half cell to the first air cell centre.
+
+    The real boundary layer is millimetres thick; across a 5 cm half cell the air alone conducts
+    0.5 W/m2K, so without this the elements barely give their heat to the air."""
+    return max(0.0, h * cell / 2 / AIR["Cp"] - AIR["mu"] / AIR["Pr"])
+
+
+def faces_between(zone: np.ndarray, a: int, b: int) -> int:
+    """How many cell faces have zone a on one side and zone b on the other."""
+    n = 0
+    for ax in range(zone.ndim):
+        lo, hi = np.moveaxis(zone, ax, 0)[:-1], np.moveaxis(zone, ax, 0)[1:]
+        n += int(np.sum((lo == a) & (hi == b)) + np.sum((lo == b) & (hi == a)))
+    return n
 
 
 def write_case(case: Path, *, shape: tuple[int, int, int], origin: np.ndarray, cell: float, zone_of_cell: np.ndarray,
@@ -394,7 +422,9 @@ relaxationFactors { equations { h 1; } }"""))
         ("open", _bc(type="calculated", value="uniform 0")), (wall, _bc(type="nutkWallFunction", value="uniform 0"))]))
     put(f"{air}/alphat", _field("volScalarField", "alphat", "[1 -1 -1 0 0 0 0]", "uniform 0", [
         ("open", _bc(type="calculated", value="uniform 0")),
-        (wall, _bc(type="compressible::alphatWallFunction", Prt="0.85", value="uniform 0"))]))
+        (wall, _bc(type="compressible::alphatWallFunction", Prt="0.85", value="uniform 0")),
+        ('"air_to_.*"', _bc(type="fixedValue", value=f"uniform {_g(wall_alphat(H_WALL, cell))}")),
+        ("air_to_hot", _bc(type="fixedValue", value=f"uniform {_g(wall_alphat(h_natural(hot_k - ambient_k), cell))}"))]))
     for name in ("G", "qr"):
         put(f"{air}/{name}", _field("volScalarField", name, "[1 0 -3 0 0 0 0]", "uniform 0", [
             ('".*"', _bc(type="calculated", value="uniform 0"))]))
@@ -485,7 +515,23 @@ def read_addressing(path: Path) -> np.ndarray:
 
 # ---------------------------------------------------------------------------------- the run
 
-def solve(run: Path, docker: str) -> None:
+def _run_docker(case: Path, run: Path, docker: str) -> None:
+    argv = [docker, "run", "--rm", "-v", f"{case.resolve()}:/case", IMAGE, "bash", "/case/Allrun"]
+    with (run / "work" / "openfoam.log").open("w", encoding="utf-8", errors="replace") as log:
+        done = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)  # NOSONAR: an argv list, no shell; the person's Docker and a pinned image
+    if done.returncode != 0:
+        tail = ""
+        for name in ("log.solve", "log.splitMeshRegions", "log.blockMesh"):
+            if (case / name).is_file():
+                tail = (case / name).read_text(encoding="utf-8", errors="replace")[-1500:]
+                break
+        raise Refused("openfoam", f"OpenFOAM stopped (exit {done.returncode}): {tail or (run / 'work' / 'openfoam.log').read_text(encoding='utf-8', errors='replace')[-1500:]}")
+
+
+def solve(run: Path, docker: str, read_existing: bool = False) -> None:
+    """Writes the case, runs OpenFOAM in Docker, reads the fields back. `read_existing`: a run that was stopped
+    (its fields copied to work/case/out by hand, see --read-existing) is read as it stands, its frames ending at the
+    last time written, and the result says so (time.complete false, an assumption with the times)."""
     started = time.perf_counter()
     scenario = _json(run / "in" / "scenario.json")
     info = _json(run / "in" / "run.json")
@@ -574,33 +620,33 @@ def solve(run: Path, docker: str) -> None:
     for o, r in region_of.items():
         zone[whose == o] = zone_index[r]
     zone_of_cell = zone.ravel(order="F")          # blockMesh numbers x fastest, then y, then z
+    hot_area = faces_between(zone, zone_index["hot"], zone_index["air"]) * cell * cell
 
     case = run / "work" / "case"
-    if case.exists():
-        shutil.rmtree(case)
-    write_case(case, shape=(nx, ny, nz), origin=origin, cell=cell, zone_of_cell=zone_of_cell, zone_names=zone_names,
+    if read_existing:
+        if not (case / "out").is_dir():
+            raise Refused("read_existing", f"no fields to read: {case / 'out'} is missing")
+    else:
+        if case.exists():
+            shutil.rmtree(case)
+        write_case(case, shape=(nx, ny, nz), origin=origin, cell=cell, zone_of_cell=zone_of_cell, zone_names=zone_names,
                solids_props=props, hot_k=hot_c + 273.15, start_k=start_c + 273.15, ambient_k=ambient_c + 273.15,
                duration=duration, frame_s=frame_s, processes=processes)
+    if not read_existing:
+        _run_docker(case, run, docker)
     print(f"openfoam.air: {nx}x{ny}x{nz} cells of {cell} m ({int((zone == 0).sum())} air), regions "
           + ", ".join(f"{n} ({props[n]['name']})" if n in props else n for n in zone_names)
           + f"; {processes} processes", flush=True)
-
-    # --- run OpenFOAM in Docker
-    argv = [docker, "run", "--rm", "-v", f"{case.resolve()}:/case", IMAGE, "bash", "/case/Allrun"]
-    with (run / "work" / "openfoam.log").open("w", encoding="utf-8", errors="replace") as log:
-        done = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)  # NOSONAR: an argv list, no shell; the person's Docker and a pinned image
-    if done.returncode != 0:
-        tail = ""
-        for name in ("log.solve", "log.splitMeshRegions", "log.blockMesh"):
-            if (case / name).is_file():
-                tail = (case / name).read_text(encoding="utf-8", errors="replace")[-1500:]
-                break
-        raise Refused("openfoam", f"OpenFOAM stopped (exit {done.returncode}): {tail or (run / 'work' / 'openfoam.log').read_text(encoding='utf-8', errors='replace')[-1500:]}")
 
     # --- read it back
     out_case = case / "out"
     times = sorted((float(p.name), p) for p in out_case.iterdir() if re.fullmatch(r"[0-9.eE+-]+", p.name))
     frames = int(math.floor(duration / frame_s + 1e-9)) + 1
+    stopped_at = None
+    if read_existing and times and times[-1][0] < duration - frame_s / 2:
+        stopped_at = times[-1][0]
+        frames = int(math.floor(stopped_at / frame_s + 1e-9)) + 1
+        assumptions.append(f"The run was stopped at {stopped_at:g} s of the {duration:g} s asked for: the frames end there.")
     want = [f * frame_s for f in range(frames)]
     picked = [min(times, key=lambda tp: abs(tp[0] - w))[1] for w in want]
     addr = {r: read_addressing(out_case / "addressing" / r / "cellRegionAddressing") for r in ["air"] + [n for n in zone_names if n in props and n != "hot"]}
@@ -615,16 +661,19 @@ def solve(run: Path, docker: str) -> None:
 
     out = run / "out"
     solved_regions = [n for n in zone_names if n in props and n != "hot"]
-    # the cloud of the solved elements
+    # the cloud of the elements: the solved ones, and the hot ones at the temperature they are held at (an element
+    # left out is drawn in its own colours, as if it were not part of the result: arbirk 2026-12-08, the 900 °C
+    # frame looked "textured")
     owner_rows: list[dict] = []
     cloud_cells_all: list[np.ndarray] = []
     cloud_owner: list[np.ndarray] = []
     step = max(1, int(round(POINT_STEP_M / cell)))
+    near_hot = ndimage.binary_dilation(zone == zone_index["hot"], iterations=step)
     for o in used:
-        if region_of.get(o) not in solved_regions:
+        if region_of.get(o) not in solved_regions and region_of.get(o) != "hot":
             continue
         mask = whose == o
-        cells = cloud_cells(mask, solid & ~mask, step)
+        cells = cloud_cells(mask, solid & ~mask, step, near_hot)
         centres = origin + (np.argwhere(mask) + 0.5) * cell
         axes = plan_axes(centres)
         owner_rows.append({"ref": elements[o - 1]["ref"], "globalId": elements[o - 1]["globalId"] or None, "in": "element",
@@ -648,6 +697,7 @@ def solve(run: Path, docker: str) -> None:
         solid_t = np.full((nx, ny, nz), np.nan)
         for r in solved_regions:
             solid_t = np.where(np.isnan(solid_t), on_grid(read_internal(folder / r / "T", len(addr[r])) - 273.15, r, np.nan), solid_t)
+        solid_t[zone == zone_index["hot"]] = hot_c     # held there from the first frame (fixedValue on air_to_hot)
         for name, data in (("air_t", t_air),):
             known = data[np.isfinite(data)]
             if len(known):
@@ -695,7 +745,9 @@ def solve(run: Path, docker: str) -> None:
         "(density by thickness, heat capacity by mass, conductivity in series through the layers, emissivity of the first)",
         f"the air is a perfect gas (molar mass {AIR['molWeight']:g} g/mol, heat capacity {AIR['Cp']:g} J/kgK, viscosity {AIR['mu']:g} Pa s, "
         f"Prandtl {AIR['Pr']:g}; the adapter's), with gravity, k-omega SST turbulence and radiation between surfaces (fvDOM, the air transparent)",
-        f"{hot_refs} held at {hot_c:g} °C on every face for the whole run",
+        f"{hot_refs} held at {hot_c:g} °C on every face for the whole run; at this grid {hot_area:.2f} m² of their faces touch the air",
+        f"heat passes between an element and the air at {H_WALL:g} W/m²K (EN ISO 6946, horizontal heat flow) and from the hot elements at "
+        f"{h_natural(hot_c - ambient_c):.1f} W/m²K (natural convection, Nu = 0.1 Ra^(1/3)); a grid this coarse cannot resolve the boundary layer itself",
         f"everything starts at {start_c:g} °C with the air at rest; air comes in across the open sides and top at {ambient_c:g} °C",
         "every property of a solid is the model's (materials.json); none is filled in by this adapter",
         "no wind, no sun, no fire",
@@ -722,7 +774,7 @@ def solve(run: Path, docker: str) -> None:
                 "scenarioSha256": info["scenarioSha256"], "modelCommit": info["modelCommit"],
                 "inputsSha256": info["inputsSha256"], "device": "cpu", "wallS": round(time.perf_counter() - started, 2)},
         "frame": "z-up", "units": "m", "storeys": storeys,
-        "time": {"t0": 0.0, "dt": frame_s, "frames": frames, "complete": True},
+        "time": {"t0": 0.0, "dt": frame_s, "frames": frames, "complete": stopped_at is None},
         "compression": "none",
         "grid": {"origin": [round(float(v), 6) for v in origin], "cellM": cell, "shape": [nx, ny, nz]},
         "items": [{"id": "air_t", "kind": "field", "on": "grid", "quantity": "air_temperature", "unit": "degC", "dtype": "<f4",
@@ -737,9 +789,11 @@ def solve(run: Path, docker: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--docker", required=True)
+    ap.add_argument("--read-existing", action="store_true",
+                    help="read the fields already in work/case/out (a run stopped by hand) instead of running OpenFOAM")
     a = ap.parse_args()
     try:
-        solve(Path.cwd(), a.docker)
+        solve(Path.cwd(), a.docker, read_existing=a.read_existing)
     except Refused as exc:
         print(f"refused at {exc.at}: {exc.reason}", file=sys.stderr)
         sys.exit(1)
