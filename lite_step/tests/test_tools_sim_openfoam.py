@@ -183,7 +183,7 @@ def test_a_hot_post_warms_the_air_above_it_and_the_air_rises(hut, tmp_path, runs
     assert 0.7 * given < held < 1.4 * given, f"the post gives its heat to the air ({held / given:.2f} of h A dT t)"
     owners = json.loads((folder / "solids" / "owners.json").read_text(encoding="utf-8"))
     # A hot element is held, not solved, but it is part of the result at the temperature it is held at: left
-    # out, Datum drew it in its own colours (arbirk 2026-12-08: the 900 °C frame looked "textured").
+    # out, Datum drew it in its own colours (2026-12-08: the 900 °C frame looked "textured").
     hot_owner = [n for n, o in enumerate(owners) if "post" in o["ref"]]
     assert len(hot_owner) == 1, "the hot post has points in the solids cloud"
     for f in range(3):

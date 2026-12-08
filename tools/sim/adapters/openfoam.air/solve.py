@@ -473,6 +473,7 @@ done
 for r in {regions}; do
   mkdir -p /case/out/addressing/$r
   cp constant/$r/polyMesh/cellRegionAddressing /case/out/addressing/$r/ 2>/dev/null || cp 0/$r/polyMesh/cellRegionAddressing /case/out/addressing/$r/
+  [ $r = air ] || cp constant/$r/polyMesh/owner constant/$r/polyMesh/boundary /case/out/addressing/$r/
 done
 """)
 
@@ -503,6 +504,50 @@ def read_internal(path: Path, n: int) -> np.ndarray:
     if v.startswith("("):
         return np.tile(np.array(v.strip("()").split(), dtype=np.float64), (n, 1))
     return np.full(n, float(v))
+
+
+def read_patch(path: Path, patch: str, n: int) -> np.ndarray:
+    """A field file's ``value`` on one patch, (n,) scalars in the patch's face order."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\n\s*" + re.escape(patch) + r"\s*\n\s*\{", text)
+    if not m:
+        raise Refused("openfoam", f"{path.name} has no patch {patch}")
+    body = text[m.end():]
+    body = body[:body.index("\n    }")]
+    v = re.search(r"\bvalue\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(([^)]*)\)", body, re.S)
+    if v:
+        return np.array(v.group(2).split(), dtype=np.float64)[:int(v.group(1))]
+    u = re.search(r"\bvalue\s+uniform\s+([-+0-9.eE]+)", body)
+    if not u:
+        raise Refused("openfoam", f"cannot read {patch}'s value in {path.name}")
+    return np.full(n, float(u.group(1)))
+
+
+def patch_faces(boundary: Path, patch: str) -> tuple[int, int]:
+    """(startFace, nFaces) of a patch in a region's ``constant/<r>/polyMesh/boundary``."""
+    text = boundary.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\n\s*" + re.escape(patch) + r"\s*\n\s*\{([^}]*)\}", text)
+    if not m:
+        raise Refused("openfoam", f"{boundary} has no patch {patch}")
+    return int(re.search(r"startFace\s+(\d+)", m.group(1)).group(1)), int(re.search(r"nFaces\s+(\d+)", m.group(1)).group(1))
+
+
+def read_labels(path: Path) -> np.ndarray:
+    """A ``labelList`` file (``owner``): its labels."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\n(\d+)\s*\(", text[text.index("}") + 1:])
+    if not m:
+        raise Refused("openfoam", f"cannot read {path}")
+    body = text[text.index("}") + 1 + m.end():]
+    return np.array(body[:body.index(")")].split(), dtype=np.int64)[:int(m.group(1))]
+
+
+def surface_of(values: np.ndarray, cells: np.ndarray, size: int) -> np.ndarray:
+    """Per cell of a region, the hottest of its faces on the air (NaN where it has none)."""
+    out = np.full(size, -np.inf)
+    np.maximum.at(out, cells, values)
+    out[np.isinf(out)] = np.nan
+    return out
 
 
 def read_addressing(path: Path) -> np.ndarray:
@@ -661,8 +706,29 @@ def solve(run: Path, docker: str, read_existing: bool = False) -> None:
 
     out = run / "out"
     solved_regions = [n for n in zone_names if n in props and n != "hot"]
+    # an element's cell on the air is drawn at its surface, the hottest of its faces on the air as OpenFOAM computes
+    # them: a cell's centre is up to half a cell into the material, and in wood a centimetre is all the heat reaches
+    # in minutes (2026-12-08: the logs beside a 900 °C frame stayed 20 °C at their 5 cm deep centres while
+    # their faces reached 375 °C)
+    faces_on_air: dict[str, np.ndarray] = {}
+    for r in solved_regions:
+        where = out_case / "addressing" / r
+        if not (where / "owner").is_file() or not (where / "boundary").is_file():
+            continue
+        if f"{r}_to_air" not in (where / "boundary").read_text(encoding="utf-8", errors="replace"):
+            continue
+        start, count = patch_faces(where / "boundary", f"{r}_to_air")
+        faces_on_air[r] = read_labels(where / "owner")[start:start + count]
+    if faces_on_air:
+        assumptions.append("An element's cell on the air shows its surface temperature (the hottest of its faces on the air); "
+                           "its inner cells show the temperature at their centres.")
+    if set(solved_regions) - set(faces_on_air):
+        missing = sorted(set(solved_regions) - set(faces_on_air))
+        print(f"openfoam.air: WARNING no mesh faces read for {', '.join(missing)}: their cells show centre temperatures", flush=True)
+        assumptions.append(f"No surface faces were read for {', '.join(missing)}: those elements show the temperature at their "
+                           "cells' centres, which lags their surface.")
     # the cloud of the elements: the solved ones, and the hot ones at the temperature they are held at (an element
-    # left out is drawn in its own colours, as if it were not part of the result: arbirk 2026-12-08, the 900 °C
+    # left out is drawn in its own colours, as if it were not part of the result: 2026-12-08, the 900 °C
     # frame looked "textured")
     owner_rows: list[dict] = []
     cloud_cells_all: list[np.ndarray] = []
@@ -696,7 +762,12 @@ def solve(run: Path, docker: str, read_existing: bool = False) -> None:
         u_air = on_grid(read_internal(folder / "air" / "U", n_air), "air", 0.0)
         solid_t = np.full((nx, ny, nz), np.nan)
         for r in solved_regions:
-            solid_t = np.where(np.isnan(solid_t), on_grid(read_internal(folder / r / "T", len(addr[r])) - 273.15, r, np.nan), solid_t)
+            inside = read_internal(folder / r / "T", len(addr[r]))
+            if r in faces_on_air:
+                face_cells = faces_on_air[r]
+                skin = surface_of(read_patch(folder / r / "T", f"{r}_to_air", len(face_cells)), face_cells, len(addr[r]))
+                inside = np.where(np.isfinite(skin), skin, inside)
+            solid_t = np.where(np.isnan(solid_t), on_grid(inside - 273.15, r, np.nan), solid_t)
         solid_t[zone == zone_index["hot"]] = hot_c     # held there from the first frame (fixedValue on air_to_hot)
         for name, data in (("air_t", t_air),):
             known = data[np.isfinite(data)]
