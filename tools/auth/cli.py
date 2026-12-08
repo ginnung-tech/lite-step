@@ -1,0 +1,81 @@
+"""``lite-step auth``: sign this computer in to Ginnung once, for the terminal, VS Code and Blender.
+
+    lite-step auth login  [--api staging|production|URL] [--name NAME] [--no-browser] [--allow-file]
+    lite-step auth status [--api …] [--json]
+    lite-step auth logout [--api …]
+
+``login`` shows a code and opens WorkOS's page; approve it there. The tool then holds a Ginnung device
+token for this computer in the OS keychain (contract ``device-auth``): 30 days, renewed while in use,
+listed in Connected apps where it can be removed. ``lite-step project`` uses it. See ``store.py``.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+import webbrowser
+from pathlib import Path
+
+
+def _store():
+    """store.py beside this file (tools are run by path, not imported as a package)."""
+    name = "lite_step_tools_auth_store"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("store.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main(argv: list[str] | None = None, *, auth=None) -> int:
+    store = _store()
+    parser = argparse.ArgumentParser(prog="lite-step auth", description="Sign this computer in to Ginnung.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for cmd, what in (("login", "sign in with your browser"), ("status", "who is signed in"), ("logout", "sign out")):
+        p = sub.add_parser(cmd, help=what)
+        p.add_argument("--api", help="staging, production or an https address (default: the last one signed in to)")
+        if cmd == "login":
+            p.add_argument("--name", help="this computer's name in Connected apps (default: the host name)")
+            p.add_argument("--kind", default="cli", choices=store.KINDS, help=argparse.SUPPRESS)
+            p.add_argument("--no-browser", action="store_true", help="print the link only")
+            p.add_argument("--allow-file", action="store_true",
+                           help="with no keyring (Linux without Secret Service): keep the token in ~/.ginnung/client-token.json")
+        if cmd == "status":
+            p.add_argument("--json", action="store_true", help="one JSON object on stdout")
+    a = parser.parse_args(argv)
+    try:
+        auth = auth or store.Auth()
+        api = auth.api(a.api)
+        if a.command == "login":
+            s = auth.login(api, kind=a.kind, name=a.name, show=lambda m: print(m, file=sys.stderr),
+                           open_browser=None if a.no_browser else webbrowser.open, allow_file=a.allow_file)
+            print(f"Ginnung: {s.email} on {api}\nThis computer is \"{s.device_name}\" in Connected apps; "
+                  f"the token is kept in {s.store} until {s.expires_at[:10]} and renewed while in use.")
+        elif a.command == "status":
+            s = auth.status(api)
+            if a.json:
+                print(json.dumps({"api": api, "signedIn": s is not None, **({"email": s.email, "deviceName": s.device_name,
+                                  "expiresAt": s.expires_at, "store": s.store} if s else {})}))
+            elif s is None:
+                print(f"Not signed in to {api}. Run `lite-step auth login{'' if api == store.PRODUCTION_API else ' --api ' + api}`.")
+            else:
+                print(f"Ginnung: {s.email} on {api} (this computer: \"{s.device_name}\"; token until {s.expires_at[:10]})")
+        else:
+            was, problem = auth.logout(api)
+            print(f"Signed out of {api}." if was else f"Not signed in to {api}.")
+            if problem:
+                print(f"warning: {problem}", file=sys.stderr)
+    except store.AuthError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nSign-in cancelled.", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

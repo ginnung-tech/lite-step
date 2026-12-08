@@ -5,9 +5,9 @@
     lite-step project pull [folder]            fetch and fast-forward
 
 It speaks Ginnung's API, not a socket on this machine: a short-lived Git token is asked for per
-command (``POST /git/tokens``, contract ``git-workspace``) with the person's client token, read from
-``GINNUNG_CLIENT_TOKEN`` or ``~/.ginnung/client-token.json`` (``{"token", "apiBaseUrl"}``, written by
-signing in from VS Code). The Git token is handed to Git through a credential helper in the
+command (``POST /git/tokens``, contract ``git-workspace``) with the person's client token: from
+``GINNUNG_CLIENT_TOKEN`` (CI, containers), else this computer's sign-in (``lite-step auth login``, the
+OS keychain, renewed while in use), else ``~/.ginnung/client-token.json`` (``{"token", "apiBaseUrl"}``). The Git token is handed to Git through a credential helper in the
 environment of that one command: it is never written to the clone's config, never part of a URL and
 never on a command line.
 """
@@ -34,10 +34,34 @@ class ProjectError(Exception):
     pass
 
 
-def client_token(home: Path | None = None) -> tuple[str, str]:
+def _auth_store():
+    """tools/auth/store.py (tools are run by path, not imported as a package)."""
+    import importlib.util
+    name = "lite_step_tools_auth_store"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent.parent / "auth" / "store.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def client_token(home: Path | None = None, api: str | None = None, *, auth=None) -> tuple[str, str]:
     """The person's client token and the API it is for."""
     env = os.environ.get("GINNUNG_CLIENT_TOKEN", "").strip()
-    api = os.environ.get("GINNUNG_API_BASE_URL", "").strip()
+    api = (api or os.environ.get("GINNUNG_API_BASE_URL", "")).strip()
+    if not env:
+        store = _auth_store()
+        try:
+            auth = auth or store.Auth(home=home)
+            signed_api = auth.api(api or None)
+            signed = auth.token(signed_api)
+        except store.AuthError as exc:
+            raise ProjectError(str(exc)) from exc
+        if signed:
+            return signed, signed_api
+        if api:
+            api = signed_api                      # `staging` / `production` mean the same here
     path = (home or Path.home()) / ".ginnung" / "client-token.json"
     stored: dict = {}
     if path.is_file():
@@ -47,7 +71,7 @@ def client_token(home: Path | None = None) -> tuple[str, str]:
             raise ProjectError(f"{path} is not JSON ({exc})") from exc
     token = env or str(stored.get("token") or "")
     if not token:
-        raise ProjectError(f"not signed in: no GINNUNG_CLIENT_TOKEN and no token in {path} (sign in from VS Code, \"Ginnung: Sign In\")")
+        raise ProjectError("not signed in: run `lite-step auth login` (or set GINNUNG_CLIENT_TOKEN)")
     return token, (api or str(stored.get("apiBaseUrl") or DEFAULT_API)).rstrip("/")
 
 
@@ -182,8 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("folder", nargs="?", default=".")
     a = parser.parse_args(argv)
     try:
-        token, api = client_token()
-        api = (a.api or api).rstrip("/")
+        token, api = client_token(api=a.api)
+        api = api.rstrip("/")
         if a.command == "clone":
             out = clone(a.project, Path(a.folder or a.project).resolve(), token=token, api=api)
             said = f"cloned {out['project']} into {out['folder']}" + (" (the project is empty)" if out["empty"] else f" at {out['commit'][:7]}")
