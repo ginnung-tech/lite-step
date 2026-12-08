@@ -37,6 +37,7 @@ FIRST_GAP_M = 0.001        # the surface layer's first gap
 SWEEPS = 6                 # Jacobi sweeps per implicit diffusion
 CG_TOL = 1.0e-4            # the pressure solve's residual, relative
 CG_MAX = 400
+SETTLE = 0.05             # low Mach: the share of the gap between the gas carried and its state closed each step
 #: About this far apart (m) the points of an element's cloud lie; within it of a hot element, every face cell.
 POINT_STEP_M = 0.3
 ROOM_AIR_SHARE = 0.05
@@ -97,6 +98,21 @@ def face_directions(rays: int) -> np.ndarray:
     return out
 
 
+def closed_pockets(air: np.ndarray, sides_open: bool) -> tuple[np.ndarray, list[float]]:
+    """Pockets of air that touch no open boundary (the top always, the sides when open): (per cell its pocket's
+    number, -1 for a solid or air that reaches outside; each pocket's cell count). Face-connected."""
+    labels, n = ndimage.label(air)
+    open_ = set(np.unique(labels[:, :, -1]).tolist())
+    if sides_open:
+        for edge in (labels[0], labels[-1], labels[:, 0], labels[:, -1]):
+            open_ |= set(np.unique(edge).tolist())
+    closed = [lab for lab in range(1, n + 1) if lab not in open_]
+    ids = np.full(n + 1, -1, np.int32)
+    ids[closed] = np.arange(len(closed), dtype=np.int32)
+    sizes = np.bincount(labels.ravel(), minlength=n + 1)
+    return ids[labels], [float(sizes[lab]) for lab in closed]
+
+
 @dataclass
 class Fire:
     """A fire over the cells ``lo`` to ``hi`` (exclusive), its largest heat release ``kw``, growing as
@@ -116,6 +132,11 @@ RADIANT = 0.3
 O2_AMBIENT = 0.232
 
 
+def air_density(t_c):
+    """kg/m3 of air at ``t_c`` °C and one atmosphere (an ideal gas)."""
+    return 101325.0 * 0.02896 / (8.314462618 * (np.asarray(t_c, np.float64) + 273.15))
+
+
 @dataclass
 class Lattice:
     """What the engine is given. ``kind``: 0 air, 1 a solved solid, 2 a solid held at ``hot_c``. Per cell
@@ -133,7 +154,7 @@ class Lattice:
 
 
 class Simulation:
-    def __init__(self, lat: Lattice, device: Optional[str] = None):
+    def __init__(self, lat: Lattice, device: Optional[str] = None, low_mach: bool = True):
         wp = self.wp = _wp()
         from tools.sim import physics_kernels as K
         self.K = K
@@ -185,9 +206,32 @@ class Simulation:
         self.cg_count = wp.zeros(1, dtype=int, device=dev)
         self.cg_cond = wp.zeros(1, dtype=int, device=dev)
         self._project_graph = None
+        # low Mach: each air cell's expansion rate (1/s), and the closed pockets of air whose expansion sums to 0
+        self.low_mach = low_mach
+        self.expand = wp.zeros(self.shape, dtype=float, device=dev)
+        self.t_carried = wp.zeros(self.shape, dtype=float, device=dev)
+        self.pending = wp.zeros(self.shape, dtype=float, device=dev)
+        self.rt = wp.zeros(self.shape, dtype=float, device=dev)
+        region, counts = closed_pockets(lat.kind == 0, self.sides_open == 1)
+        self.n_pockets = len(counts)
+        self.region = wp.array(region, dtype=int, device=dev)
+        self.pocket_sums = wp.zeros(max(1, self.n_pockets), dtype=wp.float64, device=dev)
+        self.pocket_counts = wp.array(np.asarray(counts if counts else [1.0], np.float64), dtype=wp.float64, device=dev)
+        # each closed pocket keeps the air it starts with: its pressure rises as it heats
+        in_pocket = region >= 0
+        mass = (np.bincount(region[in_pocket], weights=air_density(t0[in_pocket]), minlength=self.n_pockets)
+                / np.maximum(np.asarray(counts), 1.0)).tolist() if self.n_pockets else [1.2]
+        self.pocket_mass = wp.array(np.asarray(mass, np.float64), dtype=wp.float64, device=dev)
+        self.pocket_inv_t = wp.zeros(max(1, self.n_pockets), dtype=wp.float64, device=dev)
+        self.pocket_p = wp.array(np.full(max(1, self.n_pockets), 101325.0, np.float32), dtype=float, device=dev)
         self.blocks = (nx * ny * nz + K.TILE - 1) // K.TILE
         # the fire: oxygen and soot in the air, what it released, how many of its cells were short of air
-        self.o2 = wp.array(np.full(self.shape, O2_AMBIENT, np.float32), dtype=float, device=dev)
+        # oxygen, fuel and soot are kg/m3, carried in flux form: their mass is kept as the gas expands
+        # the gas itself (kg/m3), carried as they are: what the fire and the faces heat, what the shares are of
+        self.rho_outside = float(air_density(lat.ambient_c))
+        self.rho = wp.array(air_density(t0).astype(np.float32), dtype=float, device=dev)
+        self.o2_outside = O2_AMBIENT * self.rho_outside
+        self.o2 = wp.array((O2_AMBIENT * air_density(t0)).astype(np.float32), dtype=float, device=dev)
         self.soot = wp.zeros(self.shape, dtype=float, device=dev)
         self.fuel = wp.zeros(self.shape, dtype=float, device=dev)
         self.wanted = 0.0
@@ -344,7 +388,7 @@ class Simulation:
         wp, K = self.wp, self.K
         dev, h = self.device, self.lat.h
         u, v, w = self.vel
-        wp.launch(K.divergence, self.shape, [u, v, w, self.kind, h, self.b], device=dev)
+        wp.launch(K.divergence, self.shape, [u, v, w, self.kind, self.expand, h, self.b], device=dev)
         # r = b - A phi (warm start)
         wp.launch(K.laplace, self.shape, [self.phi, self.kind, self.sides_open, self.ap], device=dev)
         wp.copy(self.r, self.b)
@@ -384,17 +428,16 @@ class Simulation:
         wp, K = self.wp, self.K
         dev, h = self.device, self.lat.h
         self.vmax.zero_()
-        for a in self.vel:
-            wp.launch(K.fastest, a.shape, [a, self.vmax], device=dev)
+        wp.launch(K.fastest, self.shape, [*self.vel, self.kind, self.vmax], device=dev)
         vmax = float(self.vmax.numpy()[0])
         n = max(1, math.ceil(vmax * dt / (0.9 * h)))
         self.substeps.append(n)
         sub = dt / n
-        for c, outside in values:
+        for c, outside, by_gas in values:
             for _ in range(n):
                 for axis, a in enumerate(self.vel):
                     wp.launch(K.face_flux, a.shape, [c, self.kind, a, axis, sub / h, outside, self.flux[axis]], device=dev)
-                wp.launch(K.apply_flux, self.shape, [c, self.kind, self.flux[0], self.flux[1], self.flux[2], sub / h], device=dev)
+                wp.launch(K.apply_flux, self.shape, [c, self.kind, self.flux[0], self.flux[1], self.flux[2], *self.vel, sub / h, by_gas], device=dev)
 
     def radiate(self):
         wp, K = self.wp, self.K
@@ -413,18 +456,36 @@ class Simulation:
         for axis, a in enumerate(self.vel):
             wp.launch(K.advect_face, a.shape, [a, axis, u, v, w, dt / h, self.wind, self.ground_wind, h, self.vel_tmp[axis]], device=dev)
         fire = self.lat.fire
-        carried = [(self.t, amb)] + ([(self.o2, O2_AMBIENT), (self.soot, 0.0), (self.fuel, 0.0)] if fire is not None else [])
+        if self.n_pockets:
+            self.pocket_inv_t.zero_()
+            wp.launch(K.sum_inverse_t, shape, [self.t, self.region, self.pocket_inv_t], device=dev)
+            wp.launch(K.pocket_pressure, self.n_pockets, [self.pocket_mass, self.pocket_inv_t, self.pocket_counts, self.pocket_p], device=dev)
+        # The air carries its heat (rho T) and its mass, not degrees: mixing a thin hot parcel with a dense cold one
+        # by degrees made gas out of nothing (avg rho x avg T > rho T), half again too heavy in a fire's plume.
+        wp.launch(K.to_heat, shape, [self.t, self.rho, self.kind, self.rt], device=dev)
+        carried = [(self.rt, self.rho_outside * amb, 0.0), (self.rho, self.rho_outside, 0.0)] + (
+            [(self.o2, self.o2_outside, 0.0), (self.soot, 0.0, 0.0), (self.fuel, 0.0, 0.0)] if fire is not None else [])
         self.carry(carried, dt)
+        wp.launch(K.from_heat, shape, [self.rt, self.rho, self.kind, self.t], device=dev)
+        wp.copy(self.t_carried, self.t)
         for axis in range(3):
             self.vel[axis].assign(self.vel_tmp[axis])
         if fire is not None:
             self.released.zero_()
             size = tuple(b - a for a, b in zip(fire.lo, fire.hi))
             self.wanted = fire.wanted_w(self.time + dt)
-            wp.launch(K.release_fuel, size, [self.t, self.fuel, self.kind, wp.vec3i(*fire.lo), self.wanted,
+            wp.launch(K.release_fuel, size, [self.rho, self.fuel, self.kind, wp.vec3i(*fire.lo), self.wanted,
                                              float(int(np.prod(size))), dt, h ** 3], device=dev)
-            wp.launch(K.combust, shape, [self.t, self.o2, self.fuel, self.soot, self.kind, dt, h ** 3, 1.0 - RADIANT,
+            wp.launch(K.combust, shape, [self.t, self.o2, self.fuel, self.soot, self.kind, self.rho, dt, h ** 3, 1.0 - RADIANT,
                                          self.released], device=dev)
+        # --- low Mach: how fast the gas grows this step (the fire's heat now, the rest's from the last step)
+        if self.low_mach:
+            if self.n_pockets:
+                self.pocket_sums.zero_()
+            wp.launch(K.expansion, shape, [self.t, self.t_carried, self.kind, self.rho, self.region, self.pocket_p, dt, SETTLE,
+                                           self.pending, self.expand, self.pocket_sums], device=dev)
+            if self.n_pockets:
+                wp.launch(K.close_pockets, shape, [self.region, self.pocket_sums, self.pocket_counts, self.expand], device=dev)
         wp.launch(K.buoyancy, (shape[0], shape[1], shape[2] + 1), [self.vel[2], self.t, self.kind, dt, amb + 273.15], device=dev)
         wp.launch(K.eddy_viscosity, shape, [u, v, w, self.kind, h, CS, AIR_NU, self.nu], device=dev)
         for axis, a in enumerate(self.vel):
@@ -435,6 +496,7 @@ class Simulation:
             wp.launch(K.hold_faces, a.shape, [a, self.fixed[axis], self.held[axis]], device=dev)
         self.project()
         # --- heat: the faces, the air in front of them, the solids behind
+        wp.copy(self.t_carried, self.t)       # what heats the gas from here on grows it in the next step
         if self.n_faces:
             wp.launch(K.surface_layer, self.n_faces, [self.face_cell, self.face_dir, self.kind, self.t, self.k, self.rhoc, self.eps,
                                                       u, v, w, self.irr, self.gaps, dt, float(self.lat.hot_c),
@@ -444,7 +506,7 @@ class Simulation:
             self.solid_q.zero_()
             wp.launch(K.gather_faces, self.n_faces, [self.face_cell, self.face_dir, self.t_face, self.conv_h, self.back_q, h * h,
                                                      self.air_ha, self.air_hat, self.solid_q], device=dev)
-            wp.launch(K.air_from_faces, shape, [self.t, self.kind, self.air_ha, self.air_hat, dt, h ** 3], device=dev)
+            wp.launch(K.air_from_faces, shape, [self.t, self.kind, self.air_ha, self.air_hat, self.rho, dt, h ** 3], device=dev)
         self.t_old.assign(self.t)
         for _ in range(SWEEPS // 2):
             wp.launch(K.conduct, shape, [self.t, self.t_old, self.kind, self.k, self.rhoc, self.solid_q, dt, h, self.t_tmp], device=dev)
@@ -452,16 +514,25 @@ class Simulation:
         alpha = AIR_K / (1.2 * AIR_CP)
         self.t_old.assign(self.t)
         for _ in range(SWEEPS // 2):
-            wp.launch(K.diffuse_air, shape, [self.t, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, self.t_tmp], device=dev)
-            wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, self.t], device=dev)
+            wp.launch(K.diffuse_air, shape, [self.t, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, self.t_tmp], device=dev)
+            wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, self.t], device=dev)
+        # The gas's own mass does not diffuse; what it holds diffuses as its share (kg per kg), weighted by mass
+        # like heat, so a share stays a share (diffused as kg/m3 beside an undiffused gas, oxygen fell below its
+        # 0.15 floor where nothing burnt).
         if fire is not None:
-            for a, outside in ((self.o2, O2_AMBIENT), (self.soot, 0.0), (self.fuel, 0.0)):
-                self.t_old.assign(a)
+            for a, share_outside in ((self.o2, O2_AMBIENT), (self.soot, 0.0), (self.fuel, 0.0)):
+                wp.launch(K.from_heat, shape, [a, self.rho, self.kind, self.rt], device=dev)       # the share
+                self.t_old.assign(self.rt)
                 for _ in range(SWEEPS // 2):
-                    wp.launch(K.diffuse_air, shape, [a, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), outside, self.t_tmp], device=dev)
-                    wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), outside, a], device=dev)
+                    wp.launch(K.diffuse_air, shape, [self.rt, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, self.t_tmp], device=dev)
+                    wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, self.rt], device=dev)
+                wp.launch(K.to_heat, shape, [self.rt, self.rho, self.kind, a], device=dev)
         if self.n_faces:
             self.radiate()
+        # --- low Mach: the growth of what heated the gas after the pressure solve, for the next one
+        if self.low_mach:
+            wp.launch(K.heat_growth, shape, [self.t, self.t_carried, self.kind, self.rho, self.region, self.pocket_p, dt,
+                                             self.pending], device=dev)
         self.time += dt
 
     # ---------------------------------------------------------------- reading
@@ -489,14 +560,32 @@ class Simulation:
 
     def smoke(self) -> np.ndarray:
         """The share of light one metre of the air stops: ``1 - exp(-8700 x soot kg/m3)``; NaN in solids."""
-        t = self.t.numpy().astype(np.float64)
-        rho = 101325.0 * 0.02896 / (8.314462618 * (t + 273.15))
-        out = 1.0 - np.exp(-8700.0 * np.maximum(self.soot.numpy(), 0.0) * rho)
+        out = 1.0 - np.exp(-8700.0 * np.maximum(self.soot.numpy().astype(np.float64), 0.0))
         out[self.lat.kind != 0] = np.nan
         return out
 
     def oxygen(self) -> np.ndarray:
-        return self.o2.numpy()
+        """Oxygen's share of the gas's mass."""
+        return self.o2.numpy() / self.gas_density()
+
+    def gas_density(self) -> np.ndarray:
+        """kg/m3 of the gas in each cell, as carried with the flow."""
+        return self.rho.numpy()
+
+    def state_density(self) -> np.ndarray:
+        """kg/m3 the gas would have at its temperature as an ideal gas: one atmosphere, or its closed pocket's
+        pressure. Beside ``gas_density``, how far the carried gas and its temperature have drifted apart."""
+        rho = air_density(self.t.numpy())
+        region = self.region.numpy()
+        if self.n_pockets:
+            p = self.pocket_p.numpy().astype(np.float64)
+            pocket = region >= 0
+            rho[pocket] *= p[region[pocket]] / 101325.0
+        return rho.astype(np.float32)
+
+    def pocket_pressures(self) -> np.ndarray:
+        """Each closed pocket of air's pressure (Pa)."""
+        return self.pocket_p.numpy()[:self.n_pockets].astype(np.float64)
 
     def irradiance(self) -> np.ndarray:
         return self.irr.numpy()[:self.n_faces]
@@ -837,7 +926,7 @@ def solve(run: Path) -> None:
         f"ginnung.physics on one lattice of {cell:g} m cubes ({nx}x{ny}x{nz}), the model's voxels with {margin:g} m of air on every side and {above:g} m above; steps of {dt:g} s on {sim.device}",
         regime,
         "a solid is every cell inside the surfaces, owned by the nearest owned surface; an element of layers is one solid (density by thickness, heat capacity by mass, conductivity in series, emissivity of the first)",
-        "the air is incompressible with buoyancy against the outside air's temperature, Smagorinsky eddies (Cs 0.17, Prt 0.5), transparent to radiation; heat capacity 1005 J/kgK",
+        "the air is low-Mach air (an ideal gas at one pressure: heated gas grows by Q R / (p cp), a sealed pocket of air keeps its mass and its pressure rises instead) with buoyancy against the outside air's temperature; heat (rho T), the gas and what it holds carried conservatively, so mixing weighs by mass; Smagorinsky eddies (Cs 0.17, Prt 0.5), transparent to radiation; heat capacity 1005 J/kgK",
         "every face on the air has a surface layer of 8 nodes from 1 mm to half a cell; convection h = max(1.31 dT^(1/3), 5.7 + 3.8 v) W/m²K; radiation between faces by 64 rays each, the sky and ground beyond at the outside temperature",
         f"the rooms' air and the solids start at {start_c:g} °C, the air outside at {ambient_c:g} °C" + (f"; a wind of {wind_ms:g} m/s from {wind_from:g}° (north along the model's +Y)" if wind_ms else "; no wind"),
         "every property of a solid is the model's (materials.json); none is filled in",

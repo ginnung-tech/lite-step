@@ -104,15 +104,17 @@ def test_a_sealed_box_keeps_the_heat_of_a_warm_blob_as_the_air_moves():
     t0[11:15, 11:15, 4:8] = 300.0
     sim = Simulation(Lattice(kind, k, rhoc, eps, t0, 0.1))
 
-    def heat() -> float:
-        t = sim.temperature()[inside]
-        return float((t - 20.0)[kind[inside] == 0].sum())
+    # Low Mach (2026-12-08): the gas's density follows its temperature, so what a closed box keeps is its air's
+    # mass; at one pressure that is its heat too (rho T is the same everywhere). The sum of degrees is not kept:
+    # a warm blob mixing into cool air grows the cool air more than it shrinks itself.
+    def mass() -> float:
+        return float(sim.gas_density()[inside][kind[inside] == 0].astype(np.float64).sum())
 
-    start = heat()
+    start = mass()
     for _ in range(60):
         sim.step(0.05)
     assert np.abs(sim.velocity()).max() > 0.3, "the warm air rose"
-    assert heat() == pytest.approx(start, rel=0.01), "and its heat stayed in the box"
+    assert mass() == pytest.approx(start, rel=0.01), "and its air, so its heat, stayed in the box"
 
 
 def test_a_fire_releases_what_it_is_asked_for_in_the_open_and_smothers_in_a_closed_box():
@@ -137,6 +139,40 @@ def test_a_fire_releases_what_it_is_asked_for_in_the_open_and_smothers_in_a_clos
     assert np.mean(late) < 10e3, "in a sealed box the fire has used the oxygen and all but stopped"
     assert o2.mean() < 0.17, f"the box's oxygen is spent towards 0.15 ({o2.mean():.3f})"
     assert np.nanmean(boxed.smoke()[inside]) > 0.5, "and the box is full of smoke"
+
+
+def test_heated_gas_expands_by_its_heat_and_a_sealed_room_takes_it_as_pressure():
+    # Low Mach (2026-12-08): an ideal gas at one pressure has rho T the same everywhere, so gas heated at Q watts
+    # grows by Q / (rho cp T) = Q R / (p cp) m3/s, whatever its temperature; incompressible, it grew by nothing.
+    h = 0.1
+    kind = np.zeros((24, 24, 24), np.int8)
+    zeros = np.zeros(kind.shape)
+    open_air = Simulation(Lattice(kind, zeros, zeros, zeros, np.full(kind.shape, 20.0), h,
+                                  fire=Fire((10, 10, 0), (13, 13, 3), kw=100.0)))
+    grown, heat = [], []
+    for s in range(100):
+        open_air.step(0.05)
+        if s >= 60:
+            grown.append(float(open_air.expand.numpy().astype(np.float64).sum()) * h ** 3)
+            heat.append(open_air.fire_state()[0] * 0.7)       # the convective share goes into the gas
+    want = np.mean(heat) * (8.314462618 / 0.02896) / (101325.0 * 1005.0)
+    assert np.mean(grown) == pytest.approx(want, rel=0.15), f"the gas grows by its heat ({np.mean(grown):.3f} of {want:.3f} m3/s)"
+    incompressible = Simulation(Lattice(kind, zeros, zeros, zeros, np.full(kind.shape, 20.0), h,
+                                        fire=Fire((10, 10, 0), (13, 13, 3), kw=100.0)), low_mach=False)
+    for _ in range(20):
+        incompressible.step(0.05)
+    assert float(np.abs(incompressible.expand.numpy()).sum()) == 0.0, "the incompressible air does not grow"
+    # A sealed box cannot grow: the heat raises its pressure, as an ideal gas of the mass it held does.
+    kind, k, rhoc, eps, inside = _box(24)
+    boxed = Simulation(Lattice(kind, k, rhoc, eps, np.full(kind.shape, 20.0), h, fire=Fire((10, 10, 2), (13, 13, 5), kw=100.0)))
+    start = boxed.gas_density()[inside][kind[inside] == 0].astype(np.float64).sum()
+    for _ in range(100):
+        boxed.step(0.1)
+    p = boxed.pocket_pressures()
+    t = boxed.temperature()[inside][kind[inside] == 0].astype(np.float64)
+    assert boxed.n_pockets == 1 and p[0] > 101325.0 * 1.05, f"the box's pressure rose ({p})"
+    assert p[0] == pytest.approx(101325.0 * np.mean(1.0 / (20.0 + 273.15)) / np.mean(1.0 / (t + 273.15)), rel=0.02),         "to what its air weighs at the temperatures it has now"
+    assert boxed.gas_density()[inside][kind[inside] == 0].astype(np.float64).sum() == pytest.approx(start, rel=0.02),         "and the box kept its air"
 
 
 HOUSE = """

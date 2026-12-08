@@ -169,19 +169,49 @@ def face_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), vel: 
 
 @wp.kernel
 def apply_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), fx: wp.array3d(dtype=float),
-               fy: wp.array3d(dtype=float), fz: wp.array3d(dtype=float), courant: float):
-    """``c -= dt / h x (what leaves - what comes in)`` for an air cell: what one cell loses its neighbour gains."""
+               fy: wp.array3d(dtype=float), fz: wp.array3d(dtype=float), u: wp.array3d(dtype=float),
+               v: wp.array3d(dtype=float), w: wp.array3d(dtype=float), courant: float, carried_by_gas: float):
+    """``c -= dt / h x (what leaves - what comes in)`` for an air cell: what one cell loses its neighbour gains, so
+    an amount per m3 (oxygen, fuel, soot, kg/m3) is conserved exactly, expanding gas or not. For a property of
+    the gas itself (its temperature, ``carried_by_gas`` 1) the low-Mach part ``+ dt c div u`` is added: where
+    heated gas expands the value goes with it instead of being thinned (the advective form, ``Dc/Dt = 0``)."""
     i, j, k = wp.tid()
     if kind[i, j, k] != wp.int8(0):
         return
     net = fx[i + 1, j, k] - fx[i, j, k] + fy[i, j + 1, k] - fy[i, j, k] + fz[i, j, k + 1] - fz[i, j, k]
-    c[i, j, k] = c[i, j, k] - courant * net
+    div = u[i + 1, j, k] - u[i, j, k] + v[i, j + 1, k] - v[i, j, k] + w[i, j, k + 1] - w[i, j, k]
+    c[i, j, k] = c[i, j, k] - courant * (net - carried_by_gas * c[i, j, k] * div)
 
 
 @wp.kernel
-def fastest(u: wp.array3d(dtype=float), out: wp.array(dtype=float)):
+def to_heat(t: wp.array3d(dtype=float), rho: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
+            out: wp.array3d(dtype=float)):
+    """``rho T`` of each air cell: the heat the air carries (per cp), so mixing weighs temperature by mass."""
     i, j, k = wp.tid()
-    wp.atomic_max(out, 0, wp.abs(u[i, j, k]))
+    if kind[i, j, k] == wp.int8(0):
+        out[i, j, k] = rho[i, j, k] * t[i, j, k]
+
+
+@wp.kernel
+def from_heat(rt: wp.array3d(dtype=float), rho: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
+              t: wp.array3d(dtype=float)):
+    """The temperature of each air cell from the heat and the gas carried: ``T = (rho T) / rho``."""
+    i, j, k = wp.tid()
+    if kind[i, j, k] == wp.int8(0):
+        t[i, j, k] = rt[i, j, k] / rho[i, j, k]
+
+
+@wp.kernel
+def fastest(u: wp.array3d(dtype=float), v: wp.array3d(dtype=float), w: wp.array3d(dtype=float),
+            kind: wp.array3d(dtype=wp.int8), out: wp.array(dtype=float)):
+    """The most any air cell sends out through all its faces together (m/s). An expanding cell sends out through
+    all six; limited face by face it could send out several times what it holds and go below nothing (2026-12-08:
+    a fire then burnt half again the fuel it was given)."""
+    i, j, k = wp.tid()
+    if kind[i, j, k] != wp.int8(0):
+        return
+    o = wp.max(-u[i, j, k], 0.0) + wp.max(u[i + 1, j, k], 0.0) + wp.max(-v[i, j, k], 0.0) + wp.max(v[i, j + 1, k], 0.0)         + wp.max(-w[i, j, k], 0.0) + wp.max(w[i, j, k + 1], 0.0)
+    wp.atomic_max(out, 0, o)
 
 
 @wp.kernel
@@ -328,16 +358,77 @@ def hold_faces(a: wp.array3d(dtype=float), fixed: wp.array3d(dtype=wp.int8), hel
 
 @wp.kernel
 def divergence(u: wp.array3d(dtype=float), v: wp.array3d(dtype=float), w: wp.array3d(dtype=float),
-               kind: wp.array3d(dtype=wp.int8), h: float, b: wp.array3d(dtype=float)):
-    """The right side ``b = -(net outflow, m/s)`` of ``A phi = b``, ``A`` the positive Laplacian in cells: then
-    ``u -= phi_hi - phi_lo`` across each face makes the flow divergence-free (``phi`` is the pressure times
-    ``dt / (rho h)``)."""
+               kind: wp.array3d(dtype=wp.int8), expand: wp.array3d(dtype=float), h: float, b: wp.array3d(dtype=float)):
+    """The right side ``b = -(net outflow - D h, m/s)`` of ``A phi = b``, ``A`` the positive Laplacian in cells:
+    then ``u -= phi_hi - phi_lo`` across each face leaves each cell's divergence at ``D`` (1/s), the rate its
+    gas expands as it is heated (low Mach; 0 is incompressible). ``phi`` is the pressure times ``dt / (rho h)``."""
     i, j, k = wp.tid()
     if kind[i, j, k] != wp.int8(0):
         b[i, j, k] = 0.0
         return
     d = u[i + 1, j, k] - u[i, j, k] + v[i, j + 1, k] - v[i, j, k] + w[i, j, k + 1] - w[i, j, k]
-    b[i, j, k] = -d
+    b[i, j, k] = -(d - expand[i, j, k] * h)
+
+
+@wp.kernel
+def expansion(t: wp.array3d(dtype=float), t_carried: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
+              rho: wp.array3d(dtype=float), region: wp.array3d(dtype=int), pocket_p: wp.array(dtype=float), dt: float,
+              settle: float, pending: wp.array3d(dtype=float), expand: wp.array3d(dtype=float), sums: wp.array(dtype=wp.float64)):
+    """How fast each air cell's gas grows (1/s), for the next pressure solve (low Mach). Two parts:
+
+    - its heat: the step's heating after the air carried it, ``rho cp dT / dt`` W/m3, grows an ideal gas at
+      pressure p by ``rho dT R / (p dt)``, whatever its temperature (gas heated at Q W grows by Q R / (p cp));
+    - its drift: where the gas carried (``rho``) weighs more than an ideal gas at the cell's temperature and
+      pressure, it grows to shed the excess (less, it shrinks), ``settle`` of the gap a step, so the carried gas
+      and its temperature stay one state.
+
+    Plus ``pending``: the growth of heat that came after the last pressure solve (``heat_growth``).
+    A cell in a closed pocket of air adds its D to its pocket's sum (``region`` >= 0)."""
+    i, j, k = wp.tid()
+    if kind[i, j, k] != wp.int8(0):
+        expand[i, j, k] = 0.0
+        return
+    p = float(101325.0)
+    r = region[i, j, k]
+    if r >= 0:
+        p = pocket_p[r]
+    rs = float(8.314462618 / 0.02896)
+    rc = rho[i, j, k]
+    heat = rc * (t[i, j, k] - t_carried[i, j, k]) * rs / (p * dt)
+    state = p / (rs * (t[i, j, k] + 273.15))
+    drift = settle * (rc - state) / (rc * dt)
+    d = heat + drift + pending[i, j, k]
+    expand[i, j, k] = d
+    if r >= 0:
+        wp.atomic_add(sums, r, wp.float64(d))
+
+
+@wp.kernel
+def heat_growth(t: wp.array3d(dtype=float), t_before: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
+                rho: wp.array3d(dtype=float), region: wp.array3d(dtype=int), pocket_p: wp.array(dtype=float), dt: float,
+                pending: wp.array3d(dtype=float)):
+    """The growth (1/s) of the heat a cell took after the pressure solve (faces, diffusion), ``rho dT R / (p dt)``:
+    added to the next step's (``expansion``)."""
+    i, j, k = wp.tid()
+    if kind[i, j, k] != wp.int8(0):
+        pending[i, j, k] = 0.0
+        return
+    p = float(101325.0)
+    r = region[i, j, k]
+    if r >= 0:
+        p = pocket_p[r]
+    pending[i, j, k] = rho[i, j, k] * (t[i, j, k] - t_before[i, j, k]) * (8.314462618 / 0.02896) / (p * dt)
+
+
+@wp.kernel
+def close_pockets(region: wp.array3d(dtype=int), sums: wp.array(dtype=wp.float64), counts: wp.array(dtype=wp.float64),
+                  expand: wp.array3d(dtype=float)):
+    """A closed pocket of air cannot grow: its cells' D less their mean, so it sums to nothing there (its pressure
+    would rise instead; the pocket's background pressure is not modelled)."""
+    i, j, k = wp.tid()
+    r = region[i, j, k]
+    if r >= 0:
+        expand[i, j, k] = expand[i, j, k] - float(sums[r] / counts[r])
 
 
 @wp.func
@@ -612,7 +703,7 @@ def gather_faces(face_cell: wp.array(dtype=wp.vec3i), face_dir: wp.array(dtype=i
 
 @wp.kernel
 def air_from_faces(t: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), air_ha: wp.array3d(dtype=float),
-                   air_hat: wp.array3d(dtype=float), dt: float, volume: float):
+                   air_hat: wp.array3d(dtype=float), rho: wp.array3d(dtype=float), dt: float, volume: float):
     """The air in front of faces takes their heat, implicitly: ``(C/dt + sum hA) T = C/dt T* + sum hA T_face``."""
     i, j, k = wp.tid()
     if kind[i, j, k] != wp.int8(0):
@@ -620,9 +711,7 @@ def air_from_faces(t: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), 
     ha = air_ha[i, j, k]
     if ha == 0.0:
         return
-    tk = t[i, j, k] + 273.15
-    rho = 101325.0 * 0.02896 / (8.314462618 * tk)
-    cap = rho * 1005.0 * volume / dt
+    cap = rho[i, j, k] * 1005.0 * volume / dt
     t[i, j, k] = (cap * t[i, j, k] + air_hat[i, j, k]) / (cap + ha)
 
 
@@ -662,11 +751,16 @@ def conduct(t: wp.array3d(dtype=float), t_old: wp.array3d(dtype=float), kind: wp
 @wp.kernel
 def diffuse_air(t: wp.array3d(dtype=float), src: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
                 nu: wp.array3d(dtype=float), prt: float, alpha_mol: float, dt_over_h2: float, ambient: float,
-                out: wp.array3d(dtype=float)):
+                by_mass: int, rho: wp.array3d(dtype=float), out: wp.array3d(dtype=float)):
     """One Jacobi sweep of implicit diffusion of a value in the air (molecular plus eddy, ``nu / Pr_t``). A face
     between two air cells passes at the mean of their two diffusivities, the same seen from either side, so
     what one loses the other gains; no flux into a solid (the layers carry heat there); beyond the open sides
-    and top, ``ambient`` at the cell's own diffusivity."""
+    and top, ``ambient`` at the cell's own diffusivity.
+
+    ``by_mass`` 1 (the temperature): heat passes, not degrees. A face passes ``rho_face cp alpha dT/h`` and each
+    cell takes it into its own ``rho cp`` (``rho`` the gas carried), so a thin hot cell
+    cools by more than a dense cold one warms; the gas's mass-weighted heat, and so its volume, is kept (low Mach:
+    mixing at one pressure grows no gas). 0: an amount per m3, diffused as it is."""
     i, j, k = wp.tid()
     if kind[i, j, k] != wp.int8(0):
         out[i, j, k] = t[i, j, k]
@@ -675,6 +769,9 @@ def diffuse_air(t: wp.array3d(dtype=float), src: wp.array3d(dtype=float), kind: 
     ny = t.shape[1]
     nz = t.shape[2]
     own = alpha_mol + nu[i, j, k] / prt
+    rho_own = float(1.0)
+    if by_mass == 1:
+        rho_own = rho[i, j, k]
     num = src[i, j, k]
     den = float(1.0)
     for d in range(6):
@@ -686,10 +783,14 @@ def diffuse_air(t: wp.array3d(dtype=float), src: wp.array3d(dtype=float), kind: 
             continue
         if ii < 0 or jj < 0 or ii >= nx or jj >= ny or kk >= nz:
             r = dt_over_h2 * own
+            if by_mass == 1:
+                r = r * 0.5 * (rho_own + 101325.0 * 0.02896 / (8.314462618 * (ambient + 273.15))) / rho_own
             num += r * ambient
             den += r
         elif kind[ii, jj, kk] == wp.int8(0):
             r = dt_over_h2 * 0.5 * (own + alpha_mol + nu[ii, jj, kk] / prt)
+            if by_mass == 1:
+                r = r * 0.5 * (rho_own + rho[ii, jj, kk]) / rho_own
             num += r * t[ii, jj, kk]
             den += r
     out[i, j, k] = num / den
@@ -876,43 +977,71 @@ SOOT_YIELD = 0.05
 
 
 @wp.kernel
-def release_fuel(t: wp.array3d(dtype=float), fuel: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
+def release_fuel(rho: wp.array3d(dtype=float), fuel: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
                  lo: wp.vec3i, wanted_w: float, cells: float, dt: float, volume: float):
-    """The fire gives off fuel gas over its cube at the rate its heat release asks for."""
+    """The fire gives off fuel gas (kg/m3) over its cube at the rate its heat release asks for."""
     a, b, c = wp.tid()
     i = lo[0] + a
     j = lo[1] + b
     k = lo[2] + c
     if kind[i, j, k] != wp.int8(0):
         return
-    tk = t[i, j, k] + 273.15
-    mass = 101325.0 * 0.02896 / (8.314462618 * tk) * volume
-    fuel[i, j, k] = fuel[i, j, k] + wanted_w / cells * dt / HEAT_OF_COMBUSTION / mass
+    add = wanted_w / cells * dt / HEAT_OF_COMBUSTION / volume
+    fuel[i, j, k] = fuel[i, j, k] + add
+    rho[i, j, k] = rho[i, j, k] + add      # the gas gains the fuel's mass
+
+
+@wp.func
+def gas_density(t_c: float, region: wp.array3d(dtype=int), pocket_p: wp.array(dtype=float), i: int, j: int, k: int) -> float:
+    """kg/m3 of the gas in a cell: an ideal gas at one atmosphere, or at its closed pocket's pressure."""
+    p = float(101325.0)
+    r = region[i, j, k]
+    if r >= 0:
+        p = pocket_p[r]
+    return p * 0.02896 / (8.314462618 * (t_c + 273.15))
+
+
+@wp.kernel
+def sum_inverse_t(t: wp.array3d(dtype=float), region: wp.array3d(dtype=int), out: wp.array(dtype=wp.float64)):
+    """Each closed pocket's sum of 1/T over its cells."""
+    i, j, k = wp.tid()
+    r = region[i, j, k]
+    if r >= 0:
+        wp.atomic_add(out, r, wp.float64(1.0) / wp.float64(t[i, j, k] + 273.15))
+
+
+@wp.kernel
+def pocket_pressure(mass_per_cell: wp.array(dtype=wp.float64), inv_t: wp.array(dtype=wp.float64),
+                    counts: wp.array(dtype=wp.float64), out: wp.array(dtype=float)):
+    """A closed pocket keeps its air: ``p = (M / V) R_s / mean(1/T)``, the one pressure at which the ideal gas in
+    its cells weighs what it held at the start (its background pressure, as FDS has one per closed zone)."""
+    r = wp.tid()
+    out[r] = float(mass_per_cell[r] * wp.float64(8.314462618 / 0.02896) * counts[r] / inv_t[r])
 
 
 @wp.kernel
 def combust(t: wp.array3d(dtype=float), o2: wp.array3d(dtype=float), fuel: wp.array3d(dtype=float),
-            soot: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), dt: float, volume: float, convective: float,
-            released: wp.array(dtype=float)):
-    """Fuel burns where it meets oxygen (above ``O2_LIMIT``), as fast as they mix: the lesser of the fuel and
-    the oxygen for it. The convective share of the heat goes into the cell's air; oxygen is spent, soot made.
-    Sums the heat released (W)."""
+            soot: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), rho: wp.array3d(dtype=float),
+            dt: float, volume: float, convective: float, released: wp.array(dtype=float)):
+    """Fuel burns where it meets oxygen (above ``O2_LIMIT`` of the gas's mass ``rho``), as fast as they mix: the
+    lesser of the fuel and the oxygen for it. Fuel, oxygen, soot and the gas are kg/m3, all carried alike, so their
+    shares stay between 0 and 1. The convective share of the heat goes into the cell's gas (``rho cp``); oxygen
+    is spent, soot made. Sums the heat released (W)."""
     i, j, k = wp.tid()
     if kind[i, j, k] != wp.int8(0):
         return
-    yf = fuel[i, j, k]
-    if yf <= 0.0:
+    f = fuel[i, j, k]
+    if f <= 0.0:
         return
-    tk = t[i, j, k] + 273.15
-    mass = 101325.0 * 0.02896 / (8.314462618 * tk) * volume
-    burnt = wp.min(yf, wp.max(o2[i, j, k] - O2_LIMIT, 0.0) / O2_PER_FUEL)      # per kg of air
+    r = rho[i, j, k]
+    burnt = wp.min(f, wp.max(o2[i, j, k] - O2_LIMIT * r, 0.0) / O2_PER_FUEL)      # kg/m3
     if burnt <= 0.0:
         return
-    fuel[i, j, k] = yf - burnt
+    fuel[i, j, k] = f - burnt
     o2[i, j, k] = o2[i, j, k] - burnt * O2_PER_FUEL
     soot[i, j, k] = soot[i, j, k] + burnt * SOOT_YIELD
-    t[i, j, k] = t[i, j, k] + convective * burnt * HEAT_OF_COMBUSTION / 1005.0
-    wp.atomic_add(released, 0, burnt * mass * HEAT_OF_COMBUSTION / dt)
+    t[i, j, k] = t[i, j, k] + convective * burnt * HEAT_OF_COMBUSTION / (r * 1005.0)
+    wp.atomic_add(released, 0, burnt * volume * HEAT_OF_COMBUSTION / dt)
 
 
 # ------------------------------------------------------------------------------------------ output
