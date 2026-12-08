@@ -640,6 +640,7 @@ An adapter is a solver folder we wrote for somebody else's solver. `lite-step si
 | `calculix.frame` | [CalculiX](https://www.calculix.de) `ccx` 2.21 or later (GPL 2 or later), a program you install | `ginnung.frame` |
 | `energyplus.heat-year` | [EnergyPlus](https://energyplus.net) 24.1 or later (its own BSD-style licence), a program you install | `ginnung.heat-year` |
 | `fds.fire` | NIST's [Fire Dynamics Simulator](https://pages.nist.gov/fds-smv/) 6.11 or later (public domain), a program you install | none: a fire on an element, its own scenario |
+| `openfoam.air` | [OpenFOAM](https://www.openfoam.com) v2406 (GPL 3), from a pinned Docker image on your Docker | none: heat and air moving together, its own scenario |
 
 Whether each may ever run on Ginnung's own machines, by its licence (today none does: Ginnung's machines run `--builtin-only`, and an adapter is a project's own solver):
 
@@ -650,6 +651,7 @@ Whether each may ever run on Ginnung's own machines, by its licence (today none 
 | `calculix.frame` | GPL 2 or later | may run the unchanged `ccx` as a program of its own; shipping it (in an image we hand out) brings the GPL's duties: its source and licence beside it. A build linked to Intel MKL (conda-forge's) is not one to ship: use one built with SPOOLES or PaStiX |
 | `energyplus.heat-year` | EnergyPlus licence (BSD-3-Clause with a fourth clause: a changed EnergyPlus may not be called EnergyPlus) | may, also as a service |
 | `fds.fire` | public domain (a work of the U.S. government) | may, also as a service |
+| `openfoam.air` | GPL 3 | may run the unchanged image as a program of its own; handing the image out brings the GPL's duties (OpenCFD's image carries its source's address) |
 
 To run a scenario with one, change the scenario's `"solver"` to the adapter's id; nothing else in the file changes, and the app plays the result with the same looks as the built-in solver's (for a frame: the bent members, the force diagrams, the reactions, the load cases; for a year: the rooms' air and heat, hour by hour).
 
@@ -709,6 +711,25 @@ lite-step sim add fds.fire                # then a scenario with "solver": "fds.
 - **What it warns of.** A room whose air is one with the outside air at this grid (no roof, a window without a pane, a door standing open) is named in the record and on the console: it starts at `inside_c` but is outside air within seconds. An element that lies under others at this grid (moss between two logs) is shown at the faces of what covers it nearest, and the record names it.
 - **Time.** At 0.1 m FDS takes about half a second per step with four processes on the cabin; a step is a few hundredths of a second of fire. Two minutes of fire is about an hour on eight processes. `cell_m` 0.2 is eight times fewer cells and a quick look.
 - **Measured (cabin 05b, south window frame, 500 kW, 2 minutes, 0.1 m):** 8 meshes of 10 × 72 × 48 cells (276,480), 2,016 boxes, 6,011 FDS devices; 69 minutes on eight processes of a six-core desktop. The cloud holds 5,687 points over 97 owners: the room's air 324, each log 88–448, each moss strip 0–24, each frame or cladding member 6–21. The frame's faces peak at 805 °C, the log above the window at 320 °C, the room's air at 78 °C with 2.8 m visibility.
+
+#### `openfoam.air`
+
+```bash
+lite-step sim add openfoam.air            # then a scenario with "solver": "openfoam.air"; Docker running
+```
+
+```json
+{ "scenario": "1.0", "name": "frame-hot", "title": "The south window frame at 900 °C, open to the sky", "solver": "openfoam.air",
+  "inputs": { "hot": ["sweep:frame_sill:window:win_south:wall:log_wall_south", "…the frame's other three members"],
+              "hot_c": 900, "start_c": 20, "ambient_c": 20, "duration_s": 1800, "frame_s": 30, "cell_m": 0.1, "processes": 8 } }
+```
+
+- **What it is.** Heat and air moving together, as heating, cooling and ventilation studies solve them: OpenFOAM's `chtMultiRegionFoam` (transient conjugate heat transfer). The air is one fluid region (a perfect gas with gravity and buoyancy, k-ω SST turbulence, radiation between surfaces by fvDOM); every material is one solid region that conducts heat in three dimensions, through itself and across every contact with another (a frame into the log it sits in). The `hot` elements are held at `hot_c` on every face. The domain's sides and top are open: air leaves freely and comes in at `ambient_c`; the ground under the model passes no heat.
+- **Install.** Docker, running. The adapter pins `opencfd/openfoam-default:2406`; Docker fetches it on the first run (about 2 GB). The case is written beside the run (`work/case`), copied into the container to run (a Windows folder mounted in Docker is slow for OpenFOAM's many small files), and the fields it needs copied back.
+- **Every property of a solid is the model's** (`materials`): density, conductivity, heat capacity and emissivity. An element of layers is one solid (density by thickness, heat capacity by mass, conductivity in series, emissivity of the first layer). An element whose material says too little passes no heat and is named. The air's properties are the adapter's, and the record says so.
+- **What you get.** `air_t` (the air's temperature on the grid), `air_v` (its velocity on the grid: Datum draws its arrows), `solids` (each element's temperature at points about 0.3 m apart on its faces and at its middle), `events` (per room its air's range and fastest air; the hottest elements).
+- **Cell averages.** A temperature is the mean over a cell of `cell_m`. Heat gets only millimetres into wood in minutes, so the cell of a log next to a 900 °C frame reads a few hundred degrees after half an hour while its face is far hotter.
+- **Not yet:** the age of the air (OpenFOAM's source terms cannot weigh it by the gas's density without compiled code), wind, sun, moisture, fire.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 
