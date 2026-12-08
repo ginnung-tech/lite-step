@@ -21,7 +21,8 @@ warp = pytest.importorskip("warp", reason="ginnung.physics needs NVIDIA Warp (pi
 
 from lite_step.tests.test_tools_sim import REPO, runs, scenario  # noqa: E402,F401  (fixtures)
 from tools.sim import runner  # noqa: E402
-from tools.sim.physics import Fire, Lattice, Simulation, layer_gaps, mg_levels  # noqa: E402
+from tools.sim.physics import (Fire, Lattice, Simulation, air_graph, layer_gaps, mg_levels, open_faces,  # noqa: E402
+                               partition_regions, region_values)
 from tools.sim.records import check_result  # noqa: E402
 
 SIGMA = 5.670374419e-8
@@ -276,11 +277,86 @@ def test_the_multigrid_solves_the_pressure_as_the_plain_one_does_in_a_fraction_o
     (plain, _), (multi, _) = sims
     b = warp.zeros(plain.shape, dtype=float, device=plain.device)
     u, v, w = multi.vel
-    warp.launch(multi.K.divergence, multi.shape, [u, v, w, multi.kind, multi.expand, multi.lat.h, b], device=multi.device)
+    warp.launch(multi.K.divergence, multi.shape, [u, v, w, *multi.open, multi.kind, multi.expand, multi.lat.h, b], device=multi.device)
     assert np.abs(b.numpy()).max() < 0.02 * np.abs(sims[0][1][0]).max(), "the flow left is divergence-free"
     for a, c in zip(plain.vel, multi.vel):
         assert np.abs(a.numpy() - c.numpy()).max() < 0.02
     assert multi.cg_last() * 4 < plain.cg_last(), (multi.cg_last(), plain.cg_last())
+
+
+def _door_room(gap_rows: int):
+    """A room of 10 cm cells read at 2.5 cm (fine 48 x 48 x 48): concrete walls one cell thick, a door 0.4 m wide in
+    the +x wall whose leaf, a fine layer in the wall's middle, stops ``gap_rows`` fine rows (2.5 cm each) above the
+    floor. Air all round outside. (fine air, coarse kind, open shares)."""
+    solid = np.zeros((48, 48, 48), bool)
+    solid[8:40, 8:40, 0:4] = True                         # floor
+    solid[8:40, 8:40, 32:36] = True                       # roof
+    for sl in ((slice(8, 12), slice(8, 40)), (slice(36, 40), slice(8, 40)), (slice(8, 40), slice(8, 12)), (slice(8, 40), slice(36, 40))):
+        solid[sl[0], sl[1], 4:32] = True
+    solid[36:40, 16:32, 4:28] = False                     # the door opening: y 0.4 m, z 0.6 m
+    solid[38, 16:32, 4 + gap_rows:28] = True              # the leaf, one fine layer, a gap under it
+    air_c, open_ = open_faces(~solid, 4)
+    return ~solid, np.where(air_c, 0, 1).astype(np.int8), open_
+
+
+def test_a_gap_smaller_than_a_cell_lets_air_under_a_door():
+    # 2026-12-08: on 10 cm cells the 5 cm under a door was a whole solid cell, and the room's air never left
+    # under it. Read four times finer, the door's bottom row of faces is half open and the rest of the leaf shut.
+    _fine, kind, open_ = _door_room(2)
+    ox = open_[0]
+    bottom = ox[10, 4:8, 1]                               # the faces from the door's wall cells out, the floor row
+    assert np.allclose(bottom, 0.5), f"the bottom row is half open ({bottom})"
+    assert (kind[9, 4:8, 2:7] == 1).all(), "above the gap the leaf keeps its wall cells solid"
+    graph = air_graph(kind == 0, open_, 0.1, np.zeros(3), True, [("room", np.array([3, 3, 1]), np.array([9, 9, 8]))])
+    inside = [v for v in graph["volumes"] if not v["outside"]]
+    assert len(inside) == 1 and inside[0]["rooms"] == ["room"], graph["volumes"]
+    gaps = [p for p in graph["passages"] if inside[0]["id"] in p["between"]]
+    assert len(gaps) == 1 and gaps[0]["areaM2"] == pytest.approx(0.4 * 0.05), gaps
+    assert gaps[0]["at"][2] == pytest.approx(0.15), "at the floor of the room, a cell up"
+    # The same room, its gap shut: one closed pocket. Heated, its gas grows: it leaves only where the gap is.
+    left = []
+    for rows in (2, 0):
+        _fine, kind, open_ = _door_room(rows)
+        kind = kind.copy()
+        kind[5:7, 5:7, 1:3] = 2                            # a hot block on the floor heats the room's air
+        t0 = np.full(kind.shape, 20.0)
+        z = np.zeros(kind.shape)
+        k = np.where(kind > 0, 1e-9, 0.0)
+        sim = Simulation(Lattice(kind, k, np.where(kind > 0, 1e-3, 0.0), np.where(kind == 2, 0.9, 0.0), t0, 0.1, hot_c=400.0, open=open_))
+        room = (slice(3, 9), slice(3, 9), slice(1, 8))
+        start = float(sim.gas_density()[room][kind[room] == 0].sum())
+        for _ in range(20):
+            sim.step(0.05)
+        left.append(start - float(sim.gas_density()[room][kind[room] == 0].sum()))
+        out_u = sim.velocity()[10, 4:8, 1, 0]
+        if rows:
+            assert (out_u > 0.02).all(), f"and it flows out under the leaf ({out_u})"
+        else:
+            assert sim.n_pockets == 1 and sim.pocket_pressures()[0] > 101325 + 100, "shut, the room is a pocket whose pressure rises"
+    assert left[0] > 0.004 * start, f"gas left under the door ({left[0]:.4f} of {start:.3f} kg/m3 summed; shut {left[1]:.5f})"
+    assert abs(left[1]) < 0.0005 * start, f"shut, the room kept its gas ({left[1]:.5f}; with the gap {left[0]:.4f})"
+
+
+def test_a_field_stored_as_regions_keeps_every_cell_within_its_tolerance():
+    # sim-solver 1.15: a grid field as regions, one value per region per frame (the air's temperature at 2.5 °C).
+    rng = np.random.default_rng(5)
+    frames = [np.full((20, 18, 16), 20.0) for _ in range(4)]
+    for f, a in enumerate(frames):
+        a[5:9, 5:9, 2:10] += 40.0 * (f + 1) + rng.random((4, 4, 8)) * 30.0    # a plume, hotter each frame
+        a[12:, :, :] += 0.3 * f                                                 # air that barely changes
+    known = np.ones(frames[0].shape, bool)
+    known[0:3, 0:3, :] = False                                                  # a solid
+    for a in frames:
+        a[~known] = np.nan
+    lo = np.fmin.reduce(frames)
+    hi = np.fmax.reduce(frames)
+    regions, count = partition_regions(lo, hi, known, 5.0)
+    assert (regions[~known] == 4294967295).all() and (regions[known] < count).all()
+    assert len(np.unique(regions[known])) == count, "numbered 0 to R - 1, each used"
+    assert count < known.sum() / 20, f"the flat air is a few regions ({count} for {known.sum()} cells)"
+    for a in frames:
+        vals = region_values(a, regions, count)
+        assert np.abs(vals[regions[known]] - a[known]).max() <= 2.5 + 1e-4, "every cell within 2.5 of its region"
 
 
 def test_a_fire_in_a_small_house_through_the_runner(house, tmp_path, runs):
@@ -294,7 +370,12 @@ def test_a_fire_in_a_small_house_through_the_runner(house, tmp_path, runs):
     assert record["time"]["frames"] == 3
     grid = record["grid"]
     cell = grid["cellM"]
-    first, last = np.load(folder / "air_t" / "00000.npy"), np.load(folder / "air_t" / "00002.npy")
+    # sim-solver 1.15: air_t is stored as regions (one value per region per frame)
+    regions = np.load(folder / "air_t" / "regions.npy")
+    def whole(f):
+        vals = np.load(folder / "air_t" / f"{f:05d}.npy")
+        return np.where(regions == 4294967295, np.nan, vals[np.minimum(regions, len(vals) - 1)])
+    first, last = whole(0), whole(2)
     v = np.load(folder / "air_v" / "00002.npy")
     i, j = (int((p - grid["origin"][a]) / cell) for a, p in ((0, 0.6), (1, 1.0)))
     k = int((1.0 - grid["origin"][2]) / cell)
@@ -307,3 +388,28 @@ def test_a_fire_in_a_small_house_through_the_runner(house, tmp_path, runs):
     texts = " ".join(e["text"] for e in s["events"])
     assert "glass:window:pane (6 mm)" in texts, "the pane is named as thinner than a cell, at its own thickness"
     assert np.nanmax(np.load(folder / "smoke" / "00002.npy")) > 0.1, "there is smoke"
+
+
+def test_a_sliver_of_air_beside_a_surface_joins_the_volume_it_opens_into():
+    # a room of 6x6x6 cells; beyond x=6 a sliver of one cell (6,0,0) that the room reaches only through a face
+    # open in part, and a pocket of 3x3x3 cells behind a neck open in part: the sliver joins the room, the
+    # pocket stays a volume with its passage
+    air = np.zeros((10, 6, 6), bool)
+    air[:6] = True
+    air[6, 0, 0] = True
+    air[6:9, 2:5, 2:5] = True
+    open_ = []
+    for axis in range(3):
+        o = np.zeros(air.shape)
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        lo[axis], hi[axis] = slice(0, -1), slice(1, None)
+        o[tuple(hi)] = air[tuple(lo)] & air[tuple(hi)]
+        open_.append(o)
+    open_[0][6] = 0.0
+    open_[0][6, 0, 0] = 0.4
+    open_[0][6, 3, 3] = 0.3
+    g = air_graph(air, tuple(open_), 0.1, np.zeros(3), False)
+    assert sorted(v["cells"] for v in g["volumes"]) == [27, 217]
+    assert len(g["passages"]) == 1
+    assert g["passages"][0]["areaM2"] == pytest.approx(0.003)

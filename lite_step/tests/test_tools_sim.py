@@ -302,7 +302,7 @@ def test_a_broken_solver_file_is_listed_as_refused_and_hides_no_other(project):
     record["method"]["validFor"] = ""
     (folder / "solver.json").write_text(json.dumps(record), encoding="utf-8")
     found, refused = runner.solvers(project)
-    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak", "ginnung.smoke"], "the built-in solvers are still listed"
+    assert [s.id for s in found] == ["ginnung.egress", "ginnung.frame", "ginnung.heat-loss", "ginnung.heat-year", "ginnung.leak", "ginnung.physics", "ginnung.smoke"], "the built-in solvers are still listed"
     assert len(refused) == 1 and refused[0]["at"].endswith("method.validFor") and "non-empty" in refused[0]["reason"]
     shutil.rmtree(folder)
 

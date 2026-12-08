@@ -1,13 +1,13 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.physics",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Heat, air, fire and smoke on one lattice",
   "author": "Ginnung",
   "licence": "MIT",
   "source": "builtin",
   "method": {
-    "summary": "One static lattice of cubes, the model's voxels padded with air, and a step of the person's choosing: low-Mach air (heated gas expands; a sealed room's pressure rises) with buoyancy against the outside air, conservative transport of heat, the gas, oxygen, fuel and soot, Smagorinsky eddies and a pressure projection; implicit conduction through every element; a surface layer of 8 nodes on every face on the air; radiation between faces by rays through the lattice; a fire that gives off fuel which burns where it meets oxygen. NVIDIA Warp, on a CUDA GPU or the CPU",
+    "summary": "One static lattice of cubes, the model's voxels padded with air; the model is read four times finer, so a gap smaller than a cell (under a door, round a window) stays open by its share of each face, and the air's volumes and the passages between them are kept as a graph; and a step of the person's choosing: low-Mach air (heated gas expands; a sealed room's pressure rises) with buoyancy against the outside air, conservative transport of heat, the gas, oxygen, fuel and soot, Smagorinsky eddies and a pressure projection; implicit conduction through every element; a surface layer of 8 nodes on every face on the air; radiation between faces by rays through the lattice; a fire that gives off fuel which burns where it meets oxygen; a multigrid-preconditioned pressure solve; the air's temperature stored as regions that each span at most 5 degC. NVIDIA Warp, on a CUDA GPU or the CPU",
     "validFor": "How air, heat and smoke move in and around a building from a fire or hot surfaces, fast enough to try things: a first picture of where the heat and smoke go and how hot the surfaces get. Realistic, not a fire-safety design: the smoke does not radiate yet, nothing but the stated fire burns, no sun, no moisture, no HVAC yet"
   },
   "level": "experimental",
@@ -16,7 +16,8 @@
       "export": "voxels",
       "owners": true,
       "cellM": {
-        "from": "inputs.cell_m"
+        "from": "inputs.cell_m",
+        "divide": 4
       }
     },
     {

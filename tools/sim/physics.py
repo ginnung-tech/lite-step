@@ -98,10 +98,41 @@ def face_directions(rays: int) -> np.ndarray:
     return out
 
 
-def closed_pockets(air: np.ndarray, sides_open: bool) -> tuple[np.ndarray, list[float]]:
+def air_labels(air: np.ndarray, open_: Optional[tuple] = None) -> tuple[np.ndarray, int]:
+    """The air's connected parts: cells joined across faces, only faces open at all (``open_``) when given."""
+    if open_ is None:
+        return ndimage.label(air)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    idx = np.arange(air.size).reshape(air.shape)
+    a_list, b_list = [], []
+    for axis, o in enumerate(open_):
+        n = air.shape[axis]
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        lo[axis], hi[axis] = slice(0, n - 1), slice(1, n)
+        inner = [slice(None)] * 3
+        inner[axis] = slice(1, n)
+        joined = air[tuple(lo)] & air[tuple(hi)] & (o[tuple(inner)] > 0)
+        a_list.append(idx[tuple(lo)][joined])
+        b_list.append(idx[tuple(hi)][joined])
+    a = np.concatenate(a_list)
+    b = np.concatenate(b_list)
+    g = coo_matrix((np.ones(len(a), np.int8), (a, b)), shape=(air.size, air.size))
+    _n, comp = connected_components(g, directed=False)
+    comp = comp.reshape(air.shape)
+    # renumber the air's parts 1..n, solids 0, as ndimage.label does
+    ids = np.unique(comp[air])
+    lut = np.zeros(comp.max() + 1, np.int32)
+    lut[ids] = np.arange(1, len(ids) + 1, dtype=np.int32)
+    return np.where(air, lut[comp], 0), len(ids)
+
+
+def closed_pockets(air: np.ndarray, sides_open: bool, open_: Optional[tuple] = None) -> tuple[np.ndarray, list[float]]:
     """Pockets of air that touch no open boundary (the top always, the sides when open): (per cell its pocket's
-    number, -1 for a solid or air that reaches outside; each pocket's cell count). Face-connected."""
-    labels, n = ndimage.label(air)
+    number, -1 for a solid or air that reaches outside; each pocket's cell count). Face-connected, through
+    faces open at all (``open_``)."""
+    labels, n = air_labels(air, open_)
     open_ = set(np.unique(labels[:, :, -1]).tolist())
     if sides_open:
         for edge in (labels[0], labels[-1], labels[:, 0], labels[:, -1]):
@@ -151,6 +182,245 @@ class Lattice:
     ambient_c: float = 20.0
     wind: tuple[float, float] = (0.0, 0.0)       # m/s at 10 m, x and y
     fire: Optional[Fire] = None
+    # The share of each face between two air cells that air passes through (``open_faces``): (x, y, z) arrays
+    # shaped as the faces, (nx+1, ny, nz) and so on. None: every such face whole. 0 shuts a face.
+    open: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+
+
+DETAIL = 4             # the model's voxels are this many times finer than the solver's cells (solver.json needs)
+WHOLE = 0.999          # a face open by at least this share is whole
+SLIVER_CELLS = 8       # a volume of fewer cells is a sliver beside a surface: it joins the neighbour it is most open to
+JOINS = WHOLE          # only whole faces join two cells into one volume of air; a face open in part is a passage (air_graph)
+
+
+def open_faces(fine_air: np.ndarray, d: int) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Cells of ``d`` x ``d`` x ``d`` fine voxels from a fine grid of air (True) and solid (its sides multiples
+    of ``d``): (which cells are air, and the open share of every face, x, y, z, shaped as the faces).
+
+    A cell is air when at least half of it is, unless a whole fine layer across it is solid with air on both
+    sides (a pane, a door leaf, a thin wall in the cell's middle): that cell stays solid, so a thin element keeps
+    its cells and its heat as before; a leaf with a gap under it does not shut its layer whole, and the cell under
+    it stays air. A face between two cells passes air through the narrowest fine
+    layer between the two cells' middles: its share is the least, over those ``d`` layers across the passage,
+    of how much of the face's footprint each layer leaves open. That is the pressure test's rule for a hole
+    (the narrowest cross-section on the way through) and it lets a gap smaller than a cell through: the 5 cm
+    under a door on 10 cm cells is a face half open where the leaf shuts the rest. It reads a gap as straight:
+    two layers open at different heights count as open where either is. Faces on the domain's edge are whole."""
+    shp = fine_air.shape
+    n = tuple(s // d for s in shp)
+    if any(s != c * d for s, c in zip(shp, n)):
+        raise ValueError(f"the fine grid {shp} is not a whole number of {d}-voxel cells")
+    f = fine_air.astype(np.float32)
+    air = f.reshape(n[0], d, n[1], d, n[2], d).mean(axis=(1, 3, 5)) >= 0.5
+    for axis in range(3):
+        g = np.moveaxis(f, axis, 0)
+        others = [n[a] for a in range(3) if a != axis]
+        s = g.reshape(n[axis], d, others[0], d, others[1], d).mean(axis=(3, 5))   # (cell, layer, cell, cell)
+        open_ = s > 0
+        before = np.maximum.accumulate(open_, axis=1)
+        after = np.maximum.accumulate(open_[:, ::-1], axis=1)[:, ::-1]
+        split = np.zeros_like(open_)
+        split[:, 1:-1] = ~open_[:, 1:-1] & before[:, :-2] & after[:, 2:]
+        air &= ~np.moveaxis(split.any(axis=1), 0, axis)
+    out = []
+    for axis in range(3):
+        g = np.moveaxis(f, axis, 0)                               # the passage's axis first
+        m = n[axis]
+        others = [n[a] for a in range(3) if a != axis]
+        layer = g.reshape(m * d, others[0], d, others[1], d).mean(axis=(2, 4))
+        o = np.ones((m + 1, others[0], others[1]), np.float32)
+        if m > 1:
+            narrow = layer[d // 2: d // 2 + (m - 1) * d].reshape(m - 1, d, others[0], others[1]).min(axis=1)
+            o[1:m] = np.where(narrow >= WHOLE, 1.0, narrow)
+        out.append(np.moveaxis(o, 0, axis))
+    return air, (out[0], out[1], out[2])
+
+
+def _face_pairs(labels: np.ndarray, open_: tuple):
+    """Per axis, the labels either side of every face open in part between two different volumes and its share."""
+    for axis, o in enumerate(open_):
+        m = labels.shape[axis]
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        lo[axis], hi[axis] = slice(0, m - 1), slice(1, m)
+        la, lb, share = labels[tuple(lo)], labels[tuple(hi)], o[tuple(hi)]
+        g = (la > 0) & (lb > 0) & (la != lb) & (share > 0)
+        yield la[g], lb[g], share[g]
+
+
+def air_graph(air: np.ndarray, open_: tuple, h: float, origin: np.ndarray, sides_open: bool,
+              rooms: Optional[list[tuple[str, np.ndarray, np.ndarray]]] = None) -> dict:
+    """The air as a graph, as a pressure test sees it: volumes of air joined by whole faces (``JOINS``), and
+    the passages between volumes (faces open in part: a gap under a door, round a window), each
+    with its open area (m2), its number of faces and its middle. The volume that reaches the open boundary is
+    ``outside``; every other names the rooms (``rooms``: ref, lo cell, hi cell) most of whose air it holds."""
+    joined = tuple(np.where(o >= JOINS, o, 0.0) for o in open_)
+    labels, n = air_labels(air, joined)
+    # slivers (fewer than SLIVER_CELLS cells, all their faces open in part: along a slab's edge, under a leaf)
+    # join the neighbour they are most open to, until none is left
+    for _ in range(8):
+        sizes = np.bincount(labels.ravel(), minlength=n + 1)
+        if not ((sizes[1:] > 0) & (sizes[1:] < SLIVER_CELLS)).any():
+            break
+        shared: dict[tuple[int, int], float] = {}          # (sliver, neighbour) -> open share summed over faces
+        for la, lb, share in _face_pairs(labels, open_):
+            for x, y, s in zip(la.tolist(), lb.tolist(), share.tolist()):
+                for p, q in ((x, y), (y, x)):
+                    if sizes[p] < SLIVER_CELLS:
+                        shared[(p, q)] = shared.get((p, q), 0.0) + s
+        into: dict[int, tuple[float, int]] = {}
+        for (p, q), s in shared.items():
+            if p not in into or (s, sizes[q]) > (into[p][0], sizes[into[p][1]]):
+                into[p] = (s, q)
+        lut = np.arange(n + 1)
+        for p, (_s, q) in into.items():
+            # a sliver joins the neighbour it is most open to; of two slivers open most to each other the
+            # smaller (or lower id) joins the other, so no pair swaps places
+            if not (q in into and into[q][1] == p and (sizes[q], q) < (sizes[p], p)):
+                lut[p] = q
+        if (lut == np.arange(n + 1)).all():
+            break
+        for _ in range(n):                                  # follow a chain of slivers to where it ends
+            nxt = lut[lut]
+            if (nxt == lut).all():
+                break
+            lut = nxt
+        labels = lut[labels]
+        ids = np.unique(labels[labels > 0])
+        renum = np.zeros(n + 1, np.int64)
+        renum[ids] = np.arange(1, len(ids) + 1)
+        labels = renum[labels]
+        n = len(ids)
+    edge = set(np.unique(labels[:, :, -1]).tolist())
+    if sides_open:
+        for e in (labels[0], labels[-1], labels[:, 0], labels[:, -1]):
+            edge |= set(np.unique(e).tolist())
+    edge.discard(0)
+    sizes = np.bincount(labels.ravel(), minlength=n + 1)
+    nodes = []
+    for lab in range(1, n + 1):
+        node = {"id": lab, "cells": int(sizes[lab]), "volumeM3": round(float(sizes[lab]) * h ** 3, 4), "outside": lab in edge, "rooms": []}
+        nodes.append(node)
+    for ref, lo, hi in rooms or []:
+        box = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        found, counts = np.unique(box[box > 0], return_counts=True)
+        if len(found):
+            nodes[int(found[np.argmax(counts)]) - 1]["rooms"].append(ref)
+    passages: dict[tuple[int, int], dict] = {}
+    for axis, o in enumerate(open_):
+        m = air.shape[axis]
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        inner = [slice(None)] * 3
+        lo[axis], hi[axis], inner[axis] = slice(0, m - 1), slice(1, m), slice(1, m)
+        la, lb, share = labels[tuple(lo)], labels[tuple(hi)], o[tuple(inner)]
+        gap = (la > 0) & (lb > 0) & (la != lb) & (share > 0)
+        if not gap.any():
+            continue
+        where = np.argwhere(gap)
+        for (c, a_, b_, s) in zip(where, la[gap], lb[gap], share[gap]):
+            key = (int(min(a_, b_)), int(max(a_, b_)))
+            p = passages.setdefault(key, {"between": list(key), "areaM2": 0.0, "faces": 0, "_sum": np.zeros(3)})
+            p["areaM2"] += float(s) * h * h
+            p["faces"] += 1
+            # the face lies between the lower cell c and the next along the axis
+            p["_sum"] += origin + (c.astype(np.float64) + 0.5 + np.eye(3)[axis] * 0.5) * h
+    edges = []
+    for p in passages.values():
+        at = p.pop("_sum") / p["faces"]
+        p["at"] = [round(float(x), 3) for x in at]
+        p["areaM2"] = round(p["areaM2"], 5)
+        edges.append(p)
+    edges.sort(key=lambda e: -e["areaM2"])
+    return {"airGraph": "1.0", "cellM": h, "joinsAt": JOINS, "volumes": nodes, "passages": edges}
+
+
+PARTITION_T = 2.5      # air_t is stored as regions within this of every cell's value (sim-solver 1.15)
+NO_REGION = 4294967295
+PARTITION_BLOCK = 32
+
+
+def partition_regions(lo: np.ndarray, hi: np.ndarray, known: np.ndarray, span: float) -> tuple[np.ndarray, int]:
+    """Regions of cells whose values stay within ``span`` of each other over every frame (``lo`` and ``hi``
+    each cell's lowest and highest), for storing a field as one value per region (sim-solver 1.15): (each
+    cell's region, NO_REGION where not ``known``; how many). Blocks of 32, 16, 8, 4 and 2 cells that fit are
+    taken first, largest first; then neighbouring regions are joined, the pair with the smallest joint span
+    first, while the joint span still fits. Joined along faces only."""
+    n = np.array(known.shape)
+    region = np.full(known.shape, -1, np.int64)
+    taken = ~known
+    rid = 0
+    lo_k = np.where(known, lo, np.inf)
+    hi_k = np.where(known, hi, -np.inf)
+    s = PARTITION_BLOCK
+    while s >= 2:
+        shp = tuple(int(np.ceil(x / s)) for x in n)
+        pad = [(0, shp[a] * s - int(n[a])) for a in range(3)]
+
+        def blocks(a, fill):
+            return np.pad(a, pad, constant_values=fill).reshape(shp[0], s, shp[1], s, shp[2], s)
+        fits = (~blocks(taken, True).any(axis=(1, 3, 5))) & (blocks(hi_k, -np.inf).max(axis=(1, 3, 5)) - blocks(lo_k, np.inf).min(axis=(1, 3, 5)) <= span)
+        if fits.any():
+            ids = np.full(fits.shape, -1, np.int64)
+            ids[fits] = np.arange(rid, rid + int(fits.sum()))
+            rid += int(fits.sum())
+            full = np.repeat(np.repeat(np.repeat(ids, s, 0), s, 1), s, 2)[:n[0], :n[1], :n[2]]
+            put = full >= 0
+            region[put] = full[put]
+            taken = taken | put
+        s //= 2
+    rest = known & (region < 0)
+    region[rest] = np.arange(rid, rid + int(rest.sum()))
+    rid += int(rest.sum())
+    if rid == 0:
+        return np.full(known.shape, NO_REGION, np.uint32), 0
+    rlo = np.full(rid, np.inf)
+    rhi = np.full(rid, -np.inf)
+    np.minimum.at(rlo, region[known], lo[known])
+    np.maximum.at(rhi, region[known], hi[known])
+    a_list, b_list = [], []
+    for axis in range(3):
+        r = np.moveaxis(region, axis, 0)
+        a, b = r[:-1].ravel(), r[1:].ravel()
+        m = (a >= 0) & (b >= 0) & (a != b)
+        a_list.append(np.minimum(a[m], b[m]))
+        b_list.append(np.maximum(a[m], b[m]))
+    pairs = np.unique(np.stack([np.concatenate(a_list), np.concatenate(b_list)], axis=1), axis=0) if a_list else np.zeros((0, 2), np.int64)
+    if len(pairs):
+        joint = np.maximum(rhi[pairs[:, 0]], rhi[pairs[:, 1]]) - np.minimum(rlo[pairs[:, 0]], rlo[pairs[:, 1]])
+        pairs = pairs[np.argsort(joint, kind="stable")]
+        pairs = pairs[joint[np.argsort(joint, kind="stable")] <= span]
+    parent = np.arange(rid)
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for a, b in pairs.tolist():
+        ra, rb = root(a), root(b)
+        if ra == rb:
+            continue
+        l, h = min(rlo[ra], rlo[rb]), max(rhi[ra], rhi[rb])
+        if h - l <= span:
+            parent[rb] = ra
+            rlo[ra], rhi[ra] = l, h
+    roots = np.array([root(i) for i in range(rid)])
+    _u, final = np.unique(roots, return_inverse=True)
+    out = np.full(known.shape, NO_REGION, np.uint32)
+    out[known] = final[region[known]].astype(np.uint32)
+    return out, int(final.max()) + 1
+
+
+def region_values(values: np.ndarray, regions: np.ndarray, count: int) -> np.ndarray:
+    """One frame's value per region: the middle of its cells' lowest and highest."""
+    known = regions != NO_REGION
+    labels = regions[known].astype(np.int64) + 1
+    v = values[known].astype(np.float64)
+    idx = np.arange(1, count + 1)
+    lo = np.asarray(ndimage.minimum(v, labels, idx), np.float64)
+    hi = np.asarray(ndimage.maximum(v, labels, idx), np.float64)
+    return ((lo + hi) * 0.5).astype(np.float32)
 
 
 MG_SWEEPS = 2          # damped Jacobi sweeps before and after each coarse correction (even: ping-pong buffers)
@@ -159,7 +429,7 @@ MG_OMEGA = 0.8
 MG_SMALLEST = 4        # stop coarsening once a side would drop below this many cells
 
 
-def mg_levels(air: np.ndarray, sides_open: bool) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+def mg_levels(air: np.ndarray, sides_open: bool, open_: Optional[tuple] = None) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """The multigrid hierarchy for the pressure operator on ``air``: per level the face weights ``wx`` (nx+1,
     ny, nz), ``wy``, ``wz`` (a face between two cells of the level: how many fine faces between air cells cross
     it) and ``open`` (per cell: how many of its fine faces open onto ambient pressure). Level 0 is the
@@ -172,6 +442,8 @@ def mg_levels(air: np.ndarray, sides_open: bool) -> list[tuple[np.ndarray, np.nd
     wy[:, 1:ny] = air[:, 1:] & air[:, :-1]
     wz = np.zeros((nx, ny, nz + 1), f)
     wz[:, :, 1:nz] = air[:, :, 1:] & air[:, :, :-1]
+    if open_ is not None:
+        wx, wy, wz = wx * open_[0], wy * open_[1], wz * open_[2]   # a gap's share of its face (open_faces)
     op = np.zeros(air.shape, f)
     op[:, :, -1] += air[:, :, -1]
     if sides_open:
@@ -233,6 +505,14 @@ class Simulation:
         # velocities, what holds them, and the held values
         solid = lat.kind != 0
         faces = self._held(solid)
+        # the open share of every face (Lattice.open): 1 where not given; a shut face (0) is held at 0
+        shapes = [(nx + 1, ny, nz), (nx, ny + 1, nz), (nx, ny, nz + 1)]
+        opens = [np.ones(s, f32) if lat.open is None else np.asarray(lat.open[a], f32) for a, s in enumerate(shapes)]
+        for a, o in enumerate(opens):
+            if o.shape != shapes[a]:
+                raise ValueError(f"Lattice.open[{a}] is {o.shape}, the faces are {shapes[a]}")
+        faces = [(m | (opens[a] <= 0), hd, np.where(opens[a] <= 0, 0.0, s)) for a, (m, hd, s) in enumerate(faces)]
+        self.open = [wp.array(o, dtype=float, device=dev) for o in opens]
         self.fixed = [wp.array(m.astype(np.int8), dtype=wp.int8, device=dev) for m, _h, _s in faces]
         self.held = [wp.array(hd.astype(f32), dtype=float, device=dev) for _m, hd, _s in faces]
         self.vel = [wp.array(s.astype(f32), dtype=float, device=dev) for _m, _h, s in faces]
@@ -256,13 +536,14 @@ class Simulation:
         wp.launch(K.diagonal, self.shape, [self.kind, self.sides_open, self.diag], device=dev)
         # the multigrid that preconditions the CG: per level its weights, diagonal, unknowns and right side
         self.mg = []
-        for wx_, wy_, wz_, op_ in mg_levels(lat.kind == 0, self.sides_open == 1):
+        for wx_, wy_, wz_, op_ in mg_levels(lat.kind == 0, self.sides_open == 1, None if lat.open is None else tuple(opens)):
             dg = op_ + wx_[:-1] + wx_[1:] + wy_[:, :-1] + wy_[:, 1:] + wz_[:, :, :-1] + wz_[:, :, 1:]
             arr = lambda a: wp.array(np.ascontiguousarray(a, np.float32), dtype=float, device=dev)
             self.mg.append({"wx": arr(wx_), "wy": arr(wy_), "wz": arr(wz_), "diag": arr(dg),
                             "x": wp.zeros(dg.shape, dtype=float, device=dev),
                             "b": wp.zeros(dg.shape, dtype=float, device=dev),
                             "tmp": wp.zeros(dg.shape, dtype=float, device=dev)})
+        self.diag = wp.array(np.maximum(self.mg[0]["diag"].numpy(), 1.0), dtype=float, device=dev)
         self.mg[0]["x"] = self.z
         self.mg[0]["b"] = self.r
         self.use_mg = True
@@ -277,7 +558,7 @@ class Simulation:
         self.t_carried = wp.zeros(self.shape, dtype=float, device=dev)
         self.pending = wp.zeros(self.shape, dtype=float, device=dev)
         self.rt = wp.zeros(self.shape, dtype=float, device=dev)
-        region, counts = closed_pockets(lat.kind == 0, self.sides_open == 1)
+        region, counts = closed_pockets(lat.kind == 0, self.sides_open == 1, None if lat.open is None else tuple(opens))
         self.n_pockets = len(counts)
         self.region = wp.array(region, dtype=int, device=dev)
         self.pocket_sums = wp.zeros(max(1, self.n_pockets), dtype=wp.float64, device=dev)
@@ -483,9 +764,9 @@ class Simulation:
         wp, K = self.wp, self.K
         dev, h = self.device, self.lat.h
         u, v, w = self.vel
-        wp.launch(K.divergence, self.shape, [u, v, w, self.kind, self.expand, h, self.b], device=dev)
+        wp.launch(K.divergence, self.shape, [u, v, w, *self.open, self.kind, self.expand, h, self.b], device=dev)
         # r = b - A phi (warm start)
-        wp.launch(K.laplace, self.shape, [self.phi, self.kind, self.sides_open, self.ap], device=dev)
+        wp.launch(K.mg_apply, self.shape, [self.phi, self.mg[0]["wx"], self.mg[0]["wy"], self.mg[0]["wz"], self.mg[0]["diag"], self.ap], device=dev)
         wp.copy(self.r, self.b)
         wp.launch(K.subtract, self.shape, [self.r, self.ap], device=dev)
         self._precondition()
@@ -504,7 +785,7 @@ class Simulation:
 
     def _cg_iteration(self):
         wp, K, dev = self.wp, self.K, self.device
-        wp.launch(K.laplace, self.shape, [self.p, self.kind, self.sides_open, self.ap], device=dev)
+        wp.launch(K.mg_apply, self.shape, [self.p, self.mg[0]["wx"], self.mg[0]["wy"], self.mg[0]["wz"], self.mg[0]["diag"], self.ap], device=dev)
         self.s2.zero_()
         self._dot(self.p, self.ap, self.s2)
         wp.launch(K.axpy_pair, self.shape, [self.s1, self.s2, self.p, self.ap, self.phi, self.r], device=dev)
@@ -531,8 +812,8 @@ class Simulation:
         for c, outside, by_gas in values:
             for _ in range(n):
                 for axis, a in enumerate(self.vel):
-                    wp.launch(K.face_flux, a.shape, [c, self.kind, a, axis, sub / h, outside, self.flux[axis]], device=dev)
-                wp.launch(K.apply_flux, self.shape, [c, self.kind, self.flux[0], self.flux[1], self.flux[2], *self.vel, sub / h, by_gas], device=dev)
+                    wp.launch(K.face_flux, a.shape, [c, self.kind, a, axis, sub / h, outside, self.open[axis], self.flux[axis]], device=dev)
+                wp.launch(K.apply_flux, self.shape, [c, self.kind, self.flux[0], self.flux[1], self.flux[2], *self.vel, *self.open, sub / h, by_gas], device=dev)
 
     def radiate(self):
         wp, K = self.wp, self.K
@@ -609,8 +890,8 @@ class Simulation:
         alpha = AIR_K / (1.2 * AIR_CP)
         self.t_old.assign(self.t)
         for _ in range(SWEEPS // 2):
-            wp.launch(K.diffuse_air, shape, [self.t, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, self.t_tmp], device=dev)
-            wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, self.t], device=dev)
+            wp.launch(K.diffuse_air, shape, [self.t, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, *self.open, self.t_tmp], device=dev)
+            wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, 1, self.rho, *self.open, self.t], device=dev)
         # The gas's own mass does not diffuse; what it holds diffuses as its share (kg per kg), weighted by mass
         # like heat, so a share stays a share (diffused as kg/m3 beside an undiffused gas, oxygen fell below its
         # 0.15 floor where nothing burnt).
@@ -619,8 +900,8 @@ class Simulation:
                 wp.launch(K.from_heat, shape, [a, self.rho, self.kind, self.rt], device=dev)       # the share
                 self.t_old.assign(self.rt)
                 for _ in range(SWEEPS // 2):
-                    wp.launch(K.diffuse_air, shape, [self.rt, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, self.t_tmp], device=dev)
-                    wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, self.rt], device=dev)
+                    wp.launch(K.diffuse_air, shape, [self.rt, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, *self.open, self.t_tmp], device=dev)
+                    wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), share_outside, 1, self.rho, *self.open, self.rt], device=dev)
                 wp.launch(K.to_heat, shape, [self.rt, self.rho, self.kind, a], device=dev)
         if self.n_faces:
             self.radiate()
@@ -712,6 +993,21 @@ def one_material(mats: list[dict]) -> Optional[dict]:
 def solid_cells(surface: np.ndarray, owners: np.ndarray, room_boxes) -> tuple[np.ndarray, np.ndarray]:
     """The solid cells and their owners. Air is what reaches the grid's sides or top or fills a room's box;
     the rest is solid, each cell owned by the nearest owned surface cell."""
+    solid = solid_mask(surface, room_boxes)
+    return solid, nearest_owner(solid, owners)
+
+
+def nearest_owner(solid: np.ndarray, owners: np.ndarray) -> np.ndarray:
+    """Each solid cell's owner: that of the nearest cell a surface of an owner passes through."""
+    if not (owners > 0).any():
+        return np.zeros(solid.shape, np.int64)
+    _d, idx = ndimage.distance_transform_edt(owners <= 0, return_indices=True)
+    return np.where(solid, owners[idx[0], idx[1], idx[2]], 0).astype(np.int64)
+
+
+def solid_mask(surface: np.ndarray, room_boxes) -> np.ndarray:
+    """Air is what reaches the grid's sides or top or fills a room's box; the rest (surfaces and what they
+    enclose) is solid."""
     labels, _n = ndimage.label(surface == 0)
     air = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
                                         labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist())
@@ -720,9 +1016,7 @@ def solid_cells(surface: np.ndarray, owners: np.ndarray, room_boxes) -> tuple[np
         found, counts = np.unique(inside[inside > 0], return_counts=True)
         air |= {lab for lab, c in zip(found.tolist(), counts.tolist()) if c >= ROOM_AIR_SHARE * inside.size}
     air.discard(0)
-    solid = ~np.isin(labels, list(air))
-    _d, idx = ndimage.distance_transform_edt(owners <= 0, return_indices=True)
-    return solid, np.where(solid, owners[idx[0], idx[1], idx[2]], 0).astype(np.int64)
+    return ~np.isin(labels, list(air))
 
 
 def cloud_cells(mask: np.ndarray, others: np.ndarray, step: int, near: Optional[np.ndarray] = None) -> np.ndarray:
@@ -798,7 +1092,11 @@ def solve(run: Path) -> None:
     if [e["globalId"] for e in elements] != [m["globalId"] for m in items]:
         raise SimError("materials", "materials.json and voxels.json do not list the same elements in the same order")
     spaces = json.loads((model / "spaces.json").read_text(encoding="utf-8"))
-    cell = float(vox["cellM"])
+    fine = float(vox["cellM"])
+    cell = float(inputs.get("cell_m", fine))
+    detail = max(1, int(round(cell / fine)))                    # 0.2.0: the voxels are `detail` times finer
+    if abs(detail * fine - cell) > 1e-6 * cell:
+        raise SimError("inputs.cell_m", f"the voxels' cell of {fine:g} m does not divide the cell of {cell:g} m")
     hot_c, start_c, ambient_c = float(inputs["hot_c"]), float(inputs["start_c"]), float(inputs["ambient_c"])
     duration, frame_s, dt = float(inputs["duration_s"]), float(inputs["frame_s"]), float(inputs["dt_s"])
     if frame_s < dt:
@@ -824,16 +1122,18 @@ def solve(run: Path) -> None:
         hot += by_name[ref]
     hot = sorted(set(hot))
 
-    # --- the lattice, padded with air
+    # --- the lattice, padded with air; the model read `detail` times finer and gathered into cells (0.2.0)
     pad_side, pad_top = int(round(margin / cell)), int(round(above / cell))
-    nx0, ny0, nz0 = surface.shape
+    nxf, nyf, nzf = surface.shape
+    nx0, ny0, nz0 = (int(math.ceil(s / detail)) for s in surface.shape)
     nx, ny, nz = nx0 + 2 * pad_side, ny0 + 2 * pad_side, nz0 + pad_top
     if nx * ny * nz > MAX_CELLS:
         raise SimError("inputs.cell_m", f"{nx} x {ny} x {nz} cells of {cell:g} m is more than {MAX_CELLS:,}: use a larger cell")
-    grid_s = np.zeros((nx, ny, nz), dtype=np.uint8)
-    grid_o = np.zeros((nx, ny, nz), dtype=np.int64)
-    grid_s[pad_side:pad_side + nx0, pad_side:pad_side + ny0, :nz0] = surface
-    grid_o[pad_side:pad_side + nx0, pad_side:pad_side + ny0, :nz0] = owners
+    fs = np.zeros((nx * detail, ny * detail, nz * detail), dtype=np.uint8)
+    fo = np.zeros(fs.shape, dtype=np.uint16)
+    p = pad_side * detail
+    fs[p:p + nxf, p:p + nyf, :nzf] = surface
+    fo[p:p + nxf, p:p + nyf, :nzf] = owners
     origin = np.array(vox["origin"], dtype=np.float64) - np.array([pad_side, pad_side, 0]) * cell
 
     def cell_of(p) -> np.ndarray:
@@ -846,7 +1146,18 @@ def solve(run: Path) -> None:
         hi = np.array([outline[:, 0].max(), outline[:, 1].max(), s["floorM"] + s["heightM"]])
         rooms.append({"ref": s["ref"], "lo": lo, "hi": hi})
     room_cells = [(np.clip(cell_of(r["lo"]), 0, [nx, ny, nz]), np.clip(cell_of(r["hi"]) + 1, 0, [nx, ny, nz])) for r in rooms]
-    solid, whose = solid_cells(grid_s, grid_o, room_cells)
+    fine_rooms = [(lo * detail, hi * detail) for lo, hi in room_cells]
+    fine_solid = solid_mask(fs, fine_rooms)
+    air_c, open_ = open_faces(~fine_solid, detail)
+    solid = ~air_c
+    # an owner per cell: of the surfaces in it (any one), then each solid cell the nearest one's
+    block_owner = fo.reshape(nx, detail, ny, detail, nz, detail).max(axis=(1, 3, 5)).astype(np.int64)
+    whose = nearest_owner(solid, block_owner)
+    del fs, fo, fine_solid
+    shut = sum(int(((o[tuple(slice(1, -1) if a == ax else slice(None) for a in range(3))] <= 0)
+                    & np.take(air_c, range(0, air_c.shape[ax] - 1), axis=ax)
+                    & np.take(air_c, range(1, air_c.shape[ax]), axis=ax)).sum()) for ax, o in enumerate(open_))
+    partial = sum(int(((o > 0) & (o < 1)).sum()) for o in open_)
 
     # --- matter per cell
     kind = np.where(solid, 1, 0).astype(np.int8)
@@ -897,13 +1208,17 @@ def solve(run: Path) -> None:
     wind_ms, wind_from = float(inputs.get("wind_ms", 0.0)), float(inputs.get("wind_from_deg", 270.0))
     to = math.radians(wind_from + 180.0)
     wind = (wind_ms * math.sin(to), wind_ms * math.cos(to))
-    lat = Lattice(kind, k, rhoc, eps, t0, cell, hot_c=hot_c, ambient_c=ambient_c, wind=wind, fire=fire)
+    lat = Lattice(kind, k, rhoc, eps, t0, cell, hot_c=hot_c, ambient_c=ambient_c, wind=wind, fire=fire, open=open_)
     sim = Simulation(lat)
     print(f"ginnung.physics: {nx}x{ny}x{nz} = {nx * ny * nz:,} cells of {cell:g} m on {sim.device}, {sim.n_faces:,} faces on the air", flush=True)
 
     # --- what the picture shows of the elements
     out = run / "out"
     out.mkdir(parents=True, exist_ok=True)
+    graph = air_graph(kind == 0, open_, cell, origin, sim.sides_open == 1, [(r["ref"], lo, hi) for r, (lo, hi) in zip(rooms, room_cells)])
+    write_json(out / "air-graph.json", graph)
+    print(f"ginnung.physics: the air is {len(graph['volumes'])} volume(s) joined by {len(graph['passages'])} passage(s); "
+          f"{partial:,} face(s) open in part, {shut:,} shut inside the air", flush=True)
     step = max(1, int(round(POINT_STEP_M / cell)))
     near = ndimage.binary_dilation(kind == 2, iterations=step) if (kind == 2).any() else None
     if fire is not None:
@@ -949,6 +1264,8 @@ def solve(run: Path) -> None:
         target.write_bytes(_npy_bytes(data, descr))
 
     last_t = last_v = None
+    t_lo = np.full(kind.shape, np.inf)
+    t_hi = np.full(kind.shape, -np.inf)
     for f in range(frames):
         if f > 0:
             released = wanted = 0.0
@@ -970,6 +1287,8 @@ def solve(run: Path) -> None:
         spans["air_t"] = [min(spans["air_t"][0], float(known.min())), max(spans["air_t"][1], float(known.max()))]
         spans["air_v"] = max(spans["air_v"], float(np.linalg.norm(vel, axis=-1).max()))
         write("air_t", f, air_t, "<f4")
+        t_lo = np.fmin(t_lo, air_t)
+        t_hi = np.fmax(t_hi, air_t)
         write("air_v", f, vel, "<f4")
         if fire is not None:
             smoke = sim.smoke()
@@ -997,6 +1316,18 @@ def solve(run: Path) -> None:
         print(f"ginnung.physics: t = {sim.time:g} s of {duration:g}" + (f", fire {hrr[-1] / 1000:.0f} kW" if fire else "")
               + f", air up to {float(known.max()):.0f} °C, {sim.substeps[-1] if sim.substeps else 1} sub-steps", flush=True)
     progress.close()
+    # --- air_t stored as regions within PARTITION_T of every cell (sim-solver 1.15): rewrite each frame
+    regions, n_regions = partition_regions(t_lo, t_hi, kind == 0, 2 * PARTITION_T)
+    (out / "air_t" / "regions.npy").write_bytes(_npy_bytes(regions, "<u4"))
+    stored = [math.inf, -math.inf]
+    for f in range(frames):
+        target = out / "air_t" / f"{f:05d}.npy"
+        vals = region_values(_npy(target), regions, n_regions)
+        if len(vals):
+            stored = [min(stored[0], float(vals.min())), max(stored[1], float(vals.max()))]
+        target.write_bytes(_npy_bytes(vals, "<f4"))
+    spans["air_t"] = stored
+    print(f"ginnung.physics: the air's temperature as {n_regions:,} regions for {int((kind == 0).sum()):,} air cells", flush=True)
     _write_json = write_json
     owners_path = out / "solids" / "owners.json"
     _write_json(owners_path, owner_rows)
@@ -1021,6 +1352,9 @@ def solve(run: Path) -> None:
         f"ginnung.physics on one lattice of {cell:g} m cubes ({nx}x{ny}x{nz}), the model's voxels with {margin:g} m of air on every side and {above:g} m above; steps of {dt:g} s on {sim.device}",
         regime,
         "a solid is every cell inside the surfaces, owned by the nearest owned surface; an element of layers is one solid (density by thickness, heat capacity by mass, conductivity in series, emissivity of the first)",
+        f"the model is read {detail} times finer ({fine:g} m) and gathered into the cells: a cell is air when half of it is; a face passes air by the narrowest share of it the fine layers between the two cells leave open, so a gap smaller than a cell lets air through ({partial:,} faces open in part)"
+        + (f"; {shut:,} faces inside the air are shut by something thinner than a cell (a door leaf), which then passes no heat across" if shut else ""),
+        f"the air's temperature is stored as {n_regions:,} regions, each within {PARTITION_T:g} °C of every cell in it in every frame",
         "the air is low-Mach air (an ideal gas at one pressure: heated gas grows by Q R / (p cp), a sealed pocket of air keeps its mass and its pressure rises instead) with buoyancy against the outside air's temperature; heat (rho T), the gas and what it holds carried conservatively, so mixing weighs by mass; Smagorinsky eddies (Cs 0.17, Prt 0.5), transparent to radiation; heat capacity 1005 J/kgK",
         "every face on the air has a surface layer of 8 nodes from 1 mm to half a cell; convection h = max(1.31 dT^(1/3), 5.7 + 3.8 v) W/m²K; radiation between faces by 64 rays each, the sky and ground beyond at the outside temperature",
         f"the rooms' air and the solids start at {start_c:g} °C, the air outside at {ambient_c:g} °C" + (f"; a wind of {wind_ms:g} m/s from {wind_from:g}° (north along the model's +Y)" if wind_ms else "; no wind"),
@@ -1044,7 +1378,7 @@ def solve(run: Path) -> None:
         return [0.0, 0.0] if not math.isfinite(s[0]) else [math.floor(s[0] * 1e4) / 1e4, math.ceil(s[1] * 1e4) / 1e4]
 
     items_out = [{"id": "air_t", "kind": "field", "on": "grid", "quantity": "air_temperature", "unit": "degC", "dtype": "<f4",
-                  "scale": 1, "offset": 0, "range": span(spans["air_t"])},
+                  "scale": 1, "offset": 0, "range": span(spans["air_t"]), "partition": "air_t/regions.npy", "tolerance": PARTITION_T},
                  {"id": "air_v", "kind": "vectors", "on": "grid", "quantity": "air_velocity", "unit": "m/s", "dtype": "<f4",
                   "range": [0.0, math.ceil(spans["air_v"] * 1e4) / 1e4]},
                  {"id": "solids", "kind": "cloud", "owners": "solids/owners.json",

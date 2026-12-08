@@ -119,12 +119,13 @@ def value_at(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), i: int
 
 @wp.kernel
 def face_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), vel: wp.array3d(dtype=float), axis: int,
-              courant: float, ambient: float, flux: wp.array3d(dtype=float)):
-    """The amount a face passes, ``velocity x value``: the value from the cell upwind, second order with a
-    van Leer limiter (no new highs or lows); from beyond an open side or the top, ``ambient``.
+              courant: float, ambient: float, open_: wp.array3d(dtype=float), flux: wp.array3d(dtype=float)):
+    """The amount a face passes, ``open x velocity x value``: the value from the cell upwind, second order with a
+    van Leer limiter (no new highs or lows); from beyond an open side or the top, ``ambient``. ``open_`` is the
+    share of the face air passes through (1, or less across a gap smaller than a cell: ``open_faces``).
     ``courant`` is the sub-step over the cell size (s/m)."""
     i, j, k = wp.tid()
-    uf = vel[i, j, k]
+    uf = vel[i, j, k] * open_[i, j, k]
     if uf == 0.0:
         flux[i, j, k] = 0.0
         return
@@ -163,14 +164,15 @@ def face_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), vel: 
     slope = float(0.0)
     if d1 * d2 > 0.0:
         slope = 2.0 * d1 * d2 / (d1 + d2)
-    nu = wp.min(wp.abs(uf) * courant, 1.0)
+    nu = wp.min(wp.abs(vel[i, j, k]) * courant, 1.0)
     flux[i, j, k] = uf * (cu + 0.5 * (1.0 - nu) * slope)
 
 
 @wp.kernel
 def apply_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), fx: wp.array3d(dtype=float),
                fy: wp.array3d(dtype=float), fz: wp.array3d(dtype=float), u: wp.array3d(dtype=float),
-               v: wp.array3d(dtype=float), w: wp.array3d(dtype=float), courant: float, carried_by_gas: float):
+               v: wp.array3d(dtype=float), w: wp.array3d(dtype=float), ax: wp.array3d(dtype=float),
+               ay: wp.array3d(dtype=float), az: wp.array3d(dtype=float), courant: float, carried_by_gas: float):
     """``c -= dt / h x (what leaves - what comes in)`` for an air cell: what one cell loses its neighbour gains, so
     an amount per m3 (oxygen, fuel, soot, kg/m3) is conserved exactly, expanding gas or not. For a property of
     the gas itself (its temperature, ``carried_by_gas`` 1) the low-Mach part ``+ dt c div u`` is added: where
@@ -179,7 +181,7 @@ def apply_flux(c: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8), fx: 
     if kind[i, j, k] != wp.int8(0):
         return
     net = fx[i + 1, j, k] - fx[i, j, k] + fy[i, j + 1, k] - fy[i, j, k] + fz[i, j, k + 1] - fz[i, j, k]
-    div = u[i + 1, j, k] - u[i, j, k] + v[i, j + 1, k] - v[i, j, k] + w[i, j, k + 1] - w[i, j, k]
+    div = open_div(u, v, w, ax, ay, az, i, j, k)
     c[i, j, k] = c[i, j, k] - courant * (net - carried_by_gas * c[i, j, k] * div)
 
 
@@ -356,8 +358,34 @@ def hold_faces(a: wp.array3d(dtype=float), fixed: wp.array3d(dtype=wp.int8), hel
 
 # ------------------------------------------------------------------------------------------ projection
 
+@wp.func
+def open_div(u: wp.array3d(dtype=float), v: wp.array3d(dtype=float), w: wp.array3d(dtype=float),
+             ax: wp.array3d(dtype=float), ay: wp.array3d(dtype=float), az: wp.array3d(dtype=float), i: int, j: int, k: int) -> float:
+    """A cell's net outflow (m/s x share of its face): each face's velocity times the share of it that is open."""
+    return (ax[i + 1, j, k] * u[i + 1, j, k] - ax[i, j, k] * u[i, j, k] + ay[i, j + 1, k] * v[i, j + 1, k] - ay[i, j, k] * v[i, j, k]
+            + az[i, j, k + 1] * w[i, j, k + 1] - az[i, j, k] * w[i, j, k])
+
+
+@wp.func
+def face_open(ax: wp.array3d(dtype=float), ay: wp.array3d(dtype=float), az: wp.array3d(dtype=float), i: int, j: int, k: int,
+              d: int) -> float:
+    """The open share of a cell's face toward direction ``d`` (``step_of``)."""
+    if d == 0:
+        return ax[i, j, k]
+    if d == 1:
+        return ax[i + 1, j, k]
+    if d == 2:
+        return ay[i, j, k]
+    if d == 3:
+        return ay[i, j + 1, k]
+    if d == 4:
+        return az[i, j, k]
+    return az[i, j, k + 1]
+
+
 @wp.kernel
 def divergence(u: wp.array3d(dtype=float), v: wp.array3d(dtype=float), w: wp.array3d(dtype=float),
+               ax: wp.array3d(dtype=float), ay: wp.array3d(dtype=float), az: wp.array3d(dtype=float),
                kind: wp.array3d(dtype=wp.int8), expand: wp.array3d(dtype=float), h: float, b: wp.array3d(dtype=float)):
     """The right side ``b = -(net outflow - D h, m/s)`` of ``A phi = b``, ``A`` the positive Laplacian in cells:
     then ``u -= phi_hi - phi_lo`` across each face leaves each cell's divergence at ``D`` (1/s), the rate its
@@ -366,7 +394,7 @@ def divergence(u: wp.array3d(dtype=float), v: wp.array3d(dtype=float), w: wp.arr
     if kind[i, j, k] != wp.int8(0):
         b[i, j, k] = 0.0
         return
-    d = u[i + 1, j, k] - u[i, j, k] + v[i, j + 1, k] - v[i, j, k] + w[i, j, k + 1] - w[i, j, k]
+    d = open_div(u, v, w, ax, ay, az, i, j, k)
     b[i, j, k] = -(d - expand[i, j, k] * h)
 
 
@@ -577,6 +605,18 @@ def mg_ax(x: wp.array3d(dtype=float), wx: wp.array3d(dtype=float), wy: wp.array3
     if k < nz - 1:
         s += wz[i, j, k + 1] * x[i, j, k + 1]
     return s
+
+
+@wp.kernel
+def mg_apply(x: wp.array3d(dtype=float), wx: wp.array3d(dtype=float), wy: wp.array3d(dtype=float),
+             wz: wp.array3d(dtype=float), diag: wp.array3d(dtype=float), out: wp.array3d(dtype=float)):
+    """``A x`` on a level: the pressure operator itself on the finest (faces weighted by their open share)."""
+    i, j, k = wp.tid()
+    d = diag[i, j, k]
+    if d <= 0.0:
+        out[i, j, k] = 0.0
+        return
+    out[i, j, k] = d * x[i, j, k] - mg_ax(x, wx, wy, wz, i, j, k)
 
 
 @wp.kernel
@@ -829,7 +869,8 @@ def conduct(t: wp.array3d(dtype=float), t_old: wp.array3d(dtype=float), kind: wp
 @wp.kernel
 def diffuse_air(t: wp.array3d(dtype=float), src: wp.array3d(dtype=float), kind: wp.array3d(dtype=wp.int8),
                 nu: wp.array3d(dtype=float), prt: float, alpha_mol: float, dt_over_h2: float, ambient: float,
-                by_mass: int, rho: wp.array3d(dtype=float), out: wp.array3d(dtype=float)):
+                by_mass: int, rho: wp.array3d(dtype=float), ax: wp.array3d(dtype=float), ay: wp.array3d(dtype=float),
+                az: wp.array3d(dtype=float), out: wp.array3d(dtype=float)):
     """One Jacobi sweep of implicit diffusion of a value in the air (molecular plus eddy, ``nu / Pr_t``). A face
     between two air cells passes at the mean of their two diffusivities, the same seen from either side, so
     what one loses the other gains; no flux into a solid (the layers carry heat there); beyond the open sides
@@ -866,7 +907,7 @@ def diffuse_air(t: wp.array3d(dtype=float), src: wp.array3d(dtype=float), kind: 
             num += r * ambient
             den += r
         elif kind[ii, jj, kk] == wp.int8(0):
-            r = dt_over_h2 * 0.5 * (own + alpha_mol + nu[ii, jj, kk] / prt)
+            r = dt_over_h2 * 0.5 * (own + alpha_mol + nu[ii, jj, kk] / prt) * face_open(ax, ay, az, i, j, k, d)
             if by_mass == 1:
                 r = r * 0.5 * (rho_own + rho[ii, jj, kk]) / rho_own
             num += r * t[ii, jj, kk]

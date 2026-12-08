@@ -800,7 +800,7 @@ def write_exports(model: Model, needs: list[dict], out_dir: Path, *, floor_m: Op
                 key = str(cell.get("from", "")).removeprefix("inputs.")
                 if not inputs or not isinstance(inputs.get(key), (int, float)):
                     raise SimError(f"needs[{i}].cellM", f"the scenario has no number at inputs.{key}")
-                cell = inputs[key]
+                cell = inputs[key] / int(need["cellM"].get("divide", 1))   # 1.15: finer than the solver's cells
             record, grid, whose = voxels(model, float(cell), owners=bool(need.get("owners")))
             write_json(out_dir / "voxels.json", record)
             (out_dir / "voxels.npy").write_bytes(npy_bytes(grid, "|u1"))
