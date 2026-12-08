@@ -31,7 +31,9 @@ SECRET_ENV = "GINNUNG_GIT_SECRET"
 
 
 class ProjectError(Exception):
-    pass
+    def __init__(self, message: str, *, refused: bool = False):
+        super().__init__(message)
+        self.refused = refused        # Ginnung answered 401: the client token itself was refused
 
 
 def _auth_store():
@@ -44,6 +46,16 @@ def _auth_store():
         sys.modules[name] = mod
         spec.loader.exec_module(mod)
     return sys.modules[name]
+
+
+def _forget_refused(token: str, api: str, *, auth=None) -> bool:
+    """After a 401: drop the signed-in token if it was the one refused (never an env or file token)."""
+    store = _auth_store()
+    try:
+        return (auth or store.Auth()).refused(api, token)
+    except store.AuthError as exc:
+        print(f"lite-step: could not forget the refused sign-in ({exc})", file=sys.stderr)
+        return False
 
 
 def client_token(home: Path | None = None, api: str | None = None, *, auth=None) -> tuple[str, str]:
@@ -91,7 +103,7 @@ def git_token(project: str, scope: str, *, token: str, api: str, opener=urllib.r
     except urllib.error.HTTPError as exc:
         why = {401: "the client token was refused: sign in again", 403: f"this account may not {scope} {project}",
                404: f"no project {project}"}.get(exc.code, f"HTTP {exc.code}")
-        raise ProjectError(f"Ginnung gave no Git token: {why}") from exc
+        raise ProjectError(f"Ginnung gave no Git token: {why}", refused=exc.code == 401) from exc
     except (OSError, ValueError) as exc:     # URLError is an OSError: unreachable, refused, timed out
         raise ProjectError(f"Ginnung could not be reached at {api} ({exc})") from exc
     for key in ("remote", "token", "scope"):
@@ -223,6 +235,9 @@ def main(argv: list[str] | None = None) -> int:
             out = pull(Path(a.folder).resolve(), token=token, api=api)
             said = f"{out['project']} is at {out['commit'][:7]}"
     except ProjectError as exc:
+        if exc.refused and _forget_refused(token, api):
+            exc = ProjectError("Ginnung refused this computer's sign-in (revoked in Connected apps, or expired), "
+                               "so it is forgotten here: run `lite-step auth login`")
         print(json.dumps({"error": str(exc)}) if a.json else f"error: {exc}", file=sys.stdout if a.json else sys.stderr)
         return 1
     print(json.dumps(out) if a.json else said)
