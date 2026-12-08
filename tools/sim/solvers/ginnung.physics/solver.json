@@ -1,0 +1,217 @@
+{
+  "simSolver": "1.0",
+  "id": "ginnung.physics",
+  "version": "0.1.0",
+  "title": "Heat, air, fire and smoke on one lattice",
+  "author": "Ginnung",
+  "licence": "MIT",
+  "source": "builtin",
+  "method": {
+    "summary": "One static lattice of cubes, the model's voxels padded with air, and a step of the person's choosing: incompressible air with buoyancy against the outside air, conservative transport of heat, oxygen, fuel and soot, Smagorinsky eddies and a pressure projection; implicit conduction through every element; a surface layer of 8 nodes on every face on the air; radiation between faces by rays through the lattice; a fire that gives off fuel which burns where it meets oxygen. NVIDIA Warp, on a CUDA GPU or the CPU",
+    "validFor": "How air, heat and smoke move in and around a building from a fire or hot surfaces, fast enough to try things: a first picture of where the heat and smoke go and how hot the surfaces get. Realistic, not a fire-safety design: the smoke does not radiate yet, nothing but the stated fire burns, no sun, no moisture, no HVAC yet"
+  },
+  "level": "experimental",
+  "needs": [
+    {
+      "export": "voxels",
+      "owners": true,
+      "cellM": {
+        "from": "inputs.cell_m"
+      }
+    },
+    {
+      "export": "materials"
+    },
+    {
+      "export": "spaces"
+    }
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "hot": {
+        "type": "array",
+        "minItems": 0,
+        "maxItems": 64,
+        "title": "The elements held hot",
+        "items": {
+          "type": "string",
+          "x-ref": {
+            "ifcClass": [
+              "IfcMember",
+              "IfcBeam",
+              "IfcColumn",
+              "IfcPlate",
+              "IfcWall",
+              "IfcSlab",
+              "IfcRoof",
+              "IfcCovering",
+              "IfcWindow",
+              "IfcDoor",
+              "IfcFurnishingElement",
+              "IfcBuildingElementProxy"
+            ]
+          }
+        },
+        "default": []
+      },
+      "hot_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 1500,
+        "default": 900,
+        "x-unit": "degC",
+        "title": "Their temperature, on every face, for the whole run"
+      },
+      "start_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "default": 20,
+        "x-unit": "degC",
+        "title": "The rooms' air and every solid at the start (the air at rest)"
+      },
+      "ambient_c": {
+        "type": "number",
+        "minimum": -50,
+        "maximum": 50,
+        "default": 20,
+        "x-unit": "degC",
+        "title": "The air outside, at the start and coming in"
+      },
+      "duration_s": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 31536000,
+        "default": 1800,
+        "x-unit": "s",
+        "title": "How long to simulate"
+      },
+      "frame_s": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 86400,
+        "default": 30,
+        "x-unit": "s",
+        "title": "Seconds between pictures"
+      },
+      "dt_s": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 3600,
+        "default": 0.1,
+        "x-unit": "s",
+        "title": "The step: shorter follows the flow, longer gives averages"
+      },
+      "cell_m": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 1.0,
+        "default": 0.1,
+        "x-unit": "m",
+        "title": "The grid's cell size"
+      },
+      "margin_m": {
+        "type": "number",
+        "minimum": 0.3,
+        "maximum": 20,
+        "default": 1.0,
+        "x-unit": "m",
+        "title": "Air beyond the model on every side"
+      },
+      "above_m": {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 50,
+        "default": 2.0,
+        "x-unit": "m",
+        "title": "Air above the model"
+      },
+      "wind_ms": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 40,
+        "default": 0,
+        "x-unit": "m/s",
+        "title": "A steady wind, at 10 m above the ground"
+      },
+      "wind_from_deg": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 360,
+        "default": 270,
+        "title": "Where the wind blows from, degrees (0 north, 90 east; north along the model's +Y)"
+      },
+      "fire_kw": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 20000,
+        "title": "A fire's largest heat release, kW (leave out for no fire)"
+      },
+      "fire_at": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": {
+          "type": "number"
+        },
+        "x-unit": "m",
+        "title": "The point the fire stands on (x, y, z in the model's frame)"
+      },
+      "fire_size_m": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 3,
+        "default": 0.5,
+        "x-unit": "m",
+        "title": "The side of the fire's cube"
+      },
+      "fire_growth_s": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1200,
+        "default": 0,
+        "x-unit": "s",
+        "title": "Seconds to reach 1 MW (0: at full heat from the start)"
+      }
+    }
+  },
+  "outputs": [
+    {
+      "id": "air_t",
+      "kind": "field"
+    },
+    {
+      "id": "air_v",
+      "kind": "vectors"
+    },
+    {
+      "id": "solids",
+      "kind": "cloud"
+    },
+    {
+      "id": "smoke",
+      "kind": "field",
+      "when": "fire_kw"
+    },
+    {
+      "id": "hrr",
+      "kind": "series",
+      "when": "fire_kw"
+    },
+    {
+      "id": "events",
+      "kind": "events"
+    }
+  ],
+  "budget": {
+    "maxCells": 100000000
+  },
+  "run": {
+    "env": "builtin",
+    "gpu": "optional",
+    "timeoutS": 86400
+  }
+}

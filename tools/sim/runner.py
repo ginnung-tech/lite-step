@@ -39,7 +39,8 @@ BUILTINS = {"ginnung.egress": ("tools.sim.egress", ("egress.py",)),
             "ginnung.leak": ("tools.sim.leak", ("leak.py",)),
             "ginnung.heat-loss": ("tools.sim.heat", ("heat.py", "cloud.py")),
             "ginnung.heat-year": ("tools.sim.heat_year", ("heat_year.py", "heat.py")),
-            "ginnung.smoke": ("tools.sim.smoke", ("smoke.py", "cloud.py", "heat.py"))}
+            "ginnung.smoke": ("tools.sim.smoke", ("smoke.py", "cloud.py", "heat.py")),
+            "ginnung.physics": ("tools.sim.physics", ("physics.py", "physics_kernels.py"))}
 #: Levels above ``experimental`` are granted per solver hash, here. None yet.
 GRANTED: dict[str, str] = {}
 #: What a started solver inherits from this process's environment. Nothing else: no token reaches it.

@@ -1,0 +1,889 @@
+"""Heat and air on one lattice, any step: ``ginnung.physics`` (sim-solver 1.14).
+
+The everyday engine for what OpenFOAM and FDS answer slowly: how air moves and warms around hot
+surfaces, how hot every element's surface and inside get, with radiation between surfaces. One static
+lattice of cubes (the voxels' grid padded with air) and a step the person chooses, from 0.01 s to an hour:
+every part of the method is unconditionally stable (``physics_kernels``), so a long step loses detail,
+never the run.
+
+``Lattice`` + ``Simulation`` are the engine, usable on any grid (the tests build small ones); ``solve``
+reads a run folder (``voxels`` with owners, ``materials``, ``spaces``) and writes a result like
+``openfoam.air``'s, so one picture serves both.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+try:
+    from scipy import ndimage
+except ImportError:  # pragma: no cover - refused by name in _wp()
+    ndimage = None
+
+from tools.sim.records import SimError, write_json
+
+AIR_CP = 1005.0
+AIR_K = 0.026
+AIR_NU = 1.5e-5            # m2/s, at 20 °C (1.8e-5 Pa s over 1.2 kg/m3)
+CS = 0.17                  # Smagorinsky
+PRT = 0.5                  # turbulent Prandtl
+FIRST_GAP_M = 0.001        # the surface layer's first gap
+SWEEPS = 6                 # Jacobi sweeps per implicit diffusion
+CG_TOL = 1.0e-4            # the pressure solve's residual, relative
+CG_MAX = 400
+#: About this far apart (m) the points of an element's cloud lie; within it of a hot element, every face cell.
+POINT_STEP_M = 0.3
+ROOM_AIR_SHARE = 0.05
+TOLERANCE_T = 2.0
+MAX_CELLS = 100_000_000
+
+
+def _wp():
+    try:
+        import warp as wp
+    except ImportError as e:  # pragma: no cover - the dependency is in requirements-sim
+        raise SimError("needs", "ginnung.physics needs NVIDIA Warp and SciPy: pip install -e .[physics] (warp-lang, scipy)") from e
+    if ndimage is None:  # pragma: no cover
+        raise SimError("needs", "ginnung.physics needs SciPy: pip install -e .[physics] (warp-lang, scipy)")
+    wp.config.quiet = True
+    wp.init()
+    return wp
+
+
+def layer_gaps(half_cell: float, nodes: int, first: float = FIRST_GAP_M) -> np.ndarray:
+    """The gaps of a surface layer: ``nodes`` gaps from the face to the cell's centre, the first ``first``
+    (or an even share when the half cell is too thin for it), growing geometrically to fill ``half_cell``."""
+    first = min(first, half_cell / nodes)
+    if abs(first * nodes - half_cell) < 1e-12:
+        return np.full(nodes, first)
+    lo, hi = 1.0, 10.0
+    for _ in range(200):
+        r = 0.5 * (lo + hi)
+        total = first * (r ** nodes - 1) / (r - 1)
+        lo, hi = (r, hi) if total < half_cell else (lo, r)
+    gaps = first * r ** np.arange(nodes)
+    return gaps * half_cell / gaps.sum()
+
+
+def hemisphere(rays: int) -> np.ndarray:
+    """Cosine-weighted directions over the half-sphere about +z, stratified: (rays, 3)."""
+    n = int(round(math.sqrt(rays)))
+    out = []
+    for a in range(n):
+        for b in range(rays // n):
+            u1 = (a + 0.5) / n
+            u2 = (b + 0.5) / (rays // n)
+            r, phi = math.sqrt(u1), 2 * math.pi * u2 + 0.5 * a      # turned per ring, so rays do not line up
+            out.append((r * math.cos(phi), r * math.sin(phi), math.sqrt(max(0.0, 1 - u1))))
+    return np.array(out, dtype=np.float32)
+
+
+def face_directions(rays: int) -> np.ndarray:
+    """Per face direction (0 -x … 5 +z), its rays: (6, rays, 3)."""
+    local = hemisphere(rays)
+    out = np.zeros((6, rays, 3), dtype=np.float32)
+    for d in range(6):
+        axis, sign = d // 2, (1.0 if d % 2 else -1.0)
+        a1, a2 = [a for a in range(3) if a != axis]
+        out[d, :, axis] = sign * local[:, 2]
+        out[d, :, a1] = local[:, 0]
+        out[d, :, a2] = local[:, 1]
+    return out
+
+
+@dataclass
+class Fire:
+    """A fire over the cells ``lo`` to ``hi`` (exclusive), its largest heat release ``kw``, growing as
+    ``1000 (t / growth_s)^2`` kW (``growth_s`` 0: at full heat from the start)."""
+    lo: tuple[int, int, int]
+    hi: tuple[int, int, int]
+    kw: float
+    growth_s: float = 0.0
+
+    def wanted_w(self, t: float) -> float:
+        if self.growth_s <= 0:
+            return self.kw * 1000.0
+        return min(self.kw, 1000.0 * (t / self.growth_s) ** 2) * 1000.0
+
+
+RADIANT = 0.3
+O2_AMBIENT = 0.232
+
+
+@dataclass
+class Lattice:
+    """What the engine is given. ``kind``: 0 air, 1 a solved solid, 2 a solid held at ``hot_c``. Per cell
+    ``k`` (W/mK), ``rhoc`` (J/m3K) and ``eps`` (emissivity); ``t0`` the start temperature (°C)."""
+    kind: np.ndarray
+    k: np.ndarray
+    rhoc: np.ndarray
+    eps: np.ndarray
+    t0: np.ndarray
+    h: float
+    hot_c: float = 0.0
+    ambient_c: float = 20.0
+    wind: tuple[float, float] = (0.0, 0.0)       # m/s at 10 m, x and y
+    fire: Optional[Fire] = None
+
+
+class Simulation:
+    def __init__(self, lat: Lattice, device: Optional[str] = None):
+        wp = self.wp = _wp()
+        from tools.sim import physics_kernels as K
+        self.K = K
+        self.lat = lat
+        self.device = device or ("cuda:0" if wp.is_cuda_available() else "cpu")
+        nx, ny, nz = lat.kind.shape
+        self.shape = (nx, ny, nz)
+        dev = self.device
+        h = lat.h
+        f32 = np.float32
+        self.kind = wp.array(lat.kind.astype(np.int8), dtype=wp.int8, device=dev)
+        self.k = wp.array(lat.k.astype(f32), dtype=float, device=dev)
+        self.rhoc = wp.array(lat.rhoc.astype(f32), dtype=float, device=dev)
+        self.eps = wp.array(lat.eps.astype(f32), dtype=float, device=dev)
+        t0 = lat.t0.astype(f32).copy()
+        t0[lat.kind == 2] = lat.hot_c
+        self.t = wp.array(t0, dtype=float, device=dev)
+        self.t_tmp = wp.zeros(self.shape, dtype=float, device=dev)
+        self.t_old = wp.zeros(self.shape, dtype=float, device=dev)
+        self.wind = wp.vec3(float(lat.wind[0]), float(lat.wind[1]), 0.0)
+        self.sides_open = 0 if (lat.wind[0] or lat.wind[1]) else 1
+        self.ground_wind = h                         # the profile's lowest height, one cell
+        # velocities, what holds them, and the held values
+        solid = lat.kind != 0
+        faces = self._held(solid)
+        self.fixed = [wp.array(m.astype(np.int8), dtype=wp.int8, device=dev) for m, _h, _s in faces]
+        self.held = [wp.array(hd.astype(f32), dtype=float, device=dev) for _m, hd, _s in faces]
+        self.vel = [wp.array(s.astype(f32), dtype=float, device=dev) for _m, _h, s in faces]
+        self.vel_tmp = [wp.zeros_like(a) for a in self.vel]
+        self.vel_src = [wp.zeros_like(a) for a in self.vel]
+        self.nu = wp.zeros(self.shape, dtype=float, device=dev)
+        self.flux = [wp.zeros_like(a) for a in self.vel]
+        self.vmax = wp.zeros(1, dtype=float, device=dev)
+        self.substeps: list[int] = []
+        # pressure
+        self.phi = wp.zeros(self.shape, dtype=float, device=dev)
+        self.b = wp.zeros(self.shape, dtype=float, device=dev)
+        self.r = wp.zeros(self.shape, dtype=float, device=dev)
+        self.z = wp.zeros(self.shape, dtype=float, device=dev)
+        self.p = wp.zeros(self.shape, dtype=float, device=dev)
+        self.ap = wp.zeros(self.shape, dtype=float, device=dev)
+        self.diag = wp.zeros(self.shape, dtype=float, device=dev)
+        self.s1 = wp.zeros(1, dtype=wp.float64, device=dev)
+        self.s2 = wp.zeros(1, dtype=wp.float64, device=dev)
+        self.s3 = wp.zeros(1, dtype=wp.float64, device=dev)
+        wp.launch(K.diagonal, self.shape, [self.kind, self.sides_open, self.diag], device=dev)
+        self.sbb = wp.zeros(1, dtype=wp.float64, device=dev)
+        self.srr = wp.zeros(1, dtype=wp.float64, device=dev)
+        self.cg_count = wp.zeros(1, dtype=int, device=dev)
+        self.cg_cond = wp.zeros(1, dtype=int, device=dev)
+        self._project_graph = None
+        self.blocks = (nx * ny * nz + K.TILE - 1) // K.TILE
+        # the fire: oxygen and soot in the air, what it released, how many of its cells were short of air
+        self.o2 = wp.array(np.full(self.shape, O2_AMBIENT, np.float32), dtype=float, device=dev)
+        self.soot = wp.zeros(self.shape, dtype=float, device=dev)
+        self.fuel = wp.zeros(self.shape, dtype=float, device=dev)
+        self.wanted = 0.0
+        self.released = wp.zeros(1, dtype=float, device=dev)
+        self.short = wp.zeros(1, dtype=int, device=dev)
+        self.short_steps = 0
+        self.first_short: Optional[float] = None
+        # faces of the solids on the air
+        self._faces(lat)
+        self.time = 0.0
+        if self.sides_open == 0:
+            self.project()
+
+    # ---------------------------------------------------------------- set up
+
+    def _held(self, solid: np.ndarray):
+        """Per face array (x, y, z): which faces are held, at what, and the velocity to start from. Next to a
+        solid: 0. The ground: 0. With a wind, the four sides: the wind at the face's height, and the air
+        starts moving with it."""
+        nx, ny, nz = self.shape
+        h = self.lat.h
+        wx, wy = self.lat.wind
+        windy = bool(wx or wy)
+        out = []
+        for axis, n in ((0, nx), (1, ny), (2, nz)):
+            shp = list(self.shape)
+            shp[axis] += 1
+            pad = [(0, 0)] * 3
+            pad[axis] = (1, 1)
+            s = np.pad(solid, pad, constant_values=False)
+            lo = [slice(None)] * 3
+            hi = [slice(None)] * 3
+            lo[axis] = slice(0, n + 1)
+            hi[axis] = slice(1, n + 2)
+            fixed = s[tuple(lo)] | s[tuple(hi)]
+            if axis == 2:
+                fixed[:, :, 0] = True
+            speed = (wx, wy, 0.0)[axis]
+            z = (np.arange(shp[2]) + (0.0 if axis == 2 else 0.5)) * h
+            prof = (np.maximum(z, h) / 10.0) ** 0.2
+            blowing = np.broadcast_to((speed * prof)[None, None, :], shp).astype(np.float64)
+            start = np.where(fixed, 0.0, blowing) if windy else np.zeros(shp)
+            held = np.zeros(shp)
+            if axis < 2 and windy:
+                ends = [slice(None)] * 3
+                for e in (0, n):
+                    ends[axis] = e
+                    fixed[tuple(ends)] = True
+                    held[tuple(ends)] = blowing[tuple(ends)]
+                    start[tuple(ends)] = blowing[tuple(ends)]
+            out.append((fixed, held, start))
+        return out
+
+    def _faces(self, lat: Lattice):
+        wp, K = self.wp, self.K
+        dev = self.device
+        kind = lat.kind
+        nx, ny, nz = self.shape
+        cells, dirs = [], []
+        mask = np.zeros(self.shape, dtype=np.int16)
+        for d in range(6):
+            axis, sgn = d // 2, (1 if d % 2 else -1)
+            nb = np.full(self.shape, -1, dtype=np.int8)
+            src = [slice(None)] * 3
+            dst = [slice(None)] * 3
+            if sgn > 0:
+                dst[axis], src[axis] = slice(0, -1), slice(1, None)
+            else:
+                dst[axis], src[axis] = slice(1, None), slice(0, -1)
+            nb[tuple(dst)] = kind[tuple(src)]
+            on = (kind != 0) & (nb == 0)
+            mask |= (on.astype(np.int16) << d)
+        solid_with = np.argwhere(mask > 0)
+        base = np.full(self.shape, -1, dtype=np.int32)
+        counts = np.array([bin(int(m)).count("1") for m in mask[tuple(solid_with.T)]], dtype=np.int64)
+        starts = np.concatenate([[0], np.cumsum(counts)[:-1]]) if len(counts) else np.zeros(0, dtype=np.int64)
+        base[tuple(solid_with.T)] = starts
+        for (i, j, k), m in zip(solid_with, mask[tuple(solid_with.T)]):
+            for d in range(6):
+                if (int(m) >> d) & 1:
+                    cells.append((i, j, k))
+                    dirs.append(d)
+        self.n_faces = len(cells)
+        self.face_cells_np = np.array(cells, dtype=np.int32).reshape(-1, 3)
+        self.face_dirs_np = np.array(dirs, dtype=np.int32)
+        nf = max(self.n_faces, 1)
+        self.face_cell = wp.array(self.face_cells_np if self.n_faces else np.zeros((1, 3), np.int32), dtype=wp.vec3i, device=dev)
+        self.face_dir = wp.array(self.face_dirs_np if self.n_faces else np.zeros(1, np.int32), dtype=int, device=dev)
+        self.face_base = wp.array(base, dtype=int, device=dev)
+        self.face_mask = wp.array(mask.astype(np.int8), dtype=wp.int8, device=dev)
+        gaps = layer_gaps(lat.h / 2, K.LAYER)
+        self.gaps = K.vec8(*[float(g) for g in gaps])
+        start = lat.t0[tuple(self.face_cells_np.T)] if self.n_faces else np.zeros(1)
+        self.layer = wp.array(np.repeat(np.asarray(start, np.float32)[:, None], K.LAYER, axis=1), dtype=float, device=dev)
+        hotf = lat.kind[tuple(self.face_cells_np.T)] == 2 if self.n_faces else np.zeros(1, bool)
+        tf = np.where(hotf, lat.hot_c, start).astype(np.float32) if self.n_faces else np.zeros(1, np.float32)
+        self.t_face = wp.array(tf, dtype=float, device=dev)
+        epsf = lat.eps[tuple(self.face_cells_np.T)].astype(np.float32) if self.n_faces else np.zeros(1, np.float32)
+        self.eps_face = wp.array(epsf, dtype=float, device=dev)
+        self.conv_h = wp.zeros(nf, dtype=float, device=dev)
+        self.back_q = wp.zeros(nf, dtype=float, device=dev)
+        self.irr = wp.zeros(nf, dtype=float, device=dev)
+        self.jface = wp.zeros(nf, dtype=float, device=dev)
+        self.air_ha = wp.zeros(self.shape, dtype=float, device=dev)
+        self.air_hat = wp.zeros(self.shape, dtype=float, device=dev)
+        self.solid_q = wp.zeros(self.shape, dtype=float, device=dev)
+        self.hits = wp.zeros((nf, K.RAYS), dtype=int, device=dev)
+        if self.n_faces:
+            dirs_ = wp.array(face_directions(K.RAYS), dtype=wp.vec3, device=dev)
+            wp.launch(K.cast_rays, (self.n_faces, K.RAYS), [self.face_cell, self.face_dir, dirs_, self.kind,
+                                                             self.face_base, self.face_mask, self.hits], device=dev)
+        self.fire_view = wp.zeros(nf, dtype=float, device=dev)
+        fire = lat.fire
+        if fire is not None and self.n_faces:
+            centre = wp.vec3(*[0.5 * (a + b) for a, b in zip(fire.lo, fire.hi)])
+            wp.launch(K.view_fire, self.n_faces, [self.face_cell, self.face_dir, self.kind, centre, wp.vec3i(*fire.lo),
+                                                  wp.vec3i(*fire.hi), self.fire_view], device=dev)
+            view = self.fire_view.numpy() / (lat.h * lat.h)
+            self.fire_view = wp.array(view.astype(np.float32), dtype=float, device=dev)
+        amb = self.lat.ambient_c + 273.15
+        self.sky = float(K.SIGMA * amb ** 4)
+        # irradiance at the start: what the faces see as they start
+        if self.n_faces:
+            self.radiate()
+
+    # ---------------------------------------------------------------- the steps
+
+    def _dot(self, a, b, out):
+        """``out[0] += a . b`` (zero ``out`` first), a block of K.TILE cells adding once."""
+        self.wp.launch_tiled(self.K.dot, dim=[self.blocks], inputs=[a.reshape(-1), b.reshape(-1), out],
+                             block_dim=self.K.TILE, device=self.device)
+
+    def project(self):
+        """Make the velocities divergence-free: solve ``A phi = b`` by Jacobi-preconditioned CG, warm-started.
+
+        On CUDA the whole solve is one CUDA graph, captured on the first call and replayed after: the loop runs
+        on the device (``wp.capture_while``), testing the residual every iteration, with no read by the host. At
+        10 cm cells Python launching ~8 kernels an iteration, and waiting on each test, was half of every step."""
+        wp = self.wp
+        if self._project_graph is None and self.device.startswith("cuda"):
+            with wp.ScopedCapture(device=self.device) as capture:
+                self._project_body()
+            self._project_graph = capture.graph
+        if self._project_graph is not None:
+            wp.capture_launch(self._project_graph)
+        else:
+            self._project_body()
+
+    def cg_last(self) -> int:
+        """How many CG iterations the last pressure solve took (reads the device)."""
+        return int(self.cg_count.numpy()[0])
+
+    def _project_body(self):
+        wp, K = self.wp, self.K
+        dev, h = self.device, self.lat.h
+        u, v, w = self.vel
+        wp.launch(K.divergence, self.shape, [u, v, w, self.kind, h, self.b], device=dev)
+        # r = b - A phi (warm start)
+        wp.launch(K.laplace, self.shape, [self.phi, self.kind, self.sides_open, self.ap], device=dev)
+        wp.copy(self.r, self.b)
+        wp.launch(K.subtract, self.shape, [self.r, self.ap], device=dev)
+        wp.launch(K.precondition, self.shape, [self.r, self.diag, self.z], device=dev)
+        wp.copy(self.p, self.z)
+        self.s1.zero_()
+        self._dot(self.r, self.z, self.s1)      # rz
+        self.sbb.zero_()
+        self._dot(self.b, self.b, self.sbb)
+        self.srr.zero_()
+        self._dot(self.r, self.r, self.srr)
+        self.cg_count.zero_()
+        wp.launch(K.cg_go_on, 1, [self.sbb, self.srr, self.cg_count, CG_MAX, CG_TOL * CG_TOL, 0, self.cg_cond], device=dev)
+        wp.capture_while(self.cg_cond, self._cg_iteration)
+        for axis, a in enumerate(self.vel):
+            wp.launch(K.subtract_gradient, a.shape, [a, self.phi, self.kind, self.fixed[axis], axis, self.sides_open], device=dev)
+
+    def _cg_iteration(self):
+        wp, K, dev = self.wp, self.K, self.device
+        wp.launch(K.laplace, self.shape, [self.p, self.kind, self.sides_open, self.ap], device=dev)
+        self.s2.zero_()
+        self._dot(self.p, self.ap, self.s2)
+        wp.launch(K.axpy_pair, self.shape, [self.s1, self.s2, self.p, self.ap, self.phi, self.r], device=dev)
+        wp.launch(K.precondition, self.shape, [self.r, self.diag, self.z], device=dev)
+        self.s3.zero_()
+        self._dot(self.r, self.z, self.s3)      # rz new
+        wp.launch(K.new_direction, self.shape, [self.s3, self.s1, self.z, self.p], device=dev)
+        wp.copy(self.s1, self.s3)
+        self.srr.zero_()
+        self._dot(self.r, self.r, self.srr)
+        wp.launch(K.cg_go_on, 1, [self.sbb, self.srr, self.cg_count, CG_MAX, CG_TOL * CG_TOL, 1, self.cg_cond], device=dev)
+
+    def carry(self, values, dt: float):
+        """Carries each value with the air, conservatively (what one cell loses its neighbour gains), in as many
+        sub-steps as keep the fastest face under one cell per sub-step."""
+        wp, K = self.wp, self.K
+        dev, h = self.device, self.lat.h
+        self.vmax.zero_()
+        for a in self.vel:
+            wp.launch(K.fastest, a.shape, [a, self.vmax], device=dev)
+        vmax = float(self.vmax.numpy()[0])
+        n = max(1, math.ceil(vmax * dt / (0.9 * h)))
+        self.substeps.append(n)
+        sub = dt / n
+        for c, outside in values:
+            for _ in range(n):
+                for axis, a in enumerate(self.vel):
+                    wp.launch(K.face_flux, a.shape, [c, self.kind, a, axis, sub / h, outside, self.flux[axis]], device=dev)
+                wp.launch(K.apply_flux, self.shape, [c, self.kind, self.flux[0], self.flux[1], self.flux[2], sub / h], device=dev)
+
+    def radiate(self):
+        wp, K = self.wp, self.K
+        dev = self.device
+        wp.launch(K.radiosity, self.n_faces, [self.t_face, self.eps_face, self.irr, self.jface], device=dev)
+        wp.launch(K.irradiate, self.n_faces, [self.hits, self.jface, self.sky, self.sky, self.fire_view, self.released,
+                                              RADIANT, self.irr], device=dev)
+
+    def step(self, dt: float):
+        wp, K = self.wp, self.K
+        dev, h = self.device, self.lat.h
+        shape = self.shape
+        u, v, w = self.vel
+        amb = float(self.lat.ambient_c)
+        # --- the air: carried, pushed up, mixed, made divergence-free
+        for axis, a in enumerate(self.vel):
+            wp.launch(K.advect_face, a.shape, [a, axis, u, v, w, dt / h, self.wind, self.ground_wind, h, self.vel_tmp[axis]], device=dev)
+        fire = self.lat.fire
+        carried = [(self.t, amb)] + ([(self.o2, O2_AMBIENT), (self.soot, 0.0), (self.fuel, 0.0)] if fire is not None else [])
+        self.carry(carried, dt)
+        for axis in range(3):
+            self.vel[axis].assign(self.vel_tmp[axis])
+        if fire is not None:
+            self.released.zero_()
+            size = tuple(b - a for a, b in zip(fire.lo, fire.hi))
+            self.wanted = fire.wanted_w(self.time + dt)
+            wp.launch(K.release_fuel, size, [self.t, self.fuel, self.kind, wp.vec3i(*fire.lo), self.wanted,
+                                             float(int(np.prod(size))), dt, h ** 3], device=dev)
+            wp.launch(K.combust, shape, [self.t, self.o2, self.fuel, self.soot, self.kind, dt, h ** 3, 1.0 - RADIANT,
+                                         self.released], device=dev)
+        wp.launch(K.buoyancy, (shape[0], shape[1], shape[2] + 1), [self.vel[2], self.t, self.kind, dt, amb + 273.15], device=dev)
+        wp.launch(K.eddy_viscosity, shape, [u, v, w, self.kind, h, CS, AIR_NU, self.nu], device=dev)
+        for axis, a in enumerate(self.vel):
+            self.vel_src[axis].assign(a)
+            for _ in range(SWEEPS // 2):
+                wp.launch(K.diffuse_face, a.shape, [a, self.vel_src[axis], self.fixed[axis], self.nu, axis, dt / (h * h), self.vel_tmp[axis]], device=dev)
+                wp.launch(K.diffuse_face, a.shape, [self.vel_tmp[axis], self.vel_src[axis], self.fixed[axis], self.nu, axis, dt / (h * h), a], device=dev)
+            wp.launch(K.hold_faces, a.shape, [a, self.fixed[axis], self.held[axis]], device=dev)
+        self.project()
+        # --- heat: the faces, the air in front of them, the solids behind
+        if self.n_faces:
+            wp.launch(K.surface_layer, self.n_faces, [self.face_cell, self.face_dir, self.kind, self.t, self.k, self.rhoc, self.eps,
+                                                      u, v, w, self.irr, self.gaps, dt, float(self.lat.hot_c),
+                                                      self.layer, self.t_face, self.conv_h, self.back_q], device=dev)
+            self.air_ha.zero_()
+            self.air_hat.zero_()
+            self.solid_q.zero_()
+            wp.launch(K.gather_faces, self.n_faces, [self.face_cell, self.face_dir, self.t_face, self.conv_h, self.back_q, h * h,
+                                                     self.air_ha, self.air_hat, self.solid_q], device=dev)
+            wp.launch(K.air_from_faces, shape, [self.t, self.kind, self.air_ha, self.air_hat, dt, h ** 3], device=dev)
+        self.t_old.assign(self.t)
+        for _ in range(SWEEPS // 2):
+            wp.launch(K.conduct, shape, [self.t, self.t_old, self.kind, self.k, self.rhoc, self.solid_q, dt, h, self.t_tmp], device=dev)
+            wp.launch(K.conduct, shape, [self.t_tmp, self.t_old, self.kind, self.k, self.rhoc, self.solid_q, dt, h, self.t], device=dev)
+        alpha = AIR_K / (1.2 * AIR_CP)
+        self.t_old.assign(self.t)
+        for _ in range(SWEEPS // 2):
+            wp.launch(K.diffuse_air, shape, [self.t, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, self.t_tmp], device=dev)
+            wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), amb, self.t], device=dev)
+        if fire is not None:
+            for a, outside in ((self.o2, O2_AMBIENT), (self.soot, 0.0), (self.fuel, 0.0)):
+                self.t_old.assign(a)
+                for _ in range(SWEEPS // 2):
+                    wp.launch(K.diffuse_air, shape, [a, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), outside, self.t_tmp], device=dev)
+                    wp.launch(K.diffuse_air, shape, [self.t_tmp, self.t_old, self.kind, self.nu, PRT, alpha, dt / (h * h), outside, a], device=dev)
+        if self.n_faces:
+            self.radiate()
+        self.time += dt
+
+    # ---------------------------------------------------------------- reading
+
+    def temperature(self) -> np.ndarray:
+        return self.t.numpy()
+
+    def velocity(self) -> np.ndarray:
+        out = self.wp.zeros((*self.shape, 3), dtype=float, device=self.device)
+        u, v, w = self.vel
+        self.wp.launch(self.K.cell_velocity, self.shape, [u, v, w, self.kind, out], device=self.device)
+        return out.numpy()
+
+    def faces(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(cells (n, 3), directions (n,), face temperatures °C (n,))."""
+        return self.face_cells_np, self.face_dirs_np, self.t_face.numpy()[:self.n_faces]
+
+    def fire_state(self) -> tuple[float, float]:
+        """The heat the fire released in the last step and the heat it asked for (W): less released than
+        asked is a fire short of air (its fuel goes unburnt, with the flow)."""
+        return float(self.released.numpy()[0]), float(self.wanted)
+
+    def unburnt(self) -> np.ndarray:
+        return self.fuel.numpy()
+
+    def smoke(self) -> np.ndarray:
+        """The share of light one metre of the air stops: ``1 - exp(-8700 x soot kg/m3)``; NaN in solids."""
+        t = self.t.numpy().astype(np.float64)
+        rho = 101325.0 * 0.02896 / (8.314462618 * (t + 273.15))
+        out = 1.0 - np.exp(-8700.0 * np.maximum(self.soot.numpy(), 0.0) * rho)
+        out[self.lat.kind != 0] = np.nan
+        return out
+
+    def oxygen(self) -> np.ndarray:
+        return self.o2.numpy()
+
+    def irradiance(self) -> np.ndarray:
+        return self.irr.numpy()[:self.n_faces]
+
+
+# ====================================================================================== the run folder
+
+def _complete(m: dict) -> bool:
+    return all(m.get(k) is not None for k in ("densityKgPerM3", "conductivityWPerMK", "specificHeatJPerKgK", "emissivity"))
+
+
+def one_material(mats: list[dict]) -> Optional[dict]:
+    """An element's matter as one solid: its one material, or its layers together (density by thickness,
+    heat capacity by mass, conductivity in series, emissivity of the first). None when any says too little."""
+    if not mats or not all(_complete(m) for m in mats):
+        return None
+    if len(mats) == 1:
+        m = mats[0]
+        return {"name": m["name"], "rho": m["densityKgPerM3"], "k": m["conductivityWPerMK"], "cp": m["specificHeatJPerKgK"], "eps": m["emissivity"]}
+    if not all(m.get("thicknessM") for m in mats):
+        return None
+    th = np.array([m["thicknessM"] for m in mats], dtype=np.float64)
+    mass = th * np.array([m["densityKgPerM3"] for m in mats], dtype=np.float64)
+    return {"name": " + ".join(m["name"] for m in mats), "rho": float(mass.sum() / th.sum()),
+            "k": float(th.sum() / sum(ti / m["conductivityWPerMK"] for ti, m in zip(th, mats))),
+            "cp": float(sum(mi * m["specificHeatJPerKgK"] for mi, m in zip(mass, mats)) / mass.sum()), "eps": mats[0]["emissivity"]}
+
+
+def solid_cells(surface: np.ndarray, owners: np.ndarray, room_boxes) -> tuple[np.ndarray, np.ndarray]:
+    """The solid cells and their owners. Air is what reaches the grid's sides or top or fills a room's box;
+    the rest is solid, each cell owned by the nearest owned surface cell."""
+    labels, _n = ndimage.label(surface == 0)
+    air = set(np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
+                                        labels[:, -1].ravel(), labels[:, :, -1].ravel()])).tolist())
+    for lo, hi in room_boxes:
+        inside = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        found, counts = np.unique(inside[inside > 0], return_counts=True)
+        air |= {lab for lab, c in zip(found.tolist(), counts.tolist()) if c >= ROOM_AIR_SHARE * inside.size}
+    air.discard(0)
+    solid = ~np.isin(labels, list(air))
+    _d, idx = ndimage.distance_transform_edt(owners <= 0, return_indices=True)
+    return solid, np.where(solid, owners[idx[0], idx[1], idx[2]], 0).astype(np.int64)
+
+
+def cloud_cells(mask: np.ndarray, others: np.ndarray, step: int, near: Optional[np.ndarray] = None) -> np.ndarray:
+    """An element's cells to show: those facing air or another element, one per ``step``-cell bin, every one
+    inside ``near``, and the one deepest inside it."""
+    inner = ndimage.binary_erosion(mask, structure=ndimage.generate_binary_structure(3, 1), border_value=1)
+    face = mask & ~(inner & ~others)
+    face = mask & ~inner if face.sum() == 0 else face
+    cells = np.argwhere(face)
+    _u, first = np.unique(cells // max(1, step), axis=0, return_index=True)
+    picked = cells[np.sort(first)]
+    if near is not None:
+        close = cells[near[tuple(cells.T)]]
+        if len(close):
+            picked = np.unique(np.vstack([picked, close]), axis=0)
+    depth = ndimage.distance_transform_edt(mask)
+    deepest = np.array(np.unravel_index(int(np.argmax(depth)), mask.shape))
+    if not (picked == deepest).all(axis=1).any():
+        picked = np.vstack([picked, deepest[None, :]])
+    return picked
+
+
+def plan_axes(points: np.ndarray) -> np.ndarray:
+    xy = points[:, :2] - points[:, :2].mean(axis=0)
+    if len(xy) < 3 or np.allclose(xy, 0):
+        return np.eye(3)
+    w, v = np.linalg.eigh(xy.T @ xy)
+    along = np.array([*v[:, int(np.argmax(w))], 0.0])
+    along /= np.linalg.norm(along)
+    up = np.array([0.0, 0.0, 1.0])
+    return np.array([along, np.cross(up, along), up])
+
+
+def box_record(points: np.ndarray, axes: np.ndarray, grow: float) -> dict:
+    local = points @ axes.T
+    lo, hi = local.min(axis=0) - grow, local.max(axis=0) + grow
+    return {"origin": [round(float(v), 6) for v in lo @ axes], "axes": [[round(float(c), 9) for c in a] for a in axes],
+            "sizeM": [round(float(v), 6) for v in np.maximum(hi - lo, 0.01)]}
+
+
+def raw_in(box: dict, points: np.ndarray) -> np.ndarray:
+    axes, origin, size = np.array(box["axes"]), np.array(box["origin"]), np.array(box["sizeM"])
+    local = (points - origin) @ axes.T / size
+    return np.round(np.clip(local, 0.0, 1.0) * 65535.0).astype("<u2")
+
+
+def _npy(path: Path) -> np.ndarray:
+    return np.load(path, allow_pickle=False)
+
+
+def _npy_bytes(a: np.ndarray, descr: str) -> bytes:
+    import io
+    buf = io.BytesIO()
+    np.save(buf, np.ascontiguousarray(a.astype(descr)), allow_pickle=False)
+    return buf.getvalue()
+
+
+def solve(run: Path) -> None:
+    """Reads ``<run>/in``, runs the lattice, writes ``<run>/out`` (contract sim-solver 1.14)."""
+    started = time.perf_counter()
+    run = Path(run)
+    scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
+    info = json.loads((run / "in" / "run.json").read_text(encoding="utf-8"))
+    inputs = scenario["inputs"]
+    model = run / "in" / "model"
+    vox = json.loads((model / "voxels.json").read_text(encoding="utf-8"))
+    if "owners" not in vox:
+        raise SimError("needs", "voxels must be exported with owners: true")
+    surface = _npy(model / vox["file"]).astype(np.uint8)
+    owners = _npy(model / vox["owners"]).astype(np.int64)
+    items = json.loads((model / "materials.json").read_text(encoding="utf-8"))["items"]
+    elements = vox["elements"]
+    if [e["globalId"] for e in elements] != [m["globalId"] for m in items]:
+        raise SimError("materials", "materials.json and voxels.json do not list the same elements in the same order")
+    spaces = json.loads((model / "spaces.json").read_text(encoding="utf-8"))
+    cell = float(vox["cellM"])
+    hot_c, start_c, ambient_c = float(inputs["hot_c"]), float(inputs["start_c"]), float(inputs["ambient_c"])
+    duration, frame_s, dt = float(inputs["duration_s"]), float(inputs["frame_s"]), float(inputs["dt_s"])
+    if frame_s < dt:
+        raise SimError("inputs.frame_s", f"{frame_s:g} s between pictures is shorter than the step of {dt:g} s")
+    margin, above = float(inputs["margin_m"]), float(inputs["above_m"])
+    fire_kw = float(inputs.get("fire_kw", 0.0))
+    hot_refs = list(inputs.get("hot", []))
+    if fire_kw <= 0 and not hot_refs:
+        raise SimError("inputs", "nothing to simulate: give a fire (fire_kw and fire_at) or hot elements")
+    if fire_kw > 0 and "fire_at" not in inputs:
+        raise SimError("inputs.fire_at", "a fire needs fire_at, the point it stands on")
+    assumptions: list[str] = []
+    events: list[dict] = []
+
+    by_name: dict[str, list[int]] = {}
+    for n, e in enumerate(elements, start=1):
+        by_name.setdefault(e["ref"], []).append(n)
+        by_name.setdefault(e["globalId"], []).append(n)
+    hot: list[int] = []
+    for i, ref in enumerate(hot_refs):
+        if ref not in by_name:
+            raise SimError(f"inputs.hot[{i}]", f"the model has no element '{ref}' with geometry")
+        hot += by_name[ref]
+    hot = sorted(set(hot))
+
+    # --- the lattice, padded with air
+    pad_side, pad_top = int(round(margin / cell)), int(round(above / cell))
+    nx0, ny0, nz0 = surface.shape
+    nx, ny, nz = nx0 + 2 * pad_side, ny0 + 2 * pad_side, nz0 + pad_top
+    if nx * ny * nz > MAX_CELLS:
+        raise SimError("inputs.cell_m", f"{nx} x {ny} x {nz} cells of {cell:g} m is more than {MAX_CELLS:,}: use a larger cell")
+    grid_s = np.zeros((nx, ny, nz), dtype=np.uint8)
+    grid_o = np.zeros((nx, ny, nz), dtype=np.int64)
+    grid_s[pad_side:pad_side + nx0, pad_side:pad_side + ny0, :nz0] = surface
+    grid_o[pad_side:pad_side + nx0, pad_side:pad_side + ny0, :nz0] = owners
+    origin = np.array(vox["origin"], dtype=np.float64) - np.array([pad_side, pad_side, 0]) * cell
+
+    def cell_of(p) -> np.ndarray:
+        return np.floor((np.asarray(p, dtype=np.float64) - origin) / cell).astype(np.int64)
+
+    rooms = []
+    for s in spaces["items"]:
+        outline = np.array(s["outline"], dtype=np.float64)
+        lo = np.array([outline[:, 0].min(), outline[:, 1].min(), s["floorM"]])
+        hi = np.array([outline[:, 0].max(), outline[:, 1].max(), s["floorM"] + s["heightM"]])
+        rooms.append({"ref": s["ref"], "lo": lo, "hi": hi})
+    room_cells = [(np.clip(cell_of(r["lo"]), 0, [nx, ny, nz]), np.clip(cell_of(r["hi"]) + 1, 0, [nx, ny, nz])) for r in rooms]
+    solid, whose = solid_cells(grid_s, grid_o, room_cells)
+
+    # --- matter per cell
+    kind = np.where(solid, 1, 0).astype(np.int8)
+    k = np.zeros(kind.shape)
+    rhoc = np.zeros(kind.shape)
+    eps = np.zeros(kind.shape)
+    inert, thin = [], []
+    mats: dict[int, dict] = {}
+    for o in sorted(set(np.unique(whose).tolist()) - {0}):
+        mask = whose == o
+        if o in hot:
+            kind[mask] = 2
+            mat = one_material(items[o - 1]["materials"])
+            eps[mask] = mat["eps"] if mat else 0.9
+            continue
+        mat = one_material(items[o - 1]["materials"])
+        if mat is None:
+            inert.append(elements[o - 1]["ref"])
+            k[mask], rhoc[mask], eps[mask] = 1e-6, 1e3, 0.9            # passes no heat, holds next to none
+            continue
+        mats[o] = mat
+        scale = 1.0
+        t_el = elements[o - 1].get("thicknessM")
+        if t_el is not None and 0 < t_el < cell:
+            scale = cell / t_el
+            thin.append(f"{elements[o - 1]['ref']} ({t_el * 1000:.0f} mm)")
+        k[mask] = mat["k"] * scale
+        rhoc[mask] = mat["rho"] * mat["cp"] / scale
+        eps[mask] = mat["eps"]
+    t0 = np.full(kind.shape, ambient_c)
+    t0[kind != 0] = start_c
+    for lo, hi in room_cells:
+        box = t0[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        box[kind[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] == 0] = start_c
+
+    fire = None
+    if fire_kw > 0:
+        at = cell_of(inputs["fire_at"])
+        side = max(1, int(round(float(inputs.get("fire_size_m", 0.5)) / cell)))
+        lo = (int(at[0] - side // 2), int(at[1] - side // 2), int(at[2]))
+        hi = (lo[0] + side, lo[1] + side, lo[2] + side)
+        if min(lo) < 0 or hi[0] > nx or hi[1] > ny or hi[2] > nz:
+            raise SimError("inputs.fire_at", "the fire's cube does not fit inside the domain")
+        if np.all(kind[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] != 0):
+            raise SimError("inputs.fire_at", "the fire's cube holds no air: it stands inside a solid")
+        fire = Fire(lo, hi, kw=fire_kw, growth_s=float(inputs.get("fire_growth_s", 0.0)))
+
+    wind_ms, wind_from = float(inputs.get("wind_ms", 0.0)), float(inputs.get("wind_from_deg", 270.0))
+    to = math.radians(wind_from + 180.0)
+    wind = (wind_ms * math.sin(to), wind_ms * math.cos(to))
+    lat = Lattice(kind, k, rhoc, eps, t0, cell, hot_c=hot_c, ambient_c=ambient_c, wind=wind, fire=fire)
+    sim = Simulation(lat)
+    print(f"ginnung.physics: {nx}x{ny}x{nz} = {nx * ny * nz:,} cells of {cell:g} m on {sim.device}, {sim.n_faces:,} faces on the air", flush=True)
+
+    # --- what the picture shows of the elements
+    out = run / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    step = max(1, int(round(POINT_STEP_M / cell)))
+    near = ndimage.binary_dilation(kind == 2, iterations=step) if (kind == 2).any() else None
+    if fire is not None:
+        firebox = np.zeros(kind.shape, bool)
+        firebox[fire.lo[0]:fire.hi[0], fire.lo[1]:fire.hi[1], fire.lo[2]:fire.hi[2]] = True
+        near = ndimage.binary_dilation(firebox, iterations=2 * step) if near is None else near | ndimage.binary_dilation(firebox, iterations=2 * step)
+    owner_rows, cloud_c, cloud_o = [], [], []
+    for o in sorted(set(np.unique(whose).tolist()) - {0}):
+        if o not in mats and o not in hot:
+            continue
+        mask = whose == o
+        cells = cloud_cells(mask, solid & ~mask, step, near)
+        centres = origin + (np.argwhere(mask) + 0.5) * cell
+        axes = plan_axes(centres)
+        owner_rows.append({"ref": elements[o - 1]["ref"], "globalId": elements[o - 1]["globalId"] or None, "in": "element",
+                           **box_record(centres, axes, cell / 2)})
+        cloud_c.append(cells)
+        cloud_o.append(np.full(len(cells), len(owner_rows) - 1))
+    pcells = np.vstack(cloud_c) if cloud_c else np.zeros((0, 3), dtype=np.int64)
+    pown = np.concatenate(cloud_o) if cloud_o else np.zeros(0, dtype=np.int64)
+    praw = np.zeros((len(pcells), 3), dtype="<u2")
+    pworld = origin + (pcells + 0.5) * cell
+    for o in np.unique(pown):
+        praw[pown == o] = raw_in(owner_rows[int(o)], pworld[pown == o])
+    if len(pcells) > 65535:
+        raise SimError("solids", f"{len(pcells)} points for the elements: more than 65,535")
+    flat_of = np.ravel_multi_index(tuple(pcells.T), kind.shape) if len(pcells) else np.zeros(0, np.int64)
+    fcells, _fdirs, _tf = sim.faces()
+    face_flat = np.ravel_multi_index(tuple(fcells.T), kind.shape) if len(fcells) else np.zeros(0, np.int64)
+
+    # --- the run
+    frames = int(math.floor(duration / frame_s + 1e-9)) + 1
+    per_frame = max(1, int(round(frame_s / dt)))
+    spans = {"air_t": [math.inf, -math.inf], "air_v": 0.0, "t": [math.inf, -math.inf], "smoke": 0.0}
+    hottest: dict[str, float] = {}
+    hrr: list[float] = []
+    short_at = None
+    progress = (out / "progress.jsonl").open("w", encoding="utf-8")
+
+    def write(name: str, f: int, data: np.ndarray, descr: str) -> None:
+        target = out / name / f"{f:05d}.npy"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_npy_bytes(data, descr))
+
+    last_t = last_v = None
+    for f in range(frames):
+        if f > 0:
+            released = wanted = 0.0
+            for _ in range(per_frame):
+                sim.step(dt)
+                if fire is not None:
+                    q, want = sim.fire_state()
+                    released += q
+                    wanted += want
+            hrr.append(released / per_frame)
+            if fire is not None and short_at is None and wanted > 0 and released < 0.9 * wanted:
+                short_at = round(sim.time, 3)
+        else:
+            hrr.append(0.0)
+        t = sim.temperature()
+        air_t = np.where(kind == 0, t, np.nan)
+        vel = sim.velocity()
+        known = air_t[np.isfinite(air_t)]
+        spans["air_t"] = [min(spans["air_t"][0], float(known.min())), max(spans["air_t"][1], float(known.max()))]
+        spans["air_v"] = max(spans["air_v"], float(np.linalg.norm(vel, axis=-1).max()))
+        write("air_t", f, air_t, "<f4")
+        write("air_v", f, vel, "<f4")
+        if fire is not None:
+            smoke = sim.smoke()
+            spans["smoke"] = max(spans["smoke"], float(np.nanmax(smoke)))
+            write("smoke", f, smoke, "<f4")
+        # a cell on the air shows its hottest face; any other its centre
+        _c, _d, tf = sim.faces()
+        surf = np.full(kind.size, -np.inf)
+        np.maximum.at(surf, face_flat, tf.astype(np.float64))
+        values = t.ravel()[flat_of].astype(np.float64)
+        sv = surf[flat_of]
+        values = np.where(np.isfinite(sv), sv, values)
+        values[kind.ravel()[flat_of] == 2] = hot_c
+        spans["t"] = [min(spans["t"][0], float(values.min(initial=math.inf))), max(spans["t"][1], float(values.max(initial=-math.inf)))]
+        for n, row in enumerate(owner_rows):
+            mine = values[pown == n]
+            if len(mine):
+                hottest[row["ref"]] = max(hottest.get(row["ref"], -math.inf), float(mine.max()))
+        write("solids/points", f, praw, "<u2")
+        write("solids/owner", f, pown, "<u2")
+        write("solids/t", f, values, "<f4")
+        last_t, last_v = air_t, vel
+        progress.write(json.dumps({"t": round(sim.time, 3), "of": duration}) + "\n")
+        progress.flush()
+        print(f"ginnung.physics: t = {sim.time:g} s of {duration:g}" + (f", fire {hrr[-1] / 1000:.0f} kW" if fire else "")
+              + f", air up to {float(known.max()):.0f} °C, {sim.substeps[-1] if sim.substeps else 1} sub-steps", flush=True)
+    progress.close()
+    _write_json = write_json
+    owners_path = out / "solids" / "owners.json"
+    _write_json(owners_path, owner_rows)
+
+    # --- events
+    end_t = round(sim.time, 3)
+    for r, (lo, hi) in zip(rooms, room_cells):
+        bt = last_t[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        bv = np.linalg.norm(last_v[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]], axis=-1)
+        if np.isfinite(bt).any():
+            events.append({"t": end_t, "kind": "end", "ref": r["ref"],
+                           "text": f"{r['ref']}: air {np.nanmin(bt):.0f} to {np.nanmax(bt):.0f} °C, fastest {float(bv.max()):.2f} m/s"})
+    for ref, tmax in sorted(hottest.items(), key=lambda kv: -kv[1])[:8]:
+        events.append({"t": end_t, "kind": "end", "ref": ref, "text": f"{ref}: hottest {tmax:.0f} °C"})
+    if fire is not None and short_at is not None:
+        events.append({"t": short_at, "kind": "fire", "text": f"the fire is short of air by {short_at:g} s: over a frame it released under 90 % of the heat asked for; the rest of its fuel goes unburnt with the flow"})
+    crossing = cell / max(spans["air_v"], 1e-6)
+    regime = ("the step is shorter than the time the air takes to cross a cell: the flow is followed as it moves"
+              if dt <= crossing else
+              f"the step ({dt:g} s) is longer than the air takes to cross a cell ({crossing:.2f} s at its fastest): the values the air carries are moved in sub-steps, but the flow itself only settles within each step (right for averages, not for a flickering plume)")
+    assumptions += [
+        f"ginnung.physics on one lattice of {cell:g} m cubes ({nx}x{ny}x{nz}), the model's voxels with {margin:g} m of air on every side and {above:g} m above; steps of {dt:g} s on {sim.device}",
+        regime,
+        "a solid is every cell inside the surfaces, owned by the nearest owned surface; an element of layers is one solid (density by thickness, heat capacity by mass, conductivity in series, emissivity of the first)",
+        "the air is incompressible with buoyancy against the outside air's temperature, Smagorinsky eddies (Cs 0.17, Prt 0.5), transparent to radiation; heat capacity 1005 J/kgK",
+        "every face on the air has a surface layer of 8 nodes from 1 mm to half a cell; convection h = max(1.31 dT^(1/3), 5.7 + 3.8 v) W/m²K; radiation between faces by 64 rays each, the sky and ground beyond at the outside temperature",
+        f"the rooms' air and the solids start at {start_c:g} °C, the air outside at {ambient_c:g} °C" + (f"; a wind of {wind_ms:g} m/s from {wind_from:g}° (north along the model's +Y)" if wind_ms else "; no wind"),
+        "every property of a solid is the model's (materials.json); none is filled in",
+    ]
+    if hot:
+        assumptions.append(", ".join(elements[o - 1]["ref"] for o in hot[:8]) + f" held at {hot_c:g} °C on every face")
+    if fire is not None:
+        assumptions.append(f"a fire of {fire_kw:g} kW" + (f" growing as 1000 (t / {fire.growth_s:g})² kW" if fire.growth_s else " from the start")
+                           + f" gives off fuel over a cube of {(fire.hi[0] - fire.lo[0]) * cell:g} m; the fuel burns where it meets oxygen above 0.15 (20 MJ/kg, 13.1 MJ per kg of oxygen); "
+                           "30 % of the heat is radiated from the cube's middle as from a point, 70 % stays in the air; soot 0.05 kg per kg of fuel; the smoke does not radiate")
+    if thin:
+        assumptions.append("thinner than a cell, kept as cells that resist and hold heat across them as their real thickness does (along them heat passes too easily): " + ", ".join(thin[:16]))
+    if inert:
+        assumptions.append(f"{len(inert)} element(s) state no complete material and pass no heat: " + ", ".join(inert[:16]))
+    events = [{"t": 0.0, "kind": "assumed", "text": a} for a in assumptions] + events
+    events.sort(key=lambda e: e["t"])
+    (out / "events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+
+    def span(s) -> list[float]:
+        return [0.0, 0.0] if not math.isfinite(s[0]) else [math.floor(s[0] * 1e4) / 1e4, math.ceil(s[1] * 1e4) / 1e4]
+
+    items_out = [{"id": "air_t", "kind": "field", "on": "grid", "quantity": "air_temperature", "unit": "degC", "dtype": "<f4",
+                  "scale": 1, "offset": 0, "range": span(spans["air_t"])},
+                 {"id": "air_v", "kind": "vectors", "on": "grid", "quantity": "air_velocity", "unit": "m/s", "dtype": "<f4",
+                  "range": [0.0, math.ceil(spans["air_v"] * 1e4) / 1e4]},
+                 {"id": "solids", "kind": "cloud", "owners": "solids/owners.json",
+                  "values": [{"id": "t", "quantity": "temperature", "unit": "degC", "range": span(spans["t"]), "tolerance": TOLERANCE_T}]}]
+    if fire is not None:
+        items_out.append({"id": "smoke", "kind": "field", "on": "grid", "quantity": "smoke_density", "unit": "1", "dtype": "<f4",
+                          "scale": 1, "offset": 0, "range": [0.0, math.ceil(spans["smoke"] * 1e4) / 1e4]})
+        write_json(out / "hrr.json", {"series": [{"id": "hrr", "quantity": "heat_flow", "unit": "W", "v": [round(v, 1) for v in hrr]}]})
+        items_out.append({"id": "hrr", "kind": "series", "file": "hrr.json"})
+    items_out.append({"id": "events", "kind": "events", "file": "events.jsonl"})
+    solver = info["solver"]
+    storeys = sorted(({"ref": s["ref"], "globalId": s["globalId"], "elevationM": float(s["elevationM"])} for s in spaces.get("storeys", [])),
+                     key=lambda s: s["elevationM"])
+    write_json(out / "result.json", {
+        "result": "1.0", "runId": info["runId"], "title": scenario["title"],
+        "sim": {"solver": solver["id"], "version": solver["version"], "solverSha256": solver["sha256"], "level": info["level"],
+                "method": solver["method"], "scenario": scenario["name"], "scenarioSha256": info["scenarioSha256"],
+                "modelCommit": info["modelCommit"], "inputsSha256": info["inputsSha256"],
+                "device": "gpu" if sim.device.startswith("cuda") else "cpu", "wallS": round(time.perf_counter() - started, 2)},
+        "frame": "z-up", "units": "m", "storeys": storeys,
+        "time": {"t0": 0.0, "dt": frame_s, "frames": frames, "complete": True},
+        "compression": "none",
+        "grid": {"origin": [round(float(v), 6) for v in origin], "cellM": cell, "shape": [nx, ny, nz]},
+        "items": items_out})
+
+
