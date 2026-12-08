@@ -731,6 +731,20 @@ lite-step sim add openfoam.air            # then a scenario with "solver": "open
 - **Cell averages.** A temperature is the mean over a cell of `cell_m`. Heat gets only millimetres into wood in minutes, so the cell of a log next to a 900 °C frame reads a few hundred degrees after half an hour while its face is far hotter.
 - **Not yet:** the age of the air (OpenFOAM's source terms cannot weigh it by the gas's density without compiled code), wind, sun, moisture, fire.
 
+## 3c-bis. Signing in from this computer (`tools/auth`)
+
+```bash
+lite-step auth login                  # production; --api <https address> for another (`staging` reads GINNUNG_STAGING_API)
+lite-step auth status                 # who, where, until when (--json for tools)
+lite-step auth logout                 # revokes the token at Ginnung and forgets it here
+```
+
+- **How.** The device flow (contract `device-auth`): the command prints a short code and opens Ginnung's sign-in page; you sign in there, check the code matches and approve. Nothing is typed into the terminal. The command then trades the WorkOS session for a Ginnung **device token** (30 days, `POST /auth/device/exchange`) and forgets the session.
+- **Where the token lives.** The operating system's keychain: Windows Credential Manager (`ginnung:<api>`), the macOS login keychain, or Secret Service through `secret-tool` on Linux. Without one, `--allow-file` writes `~/.ginnung/client-token.json` (mode 0600) instead; without that flag it refuses. `~/.ginnung/auth.json` holds this computer's device id and who is signed in where, never a token.
+- **Renewal.** A tool asking for the token renews it once it is a day old (`/auth/device/renew`), so a computer in use stays signed in. Offline, the current token is used until it expires, with a warning. A token Ginnung refused (revoked in Connected apps, account gone) signs this computer out.
+- **One per computer.** Signing in again replaces the earlier token for this computer; Connected apps in the app lists it by this computer's name and can revoke it.
+- Used by `lite-step project` (below). The VS Code extension, Blender and Datum are to read the same keychain entry next.
+
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 
 ```bash
@@ -739,7 +753,7 @@ lite-step project push my-project -m "feat(model): a wider door"
 lite-step project pull my-project
 ```
 
-- It speaks **Ginnung's API**, not a socket on this machine. Each command asks for a short-lived Git token (`POST /git/tokens`, read scope for clone and pull, write scope for push) with your client token: `GINNUNG_CLIENT_TOKEN`, or `~/.ginnung/client-token.json` as signing in from VS Code writes it (`{"token", "apiBaseUrl"}`).
+- It speaks **Ginnung's API**, not a socket on this machine. Each command asks for a short-lived Git token (`POST /git/tokens`, read scope for clone and pull, write scope for push) with your client token: `GINNUNG_CLIENT_TOKEN`, else the one `lite-step auth login` keeps in this computer's keychain (section 3c-bis), else `~/.ginnung/client-token.json` (`{"token", "apiBaseUrl"}`). Signed out, it says so and names `lite-step auth login`.
 - **The Git token is in no argument and in no file.** Git gets it from a credential helper that reads the environment of that one command; the clone's remote `ginnung` is the plain address.
 - A project made in the app and cloned before its first build has no `ginnung.json` yet. `clone` then writes the one Ginnung's token reply names, as given, and says so; your first push commits it. It never makes one up, and never replaces one the repository carries.
 - `push` stages everything, commits when something changed (`-m`, else "Update the model") and pushes `HEAD` to the project's `main`. The project is the one `ginnung.json` names.
