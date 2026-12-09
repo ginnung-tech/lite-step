@@ -1,6 +1,6 @@
 // The local agent's BCF tools (ARCHITECTURE §5m): against a fake BCF server,
-// in-process and as the bundled stdio MCP server, directly and through the
-// VS Code broker. The token must never show up in a result or a log.
+// in-process and as the bundled stdio MCP server, with a given token and with
+// this computer's sign-in (lite-step auth). The token must never show up in a result or a log.
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,11 +10,11 @@ import * as path from "node:path";
 import * as readline from "node:readline";
 import { PassThrough } from "node:stream";
 import { BcfClient, BcfError, type BcfTransport, DirectTransport, isAllowedBcfRoute, sameBcfBase } from "../src/bcf-client";
-import { BrokerTransport, FallbackTransport, resolveTransport } from "../src/bcf-mcp";
+import { FallbackTransport, SignedInTransport, resolveTransport } from "../src/bcf-mcp";
+import type { AuthRunner, ExecImpl } from "../src/ginnung-auth";
 import { serveMcp } from "../src/mcp-stdio";
 import { callTool, type ToolContext } from "../src/bcf-tools";
 import { parseGinnungProject } from "../src/ginnung-project";
-import { GitCredentialBroker } from "../src/git-credential-broker";
 import { CAPTURED, EXPIRED, ME, PNG, T_MINE, T_NOLABEL, T_OTHER, T_RESOLVED, TOKEN, VP, VP_NOSNAP, startFakeBcf, type FakeBcf } from "./fake-bcf";
 import { VENDORED, contractsDir, driftFrom, fixture, writeFields } from "./bcf-fixtures";
 
@@ -411,10 +411,10 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     });
   });
 
-  test("auth failure: an expired token says to mint a new one; silence (the tarpit) times out with the same advice", async () => {
+  test("auth failure: an expired token says to sign in again; silence (the tarpit) times out with the same advice", async () => {
     const expired = await callTool(client(EXPIRED), "list_issues", {}, ctx());
     assert.equal(!expired.ok && expired.kind, "auth");
-    assert.match(!expired.ok ? expired.error : "", /token expired.*Mint a new client token/s);
+    assert.match(!expired.ok ? expired.error : "", /token expired.*Sign in again/s);
     const silent = await callTool(client("tok-wrong", 300), "get_issue", { topic: T_MINE }, ctx());
     assert.equal(!silent.ok && silent.kind, "timeout");
     assert.match(!silent.ok ? silent.error : "", /missing or invalid token/);
@@ -470,7 +470,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.ok(!sameBcfBase("https://api.example.com/TenantA/bcf/2.1", "https://api.example.com/tenanta/bcf/2.1"));
   });
 
-  test("a write is never replayed on the standalone tier after the broker may have sent it", async () => {
+  test("a write is never replayed on the next tier once a tier may have sent it", async () => {
     let second = 0;
     const spy: BcfTransport = {
       request: async () => {
@@ -478,22 +478,22 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
         return { status: 201, contentType: "application/json", body: Buffer.from("{}"), etag: null };
       },
     };
-    const brokerFailed = (async () => new Response(JSON.stringify({ code: "transport", message: "upstream dropped" }), { status: 502 })) as typeof fetch;
-    const viaBroker = new FallbackTransport([new BrokerTransport({ port: 1, secret: "s", pid: 0, apiBaseUrl: "" }, brokerFailed), spy]);
-    await assert.rejects(viaBroker.request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" }), (e: unknown) => e instanceof BcfError && e.kind === "server");
+    const brokeMidway: BcfTransport = { request: async () => { throw new BcfError("server", "the connection broke mid-request"); } };
+    const t = new FallbackTransport([brokeMidway, spy]);
+    await assert.rejects(t.request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" }), (e: unknown) => e instanceof BcfError && e.kind === "server");
     assert.equal(second, 0);
 
-    // A broker that is not running at all (connection refused) is certainly unsent: the next tier answers.
-    const closed = await new Promise<number>((resolve) => {
-      const srv = require("node:net").createServer();
-      srv.listen(0, "127.0.0.1", () => {
-        const port = srv.address().port;
-        srv.close(() => resolve(port));
-      });
-    });
-    const absent = new FallbackTransport([new BrokerTransport({ port: closed, secret: "s", pid: 0, apiBaseUrl: "" }), spy]);
-    await absent.request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" });
+    // A tier that is not signed in certainly sent nothing: the next tier answers.
+    const notSignedIn: BcfTransport = { request: async () => { throw new BcfError("not_signed_in", "no sign-in"); } };
+    await new FallbackTransport([notSignedIn, spy]).request("POST", `/projects/P0003/topics/${T_MINE}/comments`, { comment: "x" });
     assert.equal(second, 1);
+  });
+
+  test("a route outside the agent's tools is refused before any tier runs", async () => {
+    let reached = 0;
+    const spy: BcfTransport = { request: async () => { reached++; return { status: 200, contentType: "", body: Buffer.alloc(0), etag: null }; } };
+    await assert.rejects(new FallbackTransport([spy]).request("DELETE", `/projects/P0003/topics/${T_MINE}`), (e: unknown) => e instanceof BcfError && e.kind === "bad_input");
+    assert.equal(reached, 0);
   });
 
   test("MCP: a batch is answered as a batch; a request without an id runs nothing", async () => {
@@ -536,7 +536,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     }
   });
 
-  test("the broker relays only the agent's routes", () => {
+  test("the agent's tools reach only their routes", () => {
     const t = `/projects/P0003/topics/${T_MINE}`;
     for (const [m, p] of [["GET", "/current-user"], ["GET", `/projects/P0003/topics?$top=100&$skip=0`], ["GET", t], ["GET", `${t}/comments`], ["GET", `${t}/viewpoints`], ["GET", `${t}/viewpoints/${VP}/snapshot`], ["POST", `${t}/comments`], ["PUT", t]]) {
       assert.ok(isAllowedBcfRoute(m, p), `${m} ${p}`);
@@ -546,126 +546,96 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     }
   });
 
-  describe("broker relay", () => {
-    let broker: GitCredentialBroker;
-    let token: string | undefined;
-    let cfgDir: string;
-    before(async () => {
-      cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "bcf-broker-"));
-      token = TOKEN;
-      broker = new GitCredentialBroker({
-        getClientToken: async () => token,
-        getApiBaseUrl: () => "https://api.ginnung.tech",
-        getBcfBaseUrl: () => fake.url,
-        configDir: cfgDir,
-      });
-      await broker.start();
-    });
-    after(async () => {
-      await broker.stop();
-      fs.rmSync(cfgDir, { recursive: true, force: true });
+  describe("this computer's sign-in (lite-step auth)", () => {
+    const RUNNER: AuthRunner = { python: "python-not-run", liteStepPath: "/nowhere" };
+    function lite(tokens: string[]): { exec: ExecImpl; asked: string[]; refused: string[] } {
+      const asked: string[] = [];
+      const refused: string[] = [];
+      const exec: ExecImpl = async (_file, args, opts) => {
+        asked.push(args[3]);
+        if (args[3] === "refused") {
+          refused.push(opts.input ?? "");
+          return { code: 0, stdout: '{"forgotten": true}', stderr: "" };
+        }
+        const token = tokens.shift();
+        if (!token) return { code: 3, stdout: "", stderr: "error: not signed in to x: run `lite-step auth login`" };
+        return { code: 0, stdout: JSON.stringify({ api: "https://api.ginnung.tech", token, expiresAt: null }), stderr: "" };
+      };
+      return { exec, asked, refused };
+    }
+
+    test("a project's BCF server picks which sign-in is asked for", async () => {
+      let asked: string[] = [];
+      const exec: ExecImpl = async (_f, args) => {
+        asked = args;
+        return { code: 0, stdout: JSON.stringify({ api: "https://staging-api.example.com", token: TOKEN, expiresAt: null }), stderr: "" };
+      };
+      const t = new SignedInTransport(RUNNER, "https://staging-api.example.com/bcf/2.1", {}, (async () => new Response("{}", { status: 200 })) as typeof fetch, exec);
+      await t.request("GET", "/current-user");
+      assert.deepEqual(asked.slice(3), ["token", "--api", "https://staging-api.example.com"]);
     });
 
-    const relay = (body: unknown, secret = broker.brokerFile!.secret) =>
-      fetch(`http://127.0.0.1:${broker.brokerFile!.port}/bcf`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Broker-Secret": secret },
-        body: JSON.stringify(body),
-      });
-
-    test("an allowed read is relayed with the token added by the broker", async () => {
-      const res = await relay({ method: "GET", path: "/current-user" });
-      assert.equal(res.status, 200);
-      const data = (await res.json()) as { status: number; bodyBase64: string };
-      assert.equal(data.status, 200);
-      assert.equal(JSON.parse(Buffer.from(data.bodyBase64, "base64").toString()).id, ME);
+    test("the token is asked of lite-step once and sent as the bearer", async () => {
+      const l = lite([TOKEN]);
+      const t = new SignedInTransport(RUNNER, null, { GINNUNG_BCF_BASE_URL: fake.url }, fetch, l.exec);
+      const c = new BcfClient(t);
+      assert.equal((await c.currentUser()).id, ME);
+      await c.currentUser();
+      assert.deepEqual(l.asked, ["token"]);
       assert.equal(fake.requests.at(-1)?.auth, `Bearer ${TOKEN}`);
     });
 
-    test("refused: other routes, a wrong secret, unknown fields, a project naming another BCF server, no token", async () => {
-      const raw = (body: string) =>
-        fetch(`http://127.0.0.1:${broker.brokerFile!.port}/bcf`, { method: "POST", headers: { "X-Broker-Secret": broker.brokerFile!.secret }, body });
-      assert.equal((await raw("null")).status, 400);
-      assert.equal((await raw("[1]")).status, 400);
-      assert.equal((await relay({ method: "constructor", path: "/current-user" })).status, 403);
-      assert.equal((await relay({ method: "__proto__", path: "/current-user" })).status, 403);
-      assert.equal((await relay({ method: "POST", path: "/projects/P0003/topics", body: { title: "x" } })).status, 403);
-      assert.equal((await relay({ method: "DELETE", path: `/projects/P0003/topics/${T_MINE}` })).status, 403);
-      assert.equal((await relay({ method: "GET", path: "/current-user" }, "wrong")).status, 401);
-      assert.equal((await relay({ method: "GET", path: "/current-user", extra: 1 })).status, 400);
-      assert.equal((await relay({ method: "GET", path: "/current-user", body: {} })).status, 400);
-      const untrusted = await relay({ method: "GET", path: "/current-user", baseUrl: "https://bcf.example.com/bcf/2.1" });
-      assert.equal(untrusted.status, 403);
-      assert.equal(((await untrusted.json()) as { code: string }).code, "untrusted_bcf_base_url");
-      assert.equal(fake.requests.length, 0, "nothing refused reached the server");
-      assert.equal((await relay({ method: "GET", path: "/current-user", baseUrl: fake.url })).status, 200);
-      assert.equal(fake.requests.length, 1, "the permitted call did");
-      token = undefined;
-      try {
-        const no = await relay({ method: "GET", path: "/current-user" });
-        assert.equal(no.status, 401);
-        assert.equal(((await no.json()) as { code: string }).code, "not_signed_in");
-      } finally {
-        token = TOKEN;
-      }
-      assert.equal(fake.requests.length, 1);
+    test("after a 401 it asks again and retries once with a renewed token; a second refusal signs this computer out", async () => {
+      const renewed = new SignedInTransport(RUNNER, null, { GINNUNG_BCF_BASE_URL: fake.url }, fetch, lite([EXPIRED, TOKEN]).exec);
+      assert.equal((await new BcfClient(renewed).currentUser()).id, ME);
+
+      const l = lite([EXPIRED, EXPIRED]);
+      const revoked = new SignedInTransport(RUNNER, null, { GINNUNG_BCF_BASE_URL: fake.url }, fetch, l.exec);
+      await assert.rejects(new BcfClient(revoked).currentUser(), (e: unknown) => e instanceof BcfError && e.kind === "auth" && /Sign in again/.test(e.message));
+      assert.deepEqual(l.refused, [EXPIRED]);
     });
 
-    test("If-Match crosses the broker on a topic PUT and the ETag comes back; on anything else, or malformed, it is refused", async () => {
-      const tp = `/projects/P0003/topics/${T_MINE}`;
-      const read = (await (await relay({ method: "GET", path: tp })).json()) as { status: number; etag?: string };
-      assert.equal(read.status, 200);
-      assert.equal(read.etag, fake.etag(T_MINE));
-      const stale = (await (await relay({ method: "PUT", path: tp, body: { title: "x" }, ifMatch: '"stale"' })).json()) as { status: number; etag?: string };
-      assert.equal(stale.status, 412);
-      assert.equal(stale.etag, fake.etag(T_MINE), "the 412's ETag is relayed");
-      assert.equal(fake.requests.at(-1)?.ifMatch, '"stale"');
-      const n = fake.requests.length;
-      for (const bad of [
-        { method: "GET", path: tp, ifMatch: read.etag },
-        { method: "POST", path: `${tp}/comments`, body: { comment: "x" }, ifMatch: read.etag },
-        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: '"a"\r\nX-Evil: 1' },
-        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: 7 },
-        { method: "PUT", path: tp, body: { title: "x" }, ifMatch: "*" },
-      ]) {
-        const res = await relay(bad);
-        assert.equal(res.status, 400, JSON.stringify(bad));
-        assert.equal(((await res.json()) as { code: string }).code, "bad_request");
-      }
-      assert.equal(fake.requests.length, n, "nothing refused reached the server");
-      const ok = (await (await relay({ method: "PUT", path: tp, body: { title: "x", topic_status: "Resolved" }, ifMatch: read.etag })).json()) as { status: number; etag?: string };
-      assert.equal(ok.status, 200);
-      assert.equal(ok.etag, fake.etag(T_MINE));
+    test("not signed in falls through to the token file; a project naming another BCF server sends nothing", async () => {
+      const cfg = fs.mkdtempSync(path.join(tmp, "cfg-"));
+      fs.writeFileSync(path.join(cfg, "client-token.json"), JSON.stringify({ token: TOKEN }));
+      const t = resolveTransport(null, { GINNUNG_CONFIG_DIR: cfg, GINNUNG_BCF_BASE_URL: fake.url }, fetch, RUNNER, lite([]).exec);
+      assert.equal((await new BcfClient(t).currentUser()).id, ME);
+
+      const before = fake.requests.length;
+      const other = new SignedInTransport(RUNNER, "https://bcf.example.com/bcf/2.1", { GINNUNG_BCF_BASE_URL: fake.url }, fetch, lite([TOKEN]).exec);
+      await assert.rejects(new BcfClient(other).currentUser(), /token is not sent to a server a repository names/);
+      assert.equal(fake.requests.length, before);
     });
 
-    test("a bad standalone BCF URL does not stop a working broker", async () => {
-      const saved = process.env.GINNUNG_CONFIG_DIR;
-      process.env.GINNUNG_CONFIG_DIR = cfgDir;
-      try {
-        const t = resolveTransport(null, { GINNUNG_CLIENT_TOKEN: "other", GINNUNG_BCF_BASE_URL: "http://evil.example/bcf/2.1" });
-        assert.equal((await new BcfClient(t).currentUser()).id, ME);
-      } finally {
-        if (saved === undefined) delete process.env.GINNUNG_CONFIG_DIR;
-        else process.env.GINNUNG_CONFIG_DIR = saved;
-      }
-    });
-
-    test("the stdio MCP server through the broker: no token in its environment, none in any output", async () => {
+    test("the stdio MCP server signed in through a real lite-step run: no token in its environment, none in any output", async () => {
+      // A stand-in lite-step checkout: `python -m lite_step auth token` answers as the real one does.
+      const checkout = fs.mkdtempSync(path.join(tmp, "lite-step-"));
+      fs.mkdirSync(path.join(checkout, "lite_step"));
+      fs.mkdirSync(path.join(checkout, "tools", "auth"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "tools", "auth", "cli.py"), "");
+      fs.writeFileSync(path.join(checkout, "lite_step", "__init__.py"), "");
+      fs.writeFileSync(
+        path.join(checkout, "lite_step", "__main__.py"),
+        [
+          "import json, os, sys",
+          "assert sys.argv[1:3] == ['auth', 'token'], sys.argv",
+          "print(json.dumps({'api': 'https://api.ginnung.tech', 'token': os.environ['FAKE_SIGNED_IN_TOKEN'], 'expiresAt': None}))",
+          "",
+        ].join("\n")
+      );
+      const cfg = fs.mkdtempSync(path.join(tmp, "cfg-"));
+      fs.writeFileSync(path.join(cfg, "lite-step.json"), JSON.stringify({ python: process.env.PYTHON || "python", liteStepPath: checkout }));
       const dir = fs.mkdtempSync(path.join(tmp, "clone-"));
       fs.writeFileSync(path.join(dir, "ginnung.json"), JSON.stringify({ schemaVersion: 1, projectId: "P0003", bcf: { baseUrl: fake.url, projectId: "P0003" } }));
-      const out = await runMcp(dir, { GINNUNG_CONFIG_DIR: cfgDir }, [
+      const out = await runMcp(dir, { GINNUNG_CONFIG_DIR: cfg, GINNUNG_BCF_BASE_URL: fake.url, FAKE_SIGNED_IN_TOKEN: TOKEN }, [
         ["list_issues", {}],
-        ["get_issue", { topic: T_MINE }],
         ["resolve", { topic: T_MINE, comment: "Done" }],
       ]);
-      assert.deepEqual(out.results.map((r) => r.isError ?? false), [false, false, false], JSON.stringify(out.results));
+      assert.deepEqual(out.results.map((r) => r.isError ?? false), [false, false], JSON.stringify(out.results));
       assert.match(out.results[0].content[0].text, new RegExp(T_MINE));
       assert.equal(fake.topics.get(T_MINE)?.topic_status, "Resolved");
-      const put = fake.requests.filter((q) => q.method === "PUT");
-      assert.equal(put.length, 1);
-      assert.match(put[0].ifMatch ?? "", /^"[^"]+"$/, "If-Match crossed the broker");
+      assert.equal(fake.requests.at(-1)?.auth, `Bearer ${TOKEN}`);
       assertNoToken(out.stdout + out.stderr, "the MCP server's output");
-      assertNoToken(logs.join("\n"), "the broker's log");
     });
   });
 

@@ -743,7 +743,8 @@ lite-step auth logout                 # revokes the token at Ginnung and forgets
 - **Where the token lives.** The operating system's keychain: Windows Credential Manager (`ginnung:<api>`), the macOS login keychain, or Secret Service through `secret-tool` on Linux. Without one, `--allow-file` writes `~/.ginnung/client-token.json` (mode 0600) instead; without that flag it refuses. `~/.ginnung/auth.json` holds this computer's device id and who is signed in where, never a token.
 - **Renewal.** A tool asking for the token renews it once it is a day old (`/auth/device/renew`), so a computer in use stays signed in. Offline, the current token is used until it expires, with a warning. A token Ginnung refused (revoked in Connected apps, account gone) signs this computer out.
 - **One per computer.** Signing in again replaces the earlier token for this computer; Connected apps in the app lists it by this computer's name and can revoke it.
-- Used by `lite-step project` (below). The VS Code extension, Blender and Datum are to read the same keychain entry next.
+- **For programs:** `lite-step auth token [--api …]` prints `{"api", "token", "expiresAt"}` (exit 3: not signed in; exit 4: refused, now signed out). Renewals take a lock (`~/.ginnung/renew.lock`), so two programs asking at once never renew the same token twice. `login` also writes `~/.ginnung/lite-step.json` (this Python and this checkout; no secret), which tells Git's helper and the agent's MCP server how to ask.
+- Used by `lite-step project` (below), and by VS Code: its **Ginnung: Sign In** runs this same sign-in, and its Git helper and issue tools ask `lite-step auth token` (section 4b). Blender and Datum are next.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
 
@@ -879,8 +880,8 @@ A modelling issue is a BCF topic. When you submit one in the Ginnung native app 
 
 ### Connect once
 
-1. In Ginnung, *Connected apps*: mint a client token with `bcf:read` and `bcf:write` (the *Developer* preset has them, plus Git).
-2. In VS Code: **Ginnung: Set Client Token**, and paste it. It is kept in VS Code's secret storage, the same token Ginnung Git uses.
+1. In VS Code: **Ginnung: Sign In**. It shows a code and opens Ginnung's page; check the code matches and approve. This is the same sign-in as `lite-step auth login` (section 3c-bis): one per computer, in the OS keychain, shared by the terminal, VS Code and Blender, listed in *Connected apps* as "VS Code on <computer>". **Ginnung: Sign Out** signs the whole computer out.
+2. Nothing to paste. VS Code runs `lite-step auth` from `litestep.pythonPath` and the lite-step checkout it uses (`litestep.liteStepPath`).
 3. The BCF server is `<litestep.apiBaseUrl>/bcf/2.1` (`https://api.ginnung.tech/bcf/2.1`). For another BCF-API 2.1 server, set `litestep.bcfBaseUrl`. Both are *user* settings only: a workspace cannot send your token elsewhere.
 4. Give your agent the tools:
    - **VS Code's agent** (VS Code 1.101 or newer) gets them with no setup: one MCP server *Ginnung issues (P0003)* per open project folder.
@@ -890,7 +891,9 @@ A modelling issue is a BCF topic. When you submit one in the Ginnung native app 
      ```
      Run the command again after updating the extension.
 
-The server holds no token. It asks the running extension, which adds the token and relays only the tools' requests. Without VS Code, it uses `GINNUNG_CLIENT_TOKEN` (or `~/.ginnung/client-token.json`, as `git-credential-ginnung` does), with `GINNUNG_BCF_BASE_URL` or `<GINNUNG_API_BASE_URL>/bcf/2.1`. The token never appears in a result or a log.
+The server holds no token of its own. Like `git-credential-ginnung`, it takes, in order: `GINNUNG_CLIENT_TOKEN`; else this computer's sign-in, asked of `lite-step auth token` for the API the project's BCF server belongs to (how to run lite-step: `GINNUNG_AUTH_PYTHON` / `GINNUNG_LITE_STEP`, else `~/.ginnung/lite-step.json`, which `lite-step auth login` writes); else `~/.ginnung/client-token.json`. VS Code need not be open. It sends only the issue tools' routes, the token never appears in a result or a log, and a token Ginnung refuses twice signs this computer out (the tool then says to sign in).
+
+Signing in replaced the earlier pasted token and the loopback credential broker (`~/.ginnung/git-broker.json`): VS Code removes both the first time it starts and says so.
 
 ### The project
 

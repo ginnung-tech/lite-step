@@ -3,6 +3,13 @@
     lite-step auth login  [--api staging|production|URL] [--name NAME] [--no-browser] [--allow-file]
     lite-step auth status [--api …] [--json]
     lite-step auth logout [--api …]
+    lite-step auth token  [--api …]          for programs: {"api", "token", "expiresAt"} on stdout
+
+``token`` is how the VS Code extension, ``git-credential-ginnung`` and the BCF MCP server get the token:
+renewed when a day old, never logged. Exit 3: not signed in; exit 4: Ginnung refused it (this computer
+is then signed out). ``refused`` (hidden) reads a token on stdin that Ginnung answered 401 to and forgets
+it here when it is the signed-in one. ``login --json`` writes JSON lines (``code``, then ``signed-in``)
+for a program that shows the code itself.
 
 ``login`` shows a code and opens WorkOS's page; approve it there. The tool then holds a Ginnung device
 token for this computer in the OS keychain (contract ``device-auth``): 30 days, renewed while in use,
@@ -34,7 +41,8 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
     store = _store()
     parser = argparse.ArgumentParser(prog="lite-step auth", description="Sign this computer in to Ginnung.")
     sub = parser.add_subparsers(dest="command", required=True)
-    for cmd, what in (("login", "sign in with your browser"), ("status", "who is signed in"), ("logout", "sign out")):
+    for cmd, what in (("login", "sign in with your browser"), ("status", "who is signed in"), ("logout", "sign out"),
+                      ("token", "print the token for a program (JSON)"), ("refused", argparse.SUPPRESS)):
         p = sub.add_parser(cmd, help=what)
         p.add_argument("--api", help="staging, production or an https address (default: the last one signed in to)")
         if cmd == "login":
@@ -43,13 +51,33 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
             p.add_argument("--no-browser", action="store_true", help="print the link only")
             p.add_argument("--allow-file", action="store_true",
                            help="with no keyring (Linux without Secret Service): keep the token in ~/.ginnung/client-token.json")
-        if cmd == "status":
+        if cmd in ("status", "login"):
             p.add_argument("--json", action="store_true", help="one JSON object on stdout")
     a = parser.parse_args(argv)
     try:
         auth = auth or store.Auth()
         api = auth.api(a.api)
-        if a.command == "login":
+        if a.command == "login" and a.json:
+            def announce(link: str, code: str) -> None:
+                print(json.dumps({"event": "code", "userCode": code, "verificationUri": link}), flush=True)
+            s = auth.login(api, kind=a.kind, name=a.name, show=lambda m: None, announce=announce,
+                           open_browser=None if a.no_browser else webbrowser.open, allow_file=a.allow_file)
+            print(json.dumps({"event": "signed-in", "api": api, "email": s.email, "deviceName": s.device_name,
+                              "expiresAt": s.expires_at, "store": s.store}), flush=True)
+        elif a.command == "token":
+            try:
+                token = auth.token(api)
+            except store.SignedOut as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 4
+            if not token:
+                print(f"error: not signed in to {api}: run `lite-step auth login`", file=sys.stderr)
+                return 3
+            s = auth.status(api)
+            print(json.dumps({"api": api, "token": token, "expiresAt": s.expires_at if s else None}))
+        elif a.command == "refused":
+            print(json.dumps({"forgotten": auth.refused(api, sys.stdin.read().strip())}))
+        elif a.command == "login":
             s = auth.login(api, kind=a.kind, name=a.name, show=lambda m: print(m, file=sys.stderr),
                            open_browser=None if a.no_browser else webbrowser.open, allow_file=a.allow_file)
             print(f"Ginnung: {s.email} on {api}\nThis computer is \"{s.device_name}\" in Connected apps; "
@@ -69,6 +97,8 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
             if problem:
                 print(f"warning: {problem}", file=sys.stderr)
     except store.AuthError as exc:
+        if getattr(a, "json", False) and a.command == "login":
+            print(json.dumps({"event": "error", "message": str(exc)}), flush=True)
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

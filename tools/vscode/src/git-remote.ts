@@ -176,26 +176,36 @@ export function formatCredentialHelperCommand(
   return `!${cmdParts.join(" ")}`;
 }
 
+/** A refusal from `POST /git/tokens`, with its HTTP status (401 = the client token itself was refused). */
+export class GitMintError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "GitMintError";
+  }
+}
+
 function formatMintError(status: number, code: string | undefined, msg: string): Error {
+  return new GitMintError(formatMintMessage(status, code, msg), status);
+}
+
+function formatMintMessage(status: number, code: string | undefined, msg: string): string {
   const suffix = msg ? `: ${msg}` : "";
   if (status === 401) {
-    return new Error(`Ginnung Git authorization failed (401): client token expired or revoked${suffix}`);
+    return `Ginnung Git authorization failed (401): client token expired or revoked${suffix}`;
   }
   if (status === 403) {
     if (code === "pack_entitlement_required") {
-      return new Error(
-        "Ginnung Git authorization denied (403): your plan does not include the proprietary service pack"
-      );
+      return "Ginnung Git authorization denied (403): your plan does not include the proprietary service pack";
     }
-    return new Error(`Ginnung Git authorization forbidden (403)${suffix}`);
+    return `Ginnung Git authorization forbidden (403)${suffix}`;
   }
   if (status === 404) {
-    return new Error(`Ginnung project not found (404)${suffix}`);
+    return `Ginnung project not found (404)${suffix}`;
   }
   if (status === 503) {
-    return new Error(`Ginnung Git token service temporarily unavailable (503)${suffix}`);
+    return `Ginnung Git token service temporarily unavailable (503)${suffix}`;
   }
-  return new Error(`POST /git/tokens failed (HTTP ${status})${suffix}`);
+  return `POST /git/tokens failed (HTTP ${status})${suffix}`;
 }
 
 function parseJsonObjectSafe(rawText: string): Record<string, unknown> {

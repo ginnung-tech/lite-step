@@ -138,7 +138,7 @@ describe("handleIssueSubmitted", () => {
     const { rec, run } = harness({ press: OPEN_FOR_AGENT, signedIn: false });
     const out = await run();
     assert.equal(out.summary, "message-only");
-    assert.match(rec.opened[0], /no Ginnung client token/);
+    assert.match(rec.opened[0], /not signed in to Ginnung.*Ginnung: Sign In/);
     assert.ok(rec.shown.some((s) => /^Prompt copied/.test(s.message)));
   });
 
