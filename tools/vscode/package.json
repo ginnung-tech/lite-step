@@ -94,13 +94,13 @@
       },
       {
         "command": "litestep.gitSignIn",
-        "title": "Ginnung: Set Client Token",
+        "title": "Ginnung: Sign In",
         "icon": "$(key)",
         "category": "Lite-STEP"
       },
       {
         "command": "litestep.gitSignOut",
-        "title": "Ginnung: Clear Client Token",
+        "title": "Ginnung: Sign Out",
         "icon": "$(sign-out)",
         "category": "Lite-STEP"
       },

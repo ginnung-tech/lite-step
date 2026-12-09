@@ -15,112 +15,97 @@
  * every call is refused: a file in a cloned repository never decides where
  * the user's token is sent.
  *
- * Where the token comes from, in order (as `git-credential-ginnung`):
- *  1. the running VS Code extension's loopback broker (`~/.ginnung/git-broker.json`):
- *     the token stays in VS Code's SecretStorage and the broker relays only the
- *     agent's BCF routes, to the BCF server set in VS Code;
- *  2. `GINNUNG_CLIENT_TOKEN`, or `~/.ginnung/client-token.json`, for an agent
- *     run without VS Code. The BCF URL is then `GINNUNG_BCF_BASE_URL`, else
+ * Where the token comes from, in order (as `git-credential-ginnung` and `lite-step project`):
+ *  1. `GINNUNG_CLIENT_TOKEN` (an agent given its own token);
+ *  2. this computer's sign-in, from `lite-step auth token` (the OS keychain; `ginnung-auth.ts`). The BCF
+ *     URL is that sign-in's API + `/bcf/2.1`, or `GINNUNG_BCF_BASE_URL`;
+ *  3. `~/.ginnung/client-token.json`. The BCF URL is then `GINNUNG_BCF_BASE_URL`, else
  *     `<GINNUNG_API_BASE_URL or the file's apiBaseUrl or https://api.ginnung.tech>/bcf/2.1`.
  *
  * The token is never written to stdout, stderr or a result.
  */
 
 import {
-  BCF_REQUEST_TIMEOUT_MS,
   BcfClient,
   BcfError,
   type BcfMethod,
   type BcfResponse,
   type BcfRequestOptions,
   type BcfTransport,
-  checkIfMatch,
   DirectTransport,
+  apiOfBcfBase,
   deriveBcfBaseUrl,
+  isAllowedBcfRoute,
   sameBcfBase,
-  transportError,
 } from "./bcf-client";
 import { MCP_SERVER_NAME, TOOL_DEFINITIONS, type ToolContext, callTool } from "./bcf-tools";
 import { type GinnungProject, findGinnungProject } from "./ginnung-project";
-import { type BrokerFile, readBrokerFile, readStandaloneClientAuth } from "./git-credential-broker";
+import { type AuthRunner, type ExecImpl, NotSignedIn, reportRefused, resolveRunner, signedInToken } from "./ginnung-auth";
+import { readStandaloneClientAuth } from "./git-credentials";
 import { DEFAULT_API_BASE_URL } from "./git-remote";
 import { serveMcp, type McpToolResult } from "./mcp-stdio";
 
 export { MCP_SERVER_NAME } from "./bcf-tools";
 const VERSION = "1.0.0";
 
-/** Broker refusals, by code, as the agent should read them. */
-const BROKER_KINDS: Record<string, BcfError["kind"]> = {
-  not_signed_in: "not_signed_in",
-  route_not_allowed: "bad_input",
-  untrusted_bcf_base_url: "bad_input",
-  bad_request: "bad_input",
-  timeout: "timeout",
-  // The broker reached for the server and failed: the request may have landed, so it is never replayed.
-  transport: "server",
-};
-
 /**
- * Relays each request through the VS Code extension's broker; the token never
- * leaves VS Code. `expectedBaseUrl` (the project's `bcf.baseUrl`) is checked
- * by the broker against the server set in VS Code.
+ * This computer's sign-in: the token is asked of `lite-step auth token` on the first request, and again
+ * once after a 401 (another program may have renewed it meanwhile; a 401 means the request was not
+ * carried out, so repeating it is safe). A second 401 lets lite-step forget the sign-in.
  */
-export class BrokerTransport implements BcfTransport {
+export class SignedInTransport implements BcfTransport {
+  private _direct: { transport: DirectTransport; api: string; token: string } | null = null;
+
   constructor(
-    private readonly _broker: BrokerFile,
+    private readonly _runner: AuthRunner,
+    private readonly _expectedBaseUrl: string | null,
+    private readonly _env: NodeJS.ProcessEnv,
     private readonly _fetch: typeof fetch = fetch,
-    private readonly _expectedBaseUrl: string | null = null,
-    private readonly _timeoutMs: number = BCF_REQUEST_TIMEOUT_MS + 5_000
+    private readonly _exec?: ExecImpl
   ) {}
 
-  async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
-    const ifMatch = checkIfMatch(method, opts);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this._timeoutMs);
-    const relay: Record<string, unknown> = { method, path };
-    if (body !== undefined) relay.body = body;
-    if (ifMatch !== null) relay.ifMatch = ifMatch;
-    if (this._expectedBaseUrl) relay.baseUrl = this._expectedBaseUrl;
-    let res: Response;
-    let data: Record<string, unknown>;
+  private async _connect(): Promise<{ transport: DirectTransport; api: string; token: string }> {
+    let signed;
     try {
-      res = await this._fetch(`http://127.0.0.1:${this._broker.port}/bcf`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Broker-Secret": this._broker.secret },
-        body: JSON.stringify(relay),
-        signal: controller.signal,
-      });
-      data = (await res.json()) as Record<string, unknown>;
+      // The project's BCF server names the API whose sign-in to use (one person may be signed in to two).
+      const api = this._expectedBaseUrl ? apiOfBcfBase(this._expectedBaseUrl) ?? undefined : undefined;
+      signed = await signedInToken(this._runner, api, this._exec);
     } catch (err) {
-      // Only a refused connection means "the broker is not there", and only then is the
-      // request certainly unsent and safe to try on the next tier. Anything else may
-      // have reached the server (a comment posted twice), so it is reported, not retried.
-      const code = (err as { cause?: { code?: unknown } })?.cause?.code;
-      if (code === "ECONNREFUSED") {
-        throw new BcfError("transport", "VS Code's Lite-STEP extension is not answering: open VS Code, or set GINNUNG_CLIENT_TOKEN.");
-      }
-      const e = transportError(err, this._timeoutMs);
-      throw e.kind === "transport"
-        ? new BcfError("server", "The connection to VS Code's broker broke mid-request; the request may have reached the BCF server. Check before repeating a write.")
-        : e;
-    } finally {
-      clearTimeout(timer);
+      if (err instanceof NotSignedIn) throw new BcfError("not_signed_in", `${err.message} (or 'Ginnung: Sign In' in VS Code).`);
+      throw new BcfError("transport", err instanceof Error ? err.message : String(err));
     }
-    if (res.status !== 200) {
-      const code = typeof data.code === "string" ? data.code : "transport";
-      const message = typeof data.message === "string" ? data.message : `Broker HTTP ${res.status}`;
-      throw new BcfError(BROKER_KINDS[code] ?? "transport", message);
+    let base: string;
+    try {
+      base = deriveBcfBaseUrl(signed.api, this._env.GINNUNG_BCF_BASE_URL);
+    } catch (err) {
+      throw new BcfError("bad_input", `BCF configuration error (GINNUNG_BCF_BASE_URL): ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (typeof data.status !== "number" || typeof data.bodyBase64 !== "string") {
-      throw new BcfError("bad_response", "The VS Code broker sent an answer without status or body.");
+    if (this._expectedBaseUrl && !sameBcfBase(this._expectedBaseUrl, base)) {
+      throw untrustedBase(this._expectedBaseUrl, base, "this computer's sign-in");
     }
-    return {
-      status: data.status,
-      contentType: typeof data.contentType === "string" ? data.contentType : "",
-      body: Buffer.from(data.bodyBase64, "base64"),
-      // An older broker relays no ETag: the PUT then goes without If-Match (BcfClient.setStatus).
-      etag: typeof data.etag === "string" ? data.etag : null,
-    };
+    this._direct = { transport: new DirectTransport(base, signed.token, this._fetch), api: signed.api, token: signed.token };
+    return this._direct;
+  }
+
+  async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
+    const first = this._direct ?? (await this._connect());
+    const res = await first.transport.request(method, path, body, opts);
+    if (res.status !== 401) return res;
+    this._direct = null;
+    let again;
+    try {
+      again = await this._connect();
+    } catch (err) {
+      if (err instanceof BcfError && err.kind === "not_signed_in") return res;
+      throw err;
+    }
+    if (again.token !== first.token) {
+      const retried = await again.transport.request(method, path, body, opts);
+      if (retried.status !== 401) return retried;
+    }
+    this._direct = null;
+    await reportRefused(this._runner, again.api, again.token, this._exec);
+    return res;
   }
 }
 
@@ -132,14 +117,18 @@ export class RefusingTransport implements BcfTransport {
   }
 }
 
-/** Broker first, then the standalone token; the first that answers wins, per request. */
+/** The sign-in, then the token file; the first that answers wins, per request. */
 export class FallbackTransport implements BcfTransport {
   constructor(private readonly _tiers: BcfTransport[]) {}
 
   async request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse> {
+    // The agent's tools build their own paths; anything else never leaves this process with the token.
+    if (!isAllowedBcfRoute(method, path)) {
+      throw new BcfError("bad_input", `${method} ${path.split("?")[0]} is not one of the issue tools' routes.`);
+    }
     let last: unknown = new BcfError(
       "not_signed_in",
-      'No Ginnung token: open VS Code with the Lite-STEP extension signed in ("Ginnung: Set Client Token"), or set GINNUNG_CLIENT_TOKEN.'
+      "Not signed in to Ginnung: run `lite-step auth login` or 'Ginnung: Sign In' in VS Code, or set GINNUNG_CLIENT_TOKEN."
     );
     for (const tier of this._tiers) {
       try {
@@ -160,20 +149,21 @@ export class FallbackTransport implements BcfTransport {
 export function resolveTransport(
   project: GinnungProject | null,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  runner: AuthRunner | null = resolveRunner(env),
+  exec?: ExecImpl
 ): BcfTransport {
   const expected = project?.bcf.baseUrl ?? null;
+  const envToken = env.GINNUNG_CLIENT_TOKEN?.trim();
+  if (envToken) return standaloneTier(envToken, undefined, expected, env, fetchImpl);
   const tiers: BcfTransport[] = [];
-  const broker = readBrokerFile();
-  if (broker) tiers.push(new BrokerTransport(broker, fetchImpl, expected));
-  const standalone = readStandaloneClientAuth(undefined, env);
-  if (standalone) {
-    tiers.push(standaloneTier(standalone.token, standalone.apiBaseUrl, expected, env, fetchImpl));
-  }
+  if (runner) tiers.push(new SignedInTransport(runner, expected, env, fetchImpl, exec));
+  const file = readStandaloneClientAuth(env.GINNUNG_CONFIG_DIR, {});
+  if (file) tiers.push(standaloneTier(file.token, file.apiBaseUrl, expected, env, fetchImpl));
   return new FallbackTransport(tiers);
 }
 
-/** The standalone tier; a bad URL in its configuration refuses that tier only, never the broker. */
+/** The token-file tier; a bad URL in its configuration refuses that tier only, never the sign-in. */
 function standaloneTier(
   token: string,
   fileApiBaseUrl: string | undefined,

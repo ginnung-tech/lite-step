@@ -34,7 +34,8 @@ import {
   parseDatumChoice,
 } from "./native-client";
 import { type SimSummary, describeSim, isScenarioPath, parseSimOutput, simRunArgs } from "./sim-runner";
-import { GitCredentialBroker, getGinnungConfigDir } from "./git-credential-broker";
+import { getGinnungConfigDir, getLegacyBrokerFilePath } from "./git-credentials";
+import { type AuthRunner, NotSignedIn, type SignedInToken, runnerFor, signOut, signedInToken, startSignIn } from "./ginnung-auth";
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_REMOTE_NAME,
@@ -62,10 +63,10 @@ import { LiteStepHoverProvider } from "./providers/hover";
 import { LiteStepDecorationProvider } from "./providers/decoration";
 import { LiteStepSidebarProvider } from "./providers/sidebar-tree";
 
-const GIT_TOKEN_SECRET_KEY = "litestep.ginnungClientToken";
+/** Where a pasted client token lived before VS Code used this computer's sign-in; removed on start. */
+const LEGACY_TOKEN_SECRET_KEY = "litestep.ginnungClientToken";
 
 let server: LiteStepServer;
-let gitBroker: GitCredentialBroker | undefined;
 let statusBarItem: vscode.StatusBarItem;
 let codeLensProvider: LiteStepCodeLensProvider;
 let decorationProvider: LiteStepDecorationProvider;
@@ -142,7 +143,7 @@ export function activate(context: vscode.ExtensionContext) {
         folders: () => getWorkspaceProjects(),
         configuredBcfBaseUrl: () => getConfiguredBcfBaseUrl(),
         client: async () => {
-          const token = (await context.secrets.get(GIT_TOKEN_SECRET_KEY))?.trim();
+          const token = await getClientToken();
           return token ? new BcfClient(new DirectTransport(getConfiguredBcfBaseUrl(), token)) : null;
         },
       }
@@ -156,24 +157,17 @@ export function activate(context: vscode.ExtensionContext) {
     server.start(port);
   }
 
-  // Loopback credential broker for repo-local `git pull/push ginnung`
-  gitBroker = new GitCredentialBroker({
-    getClientToken: async () => context.secrets.get(GIT_TOKEN_SECRET_KEY),
-    getApiBaseUrl: () => getConfiguredApiBaseUrl(),
-    getAllowedProjects: () => getAllowedWorkspaceProjectIds(),
-    getBcfBaseUrl: () => getConfiguredBcfBaseUrl(),
-  });
+  // Git's helper and the agent's MCP server ask `lite-step auth` for this computer's sign-in themselves:
+  // no broker. Retire what the broker and the pasted token left behind.
   registerBcfMcpServer(context);
-  void gitBroker.start().catch((err) => {
-    console.warn(`[Lite-STEP] Failed to start Ginnung Git credential broker: ${err}`);
-  });
+  void retireLegacyCredentials(context);
 
   // ── Providers ──────────────────────────────────────────
 
   sidebarProvider = new LiteStepSidebarProvider(server, async () => {
-    const token = await context.secrets.get(GIT_TOKEN_SECRET_KEY);
+    const token = await getClientToken();
     const link = await getWorkspaceGitLink();
-    return { signedIn: Boolean(token?.trim()), link };
+    return { signedIn: Boolean(token), link };
   });
   codeLensProvider = new LiteStepCodeLensProvider();
   const hoverProvider = new LiteStepHoverProvider();
@@ -184,11 +178,6 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     statusBarItem,
     sidebarProvider,
-    {
-      dispose: () => {
-        void gitBroker?.stop();
-      },
-    },
     vscode.commands.registerCommand("litestep.startServer", () => {
       if (server.isRunning) {
         vscode.window.showInformationMessage(
@@ -311,24 +300,10 @@ export function activate(context: vscode.ExtensionContext) {
       await sidebarProvider.probeBlender();
     }),
     vscode.commands.registerCommand("litestep.gitSignIn", async () => {
-      const entered = await vscode.window.showInputBox({
-        title: "Ginnung: Set Client Token",
-        prompt: "Paste your Ginnung client token (git:read / git:write for Git; bcf:read / bcf:write for modelling issues)",
-        password: true,
-        ignoreFocusOut: true,
-        validateInput: (val) => (val.trim().length > 0 ? null : "Token cannot be empty"),
-      });
-      if (entered === undefined) return;
-      await context.secrets.store(GIT_TOKEN_SECRET_KEY, entered.trim());
-      gitBroker?.clearCache();
-      sidebarProvider.refresh();
-      vscode.window.showInformationMessage("Ginnung Git: client token saved to IDE SecretStorage.");
+      await signInToGinnung();
     }),
     vscode.commands.registerCommand("litestep.gitSignOut", async () => {
-      await context.secrets.delete(GIT_TOKEN_SECRET_KEY);
-      gitBroker?.clearCache();
-      sidebarProvider.refresh();
-      vscode.window.showInformationMessage("Ginnung Git: client token cleared.");
+      await signOutOfGinnung();
     }),
     vscode.commands.registerCommand("litestep.setupAgentTools", async () => {
       await setUpAgentTools(context);
@@ -373,10 +348,6 @@ export function activate(context: vscode.ExtensionContext) {
 export function deactivate() {
   if (server) {
     server.dispose();
-  }
-  if (gitBroker) {
-    void gitBroker.stop();
-    gitBroker = undefined;
   }
   console.log("[Lite-STEP] Extension deactivated");
 }
@@ -1014,10 +985,10 @@ async function setUpAgentTools(context: vscode.ExtensionContext): Promise<void> 
   const anyProject = vscode.workspace.getConfiguration("litestep").get<boolean>("bcfAllowOtherProjects", false);
   const line = `claude mcp add --scope user ${anyProject ? "-e GINNUNG_BCF_ANY_PROJECT=1 " : ""}${MCP_SERVER_NAME} -- node "${target}"`;
   await vscode.env.clipboard.writeText(line);
-  const token = (await context.secrets.get(GIT_TOKEN_SECRET_KEY))?.trim();
+  const token = await getClientToken();
   vscode.window.showInformationMessage(
     `Ginnung: issue tools copied to ${target}. Copied to the clipboard: ${line}` +
-      (token ? "" : ' Then run "Ginnung: Set Client Token" (bcf:read, bcf:write).')
+      (token ? "" : ' Then run "Ginnung: Sign In".')
   );
 }
 
@@ -1053,46 +1024,138 @@ function resolveHelperCommand(context: vscode.ExtensionContext): string {
   });
 }
 
-async function ensureClientToken(context: vscode.ExtensionContext): Promise<string | undefined> {
-  const existing = (await context.secrets.get(GIT_TOKEN_SECRET_KEY))?.trim();
-  if (existing) return existing;
+// ── This computer's Ginnung sign-in (lite-step auth; contract device-auth) ──
 
-  const entered = await vscode.window.showInputBox({
-    title: "Ginnung Git Sign-In",
-    prompt: "Paste your Ginnung client token (with git:read / git:write scope) to link or clone projects",
-    password: true,
-    ignoreFocusOut: true,
-    validateInput: (val) => (val.trim().length > 0 ? null : "Token cannot be empty"),
-  });
-  if (entered === undefined) return undefined;
-  const cleaned = entered.trim();
-  await context.secrets.store(GIT_TOKEN_SECRET_KEY, cleaned);
-  gitBroker?.clearCache();
-  sidebarProvider.refresh();
-  return cleaned;
+let signInCache: { api: string; at: number; value: SignedInToken | null } | null = null;
+const SIGN_IN_CACHE_MS = 60_000;
+
+/** `lite-step auth` from this extension's settings: litestep.pythonPath and the lite-step checkout. */
+function authRunner(): AuthRunner {
+  const python = vscode.workspace.getConfiguration("litestep").get<string>("pythonPath", "python").trim() || "python";
+  const repo = findLiteStepRepo();
+  const runner = runnerFor(python, repo);
+  if (!runner) {
+    throw new Error(`no lite-step checkout with 'lite-step auth' at ${repo}: set litestep.liteStepPath`);
+  }
+  return runner;
+}
+
+/** The signed-in token for the configured API; null when not signed in. Throws when lite-step cannot be run. */
+async function currentSignIn(force = false): Promise<SignedInToken | null> {
+  const api = getConfiguredApiBaseUrl();
+  if (!force && signInCache && signInCache.api === api && Date.now() - signInCache.at < SIGN_IN_CACHE_MS) {
+    return signInCache.value;
+  }
+  let value: SignedInToken | null = null;
+  try {
+    value = await signedInToken(authRunner(), api);
+  } catch (err) {
+    if (!(err instanceof NotSignedIn)) {
+      signInCache = null;
+      throw err;
+    }
+    if (err.refused) void vscode.window.showWarningMessage(`Ginnung: ${err.message}`);
+  }
+  signInCache = { api, at: Date.now(), value };
+  return value;
+}
+
+/** The token, or undefined when not signed in; a failure to ask lite-step is logged, never silent. */
+async function getClientToken(): Promise<string | undefined> {
+  try {
+    return (await currentSignIn())?.token;
+  } catch (err) {
+    console.warn(`[Lite-STEP] could not read this computer's Ginnung sign-in: ${err instanceof Error ? err.message : err}`);
+    return undefined;
+  }
+}
+
+async function signInToGinnung(): Promise<boolean> {
+  let runner: AuthRunner;
+  try {
+    runner = authRunner();
+  } catch (err) {
+    vscode.window.showErrorMessage(`Ginnung sign-in: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+  const api = getConfiguredApiBaseUrl();
+  return vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "Ginnung: signing in", cancellable: true },
+    async (progress, cancel) => {
+      const handle = startSignIn(runner, { api, kind: "vscode" }, {
+        onCode: (code, uri) => {
+          progress.report({ message: `approve the code ${code} in your browser` });
+          void vscode.env.openExternal(vscode.Uri.parse(uri));
+          void vscode.window
+            .showInformationMessage(`Ginnung: check that the browser shows the code ${code}, then approve it.`, "Open the page again")
+            .then((choice) => {
+              if (choice) void vscode.env.openExternal(vscode.Uri.parse(uri));
+            });
+        },
+      });
+      cancel.onCancellationRequested(() => handle.cancel());
+      try {
+        const s = await handle.done;
+        signInCache = null;
+        sidebarProvider.refresh();
+        vscode.window.showInformationMessage(
+          `Ginnung: signed in as ${s.email}. This computer is "${s.deviceName}" in Connected apps; the terminal and Blender use the same sign-in.`
+        );
+        return true;
+      } catch (err) {
+        if (!cancel.isCancellationRequested) {
+          vscode.window.showErrorMessage(`Ginnung sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return false;
+      }
+    }
+  );
+}
+
+async function signOutOfGinnung(): Promise<void> {
+  try {
+    const out = await signOut(authRunner(), getConfiguredApiBaseUrl());
+    signInCache = null;
+    sidebarProvider.refresh();
+    vscode.window.showInformationMessage(
+      out.wasSignedIn ? "Ginnung: signed out on this computer (the terminal and Blender too)." : "Ginnung: this computer was not signed in."
+    );
+    if (out.warning) vscode.window.showWarningMessage(`Ginnung: ${out.warning}`);
+  } catch (err) {
+    vscode.window.showErrorMessage(`Ginnung sign-out failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** The pasted token and the broker's file are from before the sign-in; remove both, once, and say so. */
+async function retireLegacyCredentials(context: vscode.ExtensionContext): Promise<void> {
+  try {
+    fs.rmSync(getLegacyBrokerFilePath(), { force: true });
+  } catch (err) {
+    console.warn(`[Lite-STEP] could not remove the old ~/.ginnung/git-broker.json: ${err}`);
+  }
+  const legacy = await context.secrets.get(LEGACY_TOKEN_SECRET_KEY);
+  if (!legacy) return;
+  await context.secrets.delete(LEGACY_TOKEN_SECRET_KEY);
+  const choice = await vscode.window.showInformationMessage(
+    "Ginnung: VS Code now uses this computer's Ginnung sign-in, shared with the terminal and Blender. The pasted client token was removed from VS Code (revoke it in Connected apps). Sign in once to go on.",
+    "Sign In"
+  );
+  if (choice) await signInToGinnung();
+}
+
+/** The signed-in token, offering to sign in when there is none. */
+async function ensureClientToken(): Promise<string | undefined> {
+  const existing = await getClientToken();
+  if (existing) return existing;
+  const choice = await vscode.window.showInformationMessage("Ginnung: this computer is not signed in.", "Sign In");
+  if (!choice || !(await signInToGinnung())) return undefined;
+  return getClientToken();
 }
 
 async function getWorkspaceGitLink(): Promise<GinnungRemoteLink | null> {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) return null;
   return readGinnungRemoteLink(folders[0].uri.fsPath);
-}
-
-async function getAllowedWorkspaceProjectIds(): Promise<ReadonlySet<string>> {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders || folders.length === 0) {
-    return new Set();
-  }
-  const links = await Promise.all(
-    folders.map((folder) => readGinnungRemoteLink(folder.uri.fsPath).catch(() => null))
-  );
-  const allowed = new Set<string>();
-  for (const link of links) {
-    if (link?.projectId) {
-      allowed.add(link.projectId);
-    }
-  }
-  return allowed;
 }
 
 async function promptProjectId(initialValue = "P0001"): Promise<string | undefined> {
@@ -1119,7 +1182,7 @@ async function linkWorkspaceToGinnung(context: vscode.ExtensionContext): Promise
     vscode.window.showWarningMessage("Open a workspace folder first before linking a Ginnung Git remote.");
     return;
   }
-  const clientToken = await ensureClientToken(context);
+  const clientToken = await ensureClientToken();
   if (!clientToken) return;
 
   const existingLink = await getWorkspaceGitLink();
@@ -1182,7 +1245,7 @@ async function linkWorkspaceToGinnung(context: vscode.ExtensionContext): Promise
 }
 
 async function cloneProjectFromGinnung(context: vscode.ExtensionContext): Promise<void> {
-  const clientToken = await ensureClientToken(context);
+  const clientToken = await ensureClientToken();
   if (!clientToken) return;
 
   const projectId = await promptProjectId("P0001");

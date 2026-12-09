@@ -315,6 +315,16 @@ def _write_private(path: Path, doc: dict) -> None:
 # — the record (no secret) ————————————————————————————————————————
 
 
+REPO_ROOT = Path(__file__).resolve().parents[2]      # tools/auth/store.py -> the lite-step checkout
+
+
+def write_runner(home: Path) -> None:
+    """``~/.ginnung/lite-step.json``: how a program (Git's helper, the BCF MCP server) runs `lite-step auth token`
+    when VS Code is not there to say. No secret: this Python and this checkout, which the same user already runs."""
+    _write_private(home / ".ginnung" / "lite-step.json", {"python": sys.executable, "liteStepPath": str(REPO_ROOT)})
+
+
+
 @dataclass
 class Session:
     api: str
@@ -557,7 +567,8 @@ class Auth:
         return normalize_api(given or os.environ.get("GINNUNG_API_BASE_URL", "") or self.record.current_api() or PRODUCTION_API)
 
     def login(self, api: str, *, kind: str = "cli", name: str | None = None, show=print, open_browser=None,
-              allow_file: bool = False) -> Session:
+              allow_file: bool = False, announce=None) -> Session:
+        """``announce(link, user_code)``, when given, is told the code as data (VS Code shows it in a notification)."""
         if kind not in KINDS:
             raise AuthError(f"kind must be one of {', '.join(KINDS)}")
         name = (name if name is not None else device_name()).strip()
@@ -576,6 +587,8 @@ class Auth:
         link = grant.get("verification_uri_complete") or grant.get("verification_uri")
         show(f"Sign in to Ginnung ({api}) in your browser:\n\n    {link}\n\n"
              f"Check that the page shows the code  {grant['user_code']}  and approve it. Waiting...")
+        if announce is not None:
+            announce(link, grant["user_code"])
         if open_browser is not None:
             try:
                 open_browser(link)
@@ -591,6 +604,10 @@ class Auth:
         session = Session(api=api, email=str(user.get("email", "")), name=str(user.get("name", "")), kind=kind,
                           device_name=str(doc["device"].get("name", name)), expires_at=doc["expiresAt"], store=keyring.name)
         self.record.put(session)
+        try:
+            write_runner(self.home)
+        except OSError as exc:                   # the sign-in stands; only programs outside VS Code lose the way
+            print(f"lite-step auth: could not write ~/.ginnung/lite-step.json ({exc})", file=sys.stderr)
         return session
 
     def status(self, api: str) -> Session | None:
@@ -632,20 +649,73 @@ class Auth:
         token = keyring.get(api) if keyring else None
         if not token:
             return None
-        iat = _claims(token).get("iat")
-        if isinstance(iat, int) and self.clock() - iat > RENEW_AFTER_S:
-            try:
-                doc = Client(api, opener=self.opener).renew(token)
-            except SignedOut:
-                keyring.delete(api)
-                self.record.drop(api)
-                raise
-            except AuthError as exc:             # offline, or Ginnung unavailable: the token still works
-                warn(f"lite-step auth: could not renew the sign-in ({exc}); using the current token")
-                return token
-            if doc is not None:
-                keyring.set(api, doc["token"])
-                session.expires_at = doc["expiresAt"]
-                self.record.put(session)
-                token = doc["token"]
+        if not self._due(token):
+            return token
+        # Several programs ask at once (VS Code, Git's helper, an agent's MCP server). A renew denylists the
+        # token it replaces, so a second renew of that same token would read as "revoked" and sign this
+        # computer out: renew under a lock, and take the token another program just renewed.
+        with _renew_lock(self.home):
+            token = keyring.get(api) or token
+            if self._due(token):
+                token = self._renew(api, token, session, keyring, warn)
         return token
+
+    def _due(self, token: str) -> bool:
+        iat = _claims(token).get("iat")
+        return isinstance(iat, int) and self.clock() - iat > RENEW_AFTER_S
+
+    def _renew(self, api: str, token: str, session: Session, keyring: Keyring, warn) -> str:
+        try:
+            doc = Client(api, opener=self.opener).renew(token)
+        except SignedOut:
+            keyring.delete(api)
+            self.record.drop(api)
+            raise
+        except AuthError as exc:             # offline, or Ginnung unavailable: the token still works
+            warn(f"lite-step auth: could not renew the sign-in ({exc}); using the current token")
+            return token
+        if doc is not None:
+            keyring.set(api, doc["token"])
+            session.expires_at = doc["expiresAt"]
+            self.record.put(session)
+            token = doc["token"]
+        return token
+
+
+class _renew_lock:
+    """A lock file beside auth.json, across processes: O_EXCL create, stale after a minute. Waits at most
+    15 s, then goes on unlocked (a renew without the lock is the old behaviour, not a failure)."""
+
+    STALE_S = 60
+    WAIT_S = 15
+
+    def __init__(self, home: Path) -> None:
+        self.path = home / ".ginnung" / "renew.lock"
+        self.held = False
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.WAIT_S
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                self.held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > self.STALE_S:
+                        self.path.unlink()
+                        continue
+                except FileNotFoundError:
+                    continue
+                if time.monotonic() > deadline:
+                    print("lite-step auth: another program holds the renew lock; renewing without it", file=sys.stderr)
+                    return self
+                time.sleep(0.1)
+
+    def __exit__(self, *exc) -> None:
+        if self.held:
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass

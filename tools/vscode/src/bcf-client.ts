@@ -2,7 +2,7 @@
  * A narrow BCF-API 2.1 client: the reads and the two writes the local agent's
  * tools need (a comment, and a topic status change), nothing else.
  *
- * Pure Node (no `vscode`), shared by the extension, the loopback broker and
+ * Pure Node (no `vscode`), shared by the extension and
  * the stdio MCP server `bcf-mcp.ts`.
  *
  * The token never appears in an error, a log line or a result. Errors say what
@@ -46,7 +46,7 @@ export interface BcfRequestOptions {
  */
 export const BCF_ETAG_RE = /^(W\/)?"[!#-~]{0,200}"$/;
 
-/** How a request reaches the server: directly with a token, or through the extension's broker. */
+/** How a request reaches the server: directly with a token (this computer's sign-in, or a given one). */
 export interface BcfTransport {
   /** `path` is relative to the BCF base URL (`…/bcf/2.1`) and starts with `/`. */
   request(method: BcfMethod, path: string, body?: unknown, opts?: BcfRequestOptions): Promise<BcfResponse>;
@@ -143,6 +143,16 @@ export function deriveBcfBaseUrl(apiBaseUrl: string, override?: string | null): 
   return `${validateApiBaseUrl(apiBaseUrl)}/bcf/2.1`;
 }
 
+/** The Ginnung API a BCF base URL belongs to (`<api>/bcf/2.1`); null for another server's layout. */
+export function apiOfBcfBase(bcfBaseUrl: string): string | null {
+  try {
+    const base = validateApiBaseUrl(bcfBaseUrl);
+    return base.toLowerCase().endsWith("/bcf/2.1") ? base.slice(0, -"/bcf/2.1".length) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether two BCF base URLs name the same server (normalised, case-insensitive origin). */
 export function sameBcfBase(a: string, b: string): boolean {
   try {
@@ -185,7 +195,7 @@ const ALLOWED_ROUTES: Record<BcfMethod, RegExp[]> = {
   PUT: [new RegExp(`^${TOPIC}$`)],
 };
 
-/** The allow-list the broker enforces: the agent's tools reach these routes and no others. */
+/** The agent's tools reach these routes and no others. */
 export function isAllowedBcfRoute(method: string, path: string): method is BcfMethod {
   if (!Object.hasOwn(ALLOWED_ROUTES, method)) return false;
   return ALLOWED_ROUTES[method as BcfMethod].some((re) => re.test(path));
@@ -207,7 +217,7 @@ export function errorForStatus(status: number, body: Buffer): BcfError {
     case 401:
       return new BcfError(
         "auth",
-        `The BCF server refused the token${said}. Mint a new client token with bcf:read and bcf:write in Ginnung (Connected apps), then run "Ginnung: Set Client Token" in VS Code.`,
+        `The BCF server refused the token${said}. Sign in again: run \`lite-step auth login\` or 'Ginnung: Sign In' in VS Code (a device removed in Connected apps is signed out).`,
         status
       );
     case 403:
@@ -238,7 +248,7 @@ export class DirectTransport implements BcfTransport {
   ) {
     this._base = validateApiBaseUrl(baseUrl);
     if (!_token.trim()) {
-      throw new BcfError("not_signed_in", 'No Ginnung client token: run "Ginnung: Set Client Token" in VS Code.');
+      throw new BcfError("not_signed_in", "Not signed in to Ginnung: run 'Ginnung: Sign In' in VS Code or `lite-step auth login`.");
     }
   }
 
@@ -307,7 +317,7 @@ export function transportError(err: unknown, timeoutMs: number): BcfError {
   if (name === "AbortError" || name === "TimeoutError") {
     return new BcfError(
       "timeout",
-      `No answer from the BCF server within ${Math.round(timeoutMs / 1000)} s. Ginnung answers a missing or invalid token with silence: check the token ("Ginnung: Set Client Token") and the BCF URL.`
+      `No answer from the BCF server within ${Math.round(timeoutMs / 1000)} s. Ginnung answers a missing or invalid token with silence: check the sign-in ('Ginnung: Sign In') and the BCF URL.`
     );
   }
   const code = (err as { cause?: { code?: unknown } })?.cause?.code;

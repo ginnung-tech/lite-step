@@ -153,7 +153,7 @@ export async function handleIssueSubmitted(issue: IssueSubmitted, ui: IssueNudge
   }
   const client = await deps.client();
   if (!client) {
-    await ui.openMarkdown(messageOnlySummary(issue, 'Not read: no Ginnung client token. Run "Ginnung: Set Client Token".'));
+    await ui.openMarkdown(messageOnlySummary(issue, 'Not read: VS Code is not signed in to Ginnung. Run "Ginnung: Sign In".'));
     outcome.summary = "message-only";
     return outcome;
   }

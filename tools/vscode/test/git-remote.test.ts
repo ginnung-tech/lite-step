@@ -7,12 +7,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import {
-  GitCredentialBroker,
-  parseArtifactsPath,
-  parseCredentialInput,
-  resolveCredentialForRequest,
-} from "../src/git-credential-broker";
+import type { AuthRunner, ExecImpl } from "../src/ginnung-auth";
+import { parseArtifactsPath, parseCredentialInput, resolveCredentialForRequest } from "../src/git-credentials";
 import {
   cloneGinnungProject,
   configureGinnungRemote,
@@ -28,6 +24,10 @@ import {
 
 const execFileAsync = promisify(execFile);
 const HELPER_PATH = path.resolve(process.cwd(), "out", "git-credential-ginnung.js");
+const REMOTE = "https://74e705963052a47dff544a3b3c5943fc.artifacts.cloudflare.net/git/staging/user_01.P0007.git";
+const QUERY = { protocol: "https", host: "74e705963052a47dff544a3b3c5943fc.artifacts.cloudflare.net", path: "git/staging/user_01.P0007.git" };
+/** Never run: every test that uses it passes an ExecImpl. */
+const RUNNER: AuthRunner = { python: "python-not-run", liteStepPath: "/nowhere" };
 
 function mkTmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -211,41 +211,31 @@ describe("Ginnung named Git remote & credential helper", () => {
     tempDirs.push(configDir);
     const api = await startMockTokenServer({ expectedBearer: "cli_tok_123" });
     try {
-      const broker = new GitCredentialBroker({
-        getClientToken: async () => "cli_tok_123",
-        getApiBaseUrl: () => api.url,
-        configDir,
-      });
-      await broker.start();
       await runGit(["config", "--local", "ginnung.apiBaseUrl", api.url], repo);
-      try {
-        const fill = await new Promise<string>((resolve, reject) => {
-          const child = require("node:child_process").spawn(
-            "git",
-            ["credential", "fill"],
-            {
-              cwd: repo,
-              env: { ...process.env, GINNUNG_CONFIG_DIR: configDir, GIT_TERMINAL_PROMPT: "0" },
-              stdio: ["pipe", "pipe", "pipe"],
-            }
-          );
-          let out = "";
-          let err = "";
-          child.stdout.on("data", (d: Buffer) => (out += d.toString("utf-8")));
-          child.stderr.on("data", (d: Buffer) => (err += d.toString("utf-8")));
-          child.on("close", (code: number | null) => {
-            if (code === 0) resolve(out);
-            else reject(new Error(`git credential fill exited ${code}: ${err}`));
-          });
-          child.stdin.end(
-            "protocol=https\nhost=74e705963052a47dff544a3b3c5943fc.artifacts.cloudflare.net\npath=git/staging/user_01.P0001.git\n\n"
-          );
+      const fill = await new Promise<string>((resolve, reject) => {
+        const child = require("node:child_process").spawn(
+          "git",
+          ["credential", "fill"],
+          {
+            cwd: repo,
+            env: { ...process.env, GINNUNG_CONFIG_DIR: configDir, GIT_TERMINAL_PROMPT: "0", GINNUNG_CLIENT_TOKEN: "cli_tok_123", GINNUNG_API_BASE_URL: api.url },
+            stdio: ["pipe", "pipe", "pipe"],
+          }
+        );
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d: Buffer) => (out += d.toString("utf-8")));
+        child.stderr.on("data", (d: Buffer) => (err += d.toString("utf-8")));
+        child.on("close", (code: number | null) => {
+          if (code === 0) resolve(out);
+          else reject(new Error(`git credential fill exited ${code}: ${err}`));
         });
-        assert.match(fill, /^username=x$/m);
-        assert.match(fill, /^password=art_v2_secret_part$/m);
-      } finally {
-        await broker.stop();
-      }
+        child.stdin.end(
+          "protocol=https\nhost=74e705963052a47dff544a3b3c5943fc.artifacts.cloudflare.net\npath=git/staging/user_01.P0001.git\n\n"
+        );
+      });
+      assert.match(fill, /^username=x$/m);
+      assert.match(fill, /^password=art_v2_secret_part$/m);
     } finally {
       await api.close();
     }
@@ -259,51 +249,116 @@ describe("Ginnung named Git remote & credential helper", () => {
     await assert.rejects(() => runGit(["remote", "get-url", "ginnung"], repo));
   });
 
-  it("GitCredentialBroker enforces X-Broker-Secret and caches tokens until near expiry", async () => {
-    const configDir = mkTmp("ginnung-broker-cfg-");
-    tempDirs.push(configDir);
-    const api = await startMockTokenServer({ expectedBearer: "client_secret_1" });
+  it("the signed-in token mints for the linked remote's API, and only there", async () => {
+    const repo = mkTmp("ginnung-signed-repo-");
+    const cfg = mkTmp("ginnung-signed-cfg-");
+    tempDirs.push(repo, cfg);
+    await runGit(["init", "-b", "main"], repo);
+    const api = await startMockTokenServer({ expectedBearer: "device_tok", tokenValue: "art_v2_signed?expires=1795729999" });
     try {
-      const broker = new GitCredentialBroker({
-        getClientToken: async () => "client_secret_1",
-        getApiBaseUrl: () => api.url,
-        configDir,
+      await configureGinnungRemote({
+        repoRoot: repo,
+        remoteName: "ginnung",
+        remoteUrl: REMOTE,
+        projectId: "P0007",
+        apiBaseUrl: api.url,
+        helperCommand: formatCredentialHelperCommand(process.execPath, HELPER_PATH),
       });
-      const meta = await broker.start();
-      try {
-        const unauth = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": "wrong" },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(unauth.status, 401);
+      const asked: string[][] = [];
+      const exec: ExecImpl = async (_file, args) => {
+        asked.push(args);
+        return { code: 0, stdout: JSON.stringify({ api: api.url, token: "device_tok", expiresAt: null }), stderr: "" };
+      };
+      const creds = await resolveCredentialForRequest({ query: QUERY, cwd: repo, configDir: cfg, env: {}, runner: RUNNER, exec });
+      assert.deepEqual(creds, { username: "x", password: "art_v2_signed" });
+      // lite-step is asked for the remote's API by name, so a sign-in elsewhere is never used here.
+      assert.deepEqual(asked[0], ["-m", "lite_step", "auth", "token", "--api", api.url]);
 
-        const res1 = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(res1.status, 200);
+      // A sign-in for another API is never sent to this one.
+      const elsewhere: ExecImpl = async () => ({
+        code: 0,
+        stdout: JSON.stringify({ api: "https://api.ginnung.tech", token: "device_tok", expiresAt: null }),
+        stderr: "",
+      });
+      const before = api.calls.length;
+      await assert.rejects(
+        () => resolveCredentialForRequest({ query: QUERY, cwd: repo, configDir: cfg, env: {}, runner: RUNNER, exec: elsewhere }),
+        /Refusing to send this computer's Ginnung token/
+      );
+      assert.equal(api.calls.length, before);
+    } finally {
+      await api.close();
+    }
+  });
 
-        const res2 = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(res2.status, 200);
-        assert.equal(api.calls.length, 1);
+  it("a 401 on the signed-in token lets lite-step forget it and says to sign in", async () => {
+    const repo = mkTmp("ginnung-refused-repo-");
+    tempDirs.push(repo);
+    await runGit(["init", "-b", "main"], repo);
+    const api = await startMockTokenServer({ expectedBearer: "someone-else" });
+    try {
+      await configureGinnungRemote({
+        repoRoot: repo,
+        remoteName: "ginnung",
+        remoteUrl: REMOTE,
+        projectId: "P0007",
+        apiBaseUrl: api.url,
+        helperCommand: formatCredentialHelperCommand(process.execPath, HELPER_PATH),
+      });
+      const refused: Array<{ args: string[]; input?: string }> = [];
+      const exec: ExecImpl = async (_file, args, opts) => {
+        if (args[3] === "refused") {
+          refused.push({ args, input: opts.input });
+          return { code: 0, stdout: JSON.stringify({ forgotten: true }), stderr: "" };
+        }
+        return { code: 0, stdout: JSON.stringify({ api: api.url, token: "revoked_tok", expiresAt: null }), stderr: "" };
+      };
+      await assert.rejects(
+        () => resolveCredentialForRequest({ query: QUERY, cwd: repo, env: {}, runner: RUNNER, exec }),
+        /refused this computer's sign-in.*lite-step auth login/
+      );
+      assert.equal(refused.length, 1);
+      assert.equal(refused[0].input, "revoked_tok");
+      assert.deepEqual(refused[0].args.slice(3), ["refused", "--api", api.url]);
+    } finally {
+      await api.close();
+    }
+  });
 
-        broker.clearCache();
-        await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(api.calls.length, 2);
-      } finally {
-        await broker.stop();
-      }
-      assert.equal(fs.existsSync(path.join(configDir, "git-broker.json")), false);
+  it("GINNUNG_CLIENT_TOKEN wins over the sign-in, and not signed in falls back to the token file", async () => {
+    const repo = mkTmp("ginnung-order-repo-");
+    const cfg = mkTmp("ginnung-order-cfg-");
+    tempDirs.push(repo, cfg);
+    await runGit(["init", "-b", "main"], repo);
+    const api = await startMockTokenServer({ tokenValue: "art_v2_any?expires=1795729999" });
+    try {
+      await configureGinnungRemote({
+        repoRoot: repo,
+        remoteName: "ginnung",
+        remoteUrl: REMOTE,
+        projectId: "P0007",
+        apiBaseUrl: api.url,
+        helperCommand: formatCredentialHelperCommand(process.execPath, HELPER_PATH),
+      });
+      let asked = 0;
+      const notSignedIn: ExecImpl = async () => {
+        asked += 1;
+        return { code: 3, stdout: "", stderr: "error: not signed in to x: run `lite-step auth login`\n" };
+      };
+      await resolveCredentialForRequest({
+        query: QUERY, cwd: repo, configDir: cfg, env: { GINNUNG_CLIENT_TOKEN: "ci_tok", GINNUNG_API_BASE_URL: api.url },
+        runner: RUNNER, exec: notSignedIn,
+      });
+      assert.equal(asked, 0, "an explicit token is not overridden by the sign-in");
+      assert.equal(api.calls.at(-1)?.auth, "Bearer ci_tok");
+
+      await assert.rejects(
+        () => resolveCredentialForRequest({ query: QUERY, cwd: repo, configDir: cfg, env: {}, runner: RUNNER, exec: notSignedIn }),
+        /not signed in.*Ginnung: Sign In/
+      );
+      fs.writeFileSync(path.join(cfg, "client-token.json"), JSON.stringify({ token: "file_tok", apiBaseUrl: api.url }));
+      await resolveCredentialForRequest({ query: QUERY, cwd: repo, configDir: cfg, env: {}, runner: RUNNER, exec: notSignedIn });
+      assert.equal(api.calls.at(-1)?.auth, "Bearer file_tok");
     } finally {
       await api.close();
     }
@@ -398,68 +453,6 @@ describe("Ginnung named Git remote & credential helper", () => {
       });
       assert.equal(storeRes.code, 0);
       assert.equal(storeRes.stdout, "");
-    } finally {
-      await api.close();
-    }
-  });
-
-  it("GitCredentialBroker blocks cross-origin requests, untrusted apiBaseUrl, and unlinked projectIds", async () => {
-    const configDir = mkTmp("ginnung-sec-cfg-");
-    tempDirs.push(configDir);
-    const api = await startMockTokenServer({ expectedBearer: "secret_tok" });
-    try {
-      const broker = new GitCredentialBroker({
-        getClientToken: async () => "secret_tok",
-        getApiBaseUrl: () => api.url,
-        getAllowedProjects: async () => new Set(["P0001"]),
-        configDir,
-      });
-      const meta = await broker.start();
-      try {
-        // 1. Browser Origin header -> 403
-        const corsRes = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Broker-Secret": meta.secret,
-            Origin: "https://evil.example",
-          },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(corsRes.status, 403);
-
-        // 2. Untrusted apiBaseUrl override -> 403 and 0 upstream calls
-        const exfilRes = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({
-            projectId: "P0001",
-            scope: "write",
-            apiBaseUrl: "https://attacker.example",
-          }),
-        });
-        assert.equal(exfilRes.status, 403);
-
-        // 3. Unlinked projectId -> 403
-        const otherProj = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({ projectId: "P0099", scope: "write" }),
-        });
-        assert.equal(otherProj.status, 403);
-        assert.equal(api.calls.length, 0);
-
-        // 4. Linked projectId -> 200
-        const okRes = await fetch(`http://127.0.0.1:${meta.port}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Broker-Secret": meta.secret },
-          body: JSON.stringify({ projectId: "P0001", scope: "write" }),
-        });
-        assert.equal(okRes.status, 200);
-        assert.equal(api.calls.length, 1);
-      } finally {
-        await broker.stop();
-      }
     } finally {
       await api.close();
     }

@@ -3,11 +3,11 @@
  *
  * Configured repo-locally via `git config --local credential.<remoteUrl>.helper`.
  * Reads `get` attributes from stdin, requests a 15-minute Cloudflare Artifacts
- * token from the running extension broker (or standalone GINNUNG_CLIENT_TOKEN),
+ * token with GINNUNG_CLIENT_TOKEN, this computer's sign-in (`lite-step auth`) or ~/.ginnung/client-token.json,
  * and prints `username=x` / `password=<secret>` without touching global Git state.
  */
 
-import { parseCredentialInput, resolveCredentialForRequest } from "./git-credential-broker";
+import { parseCredentialInput, resolveCredentialForRequest } from "./git-credentials";
 
 function readStdin(): Promise<string> {
   return new Promise((resolve, reject) => {

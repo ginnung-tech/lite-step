@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import io
+import os
+import time
 import json
 import re
 import sys
@@ -173,6 +175,15 @@ def test_login_shows_the_code_keeps_only_the_device_token_and_in_the_keyring(tmp
     for secret in (WORKOS_ACCESS, WORKOS_REFRESH, net.issued[0]):
         assert secret not in disk
     assert secret not in repr(s)
+
+
+def test_login_records_how_programs_run_lite_step_and_no_token(tmp_path, keyring, net, clock):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    runner = json.loads((tmp_path / ".ginnung" / "lite-step.json").read_text(encoding="utf-8"))
+    assert runner == {"python": sys.executable, "liteStepPath": str(store.REPO_ROOT)}
+    assert (store.REPO_ROOT / "tools" / "auth" / "cli.py").is_file()
+    assert keyring.get(API) not in (tmp_path / ".ginnung" / "lite-step.json").read_text(encoding="utf-8")
 
 
 def test_the_device_id_is_made_once_per_install(tmp_path, keyring, net, clock):
@@ -352,6 +363,77 @@ def test_the_cli_prints_no_token(tmp_path, keyring, net, clock, capsys):
         assert secret not in out.out + out.err
     assert auth_cli.main(["logout"], auth=auth) == 0
     assert "Signed out" in capsys.readouterr().out
+
+
+def test_login_json_gives_a_program_the_code_then_who_signed_in(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    assert auth_cli.main(["login", "--api", "staging", "--kind", "vscode", "--name", "WS", "--no-browser", "--json"], auth=auth) == 0
+    out = capsys.readouterr()
+    events = [json.loads(line) for line in out.out.strip().splitlines()]
+    assert events[0] == {"event": "code", "userCode": "WXYZ-2345", "verificationUri": "https://x/device?user_code=WXYZ-2345"}
+    assert events[1]["event"] == "signed-in" and events[1]["deviceName"] == "WS" and events[1]["api"] == API
+    assert json.loads(net.calls[-1]["body"])["kind"] == "vscode"
+    for secret in (WORKOS_ACCESS, WORKOS_REFRESH, *net.issued):
+        assert secret not in out.out + out.err
+
+
+def test_login_json_reports_a_failure_as_an_event(tmp_path, keyring, net, clock, capsys):
+    net.config_status = 404
+    auth = make(tmp_path, keyring, net, clock)
+    assert auth_cli.main(["login", "--api", "staging", "--no-browser", "--json"], auth=auth) == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert events[-1]["event"] == "error" and events[-1]["message"]
+
+
+def test_token_for_programs_and_its_exit_codes(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    assert auth_cli.main(["token", "--api", "staging"], auth=auth) == 3
+    assert "lite-step auth login" in capsys.readouterr().err
+    login(auth)
+    assert auth_cli.main(["token"], auth=auth) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc == {"api": API, "token": keyring.get(API), "expiresAt": "2027-01-07T12:00:00Z"}
+    clock.t += 2 * 86400
+    net.renew_answer = "revoked"
+    assert auth_cli.main(["token"], auth=auth) == 4
+    assert keyring.get(API) is None
+
+
+def test_refused_reads_the_token_on_stdin_and_forgets_only_its_own(tmp_path, keyring, net, clock, capsys, monkeypatch):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    signed = keyring.get(API)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("someone-else"))
+    assert auth_cli.main(["refused"], auth=auth) == 0
+    assert json.loads(capsys.readouterr().out) == {"forgotten": False} and keyring.get(API) == signed
+    monkeypatch.setattr(sys, "stdin", io.StringIO(signed))
+    assert auth_cli.main(["refused"], auth=auth) == 0
+    assert json.loads(capsys.readouterr().out) == {"forgotten": True} and keyring.get(API) is None
+
+
+def test_a_token_another_program_just_renewed_is_taken_not_renewed_again(tmp_path, keyring, net, clock):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    clock.t += 2 * 86400
+    other = make(tmp_path, keyring, net, clock)      # a second program on this computer
+    renewed = other.token(API)
+    renews = sum(c["url"].endswith("/renew") for c in net.calls)
+    # The first program read the old token before the other renewed; under the lock it sees the new one.
+    assert auth.token(API) == renewed
+    assert sum(c["url"].endswith("/renew") for c in net.calls) == renews == 1
+    assert not (tmp_path / ".ginnung" / "renew.lock").exists()
+
+
+def test_a_stale_renew_lock_is_cleared(tmp_path, keyring, net, clock):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    lock = tmp_path / ".ginnung" / "renew.lock"
+    lock.write_text("")
+    old = time.time() - 120
+    os.utime(lock, (old, old))
+    clock.t += 2 * 86400
+    assert auth.token(API) == net.issued[-1] and len(net.issued) == 2
+    assert not lock.exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Credential Manager")
