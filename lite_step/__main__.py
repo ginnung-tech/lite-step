@@ -101,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     # Run the model with a non-__main__ run_name so its compile_main()
     # tail is skipped — we drive compile_main ourselves below so CLI
     # flags (--output-name, --verbose) actually take effect.
+    from lite_step.project_layout import add_project_modules
+
+    add_project_modules(model_path)  # layout 2: `import modules.<name>` finds project/modules/
     namespace = runpy.run_path(str(model_path), run_name="__lite_step__")
 
     result = namespace.get("result")
