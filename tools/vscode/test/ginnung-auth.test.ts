@@ -48,7 +48,7 @@ describe("lite-step auth from Node", () => {
     const ticket = "lt_" + "K".repeat(43);
     const f = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://api.example.test", ticket, expiresAt: "2026-12-09T00:01:00Z" }) });
     assert.equal(await localTicket(runner, "https://api.example.test", "datum_device_00000001", "n".repeat(24), f.exec), ticket);
-    assert.deepEqual(f.calls[0].args, ["-m", "lite_step", "auth", "ticket", "--api", "https://api.example.test",
+    assert.deepEqual(f.calls[0].args, [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), "ticket", "--api", "https://api.example.test",
       "--audience", "datum_device_00000001", "--nonce", "n".repeat(24)]);
     await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 3, stderr: "error: not signed in to https://x\n" }).exec),
       (e: unknown) => e instanceof NotSignedIn && !e.refused && /not signed in to https:\/\/x/.test(e.message));
@@ -65,7 +65,7 @@ describe("lite-step auth from Node", () => {
       const f = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://api.ginnung.tech", token: SECRET, expiresAt: "2027-01-07T00:00:00Z" }) });
       const got = await signedInToken(runner, "https://api.ginnung.tech", f.exec);
       assert.deepEqual(got, { api: "https://api.ginnung.tech", token: SECRET, expiresAt: "2027-01-07T00:00:00Z" });
-      assert.deepEqual(f.calls[0].args, ["-m", "lite_step", "auth", "token", "--api", "https://api.ginnung.tech"]);
+      assert.deepEqual(f.calls[0].args, [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), "token", "--api", "https://api.ginnung.tech"]);
       assert.equal(f.calls[0].cwd, "/ls");
       assert.equal(f.calls[0].env.PYTHONPATH, "/ls");
       assert.equal(f.calls[0].env.ELECTRON_RUN_AS_NODE, undefined);
@@ -142,7 +142,7 @@ describe("signing in from VS Code", () => {
     stdout.end();
     child.emit("close", 0);
     assert.deepEqual(await h.done, { api: "https://api.ginnung.tech", email: "a@example.com", deviceName: "WS-7", expiresAt: "2027-01-07T00:00:00Z" });
-    assert.deepEqual(args, ["-m", "lite_step", "auth", "login", "--api", "https://api.ginnung.tech", "--json", "--no-browser", "--kind", "vscode"]);
+    assert.deepEqual(args, [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), "login", "--api", "https://api.ginnung.tech", "--json", "--no-browser", "--kind", "vscode"]);
   });
 
   test("a failure says lite-step's reason; cancelling stops lite-step and says cancelled", async () => {

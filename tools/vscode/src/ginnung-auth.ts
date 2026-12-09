@@ -104,8 +104,13 @@ function runEnv(runner: AuthRunner, base: NodeJS.ProcessEnv = process.env): Node
   return env;
 }
 
-function authArgs(command: string, api?: string, extra: string[] = []): string[] {
-  return ["-m", "lite_step", "auth", command, ...(api ? ["--api", api] : []), ...extra];
+/**
+ * `lite-step auth <command>`, run as the tool's own script (`tools/auth/cli.py`), not `python -m lite_step auth`:
+ * the package import pulls in the compiler's numerical stack (scipy, ortools, pandas, numba), about 1.2 s on
+ * every call, where the tool itself starts in 0.15 s. Git's helper, the MCP server and Datum's hello all wait on it.
+ */
+function authArgs(runner: AuthRunner, command: string, api?: string, extra: string[] = []): string[] {
+  return [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), command, ...(api ? ["--api", api] : []), ...extra];
 }
 
 /** The last line of lite-step's stderr, without its "error: " prefix: safe to show (never holds the token). */
@@ -119,7 +124,7 @@ function said(stderr: string, fallback: string): string {
  * Throws NotSignedIn when there is none or Ginnung refused it; Error when lite-step could not be run.
  */
 export async function signedInToken(runner: AuthRunner, api?: string, exec: ExecImpl = realExec): Promise<SignedInToken> {
-  const r = await exec(runner.python, authArgs("token", api), { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs: 60_000 });
+  const r = await exec(runner.python, authArgs(runner, "token", api), { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs: 60_000 });
   if (r.code === 3) throw new NotSignedIn(said(r.stderr, "not signed in: run `lite-step auth login`"), false);
   if (r.code === 4) throw new NotSignedIn(said(r.stderr, "Ginnung refused this computer's sign-in"), true);
   if (r.code !== 0) throw new Error(`lite-step auth could not be run (${runner.python}): ${said(r.stderr, `exit ${r.code}`)}`);
@@ -142,7 +147,7 @@ export async function signedInToken(runner: AuthRunner, api?: string, exec: Exec
  */
 export async function localTicket(runner: AuthRunner, api: string, audienceDevice: string, nonce: string,
   exec: ExecImpl = realExec, timeoutMs = 3500): Promise<string> {
-  const r = await exec(runner.python, authArgs("ticket", api, ["--audience", audienceDevice, "--nonce", nonce]),
+  const r = await exec(runner.python, authArgs(runner, "ticket", api, ["--audience", audienceDevice, "--nonce", nonce]),
     { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs });
   if (r.code === 3) throw new NotSignedIn(said(r.stderr, `not signed in to ${api}`), false);
   if (r.code === 4) throw new NotSignedIn(said(r.stderr, "Ginnung refused this computer's sign-in"), true);
@@ -162,7 +167,7 @@ export async function localTicket(runner: AuthRunner, api: string, audienceDevic
 /** Ginnung answered 401 to `token`: let lite-step forget it when it is this computer's sign-in. Never throws. */
 export async function reportRefused(runner: AuthRunner, api: string, token: string, exec: ExecImpl = realExec): Promise<boolean> {
   try {
-    const r = await exec(runner.python, authArgs("refused", api), {
+    const r = await exec(runner.python, authArgs(runner, "refused", api), {
       cwd: runner.liteStepPath,
       env: runEnv(runner),
       input: token,
@@ -180,7 +185,7 @@ export interface SignOutResult {
 }
 
 export async function signOut(runner: AuthRunner, api?: string, exec: ExecImpl = realExec): Promise<SignOutResult> {
-  const r = await exec(runner.python, authArgs("logout", api), { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs: 30_000 });
+  const r = await exec(runner.python, authArgs(runner, "logout", api), { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs: 30_000 });
   if (r.code !== 0) throw new Error(said(r.stderr, `lite-step auth logout failed (exit ${r.code})`));
   const warning = r.stderr.split(/\r?\n/).find((l) => l.startsWith("warning: "));
   return { wasSignedIn: /^Signed out/m.test(r.stdout), warning: warning?.slice("warning: ".length) };
@@ -218,7 +223,7 @@ export function startSignIn(
   spawnImpl: SpawnImpl = realSpawn
 ): SignInHandle {
   const extra = ["--json", "--no-browser", "--kind", opts.kind, ...(opts.name ? ["--name", opts.name] : [])];
-  const child = spawnImpl(runner.python, authArgs("login", opts.api, extra), { cwd: runner.liteStepPath, env: runEnv(runner) });
+  const child = spawnImpl(runner.python, authArgs(runner, "login", opts.api, extra), { cwd: runner.liteStepPath, env: runEnv(runner) });
   let cancelled = false;
   const done = new Promise<SignedIn>((resolve, reject) => {
     let out = "";

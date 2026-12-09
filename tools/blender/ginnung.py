@@ -4,7 +4,8 @@ No ``bpy`` here, so the tests run it under plain Python (lite_step/tests/test_to
 
 **The sign-in is the computer's**, shared with the terminal and VS Code (spec signed-in-everywhere,
 "One sign-in per computer"). Blender's Python has no keychain module, so it never reads the token
-store itself: it runs ``python -m lite_step auth …`` the way VS Code does. Which Python and which
+store itself: it runs lite-step's auth tool (``tools/auth/cli.py``, by path: ``python -m lite_step`` would first import the
+compiler, about 1.2 s) the way VS Code does. Which Python and which
 lite-step: ``GINNUNG_AUTH_PYTHON`` / ``GINNUNG_LITE_STEP`` when set, else ``~/.ginnung/lite-step.json``,
 which every ``lite-step auth login`` writes.
 
@@ -146,7 +147,12 @@ def _args(command: str, api: Optional[str], extra=()) -> list:
     if command not in COMMANDS:
         raise GinnungError(f"unknown lite-step auth command {command!r}")
     api = check_api(api)
-    return ["-m", "lite_step", "auth", command, *([f"--api={api}"] if api else []), *extra]
+    return [command, *([f"--api={api}"] if api else []), *extra]
+
+
+def _cli(runner: Runner) -> str:
+    """lite-step's auth tool, run by path (``python -m lite_step`` imports the compiler first, about 1.2 s)."""
+    return os.path.join(runner.lite_step_path, "tools", "auth", "cli.py")
 
 
 def _said(stderr: str, fallback: str) -> str:
@@ -157,7 +163,7 @@ def _said(stderr: str, fallback: str) -> str:
 def _run(runner: Runner, args: list, *, stdin: Optional[str] = None, timeout: float = 60):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        return subprocess.run([runner.python, *args], cwd=runner.lite_step_path, env=_env(runner), input=stdin,
+        return subprocess.run([runner.python, _cli(runner), *args], cwd=runner.lite_step_path, env=_env(runner), input=stdin,
                               capture_output=True, text=True, encoding="utf-8", timeout=timeout,
                               creationflags=flags)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -222,7 +228,7 @@ class SignIn:
         name = check_name(name)
         extra = ["--json", "--no-browser", f"--kind={KIND}", *([f"--name={name}"] if name else [])]
         try:
-            self._proc = popen([runner.python, *_args("login", api, extra)], cwd=runner.lite_step_path,
+            self._proc = popen([runner.python, _cli(runner), *_args("login", api, extra)], cwd=runner.lite_step_path,
                                env=_env(runner), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
