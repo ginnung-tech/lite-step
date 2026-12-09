@@ -12,6 +12,8 @@ class View3dLiteStepPanel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
 
+        _draw_ginnung(layout)
+
         # Server Status
         box = layout.box()
         box.label(text="Server Status:")
@@ -35,36 +37,87 @@ class View3dLiteStepPanel(bpy.types.Panel):
         else:
             box.label(text="Start server to receive models", icon='INFO')
 
-        # Surfaces: textures from the compile's sidecar, beside the loaded IFC
-        layout.separator()
-        box_surfaces = layout.box()
-        box_surfaces.label(text="Surfaces:", icon='TEXTURE')
-        from .surfaces import current_sidecar, loaded_ifc_path
-        sidecar = current_sidecar(context.scene, loaded_ifc_path())
-        if sidecar is not None:
-            import os
-            box_surfaces.label(text=os.path.basename(sidecar), icon='FILE')
-            box_surfaces.operator("litestep.apply_surfaces", icon='MATERIAL')
-            box_surfaces.label(text="Run again after editing an element")
-        else:
-            box_surfaces.label(text="No .surfaces.json for the loaded IFC", icon='INFO')
+        _draw_surfaces(layout, context)
+        _draw_shell(layout)
 
-        # Presentation Shell (.blend) Status
-        layout.separator()
-        box_shell = layout.box()
-        box_shell.label(text="Presentation Shell (.blend):", icon='SCENE_DATA')
-        if bpy.data.is_saved and bpy.data.filepath.endswith(".blend"):
-            import os
-            bname = os.path.basename(bpy.data.filepath)
-            box_shell.label(text=f"Active: {bname}", icon='CHECKMARK')
+
+def _draw_ginnung(layout):
+    """The computer's Ginnung sign-in, and a project's model without a web page."""
+    from .ginnung_ops import state as ginnung_state
+    box_g = layout.box()
+    box_g.label(text="Ginnung:", icon='URL')
+    sign_in = ginnung_state["sign_in"]
+    account = ginnung_state["account"]
+    if sign_in is not None:
+        if sign_in.code:
+            box_g.label(text=f"Code: {sign_in.code[0]}", icon='KEY_HLT')
+            box_g.label(text="Confirm it in the browser that opened")
         else:
-            from .bridge import find_blend_template
-            found = find_blend_template()
-            if found:
-                import os
-                box_shell.label(text=f"Template: {os.path.basename(found)}", icon='FILE_BLEND')
-            else:
-                box_shell.label(text="Template: None detected", icon='ERROR')
+            box_g.label(text="Starting the sign-in…", icon='TIME')
+        box_g.operator("litestep.ginnung_cancel_sign_in", icon='CANCEL')
+    elif account is not None:
+        box_g.label(text=account.get("email") or "Signed in", icon='CHECKMARK')
+        box_g.operator("litestep.ginnung_open_project", icon='IMPORT')
+        box_g.operator("litestep.ginnung_sign_out", icon='UNLINKED')
+    else:
+        box_g.label(text="Not signed in" if ginnung_state["checked"] else "Checking…", icon='INFO')
+        box_g.operator("litestep.ginnung_sign_in", icon='LINKED')
+    if ginnung_state.get("opened"):
+        box_g.label(text=f"Opened: {ginnung_state['opened']}", icon='FILE')
+    if ginnung_state["busy"]:
+        box_g.label(text=ginnung_state["busy"], icon='TIME')
+    if ginnung_state["problem"]:
+        for line in _wrap(ginnung_state["problem"], 48):
+            box_g.label(text=line)
+    layout.separator()
+
+
+def _draw_surfaces(layout, context):
+    # Surfaces: textures from the compile's sidecar, beside the loaded IFC
+    layout.separator()
+    box_surfaces = layout.box()
+    box_surfaces.label(text="Surfaces:", icon='TEXTURE')
+    from .surfaces import current_sidecar, loaded_ifc_path
+    sidecar = current_sidecar(context.scene, loaded_ifc_path())
+    if sidecar is not None:
+        import os
+        box_surfaces.label(text=os.path.basename(sidecar), icon='FILE')
+        box_surfaces.operator("litestep.apply_surfaces", icon='MATERIAL')
+        box_surfaces.label(text="Run again after editing an element")
+    else:
+        box_surfaces.label(text="No .surfaces.json for the loaded IFC", icon='INFO')
+
+
+def _draw_shell(layout):
+    # Presentation Shell (.blend) Status
+    layout.separator()
+    box_shell = layout.box()
+    box_shell.label(text="Presentation Shell (.blend):", icon='SCENE_DATA')
+    if bpy.data.is_saved and bpy.data.filepath.endswith(".blend"):
+        import os
+        bname = os.path.basename(bpy.data.filepath)
+        box_shell.label(text=f"Active: {bname}", icon='CHECKMARK')
+    else:
+        from .bridge import find_blend_template
+        found = find_blend_template()
+        if found:
+            import os
+            box_shell.label(text=f"Template: {os.path.basename(found)}", icon='FILE_BLEND')
+        else:
+            box_shell.label(text="Template: None detected", icon='ERROR')
+
+
+def _wrap(text, width):
+    """Panel labels do not wrap: split a message into lines of about ``width`` characters."""
+    lines, line = [], ""
+    for word in str(text).split():
+        if line and len(line) + 1 + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return (lines + [line])[:6] if line else lines[:6]
+
 
 classes = (
     View3dLiteStepPanel,

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "litestep_bridge"
-version = "1.2.0"
+version = "1.3.0"
 name = "Lite-STEP Bridge"
 tagline = "Bridge Lite-STEP models to Blender over WebSocket and IFC"
 maintainer = "Lite-STEP Contributors"
@@ -15,5 +15,5 @@ wheels = [
 ]
 
 [permissions]
-network = "Host the local WebSocket server for client communication"
-files = "Import and export IFC files via Bonsai"
+network = "Host the local WebSocket server; sign in to Ginnung and download a project's model"
+files = "Import and export IFC files via Bonsai; keep downloaded models under ~/.ginnung"

@@ -36,6 +36,15 @@ class LiteStepPreferences(AddonPreferences):
         default="",
     ) # type: ignore
 
+    ginnung_api: StringProperty(
+        name="Ginnung API",
+        description=(
+            "Which Ginnung to sign in to and open projects from: blank for the one this computer last "
+            "signed in to with lite-step (production at first), or staging, production or an https address"
+        ),
+        default="",
+    ) # type: ignore
+
     execute_embedded_scripts: BoolProperty(
         name="Execute Embedded Sidecar Scripts",
         description="Allow running embedded init_sidecars.py scripts from opened presentation shells",
@@ -48,6 +57,7 @@ class LiteStepPreferences(AddonPreferences):
         layout.prop(self, "auto_start")
         layout.prop(self, "blend_template")
         layout.prop(self, "allowed_origins")
+        layout.prop(self, "ginnung_api")
         layout.prop(self, "execute_embedded_scripts")
 
 def get_preferences(context=None):
