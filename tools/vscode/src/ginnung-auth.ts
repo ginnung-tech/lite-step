@@ -147,7 +147,9 @@ export async function signedInToken(runner: AuthRunner, api?: string, exec: Exec
  */
 export async function localTicket(runner: AuthRunner, api: string, audienceDevice: string, nonce: string,
   exec: ExecImpl = realExec, timeoutMs = 3500): Promise<string> {
-  const r = await exec(runner.python, authArgs(runner, "ticket", api, ["--audience", audienceDevice, "--nonce", nonce]),
+  // `--name=value`: a nonce or device id may begin with "-", which argparse would read as a flag.
+  const r = await exec(runner.python,
+    authArgs(runner, "ticket", api, [`--audience=${audienceDevice}`, `--nonce=${nonce}`]),
     { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs });
   if (r.code === 3) throw new NotSignedIn(said(r.stderr, `not signed in to ${api}`), false);
   if (r.code === 4) throw new NotSignedIn(said(r.stderr, "Ginnung refused this computer's sign-in"), true);

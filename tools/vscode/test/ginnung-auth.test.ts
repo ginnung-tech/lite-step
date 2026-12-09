@@ -49,7 +49,7 @@ describe("lite-step auth from Node", () => {
     const f = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://api.example.test", ticket, expiresAt: "2026-12-09T00:01:00Z" }) });
     assert.equal(await localTicket(runner, "https://api.example.test", "datum_device_00000001", "n".repeat(24), f.exec), ticket);
     assert.deepEqual(f.calls[0].args, [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), "ticket", "--api", "https://api.example.test",
-      "--audience", "datum_device_00000001", "--nonce", "n".repeat(24)]);
+      "--audience=datum_device_00000001", "--nonce=" + "n".repeat(24)]);
     await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 3, stderr: "error: not signed in to https://x\n" }).exec),
       (e: unknown) => e instanceof NotSignedIn && !e.refused && /not signed in to https:\/\/x/.test(e.message));
     await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 4, stderr: "error: Signed out by Ginnung.\n" }).exec),

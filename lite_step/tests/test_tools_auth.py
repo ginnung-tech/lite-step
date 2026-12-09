@@ -482,6 +482,16 @@ def test_ticket_for_programs_asks_with_the_device_token_and_prints_the_ticket(tm
     assert keyring.get(API) not in out.out + out.err, "the device token is never printed"
 
 
+def test_a_nonce_or_device_id_beginning_with_a_dash_goes_as_name_equals_value(tmp_path, keyring, net, clock, capsys):
+    # URL-safe base64 may begin with "-": "--nonce -x" is a missing value to argparse, "--nonce=-x" is not.
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    dashed_device, dashed_nonce = "-" + AUDIENCE[1:], "-" + NONCE[1:]
+    assert auth_cli.main(["ticket", f"--audience={dashed_device}", f"--nonce={dashed_nonce}"], auth=auth) == 0
+    assert json.loads(net.calls[-1]["body"]) == {"audienceDevice": dashed_device, "nonce": dashed_nonce}
+    capsys.readouterr()
+
+
 def test_a_ticket_goes_only_to_an_api_this_computer_signed_in_to(tmp_path, keyring, net, clock, capsys):
     auth = make(tmp_path, keyring, net, clock)
     login(auth)
