@@ -1,0 +1,183 @@
+{
+ "about": "Cases for the move from model/ to project/ (README 'The repository layout'). paths: the committed files before; expect: moves (old -> new, every model/ path), scene (project/scene.json written), gitattributes (the root file after), or refused (a part of the message). layout.py is the reference; lite-step's `project migrate` and Gróa's move must give the same.",
+ "cases": [
+  {
+   "name": "lite-step model with everything",
+   "title": "Carport",
+   "gitattributes": "*.ginnung-ref text eol=lf\nmodel/** -text\n",
+   "paths": [
+    "model/output.py",
+    "model/site.py",
+    "model/modules/walls.py",
+    "model/meshes/statue.ply.ginnung-ref",
+    "model/review/accepted.json",
+    "model/layers/drone/layer.json",
+    "model/layers/drone/cloud/points.json",
+    "model/evidence/sill/scene.json",
+    "model/evidence/sill/frames.json",
+    "model/views/plan.json",
+    "model/presentations/main.json",
+    "model/simulations/egress.json",
+    "model/simulations/results/egress/result.json",
+    "model/.ginnung/output/manifest.json",
+    "model/.ginnung/site/manifest.json",
+    "survey/index.json",
+    "ginnung.json",
+    ".gitattributes"
+   ],
+   "expect": {
+    "moves": {
+     "model/.ginnung/output/manifest.json": "project/models/main/.ginnung/output/manifest.json",
+     "model/.ginnung/site/manifest.json": "project/models/site/.ginnung/output/manifest.json",
+     "model/evidence/sill/frames.json": "project/evidence/sill/frames.json",
+     "model/evidence/sill/scene.json": "project/evidence/sill/evidence.json",
+     "model/layers/drone/cloud/points.json": "project/layers/drone/cloud/points.json",
+     "model/layers/drone/layer.json": "project/layers/drone/layer.json",
+     "model/meshes/statue.ply.ginnung-ref": "project/models/main/meshes/statue.ply.ginnung-ref",
+     "model/modules/walls.py": "project/modules/walls.py",
+     "model/output.py": "project/models/main/output.py",
+     "model/presentations/main.json": "project/presentations/main.json",
+     "model/review/accepted.json": "project/models/main/review/accepted.json",
+     "model/simulations/egress.json": "project/simulations/egress.json",
+     "model/simulations/results/egress/result.json": "project/simulations/results/egress/result.json",
+     "model/site.py": "project/models/site/output.py",
+     "model/views/plan.json": "project/views/plan.json"
+    },
+    "scene": {
+     "scene": "1.0",
+     "active": "main",
+     "items": [
+      {
+       "id": "main",
+       "kind": "model",
+       "title": "Carport",
+       "source": {
+        "kind": "lite-step"
+       }
+      },
+      {
+       "id": "site",
+       "kind": "model",
+       "title": "Site",
+       "source": {
+        "kind": "lite-step"
+       }
+      }
+     ]
+    },
+    "gitattributes": "*.ginnung-ref text eol=lf\nproject/** -text\n"
+   }
+  },
+  {
+   "name": "an uploaded IFC is the model",
+   "paths": [
+    "model/uploads/hall.ifc.ginnung-ref",
+    "model/.ginnung/hall/manifest.json",
+    "model/views/front.json"
+   ],
+   "expect": {
+    "moves": {
+     "model/.ginnung/hall/manifest.json": "project/models/main/.ginnung/hall/manifest.json",
+     "model/uploads/hall.ifc.ginnung-ref": "project/models/main/hall.ifc.ginnung-ref",
+     "model/views/front.json": "project/views/front.json"
+    },
+    "scene": {
+     "scene": "1.0",
+     "active": "main",
+     "items": [
+      {
+       "id": "main",
+       "kind": "model",
+       "title": "Model",
+       "source": {
+        "kind": "ifc"
+       }
+      }
+     ]
+    },
+    "gitattributes": "project/** -text\n"
+   }
+  },
+  {
+   "name": "an IFC beside output.py stays in the model's folder",
+   "paths": [
+    "model/output.py",
+    "model/uploads/site.ifc.ginnung-ref"
+   ],
+   "expect": {
+    "moves": {
+     "model/output.py": "project/models/main/output.py",
+     "model/uploads/site.ifc.ginnung-ref": "project/models/main/uploads/site.ifc.ginnung-ref"
+    }
+   }
+  },
+  {
+   "name": "two IFCs and no output.py",
+   "paths": [
+    "model/a.ifc",
+    "model/uploads/b.ifc.ginnung-ref"
+   ],
+   "expect": {
+    "refused": "which one is the model is not guessed"
+   }
+  },
+  {
+   "name": "no model",
+   "paths": [
+    "model/views/plan.json"
+   ],
+   "expect": {
+    "refused": "neither output.py nor an IFC"
+   }
+  },
+  {
+   "name": "both folders",
+   "paths": [
+    "model/output.py",
+    "project/scene.json"
+   ],
+   "expect": {
+    "refused": "both model/ and project/"
+   }
+  },
+  {
+   "name": "already moved",
+   "paths": [
+    "project/scene.json",
+    "project/models/main/output.py"
+   ],
+   "expect": {
+    "refused": "already moved"
+   }
+  },
+  {
+   "name": "empty repository",
+   "paths": [
+    "ginnung.json"
+   ],
+   "expect": {
+    "refused": "no model/"
+   }
+  },
+  {
+   "name": "a file another move needs as a folder",
+   "paths": [
+    "model/uploads/hall.ifc",
+    "model/hall.ifc/notes.txt"
+   ],
+   "expect": {
+    "refused": "a folder"
+   }
+  },
+  {
+   "name": "gitattributes keeps a project line it already has",
+   "gitattributes": "project/** -text",
+   "paths": [
+    "model/output.py"
+   ],
+   "expect": {
+    "gitattributes": "project/** -text\n"
+   }
+  }
+ ]
+}

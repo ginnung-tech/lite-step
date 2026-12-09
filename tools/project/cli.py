@@ -3,6 +3,7 @@
     lite-step project clone P0001 [folder]     the project's repository, cloned
     lite-step project push [folder] [-m "…"]   commit what changed and push it to Ginnung
     lite-step project pull [folder]            fetch and fast-forward
+    lite-step project migrate [folder]         move a clone from model/ to project/ (staged, no commit)
 
 It speaks Ginnung's API, not a socket on this machine: a short-lived Git token is asked for per
 command (``POST /git/tokens``, contract ``git-workspace``) with the person's client token: from
@@ -203,6 +204,29 @@ def pull(folder: Path, *, token: str, api: str, opener=urllib.request.urlopen) -
     return {"project": project, "commit": _must(_git(["rev-parse", "HEAD"], cwd=folder), "reading HEAD").strip()}
 
 
+def _migrate(folder: Path, *, as_json: bool) -> int:
+    """No token: the move is local. Staged, not committed: the person reviews it and pushes."""
+    import importlib.util  # by path: importing the lite_step package costs a second of imports
+    spec = importlib.util.spec_from_file_location(
+        "_project_layout", Path(__file__).resolve().parents[2] / "lite_step" / "project_layout.py")
+    layout = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(layout)
+    LayoutError, migrate = layout.LayoutError, layout.migrate
+    try:
+        out = migrate(folder)
+    except LayoutError as exc:
+        print(json.dumps({"error": str(exc)}) if as_json else f"error: {exc}", file=sys.stdout if as_json else sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False))
+    else:
+        models = ", ".join(i["id"] for i in out["scene"]["items"])
+        print(f"moved {out['moved']} file(s) from model/ to project/ (models: {models})"
+              + (f"; {len(out['untracked'])} untracked file(s) moved too" if out["untracked"] else "")
+              + "\nwrote project/scene.json and .gitattributes; review with `git status`, then `lite-step project push`")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="lite-step project", description="A Ginnung project as a Git clone.")
     parser.add_argument("--json", action="store_true", help="one JSON object on stdout")
@@ -216,7 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-m", "--message")
     u = sub.add_parser("pull", help="fetch and fast-forward")
     u.add_argument("folder", nargs="?", default=".")
+    m = sub.add_parser("migrate", help="move the clone from model/ to project/ (contract git-workspace layout 2)")
+    m.add_argument("folder", nargs="?", default=".")
     a = parser.parse_args(argv)
+    if a.command == "migrate":
+        return _migrate(Path(a.folder).resolve(), as_json=a.json)
     try:
         token, api = client_token(api=a.api)
         api = api.rstrip("/")

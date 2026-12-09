@@ -755,12 +755,15 @@ lite-step auth logout                 # revokes the token at Ginnung and forgets
 lite-step project clone P0001 my-project     # the project's repository, cloned
 lite-step project push my-project -m "feat(model): a wider door"
 lite-step project pull my-project
+lite-step project migrate my-project         # model/ -> project/ (staged, not committed)
 ```
 
 - It speaks **Ginnung's API**, not a socket on this machine. Each command asks for a short-lived Git token (`POST /git/tokens`, read scope for clone and pull, write scope for push) with your client token: `GINNUNG_CLIENT_TOKEN`, else the one `lite-step auth login` keeps in this computer's keychain (section 3c-bis), else `~/.ginnung/client-token.json` (`{"token", "apiBaseUrl"}`). Signed out, it says so and names `lite-step auth login`.
 - **The Git token is in no argument and in no file.** Git gets it from a credential helper that reads the environment of that one command; the clone's remote `ginnung` is the plain address.
 - A project made in the app and cloned before its first build has no `ginnung.json` yet. `clone` then writes the one Ginnung's token reply names, as given, and says so; your first push commits it. It never makes one up, and never replaces one the repository carries.
 - `push` stages everything, commits when something changed (`-m`, else "Update the model") and pushes `HEAD` to the project's `main`. The project is the one `ginnung.json` names.
+- **`migrate` moves a clone from `model/` (layout 1) to `project/` (layout 2, contract `git-workspace` "The repository layout")**, by the contract's rules (`lite_step/project_layout.py`, held to the contract's cases): `output.py` to `project/models/main/`, `site.py` to `project/models/site/output.py`, `modules/`, `views/`, `layers/` and the like to the same names under `project/`, an evidence scene's `scene.json` to `evidence.json`, everything else into `project/models/main/`. It writes `project/scene.json` and the `.gitattributes` line, all with `git mv` (history follows), staged and not committed: review with `git status`, then push. Untracked files under `model/` (the compiled `output.ifc`) move too, so no `model/` is left. Refused, naming why: uncommitted changes under `model/`, both folders, no model in `model/`, several IFCs and no `output.py`. Needs no token. **Not yet:** Ginnung's services read and write `model/` until every service moves together; push a moved clone only after that day.
+- **A model in `project/models/<id>/` imports the project's shared code** as the package `modules` (`project/modules/`): importing `lite_step` (and `lite-step <file>`) puts `project/` on `sys.path`, so `import lite_step` must come first.
 - **Testing what an agent does with a model:** build the model here, push it, then ask Gróa in the app only for what you are testing (a simulation, a check). The model is then exactly the one you made.
 
 ## 3e. Textures (`tools/textures`)
