@@ -91,7 +91,10 @@ def test_migrate_moves_a_clone_with_its_history(tmp_path):
             {"id": "main", "kind": "model", "title": "Carport", "source": {"kind": "lite-step"}},
             {"id": "site", "kind": "model", "title": "Site", "source": {"kind": "lite-step"}}]}
     assert (repo / ".gitattributes").read_text(encoding="utf-8") == "project/** -text\n"
+    assert out["reignored"] == ["project/models/main/output.ifc"]
+    assert (repo / ".gitignore").read_text(encoding="utf-8").endswith("/project/models/main/output.ifc\n")
     staged = _git(repo, "status", "--porcelain").splitlines()
+    assert not any(line.startswith("??") for line in staged), "the compiled output.ifc stays ignored"
     assert "R  model/site.py -> project/models/site/output.py" in staged
     assert "R  model/evidence/sill/scene.json -> project/evidence/sill/evidence.json" in staged
     assert "A  project/scene.json" in staged
@@ -100,6 +103,39 @@ def test_migrate_moves_a_clone_with_its_history(tmp_path):
     assert log == ["move", "layout 1"], "history follows the rename"
     again = _cli("migrate", str(repo))
     assert again.returncode == 1 and "already moved" in again.stderr
+
+
+def test_plan_refuses_a_file_that_another_move_needs_as_a_folder():
+    paths = ["model/uploads/hall.ifc", "model/hall.ifc/notes.txt"]
+    with pytest.raises(L.LayoutError, match="a folder"):
+        L.plan(paths)
+
+
+@needs_git
+def test_migrate_checks_untracked_files_and_links_before_moving_anything(tmp_path):
+    repo = _repo(tmp_path, {"model/output.py": "# v1\n", "model/views/plan.json": "{}\n"})
+    (repo / "model" / "views" / "draft.json").write_text("{}", encoding="utf-8")  # untracked, would move fine
+    # a collision among untracked files is found before any git mv runs
+    (repo / "model" / "evidence" / "s").mkdir(parents=True)
+    (repo / "model" / "evidence" / "s" / "scene.json").write_text("{}", encoding="utf-8")
+    (repo / "model" / "evidence" / "s" / "evidence.json").write_text("{}", encoding="utf-8")
+    done = _cli("migrate", str(repo))
+    assert done.returncode == 1 and "is taken" in done.stderr, done.stderr
+    assert (repo / "model" / "output.py").is_file() and not (repo / "project").exists(), "nothing moved"
+    assert _git(repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+@needs_git
+def test_migrate_refuses_a_linked_gitattributes(tmp_path):
+    repo = _repo(tmp_path, {"model/output.py": "# v1\n", "elsewhere.txt": "model/** -text\n"})
+    try:
+        (repo / ".gitattributes").symlink_to(repo / "elsewhere.txt")
+    except OSError:
+        pytest.skip("this machine cannot make symbolic links")
+    done = _cli("migrate", str(repo))
+    assert done.returncode == 1 and "symbolic link" in done.stderr
+    assert (repo / "elsewhere.txt").read_text(encoding="utf-8") == "model/** -text\n"
+    assert (repo / "model" / "output.py").is_file()
 
 
 @needs_git

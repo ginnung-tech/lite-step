@@ -90,6 +90,12 @@ def plan(paths: list[str], title: str | None = None, gitattributes: str | None =
         if new in seen:
             raise LayoutError(f"{seen[new]} and {old} would both become {new}")
         seen[new] = old
+    for new, old in seen.items():  # a file cannot also be a folder: model/a.ifc -> models/main/a.ifc vs a.ifc/x
+        parts = new.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in seen:
+                raise LayoutError(f"{seen['/'.join(parts[:i])]} would become {'/'.join(parts[:i])}, "
+                                  f"a folder {old} needs")
     attrs = gitattributes
     if attrs is not None and ATTR_OLD in attrs.splitlines():
         attrs = "\n".join(ATTR_NEW if line == ATTR_OLD else line for line in attrs.splitlines()) + "\n"
@@ -124,6 +130,10 @@ def migrate(folder: Path) -> dict:
         except ValueError:
             pass
     attrs_path = folder / ".gitattributes"
+    ignore_path = folder / ".gitignore"
+    for f in (attrs_path, ignore_path):
+        if f.is_symlink():  # writing would follow the link out of the clone
+            raise LayoutError(f"{f.name} is a symbolic link: the move rewrites it, so make it a plain file first")
     attrs = attrs_path.read_text(encoding="utf-8") if attrs_path.is_file() else None
     if (folder / "project").exists():  # on disk, tracked or not: a reader would see both folders
         layout(tracked + ["project/"])
@@ -133,30 +143,63 @@ def migrate(folder: Path) -> dict:
         raise LayoutError(f"model/ has {len(changed)} uncommitted change(s): commit or stash them first")
     ifc_rels = [o[len(OLD):] for o, n in out["moves"].items() if n.startswith(NEW + "models/main/")
                 and IFC.search(o) and "/" not in n[len(NEW + "models/main/"):]]
+    ifc = ifc_rels[0] if ifc_rels else None
+    # Untracked files are planned in full before anything moves, so a refusal leaves the clone as it was.
+    tracked_set = set(tracked)
+    extra: dict[str, str] = {}
+    model_dir = folder / "model"
+    if model_dir.is_dir():
+        for p in sorted(model_dir.rglob("*")):
+            rel = p.relative_to(model_dir).as_posix()
+            if OLD + rel in tracked_set:
+                continue
+            if p.is_symlink():
+                raise LayoutError(f"model/{rel} is an untracked symbolic link: move or remove it by hand first")
+            if p.is_file():
+                extra[rel] = target(rel, ifc)
+    taken = set(out["moves"].values())
+    for rel, new in extra.items():
+        if new in taken or (folder / new).exists() or any(t.startswith(new + "/") for t in taken):
+            raise LayoutError(f"model/{rel} is not tracked and {new} is taken: move or remove it by hand first")
+        taken.add(new)
+    ignored = set()
+    if extra:
+        done = subprocess.run(["git", "check-ignore", "--no-index", "--stdin", "-z"], cwd=str(folder),
+                              input="\0".join(OLD + r for r in extra) + "\0", capture_output=True, text=True,
+                              encoding="utf-8")
+        ignored = {p[len(OLD):] for p in done.stdout.split("\0") if p}
     for old, new in out["moves"].items():
         (folder / new).parent.mkdir(parents=True, exist_ok=True)
         _git(["mv", "--", old, new], folder)
     untracked = []
-    if (folder / "model").is_dir():
-        ifc = ifc_rels[0] if ifc_rels else None
-        for p in sorted(q for q in (folder / "model").rglob("*") if q.is_file()):
-            rel = p.relative_to(folder / "model").as_posix()
-            dest = folder / target(rel, ifc)
-            if dest.exists():
-                raise LayoutError(f"model/{rel} is not tracked and {dest.relative_to(folder).as_posix()} exists: "
-                                  "moved what Git tracks, left this for you")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            p.replace(dest)
-            untracked.append(rel)
-        for d in sorted((q for q in (folder / "model").rglob("*") if q.is_dir()), key=lambda q: -len(q.parts)):
+    for rel, new in extra.items():
+        dest = folder / new
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (model_dir / rel).replace(dest)
+        untracked.append(rel)
+    if model_dir.is_dir():
+        for d in sorted((q for q in model_dir.rglob("*") if q.is_dir()), key=lambda q: -len(q.parts)):
             d.rmdir()
-        (folder / "model").rmdir()
+        model_dir.rmdir()
+    # Files the old rules ignored (the compiled output.ifc, caches) stay ignored where they land.
+    reignore = []
+    if ignored:
+        news = [extra[r] for r in sorted(ignored)]
+        done = subprocess.run(["git", "check-ignore", "--no-index", "--stdin", "-z"], cwd=str(folder),
+                              input="\0".join(news) + "\0", capture_output=True, text=True, encoding="utf-8")
+        still = {p for p in done.stdout.split("\0") if p}
+        reignore = [n for n in news if n not in still]
+    if reignore:
+        text = ignore_path.read_text(encoding="utf-8") if ignore_path.is_file() else ""
+        text += ("" if not text or text.endswith("\n") else "\n") + \
+            "# moved from model/ by lite-step project migrate\n" + "".join(f"/{n}\n" for n in reignore)
+        ignore_path.write_text(text, encoding="utf-8", newline="\n")
     scene_path = folder / "project" / "scene.json"
     scene_path.write_text(json.dumps(out["scene"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
                           newline="\n")
     attrs_path.write_text(out["gitattributes"], encoding="utf-8", newline="\n")
-    _git(["add", "--", "project/scene.json", ".gitattributes"], folder)
-    return {"moved": len(out["moves"]), "untracked": untracked, "scene": out["scene"]}
+    _git(["add", "--", "project/scene.json", ".gitattributes"] + ([".gitignore"] if reignore else []), folder)
+    return {"moved": len(out["moves"]), "untracked": untracked, "reignored": reignore, "scene": out["scene"]}
 
 
 def project_root(script: str | Path) -> Path | None:

@@ -160,6 +160,16 @@
    }
   },
   {
+   "name": "a file another move needs as a folder",
+   "paths": [
+    "model/uploads/hall.ifc",
+    "model/hall.ifc/notes.txt"
+   ],
+   "expect": {
+    "refused": "a folder"
+   }
+  },
+  {
    "name": "gitattributes keeps a project line it already has",
    "gitattributes": "project/** -text",
    "paths": [
