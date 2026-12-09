@@ -272,7 +272,7 @@ describe("Ginnung named Git remote & credential helper", () => {
       const creds = await resolveCredentialForRequest({ query: QUERY, cwd: repo, configDir: cfg, env: {}, runner: RUNNER, exec });
       assert.deepEqual(creds, { username: "x", password: "art_v2_signed" });
       // lite-step is asked for the remote's API by name, so a sign-in elsewhere is never used here.
-      assert.deepEqual(asked[0], ["-m", "lite_step", "auth", "token", "--api", api.url]);
+      assert.deepEqual(asked[0], [path.join(RUNNER.liteStepPath, "tools", "auth", "cli.py"), "token", "--api", api.url]);
 
       // A sign-in for another API is never sent to this one.
       const elsewhere: ExecImpl = async () => ({
@@ -307,7 +307,7 @@ describe("Ginnung named Git remote & credential helper", () => {
       });
       const refused: Array<{ args: string[]; input?: string }> = [];
       const exec: ExecImpl = async (_file, args, opts) => {
-        if (args[3] === "refused") {
+        if (args[1] === "refused") {
           refused.push({ args, input: opts.input });
           return { code: 0, stdout: JSON.stringify({ forgotten: true }), stderr: "" };
         }
@@ -319,7 +319,7 @@ describe("Ginnung named Git remote & credential helper", () => {
       );
       assert.equal(refused.length, 1);
       assert.equal(refused[0].input, "revoked_tok");
-      assert.deepEqual(refused[0].args.slice(3), ["refused", "--api", api.url]);
+      assert.deepEqual(refused[0].args.slice(1), ["refused", "--api", api.url]);
     } finally {
       await api.close();
     }

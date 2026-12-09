@@ -23,13 +23,12 @@ _spec.loader.exec_module(g)
 
 API = "https://api.example.test"
 
-# A stand-in `python -m lite_step auth …`: what it answers is FAKE_AUTH (a JSON scenario).
+# A stand-in `tools/auth/cli.py …`: what it answers is FAKE_AUTH (a JSON scenario).
 FAKE_MAIN = textwrap.dedent('''
     import json, os, sys, time
     sc = json.loads(os.environ["FAKE_AUTH"])
     args = sys.argv[1:]
-    assert args[0] == "auth", args
-    cmd = args[1]
+    cmd = args[0]
     log = os.environ.get("FAKE_AUTH_LOG")
     if log:
         with open(log, "a", encoding="utf-8") as f:
@@ -65,9 +64,7 @@ def lite_step(tmp_path, monkeypatch):
     root = tmp_path / "lite-step"
     (root / "tools" / "auth").mkdir(parents=True)
     (root / "tools" / "auth" / "store.py").write_text("", encoding="utf-8")
-    (root / "lite_step").mkdir()
-    (root / "lite_step" / "__init__.py").write_text("", encoding="utf-8")
-    (root / "lite_step" / "__main__.py").write_text(FAKE_MAIN, encoding="utf-8")
+    (root / "tools" / "auth" / "cli.py").write_text(FAKE_MAIN, encoding="utf-8")
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_AUTH_LOG", str(log))
     monkeypatch.setenv("FAKE_AUTH", "{}")
@@ -108,7 +105,7 @@ def test_token_and_the_two_ways_of_not_having_one(lite_step):
     runner, scenario, calls = lite_step
     tok = g.signed_in_token(runner, "staging")
     assert (tok.api, tok.token) == (API, "tok-1")
-    assert calls()[-1]["args"][:3] == ["auth", "token", "--api=staging"]
+    assert calls()[-1]["args"][:2] == ["token", "--api=staging"]
 
     scenario(token_exit=3, token_err="not signed in to https://api.example.test: run `lite-step auth login`")
     with pytest.raises(g.NotSignedIn) as e:
@@ -249,9 +246,9 @@ def test_a_refusal_is_reported_to_lite_step_which_forgets_the_token(lite_step):
         g.with_token(runner, None, lambda t: g.list_projects(t.api, t.token, opener))
     assert e.value.refused
     assert "forgotten here" in str(e.value)
-    refused = [c for c in calls() if c["args"][1] == "refused"]
+    refused = [c for c in calls() if c["args"][0] == "refused"]
     assert refused[-1]["stdin"] == "tok-1"
-    assert refused[-1]["args"][2] == f"--api={API}"
+    assert refused[-1]["args"][1] == f"--api={API}"
 
 
 def test_an_empty_answer_is_a_refusal_not_an_empty_list(lite_step):
@@ -267,7 +264,7 @@ def test_other_http_errors_name_the_status_and_keep_the_sign_in(lite_step):
     with pytest.raises(g.GinnungError, match="503") as e:
         g.with_token(runner, None, lambda t: g.list_projects(t.api, t.token, opener))
     assert not isinstance(e.value, g.NotSignedIn)
-    assert not [c for c in calls() if c["args"][1] == "refused"]
+    assert not [c for c in calls() if c["args"][0] == "refused"]
 
 
 @pytest.mark.parametrize("api", ["--allow-file", "staging --allow-file", "http://api.example.test", "https://a b", "ftp://x"])

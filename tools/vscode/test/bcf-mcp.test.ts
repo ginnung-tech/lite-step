@@ -552,8 +552,8 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       const asked: string[] = [];
       const refused: string[] = [];
       const exec: ExecImpl = async (_file, args, opts) => {
-        asked.push(args[3]);
-        if (args[3] === "refused") {
+        asked.push(args[1]);
+        if (args[1] === "refused") {
           refused.push(opts.input ?? "");
           return { code: 0, stdout: '{"forgotten": true}', stderr: "" };
         }
@@ -572,7 +572,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       };
       const t = new SignedInTransport(RUNNER, "https://staging-api.example.com/bcf/2.1", {}, (async () => new Response("{}", { status: 200 })) as typeof fetch, exec);
       await t.request("GET", "/current-user");
-      assert.deepEqual(asked.slice(3), ["token", "--api", "https://staging-api.example.com"]);
+      assert.deepEqual(asked.slice(1), ["token", "--api", "https://staging-api.example.com"]);
     });
 
     test("the token is asked of lite-step once and sent as the bearer", async () => {
@@ -608,17 +608,15 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     });
 
     test("the stdio MCP server signed in through a real lite-step run: no token in its environment, none in any output", async () => {
-      // A stand-in lite-step checkout: `python -m lite_step auth token` answers as the real one does.
+      // A stand-in lite-step checkout: `tools/auth/cli.py token` answers as the real one does.
       const checkout = fs.mkdtempSync(path.join(tmp, "lite-step-"));
       fs.mkdirSync(path.join(checkout, "lite_step"));
       fs.mkdirSync(path.join(checkout, "tools", "auth"), { recursive: true });
-      fs.writeFileSync(path.join(checkout, "tools", "auth", "cli.py"), "");
-      fs.writeFileSync(path.join(checkout, "lite_step", "__init__.py"), "");
       fs.writeFileSync(
-        path.join(checkout, "lite_step", "__main__.py"),
+        path.join(checkout, "tools", "auth", "cli.py"),
         [
           "import json, os, sys",
-          "assert sys.argv[1:3] == ['auth', 'token'], sys.argv",
+          "assert sys.argv[1:2] == ['token'], sys.argv",
           "print(json.dumps({'api': 'https://api.ginnung.tech', 'token': os.environ['FAKE_SIGNED_IN_TOKEN'], 'expiresAt': None}))",
           "",
         ].join("\n")
