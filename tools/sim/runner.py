@@ -177,11 +177,11 @@ def solvers(project: Optional[Path] = None) -> tuple[list[Solver], list[dict]]:
 
 
 def find_project(start: Path) -> Optional[Path]:
-    """The project ``start`` is in: the folder above ``model/simulations`` when ``start`` is in there,
-    else the folder holding ``ginnung.json`` (or ``.git``) at or above it."""
+    """The project ``start`` is in: the folder above ``model/simulations`` (layout 1) or ``project/simulations``
+    (layout 2) when ``start`` is in there, else the folder holding ``ginnung.json`` (or ``.git``) at or above it."""
     here = Path(start).resolve()
     for folder in [here, *here.parents]:
-        if folder.name == "simulations" and folder.parent.name == "model":
+        if folder.name == "simulations" and folder.parent.name in ("model", "project"):
             return folder.parent.parent
     for folder in [here, *here.parents]:
         if (folder / "ginnung.json").is_file() or (folder / ".git").exists():
@@ -457,15 +457,21 @@ def summary(checked: dict, folder: Path, *, cached: bool = False) -> dict:
             "unresolvedRefs": checked["unresolvedRefs"], "cached": cached, "folder": str(folder)}
 
 
+def sim_folder(project: Path) -> Path:
+    """A clone's ``simulations/`` folder: ``project/simulations/`` in layout 2 (contract git-workspace "The
+    repository layout"), else ``model/simulations/``."""
+    return Path(project) / ("project" if (Path(project) / "project").is_dir() else "model") / "simulations"
+
+
 def results_dir(scenario_path: Optional[Path], project: Optional[Path]) -> Path:
     """Where kept results live: ``results/`` beside the scenario when it lies in a ``simulations`` folder
-    (a clone's ``model/simulations/``, or a workspace that is the ``model/`` folder itself), else the
-    project's ``model/simulations/results/``."""
+    (a clone's ``model/simulations/`` or ``project/simulations/``, or a workspace that is the ``model/`` folder
+    itself), else the project's ``simulations/results/`` (``sim_folder``)."""
     if scenario_path is not None and Path(scenario_path).resolve().parent.name == "simulations":
         return Path(scenario_path).resolve().parent / "results"
     if project is None:
         raise SimError("project", "a result is kept beside a scenario in a simulations/ folder, or in a project: name the project")
-    return Path(project) / "model" / "simulations" / "results"
+    return sim_folder(project) / "results"
 
 
 def keep(result_dir: Path, into: Path, name: Optional[str] = None) -> Path:

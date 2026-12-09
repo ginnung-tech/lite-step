@@ -8,7 +8,8 @@
     lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels materials] [--cell 0.25] [--floor Z] [--owners]
 
 A scenario is ``model/simulations/<name>.json``; a kept result is ``model/simulations/results/<name>/``,
-which the Ginnung native app lists and plays when the project is opened. Contract: ``sim-solver``.
+which the Ginnung native app lists and plays when the project is opened. In a ``project/`` repository
+(layout 2) both are under ``project/simulations/`` and the model is ``project/models/main/output.ifc``. Contract: ``sim-solver``.
 Every command takes ``--json`` for one JSON object on stdout. Exit codes: 0 done, 1 refused or
 failed (stderr says where and why), 2 usage.
 """
@@ -40,10 +41,12 @@ def _ifc(given: str | None, project: Path | None, scenario: Path | None = None) 
     # Beside the simulations/ folder the scenario is in: a clone's model/, or a workspace that is model/ itself.
     if scenario is not None and scenario.parent.name == "simulations" and (scenario.parent.parent / "output.ifc").is_file():
         return scenario.parent.parent / "output.ifc"
-    if project is not None and (project / "model" / "output.ifc").is_file():
-        return project / "model" / "output.ifc"
+    for rel in ("model/output.ifc", "project/models/main/output.ifc"):
+        if project is not None and (project / rel).is_file():
+            return project / rel
     raise SimError("--ifc", "name the compiled model (--ifc output.ifc): no output.ifc beside the scenario's simulations/ "
-                   "folder and no model/output.ifc in the project. Compile first: lite-step model/output.py")
+                   "folder and no model/output.ifc or project/models/main/output.ifc in the project. Compile first: "
+                   "lite-step model/output.py (or project/models/main/output.py)")
 
 
 def _print_summary(s: dict) -> None:
@@ -180,8 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=_cmd_new)
 
     p = sub.add_parser("run", parents=[common], help="run a scenario and check the result")
-    p.add_argument("scenario", help="a scenario file (model/simulations/<name>.json)")
-    p.add_argument("--ifc", help="the compiled model (default: <project>/model/output.ifc)")
+    p.add_argument("scenario", help="a scenario file (model/ or project/simulations/<name>.json)")
+    p.add_argument("--ifc", help="the compiled model (default: <project>/model/output.ifc, or project/models/main/output.ifc)")
     p.add_argument("--project", help="the project folder (default: found from the scenario's folder)")
     p.add_argument("--out", help="the run folder (default: one per run under the user's cache)")
     p.add_argument("--fresh", action="store_true", help="run again even when this exact run was made before")
@@ -198,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("keep", parents=[common], help="copy a run's result into the project")
     p.add_argument("run")
-    p.add_argument("--project", help="keep in this project's model/simulations/results/")
+    p.add_argument("--project", help="keep in this project's simulations/results/ (under model/ or project/)")
     p.add_argument("--into", help="keep in this folder instead")
     p.add_argument("--name")
     p.set_defaults(fn=_cmd_keep)
