@@ -11,14 +11,20 @@ def parse_message(raw_msg: str) -> Dict[str, Any]:
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON: {e}")
 
-def build_hello(version: str) -> str:
-    """Build a hello handshake message."""
+def build_hello(version: str, extra: Optional[Dict[str, Any]] = None) -> str:
+    """Build a hello handshake message. ``extra``: a local connection's ``auth`` and ``account`` (local-bridge 2.0)."""
     return json.dumps({
         "type": "hello",
         "version": version,
         "capabilities": ["ifc.push", "surfaces"],
-        "source": "blender"
+        "source": "blender",
+        **(extra or {}),
     })
+
+
+def build_verified(verified: Dict[str, Any]) -> str:
+    """The answer to a local program's accepted proof (local-bridge 2.0)."""
+    return json.dumps({"type": "status", "status": "verified", "verified": verified})
 
 def build_status(msg_id: str, status: str) -> str:
     """Build a status update message."""

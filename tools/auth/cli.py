@@ -6,6 +6,8 @@
     lite-step auth token  [--api …]          for programs: {"api", "token", "expiresAt"} on stdout
     lite-step auth ticket --audience DEVICE --nonce NONCE [--api …]
                                              for programs: {"api", "ticket", "expiresAt"} on stdout
+    lite-step auth verify --ticket TICKET --nonce NONCE [--api …]
+                                             for programs: {"api", "sameUser", "device" | "reason"} on stdout
 
 ``token`` is how the VS Code extension, ``git-credential-ginnung`` and the BCF MCP server get the token:
 renewed when a day old, never logged. Exit 3: not signed in; exit 4: Ginnung refused it (this computer
@@ -16,6 +18,11 @@ for a program that shows the code itself.
 ``ticket`` asks Ginnung for a local ticket (contract ``device-auth`` 0.2): a local program signed in to the
 same account (Ginnung Datum, ``native-control`` 0.34) names its device id and a nonce in its hello, and
 the ticket proves this computer's sign-in is that account. Same exit codes as ``token``.
+
+``verify`` is the other side, for a program listening on this computer (Blender's and VS Code's bridge,
+``local-bridge`` 2.0): it asks Ginnung whether a ticket a caller brought, for the nonce the listener handed
+out, belongs to this computer's account and device. Same exit codes. ``status --json`` carries ``deviceId``,
+the audience a caller names.
 
 ``login`` shows a code and opens WorkOS's page; approve it there. The tool then holds a Ginnung device
 token for this computer in the OS keychain (contract ``device-auth``): 30 days, renewed while in use,
@@ -49,7 +56,8 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd, what in (("login", "sign in with your browser"), ("status", "who is signed in"), ("logout", "sign out"),
                       ("token", "print the token for a program (JSON)"),
-                      ("ticket", "a local ticket for a program listening on this computer (JSON)"), ("refused", argparse.SUPPRESS)):
+                      ("ticket", "a local ticket for a program listening on this computer (JSON)"),
+                      ("verify", "check a local ticket a program brought (JSON)"), ("refused", argparse.SUPPRESS)):
         p = sub.add_parser(cmd, help=what)
         p.add_argument("--api", help="staging, production or an https address (default: the last one signed in to)")
         if cmd == "login":
@@ -61,6 +69,9 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
         if cmd == "ticket":
             p.add_argument("--audience", required=True, help="the listening program's device id (its hello's auth.device)")
             p.add_argument("--nonce", required=True, help="the nonce its hello carried (auth.nonce)")
+        if cmd == "verify":
+            p.add_argument("--ticket", required=True, help="the ticket the caller brought")
+            p.add_argument("--nonce", required=True, help="the nonce this listener put in its hello")
         if cmd in ("status", "login"):
             p.add_argument("--json", action="store_true", help="one JSON object on stdout")
     a = parser.parse_args(argv)
@@ -95,6 +106,16 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
                 print(f"error: not signed in to {api}: run `lite-step auth login`", file=sys.stderr)
                 return 3
             print(json.dumps({"api": api, **t}))
+        elif a.command == "verify":
+            try:
+                v = auth.verify(api, a.ticket, a.nonce)
+            except store.SignedOut as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 4
+            if v is None:
+                print(f"error: not signed in to {api}: run `lite-step auth login`", file=sys.stderr)
+                return 3
+            print(json.dumps({"api": api, **v}))
         elif a.command == "refused":
             print(json.dumps({"forgotten": auth.refused(api, sys.stdin.read().strip())}))
         elif a.command == "login":
@@ -105,7 +126,7 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
         elif a.command == "status":
             s = auth.status(api)
             if a.json:
-                print(json.dumps({"api": api, "signedIn": s is not None, **({"email": s.email, "deviceName": s.device_name,
+                print(json.dumps({"api": api, "signedIn": s is not None, "deviceId": auth.record.device_id(), **({"email": s.email, "deviceName": s.device_name,
                                   "expiresAt": s.expires_at, "store": s.store} if s else {})}))
             elif s is None:
                 print(f"Not signed in to {api}. Run `lite-step auth login{'' if api == store.PRODUCTION_API else ' --api ' + api}`.")

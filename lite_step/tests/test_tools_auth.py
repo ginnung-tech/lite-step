@@ -65,6 +65,7 @@ class Net:
         self.config_status = 200
         self.down = False
         self.ticket_answer = "ok"
+        self.verify_answer = {"sameUser": True, "device": {"id": "v" * 16, "kind": "vscode", "name": "WS"}}
 
     def _reply(self, status: int, doc: dict | None, url: str):
         raw = json.dumps(doc).encode() if doc is not None else b""
@@ -124,6 +125,12 @@ class Net:
             if self.ticket_answer == "broken":
                 return self._reply(200, {"ticket": "not-a-ticket", "expiresAt": "2026-12-09T00:01:00Z"}, url)
             return self._reply(200, {"ticket": "lt_" + "K" * 43, "expiresAt": "2026-12-09T00:01:00Z"}, url)
+        if url == f"{API}/auth/local/verify":
+            if self.verify_answer == "revoked":
+                return self._reply(401, {"code": "token_revoked", "message": "Signed out by Ginnung: this device was removed in Connected apps"}, url)
+            if self.verify_answer == "unavailable":
+                return self._reply(503, {"code": "unavailable", "message": "try again"}, url)
+            return self._reply(200, self.verify_answer, url)
         if url == f"{API}/auth/device/revoke":
             return self._reply(self.revoke_status, None if self.revoke_status == 204 else {"code": "token_revoked", "message": "x"}, url)
         raise AssertionError(f"unexpected {url}")
@@ -366,8 +373,8 @@ def test_the_cli_prints_no_token(tmp_path, keyring, net, clock, capsys):
     assert auth_cli.main(["status", "--json"], auth=auth) == 0
     out = capsys.readouterr()
     status = json.loads(out.out.strip().splitlines()[-1])
-    assert status == {"api": API, "signedIn": True, "email": "person@example.com", "deviceName": "WS",
-                      "expiresAt": "2027-01-07T12:00:00Z", "store": "memory"}
+    assert status == {"api": API, "signedIn": True, "deviceId": auth.record.device_id(), "email": "person@example.com",
+                      "deviceName": "WS", "expiresAt": "2027-01-07T12:00:00Z", "store": "memory"}
     for secret in (WORKOS_ACCESS, WORKOS_REFRESH, *net.issued):
         assert secret not in out.out + out.err
     assert auth_cli.main(["logout"], auth=auth) == 0
@@ -517,4 +524,49 @@ def test_a_ticket_refusal_bad_arguments_and_a_broken_answer(tmp_path, keyring, n
     net.ticket_answer = "revoked"
     assert auth_cli.main(["ticket", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 4
     assert "Connected apps" in capsys.readouterr().err
+    assert keyring.get(API) is None and auth.status(API) is None, "a revoked device is signed out here too"
+
+
+# — checking a ticket a local program brought (local-bridge 2.0) ————————————————————————
+
+TICKET = "lt_" + "T" * 43
+
+
+def test_verify_asks_ginnung_with_this_computers_token_and_prints_only_the_contract_shape(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    assert auth_cli.main(["verify", "--api", "staging", f"--ticket={TICKET}", f"--nonce={NONCE}"], auth=auth) == 3
+    assert not [c for c in net.calls if c["url"].endswith("/auth/local/verify")], "nothing is asked without a sign-in"
+    capsys.readouterr()
+    login(auth)
+    assert auth_cli.main(["verify", f"--ticket={TICKET}", f"--nonce=-{NONCE[1:]}"], auth=auth) == 0
+    out = capsys.readouterr()
+    # The device id Ginnung sends is not passed on: the listener needs the kind and name to say who is connected.
+    assert json.loads(out.out) == {"api": API, "sameUser": True, "device": {"kind": "vscode", "name": "WS"}}
+    call = net.calls[-1]
+    assert call["url"] == f"{API}/auth/local/verify" and call["headers"]["authorization"] == f"Bearer {keyring.get(API)}"
+    assert json.loads(call["body"]) == {"ticket": TICKET, "nonce": "-" + NONCE[1:]}
+    assert keyring.get(API) not in out.out + out.err
+
+
+def test_verify_a_refused_ticket_is_an_answer_and_anything_else_is_an_error(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    for reason in ("unknown", "other_user", "other_device", "nonce_mismatch"):
+        net.verify_answer = {"sameUser": False, "reason": reason}
+        assert auth_cli.main(["verify", f"--ticket={TICKET}", f"--nonce={NONCE}"], auth=auth) == 0
+        assert json.loads(capsys.readouterr().out) == {"api": API, "sameUser": False, "reason": reason}
+    asked = len(net.calls)
+    for ticket in ("lt_short", "lx_" + "T" * 43, "lt_" + "T" * 42 + "!"):
+        assert auth_cli.main(["verify", f"--ticket={ticket}", f"--nonce={NONCE}"], auth=auth) == 1
+        assert "is not one" in capsys.readouterr().err
+    assert len(net.calls) == asked, "a malformed ticket is refused before Ginnung is asked"
+    for broken in ({"sameUser": True}, {"sameUser": False, "reason": "because"}, {"sameUser": "yes"}):
+        net.verify_answer = broken
+        assert auth_cli.main(["verify", f"--ticket={TICKET}", f"--nonce={NONCE}"], auth=auth) == 1
+        assert "neither shape" in capsys.readouterr().err
+    net.verify_answer = "unavailable"
+    assert auth_cli.main(["verify", f"--ticket={TICKET}", f"--nonce={NONCE}"], auth=auth) == 1
+    assert keyring.get(API), "Ginnung unavailable keeps the sign-in"
+    net.verify_answer = "revoked"
+    assert auth_cli.main(["verify", f"--ticket={TICKET}", f"--nonce={NONCE}"], auth=auth) == 4
     assert keyring.get(API) is None and auth.status(API) is None, "a revoked device is signed out here too"

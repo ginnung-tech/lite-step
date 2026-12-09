@@ -2,7 +2,7 @@ bl_info = {
     "name": "Lite-STEP Bridge",
     "description": "Bridge Lite-STEP models to Blender via WebSocket and IFC (requires Bonsai)",
     "author": "Lite-STEP Contributors",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (5, 0, 0),
     "location": "View3D > N-Panel > Lite-STEP",
     "warning": "Requires Bonsai (formerly BlenderBIM) add-on for IFC import/export",

@@ -26,6 +26,8 @@
  */
 import * as readline from "node:readline";
 import { LiteStepServer, type ServerHost } from "./server";
+import { BridgeProofListener } from "./bridge-proof";
+import { computerAccount, resolveRunner, verifyTicket } from "./ginnung-auth";
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
@@ -55,7 +57,21 @@ function main(): void {
   console.log = (...args: unknown[]) => process.stderr.write(args.map(String).join(" ") + "\n");
   console.warn = console.log;
 
+  // As the extension: a local program proves who it is (local-bridge 2.0) with this computer's sign-in or the
+  // secret file (~/.ginnung/vscode/bridge-<port>.json, or under GINNUNG_CONFIG_DIR).
+  const needRunner = () => {
+    const runner = resolveRunner();
+    if (!runner) throw new Error("lite-step is not set up on this computer (no ~/.ginnung/lite-step.json)");
+    return runner;
+  };
+  const localProof = new BridgeProofListener("vscode", {
+    account: () => computerAccount(needRunner()),
+    verify: (api, ticket, nonce) => verifyTicket(needRunner(), api, ticket, nonce),
+    log: (line) => process.stderr.write(`[Lite-STEP] ${line}
+`),
+  });
   const host: ServerHost = {
+    localProof,
     allowedOrigins: () => allow,
     warn: (message) => emit({ event: "warn", message }),
     error: (message) => emit({ event: "error", message }),

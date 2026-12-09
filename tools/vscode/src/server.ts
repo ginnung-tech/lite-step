@@ -16,8 +16,11 @@ import { ClientGate, makeVerifyClient, roleOf } from "./bridge-gate";
 import { allowedFile, parseAllowlist, type Allowlist } from "./origin-policy";
 import { OutstandingBatches, type ModelPair } from "./batches";
 import { parseIssueSubmitted, type IssueSubmitted } from "./issue-submitted";
+import { BridgeProofListener, BridgeRefused, REFUSED, whoIs } from "./bridge-proof";
 import {
   buildHello,
+  buildLocalHello,
+  buildVerified,
   buildStatus,
   buildError,
   buildPush,
@@ -49,6 +52,18 @@ export interface ServerHost {
   error(message: string): void;
   /** Show the server's state (the status bar in VS Code). */
   showStatus(text: string, tooltip: string): void;
+  /**
+   * Who a local program is (local-bridge 2.0): this computer's sign-in and the local secret file. Without one, a
+   * local program is let in unproven, as in 1.x (tests of the web side only).
+   */
+  localProof?: BridgeProofListener;
+}
+
+/** A local connection between its hello and its proof (local-bridge 2.0). */
+interface LocalPending {
+  nonce: string | null;
+  api: string | null;
+  checking: boolean;
 }
 
 export interface Disposable {
@@ -67,6 +82,10 @@ export class LiteStepServer {
   private readonly _outstanding = new OutstandingBatches();
   /** What each page said it can do, from its `status: "connected"`. */
   private readonly _capabilities = new Map<WebSocket, string[]>();
+  /** Local programs that have not proved who they are yet. */
+  private readonly _pending = new Map<WebSocket, LocalPending>();
+  /** Who each proved local program is, for the log and the status bar. */
+  private readonly _who = new Map<WebSocket, string>();
 
   /** Per-client state for incoming binary frames */
   private readonly _incomingState: Map<
@@ -128,6 +147,7 @@ export class LiteStepServer {
       );
     }
 
+    this._host.localProof?.open(this._port);
     this._wss = new WebSocketServer({
       host: "127.0.0.1",
       port: this._port,
@@ -167,6 +187,9 @@ export class LiteStepServer {
     this._clients.clear();
     this._incomingState.clear();
     this._gate.clear();
+    this._pending.clear();
+    this._who.clear();
+    this._host.localProof?.close();
 
     this._wss.close();
     this._wss = null;
@@ -377,17 +400,32 @@ export class LiteStepServer {
       return;
     }
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : null;
-    this._gate.admit(ws, role, origin);
+    const proof = role === "local" ? this._host.localProof : undefined;
+    // A local program proves who it is before anything it sends is read (local-bridge 2.0); with no secret file
+    // to prove with, it is let in as 1.x let it in, and its first frame decides.
+    this._gate.admit(ws, role, origin, proof ? !proof.required : true);
     this._clients.add(ws);
     console.log(
-      `[Lite-STEP] Client connected. Total clients: ${this._clients.size}`
+      `[Lite-STEP] Client connected (${role}). Total clients: ${this._clients.size}`
     );
 
-    // Send hello handshake
-    try {
-      ws.send(buildHello());
-    } catch (e) {
-      console.error(`[Lite-STEP] Error sending hello: ${e}`);
+    if (proof) {
+      const pending: LocalPending = { nonce: null, api: null, checking: false };
+      this._pending.set(ws, pending);
+      void proof.helloFields().then(({ nonce, api, fields }) => {
+        pending.nonce = nonce;
+        pending.api = api;
+        if (ws.readyState === WebSocket.OPEN) ws.send(buildLocalHello(fields));
+      }, (e) => {
+        console.error(`[Lite-STEP] Error building the local hello: ${e}`);
+        ws.close(1011, "hello");
+      });
+    } else {
+      try {
+        ws.send(buildHello());
+      } catch (e) {
+        console.error(`[Lite-STEP] Error sending hello: ${e}`);
+      }
     }
 
     // Ping/pong heartbeat
@@ -407,6 +445,8 @@ export class LiteStepServer {
     });
 
     ws.on("close", () => {
+      this._pending.delete(ws);
+      this._who.delete(ws);
       this._clients.delete(ws);
       this._incomingState.delete(ws);
       this._gate.release(ws);
@@ -493,7 +533,54 @@ export class LiteStepServer {
     }
   }
 
+  /**
+   * A local program's first frame (local-bridge 2.0): its proof. A refusal closes 4403 with the reason; nothing else
+   * it sent is read. Not required (no secret file) and not a proof frame: a 1.x program, let in, its frame handled.
+   */
+  private _proveLocal(ws: WebSocket, raw: string | null, pending: LocalPending): boolean {
+    const proof = this._host.localProof as BridgeProofListener;
+    if (pending.checking || pending.nonce === null) {
+      ws.close(REFUSED, "required");          // a second frame before the answer, or one before the hello
+      return false;
+    }
+    let frame: unknown = null;
+    try {
+      frame = raw === null ? null : JSON.parse(raw);
+    } catch {
+      frame = null;
+    }
+    const isProof = BridgeProofListener.isProofFrame(frame);
+    if (!isProof && !proof.required) {
+      this._pending.delete(ws);
+      this._gate.markReady(ws);
+      console.warn("[Lite-STEP] a local program connected without proof (no local secret file); let in");
+      return true;
+    }
+    pending.checking = true;
+    this._gate.stopTimer(ws);
+    void proof.check(frame, pending.nonce, pending.api).then((verified) => {
+      this._pending.delete(ws);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const client = (frame as Record<string, unknown> | null)?.client;
+      const who = whoIs(verified, client);
+      this._who.set(ws, who);
+      console.log(`[Lite-STEP] local program connected: ${who} (verified by ${verified.by})`);
+      this._gate.markReady(ws);
+      ws.send(buildVerified(verified));
+      this._updateStatusBar();
+    }, (e) => {
+      const reason = e instanceof BridgeRefused ? e.reason : "required";
+      console.warn(`[Lite-STEP] refused a local program (${reason})`);
+      ws.close(REFUSED, reason);
+    });
+    return false;
+  }
+
   private _handleText(ws: WebSocket, raw: string): void {
+    const pending = this._pending.get(ws);
+    if (pending && !this._proveLocal(ws, raw, pending)) {
+      return;
+    }
     try {
       const msg: ProtocolMessage = parseMessage(raw);
       const status = msg.type === "status" ? msg.status : undefined;
@@ -563,6 +650,10 @@ export class LiteStepServer {
   }
 
   private _handleBinary(ws: WebSocket, data: Buffer): void {
+    const pending = this._pending.get(ws);
+    if (pending && !this._proveLocal(ws, null, pending)) {
+      return;
+    }
     if (!this._gate.accept(ws, null)) {
       return;
     }

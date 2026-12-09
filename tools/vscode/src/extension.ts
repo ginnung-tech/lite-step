@@ -36,7 +36,8 @@ import {
 } from "./native-client";
 import { type SimSummary, describeSim, isScenarioPath, parseSimOutput, simRunArgs } from "./sim-runner";
 import { getGinnungConfigDir, getLegacyBrokerFilePath } from "./git-credentials";
-import { type AuthRunner, NotSignedIn, type SignedInToken, localTicket, runnerFor, signOut, signedInToken, startSignIn } from "./ginnung-auth";
+import { type AuthRunner, NotSignedIn, type SignedInToken, computerAccount, localTicket, runnerFor, signOut, signedInToken, startSignIn, verifyTicket } from "./ginnung-auth";
+import { BridgeProofListener, type ClientProof } from "./bridge-proof";
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_REMOTE_NAME,
@@ -88,7 +89,14 @@ export function activate(context: vscode.ExtensionContext) {
   // Server
   const config = vscode.workspace.getConfiguration("litestep");
   const port = config.get<number>("port", 9877);
-  server = new LiteStepServer(vscodeHost(statusBarItem), port);
+  // A local program (Ginnung Datum's issue nudge) proves who it is with this computer's sign-in or the local
+  // secret (local-bridge 2.0); lite-step's auth tool checks a ticket.
+  const localProof = new BridgeProofListener("vscode", {
+    account: () => computerAccount(authRunner()),
+    verify: (api, ticket, nonce) => verifyTicket(authRunner(), api, ticket, nonce),
+    log: (line) => console.log(`[Lite-STEP] ${line}`),
+  });
+  server = new LiteStepServer({ ...vscodeHost(statusBarItem), localProof }, port);
 
   // Handle incoming files pushed from web app → save in workspace root under litestep-<timestamp>
   server.onFileReceived = (file) => {
@@ -554,7 +562,7 @@ async function pushFileToBlender(filePath: string): Promise<void> {
       async () => {
         const sidecar = filePath.replace(/\.ifc$/i, ".surfaces.json");
         const result = await pushIfcToBlender(buffer, baseName, port, 10000, blendPath,
-          sidecar !== filePath && fs.existsSync(sidecar) ? sidecar : undefined);
+          sidecar !== filePath && fs.existsSync(sidecar) ? sidecar : undefined, blenderProof());
         if (result.success) {
           vscode.window.showInformationMessage(`Lite-STEP: ${result.message}`);
         } else {
@@ -586,7 +594,7 @@ async function pushFileToBlender(filePath: string): Promise<void> {
         // The compile writes the surfaces sidecar beside the IFC when the model has textured materials.
         const sidecar = compResult.ifcPath.replace(/\.ifc$/i, ".surfaces.json");
         const result = await pushIfcToBlender(ifcBuffer, ifcName, port, 10000, blendPath,
-          fs.existsSync(sidecar) ? sidecar : undefined);
+          fs.existsSync(sidecar) ? sidecar : undefined, blenderProof());
         if (result.success) {
           vscode.window.showInformationMessage(`Lite-STEP: ${result.message}`);
         } else {
@@ -659,6 +667,14 @@ function startNativeApp(s: ReturnType<typeof nativeSettings>): Promise<void> {
  * sign-in when Datum is signed in, else Datum's local secret file. A failure here falls back, logged; Datum
  * refusing is an error the caller shows.
  */
+/** How a push to Blender proves who this is (local-bridge 2.0): this computer's sign-in, else the local secret. */
+function blenderProof(): ClientProof {
+  return {
+    ticket: (api, device, nonce) => localTicket(authRunner(), api, device, nonce),
+    log: (line) => console.log(`[Lite-STEP] ${line}`),
+  };
+}
+
 function nativeProof(): LocalProof {
   return {
     ticket: (api, device, nonce) => localTicket(authRunner(), api, device, nonce),
