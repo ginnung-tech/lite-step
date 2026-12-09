@@ -751,7 +751,7 @@ def test_the_secret_file_lives_while_the_server_does(ginnung, tmp_path):
 
 def test_a_client_reads_the_secret_only_from_where_blender_keeps_it(tmp_path):
     home = tmp_path
-    good = proof_mod.secret_dir("blender", home) / "bridge-9876.json"
+    good = proof_mod.proof_dir("blender", home) / "bridge-9876.json"
     good.parent.mkdir(parents=True)
     good.write_text(json.dumps({"secret": "s" * 43}), encoding="utf-8")
     elsewhere = tmp_path / "bridge-9876.json"

@@ -49,7 +49,7 @@ class Unverified(Exception):
     """A ticket could not be checked (not signed in, no answer): not a judgement on the caller."""
 
 
-def secret_dir(source: str, home: Optional[Path] = None) -> Path:
+def proof_dir(source: str, home: Optional[Path] = None) -> Path:
     """``~/.ginnung/<source>``; ``GINNUNG_CONFIG_DIR`` in place of ``~/.ginnung`` when set (as ``ginnung.py``)."""
     if home is not None:
         return home / ".ginnung" / source
@@ -78,7 +78,7 @@ class Listener:
     def __init__(self, source: str, *, account: Callable[[], dict], verify: Callable[[str, str, str], dict],
                  home: Optional[Path] = None, clock: Callable[[], float] = time.monotonic):
         self.source, self._account, self._verify, self._clock = source, account, verify, clock
-        self.dir = secret_dir(source, home)
+        self.dir = proof_dir(source, home)
         self.secret_path: Optional[Path] = None
         self._secret = ""
         self._resumes: dict = {}         # secret -> (until, device)
@@ -214,7 +214,7 @@ def read_secret(hello: dict, source: str, home: Optional[Path] = None) -> Option
     if not isinstance(path, str) or not re.fullmatch(r"bridge-\d{1,5}\.json", Path(path).name):
         return None
     fold = (lambda p: os.path.normcase(os.path.abspath(p)))
-    if fold(str(Path(path).parent)) != fold(str(secret_dir(source, home))):
+    if fold(str(Path(path).parent)) != fold(str(proof_dir(source, home))):
         return None
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
