@@ -336,6 +336,22 @@ def test_the_command_line_runs_keeps_and_reports_refusals(project, tmp_path, cap
     assert grid.dtype == np.uint8 and 0 < grid.mean() < 1, "some of the floor is free and some is wall"
 
 
+def test_the_command_line_finds_and_keeps_in_a_project_layout_clone(project, tmp_path, capsys):
+    """Layout 2 (contract git-workspace): the scenario in project/simulations/, the model at
+    project/models/main/output.ifc, the result kept in project/simulations/results/."""
+    clone = tmp_path / "clone"
+    (clone / "project" / "models" / "main").mkdir(parents=True)
+    (clone / "ginnung.json").write_text("{}", encoding="utf-8")
+    shutil.copy2(project / "model" / "output.ifc", clone / "project" / "models" / "main" / "output.ifc")
+    path = scenario(clone / "project" / "simulations", "two", {"occupants": [{"space": SPACE, "count": 2}], "duration_s": 60})
+    assert runner.find_project(path.parent) == clone.resolve()
+    assert runner.results_dir(None, clone) == clone / "project" / "simulations" / "results"
+    assert cli.main(["run", str(path), "--keep", "--json"]) == 0, "the model is found under project/models/main/"
+    out = json.loads(capsys.readouterr().out)
+    assert out["people"] == 2 and Path(out["kept"]) == (clone / "project" / "simulations" / "results" / "two").resolve()
+    assert not (clone / "model").exists(), "nothing is written to the old layout's folder"
+
+
 # ------------------------------------------------------------------------ the contract's own fixtures
 
 CONTRACT = Path(__file__).resolve().parent / "fixtures" / "sim-solver"
