@@ -110,7 +110,9 @@ export class BridgeProofListener {
       fs.writeFileSync(tmp, JSON.stringify({ port, secret: this._secret, pid: process.pid }), { mode: 0o600 });
       fs.renameSync(tmp, file);
     } catch (e) {
-      this._log(`could not write the local secret file ${file} (${e}); local programs are let in without proof`);
+      // Only the error code, never the error's text: nothing near the secret is logged.
+      const code = (e as NodeJS.ErrnoException)?.code ?? "error";
+      this._log(`could not write the local secret file ${file} (${code}); local programs are let in without proof`);
       this._secret = "";
       this.secretPath = null;
       return null;

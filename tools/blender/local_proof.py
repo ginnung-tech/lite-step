@@ -93,8 +93,9 @@ class Listener:
         try:
             _write_private(path, {"port": port, "secret": self._secret, "pid": os.getpid()})
         except OSError as exc:
-            print(f"Lite-STEP: could not write the local secret file {path} ({exc}); local programs are let in "
-                  "without proof")
+            # Only the reason, never the exception's text: nothing near the secret is logged.
+            print(f"Lite-STEP: could not write the local secret file {path} ({exc.strerror or type(exc).__name__}); "
+                  "local programs are let in without proof")
             self._secret, self.secret_path = "", None
             return None
         self.secret_path = path
