@@ -75,6 +75,19 @@ export function buildHello(): string {
   return JSON.stringify(msg);
 }
 
+/** The protocol a local program speaks: it proves who it is (local-bridge 2.0). A web page still gets 1.x. */
+export const LOCAL_PROTOCOL_VERSION = "2.0";
+
+/** The hello to a local program: the 1.x hello plus `auth` and `account` (local-bridge 2.0). */
+export function buildLocalHello(fields: Record<string, unknown>): string {
+  return JSON.stringify({ ...JSON.parse(buildHello()), version: LOCAL_PROTOCOL_VERSION, ...fields });
+}
+
+/** The answer to a local program's accepted proof (local-bridge 2.0). */
+export function buildVerified(verified: unknown): string {
+  return JSON.stringify({ type: "status", status: "verified", verified });
+}
+
 export function buildPush(
   id: string,
   direction: PushMessage["direction"],

@@ -38,6 +38,7 @@ def _load(name):
 
 policy = _load("origin_policy")
 _load("protocol")
+proof_mod = _load("local_proof")
 server_module = _load("server")
 
 PORT = 9876
@@ -288,6 +289,59 @@ def _run(coro):
     return asyncio.run(asyncio.wait_for(coro, 10))
 
 
+# ── who a local program is (local-bridge 2.0) ────────────────────────
+
+API_T = "https://api.example.test"
+DEVICE = "computer_device_0001"
+
+
+class FakeGinnung:
+    """This computer's sign-in as Blender's bridge sees it, and Ginnung's verify answer."""
+
+    def __init__(self):
+        self.signed_in = False
+        self.answer = {"sameUser": True, "device": {"kind": "vscode", "name": "WS-7"}}
+        self.unverified = False
+        self.calls = []
+        self.now = 1000.0
+
+    def account(self):
+        return {"api": API_T, "signedIn": self.signed_in, "deviceId": DEVICE}
+
+    def verify(self, api, ticket, nonce):
+        self.calls.append((api, ticket, nonce))
+        if self.unverified:
+            raise proof_mod.Unverified("no answer from Ginnung")
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def ginnung(monkeypatch, tmp_path):
+    """Every server here keeps its secret file under tmp_path and asks this fake, never the real sign-in."""
+    g = FakeGinnung()
+    monkeypatch.setenv("GINNUNG_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(server_module, "default_listener",
+                        lambda: proof_mod.Listener("blender", account=g.account, verify=g.verify, clock=lambda: g.now))
+    return g
+
+
+def _secret(port, tmp_path):
+    return json.loads((tmp_path / "config" / "blender" / f"bridge-{port}.json").read_text(encoding="utf-8"))["secret"]
+
+
+async def _prove(ws, **proof):
+    """Read the hello, send the proof; the hello and the answer (or the close)."""
+    hello = json.loads(await ws.recv())
+    await ws.send(json.dumps({"type": "status", "status": "connected", "client": "test", **proof}))
+    try:
+        return hello, json.loads(await ws.recv())
+    except websockets.exceptions.ConnectionClosed as exc:
+        return hello, (exc.rcvd.code, exc.rcvd.reason)
+
+
+TICKET = "lt_" + "Q" * 43
+
+
 PUSH = {"type": "file.push", "id": "t1", "filename": "model.ifc", "content": "ISO-10303-21;",
         "blendPath": "C:/somewhere/else.blend"}
 CONNECTED = {"type": "status", "id": "s1", "status": "connected"}
@@ -370,12 +424,13 @@ def test_a_bare_binary_frame_from_a_web_page_is_not_loaded(running):
     assert loaded == []
 
 
-def test_a_local_program_needs_no_handshake_and_may_name_a_blend_file(running):
+def test_a_local_program_that_proved_itself_may_name_a_blend_file(running, tmp_path):
     _, port, loaded = running
 
     async def go():
         async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
-            await ws.recv()
+            _, answer = await _prove(ws, secret=_secret(port, tmp_path))
+            assert answer["verified"] == {"by": "os-user", "device": None, "resume": None}
             await ws.send(json.dumps(PUSH))
             assert json.loads(await ws.recv())["status"] == "loaded"
 
@@ -416,13 +471,14 @@ def _record_surfaces(server):
     return seen
 
 
-def test_a_local_program_may_name_the_surfaces_file_its_compile_wrote(running):
+def test_a_local_program_may_name_the_surfaces_file_its_compile_wrote(running, tmp_path):
     server, port, _ = running
     seen = _record_surfaces(server)
 
     async def go():
         async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:      # no Origin: a program on this computer
-            assert "surfaces" in json.loads(await ws.recv())["capabilities"]
+            hello, _ = await _prove(ws, secret=_secret(port, tmp_path))
+            assert "surfaces" in hello["capabilities"]
             await ws.send(json.dumps({"type": "ifc.push", "id": "p1", "filename": "output.ifc", "sizeBytes": 13,
                                       "surfacesPath": SIDECAR}))
             await ws.send(b"ISO-10303-21;")
@@ -501,3 +557,207 @@ def test_a_relative_blend_path_is_made_absolute_before_it_is_sent(tmp_path, monk
     monkeypatch.chdir(tmp_path)
     cli["push"](ifc, blend="shells/model.blend")
     assert json.loads(sent[0])["blendPath"] == str((tmp_path / "shells" / "model.blend").resolve())
+
+
+# ── local-bridge 2.0 on a real socket ────────────────────────────────
+
+
+def test_a_web_page_hello_is_unchanged_and_a_local_hello_asks_for_proof(running, ginnung, tmp_path):
+    _, port, _ = running
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}", origin=APP) as ws:
+            web = json.loads(await ws.recv())
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            signed_out = json.loads(await ws.recv())
+        ginnung.signed_in = True
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            cached = json.loads(await ws.recv())
+        ginnung.now += 31                                                     # the sign-in is read again after 30 s
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            signed_in = json.loads(await ws.recv())
+        assert cached["account"] == {"signedIn": False}, "VS Code probes every 8 s: the sign-in is not read per probe"
+        return web, signed_out, signed_in
+
+    web, signed_out, signed_in = _run(go())
+    assert "auth" not in web and "account" not in web and web["version"] == "1.3"
+    path = str(tmp_path / "config" / "blender" / f"bridge-{port}.json")
+    assert signed_out["version"] == "2.0"
+    assert signed_out["auth"]["required"] is True and signed_out["auth"]["device"] is None
+    assert signed_out["auth"]["secretFile"] == path and signed_out["account"] == {"signedIn": False}
+    assert signed_in["auth"]["device"] == DEVICE and signed_in["account"] == {"signedIn": True, "api": API_T}
+    assert signed_in["auth"]["nonce"] != signed_out["auth"]["nonce"], "a new nonce per connection"
+    assert len(signed_in["auth"]["nonce"]) >= 22
+
+
+def test_a_local_program_without_proof_is_closed_and_nothing_it_sent_loads(running):
+    _, port, loaded = running
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:      # a 1.x program pushes at once
+            await ws.recv()
+            await ws.send(json.dumps(PUSH))
+            with pytest.raises(websockets.exceptions.ConnectionClosed) as closed:
+                await ws.recv()
+            return closed.value.rcvd.code, closed.value.rcvd.reason
+
+    assert _run(go()) == (4403, "required")
+    assert loaded == []
+
+
+@pytest.mark.parametrize("proof, reason", [
+    ({}, "required"),
+    ({"secret": "x" * 43}, "secret"),
+    ({"secret": 7}, "secret"),
+    ({"resume": "r" * 43}, "resume"),
+    ({"ticket": "not-a-ticket"}, "ticket:unknown"),
+    ({"ticket": TICKET, "secret": "x" * 43}, "required"),
+])
+def test_a_wrong_missing_or_doubled_proof_is_closed_with_its_reason(running, proof, reason):
+    _, port, loaded = running
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            return (await _prove(ws, **proof))[1]
+
+    assert _run(go()) == (4403, reason)
+
+
+def test_a_ticket_is_checked_with_the_hellos_nonce_and_hands_out_a_resume(running, ginnung, tmp_path):
+    _, port, loaded = running
+    ginnung.signed_in = True
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            hello, answer = await _prove(ws, ticket=TICKET)
+            await ws.send(json.dumps(PUSH))
+            assert json.loads(await ws.recv())["status"] == "loaded"
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            _, again = await _prove(ws, resume=answer["verified"]["resume"])
+        return hello, answer, again
+
+    hello, answer, again = _run(go())
+    assert ginnung.calls == [(API_T, TICKET, hello["auth"]["nonce"])]
+    assert answer["verified"]["by"] == "ginnung" and answer["verified"]["device"] == {"kind": "vscode", "name": "WS-7"}
+    assert len(answer["verified"]["resume"]) == 43
+    assert again["verified"] == {"by": "resume", "device": {"kind": "vscode", "name": "WS-7"}, "resume": None}
+    assert len(ginnung.calls) == 1, "a resume asks Ginnung nothing"
+    assert loaded == [("model.ifc", "C:/somewhere/else.blend")]
+
+
+def test_a_resume_lasts_ten_minutes(running, ginnung):
+    _, port, _ = running
+    ginnung.signed_in = True
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            _, answer = await _prove(ws, ticket=TICKET)
+        ginnung.now += 599
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            _, within = await _prove(ws, resume=answer["verified"]["resume"])
+        ginnung.now += 2
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            _, after = await _prove(ws, resume=answer["verified"]["resume"])
+        return within, after
+
+    within, after = _run(go())
+    assert within["verified"]["by"] == "resume"
+    assert after == (4403, "resume")
+
+
+@pytest.mark.parametrize("reason", ["unknown", "other_user", "other_device", "nonce_mismatch"])
+def test_a_ticket_ginnung_refuses_is_closed_with_its_reason(running, ginnung, reason):
+    _, port, loaded = running
+    ginnung.signed_in = True
+    ginnung.answer = {"sameUser": False, "reason": reason}
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            return (await _prove(ws, ticket=TICKET))[1]
+
+    assert _run(go()) == (4403, f"ticket:{reason}")
+
+
+def test_a_ticket_that_cannot_be_checked_is_unverified_not_refused(running, ginnung):
+    _, port, _ = running
+
+    async def go():
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:      # Blender is not signed in
+            signed_out = (await _prove(ws, ticket=TICKET))[1]
+        ginnung.signed_in, ginnung.unverified = True, True
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:      # signed in, Ginnung does not answer
+            no_answer = (await _prove(ws, ticket=TICKET))[1]
+        return signed_out, no_answer
+
+    assert _run(go()) == ((4403, "ticket:unverified"), (4403, "ticket:unverified"))
+
+
+def test_the_command_line_push_falls_back_to_the_secret_when_blender_cannot_check_its_ticket(running, ginnung, tmp_path):
+    server, port, _ = running
+    seen = _record_surfaces(server)
+    ginnung.signed_in, ginnung.unverified = True, True
+    import runpy
+
+    cli = runpy.run_path(str(BLENDER_DIR / "cli.py"), run_name="__lite_step_tool__")
+    ifc = tmp_path / "house.ifc"
+    ifc.write_bytes(b"ISO-10303-21;")
+    asked = []
+    reply = cli["push"](ifc, port, ticket=lambda api, device, nonce: asked.append((api, device)) or TICKET)
+    assert reply["status"] == "loaded" and seen == [("house.ifc", None)]
+    assert asked == [(API_T, DEVICE)] and len(ginnung.calls) == 1, "one ticket, then the secret"
+
+
+def test_the_command_line_push_with_a_ticket_ginnung_refuses_says_so(running, ginnung, tmp_path):
+    server, port, _ = running
+    seen = _record_surfaces(server)
+    ginnung.signed_in = True
+    ginnung.answer = {"sameUser": False, "reason": "other_user"}
+    import runpy
+
+    cli = runpy.run_path(str(BLENDER_DIR / "cli.py"), run_name="__lite_step_tool__")
+    ifc = tmp_path / "house.ifc"
+    ifc.write_bytes(b"ISO-10303-21;")
+    with pytest.raises(SystemExit, match=r"refused this program \(ticket:other_user\)"):
+        cli["push"](ifc, port, ticket=lambda api, device, nonce: TICKET)
+    assert seen == []
+
+
+def test_without_a_secret_file_a_local_program_is_let_in_as_before(ginnung, tmp_path, monkeypatch):
+    monkeypatch.setenv("GINNUNG_CONFIG_DIR", str(tmp_path / "a-file"))
+    (tmp_path / "a-file").write_text("not a directory", encoding="utf-8")
+    server, port, loaded = _start()
+    try:
+        async def go():
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                hello = json.loads(await ws.recv())
+                await ws.send(json.dumps(PUSH))
+                return hello, json.loads(await ws.recv())
+
+        hello, reply = _run(go())
+        assert hello["auth"]["required"] is False and hello["auth"]["secretFile"] is None
+        assert reply["status"] == "loaded" and loaded == [("model.ifc", "C:/somewhere/else.blend")]
+    finally:
+        server.stop()
+
+
+def test_the_secret_file_lives_while_the_server_does(ginnung, tmp_path):
+    server, port, _ = _start()
+    path = tmp_path / "config" / "blender" / f"bridge-{port}.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["port"] == port and len(doc["secret"]) == 43
+    server.stop()
+    assert not path.exists()
+
+
+def test_a_client_reads_the_secret_only_from_where_blender_keeps_it(tmp_path):
+    home = tmp_path
+    good = proof_mod.proof_dir("blender", home) / "bridge-9876.json"
+    good.parent.mkdir(parents=True)
+    good.write_text(json.dumps({"secret": "s" * 43}), encoding="utf-8")
+    elsewhere = tmp_path / "bridge-9876.json"
+    elsewhere.write_text(json.dumps({"secret": "e" * 43}), encoding="utf-8")
+    hello = lambda path: {"auth": {"nonce": "n" * 24, "device": None, "secretFile": str(path)}, "account": {"signedIn": False}}
+    assert proof_mod.choose_proof(hello(good), "blender", home=home) == {"secret": "s" * 43}
+    assert proof_mod.choose_proof(hello(elsewhere), "blender", home=home) == {}
+    assert proof_mod.choose_proof(hello(good.with_name("other.json")), "blender", home=home) == {}
+    assert proof_mod.choose_proof({"type": "hello", "version": "1.3"}, "blender", home=home) == {}, "a 1.x tool asks nothing"

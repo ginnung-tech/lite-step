@@ -539,6 +539,19 @@ class Client:
             raise _refusal(status, doc, "ticket")
         return _ticket_answer(doc)
 
+    def verify(self, token: str, ticket: str, nonce: str) -> dict:
+        """Ask whether a local ticket a program brought is good for this device and this nonce (device-auth 0.2).
+        Uses the ticket up. ``{"sameUser": True, "device": {kind, name}}`` or ``{"sameUser": False, "reason": …}``."""
+        if not _TICKET_RE.fullmatch(ticket or ""):
+            raise AuthError("the ticket is not one (lt_ and 43 of A-Z a-z 0-9 _ -)")
+        if not _NONCE_RE.fullmatch(nonce or ""):
+            raise AuthError("the nonce is not one (22-64 of A-Z a-z 0-9 _ -)")
+        status, doc = _json_request(f"{self.api}/auth/local/verify", method="POST", bearer=token,
+                                    body={"ticket": ticket, "nonce": nonce}, opener=self.opener)
+        if status != 200:
+            raise _refusal(status, doc, "ticket check")
+        return _verify_answer(doc)
+
     def revoke(self, token: str) -> None:
         status, doc = _json_request(f"{self.api}/auth/device/revoke", method="POST", bearer=token, opener=self.opener)
         if status not in (204, 401):           # already revoked or expired: signed out all the same
@@ -554,6 +567,20 @@ def _ticket_answer(doc: dict) -> dict:
     if not isinstance(doc.get("ticket"), str) or not _TICKET_RE.fullmatch(doc["ticket"])             or not isinstance(doc.get("expiresAt"), str) or not doc["expiresAt"]:
         raise AuthError("Ginnung's ticket answer has no ticket or expiresAt")
     return {"ticket": doc["ticket"], "expiresAt": doc["expiresAt"]}
+
+
+VERIFY_REASONS = ("unknown", "other_user", "other_device", "nonce_mismatch")
+
+
+def _verify_answer(doc: dict) -> dict:
+    """The contract's two shapes, nothing else: a device only when the same user, a reason only when not."""
+    if doc.get("sameUser") is True:
+        d = doc.get("device")
+        if isinstance(d, dict) and isinstance(d.get("kind"), str) and isinstance(d.get("name"), str):
+            return {"sameUser": True, "device": {"kind": d["kind"], "name": d["name"]}}
+    elif doc.get("sameUser") is False and doc.get("reason") in VERIFY_REASONS:
+        return {"sameUser": False, "reason": doc["reason"]}
+    raise AuthError("Ginnung's ticket check answer is neither shape of device-auth 0.2")
 
 
 def _answer(doc: dict) -> dict:
@@ -693,6 +720,22 @@ class Auth:
             return None
         try:
             return Client(api, opener=self.opener).ticket(token, audience_device, nonce)
+        except SignedOut:
+            session = self.record.session(api)
+            keyring = self.keyring_for(session)
+            if keyring:
+                keyring.delete(api)
+            self.record.drop(api)
+            raise
+
+    def verify(self, api: str, ticket: str, nonce: str, *, warn=lambda msg: print(msg, file=sys.stderr)) -> dict | None:
+        """Check a ticket a local program brought to a listener on this computer (Blender's or VS Code's bridge,
+        local-bridge 2.0) with the sign-in for ``api``. None when not signed in there; SignedOut as ``ticket``."""
+        token = self.token(api, warn=warn)
+        if not token:
+            return None
+        try:
+            return Client(api, opener=self.opener).verify(token, ticket, nonce)
         except SignedOut:
             session = self.record.session(api)
             keyring = self.keyring_for(session)

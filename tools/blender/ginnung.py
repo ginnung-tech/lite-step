@@ -121,7 +121,7 @@ def _env(runner: Runner) -> dict:
 
 
 API_RE = re.compile(r"^(staging|production|https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?)$")
-COMMANDS = ("login", "logout", "status", "token", "refused")
+COMMANDS = ("login", "logout", "status", "token", "refused", "verify")
 
 
 def check_api(api: Optional[str]) -> Optional[str]:
@@ -199,6 +199,25 @@ def status(runner: Runner, api: Optional[str] = None) -> dict:
         raise GinnungError("lite-step auth status answered something that is not JSON") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("signedIn"), bool):
         raise GinnungError("lite-step auth status answered without signedIn")
+    return doc
+
+
+def verify_ticket(runner: Runner, api: str, ticket: str, nonce: str, timeout: float = 5.0) -> dict:
+    """``lite-step auth verify``: whether a ticket a local program brought to Blender's bridge is this account's, for
+    the nonce Blender handed out (local-bridge 2.0). ``{sameUser: True, device: {kind, name}}`` or ``{sameUser: False,
+    reason}``. NotSignedIn when this computer is not signed in to ``api`` (or Ginnung refused its sign-in); GinnungError
+    when it could not be checked. Values go as ``--name=value``: a URL-safe nonce may begin with "-"."""
+    r = _run(runner, _args("verify", api, [f"--ticket={ticket}", f"--nonce={nonce}"]), timeout=timeout)
+    if r.returncode in (3, 4):
+        raise NotSignedIn(_said(r.stderr, "not signed in"), refused=r.returncode == 4)
+    if r.returncode != 0:
+        raise GinnungError(_said(r.stderr, f"lite-step auth verify failed (exit {r.returncode})"))
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError:
+        raise GinnungError("lite-step auth verify answered something that is not JSON") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("sameUser"), bool):
+        raise GinnungError("lite-step auth verify answered without sameUser")
     return doc
 
 

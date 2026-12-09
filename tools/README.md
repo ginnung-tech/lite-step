@@ -746,6 +746,7 @@ lite-step auth logout                 # revokes the token at Ginnung and forgets
 - **One per computer.** Signing in again replaces the earlier token for this computer; Connected apps in the app lists it by this computer's name and can revoke it.
 - **For programs:** `lite-step auth token [--api …]` prints `{"api", "token", "expiresAt"}` (exit 3: not signed in; exit 4: refused, now signed out). Renewals take a lock (`~/.ginnung/renew.lock`), so two programs asking at once never renew the same token twice. `login` also writes `~/.ginnung/lite-step.json` (this Python and this checkout; no secret), which tells Git's helper and the agent's MCP server how to ask.
 - Used by `lite-step project` (below), and by VS Code: its **Ginnung: Sign In** runs this same sign-in, and its Git helper and issue tools ask `lite-step auth token` (section 4b). Blender's panel signs in through it too (section 1).
+- **Checking a ticket** (`local-bridge` 2.0): `lite-step auth verify --ticket TICKET --nonce NONCE [--api …]` prints `{"api", "sameUser": true, "device": {"kind", "name"}}` or `{"api", "sameUser": false, "reason"}` (same exit codes as `token`). Blender's and VS Code's bridges run it on a ticket a local program brought; `status --json` gives them `deviceId`, the audience the program names.
 - **A local ticket** (contract `device-auth` 0.2): `lite-step auth ticket --audience DEVICE --nonce NONCE [--api …]` prints `{"api", "ticket", "expiresAt"}` (same exit codes as `token`). Ginnung Datum, signed in on this computer, names its device id, a nonce and its API in the hello of every control connection (`native-control` 0.34); the ticket proves to it that this computer's sign-in is the same Ginnung account. It is good for 60 s and one use. The token goes only to an API this computer is signed in to, whatever a listener names (otherwise exit 3). VS Code's Datum client sends one when Datum is signed in, else the secret from Datum's `~/.ginnung/datum/control-<port>.json`, and keeps the 10-minute resume secret Datum hands back. If Datum is signed in to another account, it refuses, and VS Code says so.
 
 ## 3d. A Ginnung project from any terminal (`tools/project`)
@@ -851,7 +852,7 @@ Both tools listen on this computer only (`127.0.0.1`), and a web page can reach 
 
 | Connection | Accepted? |
 |---|---|
-| A program on this computer (no `Origin` header): VS Code pushing to Blender, a script | Yes |
+| A program on this computer (no `Origin` header): VS Code pushing to Blender, `lite-step blender push`, Ginnung Datum's issue nudge to VS Code | Yes, once it proves who it is (below) |
 | A web page whose origin is on the allowlist | Yes, after a handshake |
 | Any other web page | No: refused with a bare `403`, before anything is sent |
 | A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` | No (this stops DNS rebinding) |
@@ -872,7 +873,12 @@ Both tools listen on this computer only (`127.0.0.1`), and a web page can reach 
 - **What a web page may send.** To VS Code: `.py` and `.ifc` files, saved in a new folder of the workspace. To Blender: `.ifc` only, and it can never name a `.blend` file on your disk to open (`blendPath` is honoured from local programs only).
 - **A push is your action.** VS Code sends your model only when you press Push (or Push as New Project), and only to pages that completed the handshake. Saving a file sends nothing, and neither does a page connecting. If no page is connected, the push fails and says so; nothing is queued. The tool never asks a page to erase anything.
 
-Programs on this computer run as you and are trusted; these rules are about web pages.
+**A program on this computer proves who it is** (contract `local-bridge` 2.0). The tool's `hello` to it carries a fresh nonce, this computer's device id when it is signed in (`lite-step auth login`), and the path of a secret file it wrote for this listen: `~/.ginnung/blender/bridge-<port>.json` or `~/.ginnung/vscode/bridge-<port>.json`, readable by you only, removed when the server stops. The program answers with one of:
+
+- **a ticket**, when both sides are signed in to the same Ginnung API: it asks Ginnung for one naming the tool's device and nonce, and the tool checks it with `lite-step auth verify`. That proves the same Ginnung account. The tool hands back a resume secret good for 10 minutes, so VS Code's next pushes ask Ginnung nothing;
+- **the secret** from that file: the same OS user. This works offline and with no sign-in.
+
+Anything else (nothing, a wrong secret, a ticket of another account, a 1.x program that pushes at once) is closed with code 4403 and the reason (`required`, `secret`, `ticket:other_user`, …), and nothing it sent is read. A ticket the tool could not check (it is signed out, or Ginnung did not answer) closes with `ticket:unverified`; VS Code and `lite-step blender push` then try once more with the secret. So another OS user's program on the same computer is refused, and revoking this computer in *Connected apps* ends its tickets. A program running as you can still read the secret file, as it can read your keychain: that is not claimed to be stopped. If the tool cannot write the secret file, it lets local programs in as before and says so in its log.
 
 ---
 

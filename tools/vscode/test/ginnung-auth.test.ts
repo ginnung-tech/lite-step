@@ -13,8 +13,10 @@ import {
   type ExecImpl,
   NotSignedIn,
   type SpawnImpl,
+  computerAccount,
   localTicket,
   reportRefused,
+  verifyTicket,
   resolveRunner,
   runnerFor,
   signOut,
@@ -56,6 +58,27 @@ describe("lite-step auth from Node", () => {
       (e: unknown) => e instanceof NotSignedIn && e.refused);
     await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 0, stdout: '{"ticket": "lt_short"}' }).exec), /without a ticket/);
     await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 1, stderr: "error: the nonce is not one\n" }).exec), /the nonce is not one/);
+  });
+
+  test("a ticket check (local-bridge 2.0): dashed values as --name=value, the two answers, the exits", async () => {
+    const ticket = "lt_" + "-".repeat(43);
+    const nonce = "-" + "n".repeat(23);
+    const ok = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://x", sameUser: true, device: { kind: "native-desktop", name: "WS" } }) });
+    assert.deepEqual(await verifyTicket(runner, "https://x", ticket, nonce, ok.exec), { sameUser: true, device: { kind: "native-desktop", name: "WS" } });
+    assert.deepEqual(ok.calls[0].args, [path.join(runner.liteStepPath, "tools", "auth", "cli.py"), "verify", "--api", "https://x",
+      `--ticket=${ticket}`, `--nonce=${nonce}`]);
+    const no = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://x", sameUser: false, reason: "other_user" }) });
+    assert.deepEqual(await verifyTicket(runner, "https://x", ticket, nonce, no.exec), { sameUser: false, reason: "other_user" });
+    await assert.rejects(verifyTicket(runner, "https://x", ticket, nonce, fakeExec({ code: 3 }).exec), (e: unknown) => e instanceof NotSignedIn && !e.refused);
+    await assert.rejects(verifyTicket(runner, "https://x", ticket, nonce, fakeExec({ code: 4 }).exec), (e: unknown) => e instanceof NotSignedIn && e.refused);
+    await assert.rejects(verifyTicket(runner, "https://x", ticket, nonce, fakeExec({ code: 0, stdout: '{"sameUser": true}' }).exec), /neither shape/);
+  });
+
+  test("this computer's account: signed in or not, its API and device id, nothing else", async () => {
+    const f = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://x", signedIn: true, deviceId: "d".repeat(24), email: "p@example.com" }) });
+    assert.deepEqual(await computerAccount(runner, undefined, f.exec), { signedIn: true, api: "https://x", deviceId: "d".repeat(24) });
+    assert.deepEqual(f.calls[0].args.slice(1), ["status", "--json"]);
+    await assert.rejects(computerAccount(runner, undefined, fakeExec({ code: 0, stdout: "{}" }).exec), /without signedIn/);
   });
 
   test("the token: asked for one API, run in the checkout with its PYTHONPATH and without VS Code's Node flag", async () => {

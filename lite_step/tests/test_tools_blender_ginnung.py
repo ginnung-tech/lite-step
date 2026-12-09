@@ -40,6 +40,11 @@ FAKE_MAIN = textwrap.dedent('''
                           "expiresAt": "2027-01-01T00:00:00Z"}))
     elif cmd == "refused":
         print(json.dumps({"forgotten": sc.get("forgotten", True)}))
+    elif cmd == "verify":
+        if sc.get("verify_exit"):
+            print("error: " + sc.get("verify_err", "nope"), file=sys.stderr); sys.exit(sc["verify_exit"])
+        print(sc.get("verify_out") or json.dumps({"api": "https://api.example.test", "sameUser": True,
+                                                  "device": {"kind": "vscode", "name": "WS"}}))
     elif cmd == "status":
         print(json.dumps({"api": "https://api.example.test", "signedIn": sc.get("signedIn", True), "email": "ü@example.test"}))
     elif cmd == "logout":
@@ -161,6 +166,27 @@ def test_sign_in_error_and_cancel(lite_step):
     _wait(s)
     assert s.signed_in is None
     assert s.error == "cancelled"
+
+
+def test_a_ticket_check_passes_dashed_values_as_name_equals_value_and_reads_the_exits(lite_step):
+    runner, scenario, calls = lite_step
+    ticket, nonce = "lt_" + "-" * 43, "-" + "n" * 23
+    assert g.verify_ticket(runner, "https://api.example.test", ticket, nonce)["device"] == {"kind": "vscode", "name": "WS"}
+    assert calls()[-1]["args"] == ["verify", "--api=https://api.example.test", f"--ticket={ticket}", f"--nonce={nonce}"]
+    scenario(verify_exit=3, verify_err="not signed in")
+    with pytest.raises(g.NotSignedIn) as e:
+        g.verify_ticket(runner, "https://api.example.test", ticket, nonce)
+    assert not e.value.refused
+    scenario(verify_exit=4)
+    with pytest.raises(g.NotSignedIn) as e:
+        g.verify_ticket(runner, "https://api.example.test", ticket, nonce)
+    assert e.value.refused
+    scenario(verify_exit=1, verify_err="api.example.test did not answer")
+    with pytest.raises(g.GinnungError, match="did not answer"):
+        g.verify_ticket(runner, "https://api.example.test", ticket, nonce)
+    scenario(verify_out="{}")
+    with pytest.raises(g.GinnungError, match="without sameUser"):
+        g.verify_ticket(runner, "https://api.example.test", ticket, nonce)
 
 
 def test_status_and_sign_out(lite_step):

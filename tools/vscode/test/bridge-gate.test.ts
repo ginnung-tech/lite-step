@@ -167,4 +167,15 @@ describe("handshake", { timeout: 5000 }, () => {
     assert.deepEqual(handled, ["ifc.push"]);
     ws!.close();
   });
+
+  test("a local program that must prove who it is and says nothing is closed 4403 required", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    const silent = new ClientGate(TIMEOUT_MS);
+    const code = await new Promise<number>((resolve) => {
+      wss.once("connection", (server) => silent.admit(server, "local", null, false));
+      ws.on("close", (c) => resolve(c));
+    });
+    assert.equal(code, 4403);
+    silent.clear();
+  });
 });

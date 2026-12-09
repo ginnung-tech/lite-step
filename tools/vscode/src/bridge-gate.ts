@@ -14,6 +14,8 @@ export const HANDSHAKE_TIMEOUT_MS = 5000;
 
 /** WebSocket close code for "you broke the rules" (RFC 6455 policy violation). */
 const POLICY_VIOLATION = 1008;
+/** A local program that did not prove who it is (local-bridge 2.0, as native-control). */
+const REFUSED = 4403;
 
 type VerifyCallback = (ok: boolean, code?: number, message?: string) => void;
 
@@ -56,8 +58,10 @@ interface ClientState {
  *
  * A `web` client must send `status: "connected"` within the timeout, and
  * nothing else before it; until then it receives no push. A `local` client
- * is ready at once: local programs are not the threat, and older ones push
- * on open without a handshake.
+ * admitted with `ready: false` must prove who it is first (local-bridge 2.0):
+ * the server checks the proof and calls `markReady`; silence closes it 4403
+ * `required`. One admitted ready (no secret file to prove with) is let in as
+ * 1.x let every local program in.
  */
 export class ClientGate {
   private readonly _clients = new Map<WebSocket, ClientState>();
@@ -65,16 +69,35 @@ export class ClientGate {
   constructor(private readonly _timeoutMs: number = HANDSHAKE_TIMEOUT_MS) {}
 
   /** Register a connection that passed the upgrade check. */
-  admit(ws: WebSocket, role: Role, origin: string | null): void {
-    const state: ClientState = { role, origin, ready: role === "local", timer: null };
+  admit(ws: WebSocket, role: Role, origin: string | null, localReady = true): void {
+    const state: ClientState = { role, origin, ready: role === "local" && localReady, timer: null };
     if (!state.ready) {
       state.timer = setTimeout(() => {
         if (!state.ready) {
-          ws.close(POLICY_VIOLATION, "handshake timeout");
+          if (role === "local") ws.close(REFUSED, "required");
+          else ws.close(POLICY_VIOLATION, "handshake timeout");
         }
       }, this._timeoutMs);
     }
     this._clients.set(ws, state);
+  }
+
+  /** A local program's proof arrived: its check has its own time limit, not the handshake's. */
+  stopTimer(ws: WebSocket): void {
+    const state = this._clients.get(ws);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  /** A local program proved who it is (local-bridge 2.0). */
+  markReady(ws: WebSocket): void {
+    const state = this._clients.get(ws);
+    if (state) {
+      state.ready = true;
+      this.stopTimer(ws);
+    }
   }
 
   /**

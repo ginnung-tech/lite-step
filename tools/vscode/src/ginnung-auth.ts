@@ -17,6 +17,7 @@
  * No `vscode` import: Git's helper and the MCP server are plain Node.
  */
 
+import type { ComputerAccount, VerifyAnswer } from "./bridge-proof";
 import { execFile, spawn, type ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -164,6 +165,51 @@ export async function localTicket(runner: AuthRunner, api: string, audienceDevic
     throw new Error("lite-step auth ticket answered without a ticket");
   }
   return doc.ticket;
+}
+
+/**
+ * `lite-step auth verify`: whether a ticket a local program brought to VS Code's bridge belongs to this computer's
+ * account and device, for the nonce VS Code handed out (local-bridge 2.0). Throws NotSignedIn when this computer is
+ * not signed in to `api` (or Ginnung refused its sign-in), Error when it could not be checked.
+ */
+export async function verifyTicket(runner: AuthRunner, api: string, ticket: string, nonce: string,
+  exec: ExecImpl = realExec, timeoutMs = 5000): Promise<VerifyAnswer> {
+  const r = await exec(runner.python, authArgs(runner, "verify", api, [`--ticket=${ticket}`, `--nonce=${nonce}`]),
+    { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs });
+  if (r.code === 3) throw new NotSignedIn(said(r.stderr, `not signed in to ${api}`), false);
+  if (r.code === 4) throw new NotSignedIn(said(r.stderr, "Ginnung refused this computer's sign-in"), true);
+  if (r.code !== 0) throw new Error(said(r.stderr, `lite-step auth verify failed (exit ${r.code})`));
+  let doc: Record<string, unknown>;
+  try {
+    doc = JSON.parse(r.stdout) as Record<string, unknown>;
+  } catch {
+    throw new Error("lite-step auth verify answered something that is not JSON");
+  }
+  const d = doc.device as Record<string, unknown> | undefined;
+  if (doc.sameUser === true && d && typeof d.kind === "string" && typeof d.name === "string") {
+    return { sameUser: true, device: { kind: d.kind, name: d.name } };
+  }
+  if (doc.sameUser === false && typeof doc.reason === "string") return { sameUser: false, reason: doc.reason };
+  throw new Error("lite-step auth verify answered neither shape of device-auth 0.2");
+}
+
+/** `lite-step auth status --json`: whether this computer is signed in, to which API, and its device id. */
+export async function computerAccount(runner: AuthRunner, api?: string, exec: ExecImpl = realExec): Promise<ComputerAccount> {
+  const r = await exec(runner.python, authArgs(runner, "status", api, ["--json"]),
+    { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs: 10_000 });
+  if (r.code !== 0) throw new Error(said(r.stderr, `lite-step auth status failed (exit ${r.code})`));
+  let doc: Record<string, unknown>;
+  try {
+    doc = JSON.parse(r.stdout) as Record<string, unknown>;
+  } catch {
+    throw new Error("lite-step auth status answered something that is not JSON");
+  }
+  if (typeof doc.signedIn !== "boolean") throw new Error("lite-step auth status answered without signedIn");
+  return {
+    signedIn: doc.signedIn,
+    ...(typeof doc.api === "string" ? { api: doc.api } : {}),
+    ...(typeof doc.deviceId === "string" ? { deviceId: doc.deviceId } : {}),
+  };
 }
 
 /** Ginnung answered 401 to `token`: let lite-step forget it when it is this computer's sign-in. Never throws. */

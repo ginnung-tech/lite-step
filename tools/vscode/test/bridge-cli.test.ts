@@ -3,6 +3,8 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { WebSocket } from "ws";
@@ -11,6 +13,8 @@ const CLI = path.resolve(__dirname, "..", "out-cli", "bridge-cli.js");
 const PORT = 19000 + Math.floor(Math.random() * 900);
 let child: ChildProcess;
 const events: Array<Record<string, unknown>> = [];
+/** The runner's ~/.ginnung: its local secret file lands here, and no lite-step sign-in is found. */
+const CONFIG = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cli-"));
 
 function next(match: (e: Record<string, unknown>) => boolean, ms = 4000): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -42,7 +46,10 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("bridge-cli", { timeout: 15000 }, () => {
   before(async () => {
-    child = spawn(process.execPath, [CLI, "--port", String(PORT), "--allow", "http://app.example.com", "--allow", "https://app.example.com", "--allow", "https://*.example.com"], { stdio: ["pipe", "pipe", "ignore"] });
+    child = spawn(process.execPath, [CLI, "--port", String(PORT), "--allow", "http://app.example.com", "--allow", "https://app.example.com", "--allow", "https://*.example.com"], {
+      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, GINNUNG_CONFIG_DIR: CONFIG, GINNUNG_LITE_STEP: "", GINNUNG_AUTH_PYTHON: "" },
+    });
     readline.createInterface({ input: child.stdout! }).on("line", (l) => events.push(JSON.parse(l)));
     await next((e) => e.event === "listening");
   });
@@ -50,6 +57,19 @@ describe("bridge-cli", { timeout: 15000 }, () => {
   after(() => {
     child.stdin!.end();
   });
+
+  /** A local program that proved itself with the secret file (local-bridge 2.0). */
+  async function proven(): Promise<{ ws: WebSocket; frames: Array<Record<string, unknown>> }> {
+    const app = await connect();
+    const auth = app.frames[0].auth as { secretFile: string };
+    assert.equal(path.dirname(auth.secretFile), path.join(CONFIG, "vscode"));
+    const secret = JSON.parse(fs.readFileSync(auth.secretFile, "utf-8")).secret;
+    app.ws.send(JSON.stringify({ type: "status", status: "connected", client: "test", secret }));
+    const end = Date.now() + 3000;
+    while (app.frames.length < 2 && Date.now() < end) await wait(10);
+    assert.equal((app.frames[1].verified as { by: string }).by, "os-user");
+    return app;
+  }
 
   test("a rogue origin is refused, an allowed one says hello", async () => {
     await assert.rejects(connect("https://evil.example"), /status 403/);
@@ -149,8 +169,19 @@ describe("bridge-cli", { timeout: 15000 }, () => {
     title: "Carport east",
   };
 
-  test("issue.submitted from a local program reaches the extension", async () => {
+  test("issue.submitted from a local program with no proof is closed 4403 and never reaches the extension", async () => {
     const app = await connect();
+    assert.equal((app.frames[0].auth as { required: boolean }).required, true);
+    assert.deepEqual(app.frames[0].account, { signedIn: false });
+    const closed = new Promise<number>((r) => app.ws.on("close", (code) => r(code)));
+    app.ws.send(JSON.stringify(ISSUE));
+    assert.equal(await closed, 4403);
+    await wait(100);
+    assert.equal(events.filter((e) => e.event === "issue").length, 0);
+  });
+
+  test("issue.submitted from a local program that proved itself reaches the extension", async () => {
+    const app = await proven();
     app.ws.send(JSON.stringify(ISSUE));
     const got = await next((e) => e.event === "issue");
     assert.deepEqual(got, { event: "issue", project: "P0003", topic: ISSUE.topic, bcfBaseUrl: ISSUE.bcfBaseUrl, title: "Carport east" });
@@ -158,7 +189,7 @@ describe("bridge-cli", { timeout: 15000 }, () => {
   });
 
   test("a malformed issue.submitted is refused with an error frame and never reaches the extension", async () => {
-    const app = await connect();
+    const app = await proven();
     app.ws.send(JSON.stringify({ ...ISSUE, token: "x" }));
     app.ws.send(JSON.stringify({ ...ISSUE, topic: "nope" }));
     await wait(200);
