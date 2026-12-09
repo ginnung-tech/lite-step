@@ -410,6 +410,20 @@ export async function callTool(client: BcfClient, name: string, raw: unknown, ct
 }
 
 /** The prompt a person pastes into their agent for one issue. */
+/**
+ * The short guide every agent gets when it connects (MCP `instructions`): how to resolve an issue, end to end.
+ * Written from the canary (datum-source, 2026-12-09): a real agent given only "commit and push" spent 20 turns
+ * finding out that a terminal clone pushes with `lite-step project push`, not `git push`.
+ */
+export const AGENT_GUIDE = [
+  "Modelling issues (BCF topics) a person submitted for you, their own local agent, in the Ginnung project of this folder (ginnung.json). To resolve one:",
+  "1. Read it. list_issues finds the open ones; get_issue gives the title, description, comments and viewpoints. Open the viewpoint's snapshot (a PNG path); its selection is the IFC GlobalIds of the elements the person picked.",
+  "2. Change the model in this clone. The model is Lite-STEP Python under model/ (model/output.py builds it). Change only what the issue asks.",
+  "3. Commit and push with `lite-step project push -m \"<what changed>\"` in the clone: it commits what changed and pushes to Ginnung with this computer's sign-in. A plain `git push` has no credentials unless VS Code linked the folder.",
+  "4. Resolve it: resolve, with a comment saying what changed and naming the commit's short hash.",
+  "If the issue is unclear or cannot be done, comment with your question and leave it Open. Never resolve an issue you did not change. Never print or copy a token.",
+].join("\n");
+
 export function agentPrompt(project: string, topic: string): string {
   return `Resolve Ginnung issue ${topic} in ${project}`;
 }
