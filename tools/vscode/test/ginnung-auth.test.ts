@@ -13,6 +13,7 @@ import {
   type ExecImpl,
   NotSignedIn,
   type SpawnImpl,
+  localTicket,
   reportRefused,
   resolveRunner,
   runnerFor,
@@ -42,6 +43,20 @@ function fakeExec(answer: { code: number; stdout?: string; stderr?: string }) {
 
 describe("lite-step auth from Node", () => {
   const runner: AuthRunner = { python: "py", liteStepPath: "/ls" };
+
+  test("a local ticket: asked for the listener's API, device and nonce; refusals say which", async () => {
+    const ticket = "lt_" + "K".repeat(43);
+    const f = fakeExec({ code: 0, stdout: JSON.stringify({ api: "https://api.example.test", ticket, expiresAt: "2026-12-09T00:01:00Z" }) });
+    assert.equal(await localTicket(runner, "https://api.example.test", "datum_device_00000001", "n".repeat(24), f.exec), ticket);
+    assert.deepEqual(f.calls[0].args, ["-m", "lite_step", "auth", "ticket", "--api", "https://api.example.test",
+      "--audience", "datum_device_00000001", "--nonce", "n".repeat(24)]);
+    await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 3, stderr: "error: not signed in to https://x\n" }).exec),
+      (e: unknown) => e instanceof NotSignedIn && !e.refused && /not signed in to https:\/\/x/.test(e.message));
+    await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 4, stderr: "error: Signed out by Ginnung.\n" }).exec),
+      (e: unknown) => e instanceof NotSignedIn && e.refused);
+    await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 0, stdout: '{"ticket": "lt_short"}' }).exec), /without a ticket/);
+    await assert.rejects(localTicket(runner, "https://x", "d", "n", fakeExec({ code: 1, stderr: "error: the nonce is not one\n" }).exec), /the nonce is not one/);
+  });
 
   test("the token: asked for one API, run in the checkout with its PYTHONPATH and without VS Code's Node flag", async () => {
     const saved = process.env.ELECTRON_RUN_AS_NODE;

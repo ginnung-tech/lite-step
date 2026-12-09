@@ -526,10 +526,34 @@ class Client:
             raise _refusal(status, doc, "renew")
         return _answer(doc)
 
+    def ticket(self, token: str, audience_device: str, nonce: str) -> dict:
+        """A local ticket (device-auth 0.2): proves to the program listening as ``audience_device`` that this
+        computer's sign-in is the same Ginnung account. Good for 60 s and one use, for that nonce only."""
+        if not _DEVICE_ID_RE.fullmatch(audience_device or ""):
+            raise AuthError("the audience device id is not one (16-64 of A-Z a-z 0-9 _ -)")
+        if not _NONCE_RE.fullmatch(nonce or ""):
+            raise AuthError("the nonce is not one (22-64 of A-Z a-z 0-9 _ -)")
+        status, doc = _json_request(f"{self.api}/auth/local/ticket", method="POST", bearer=token,
+                                    body={"audienceDevice": audience_device, "nonce": nonce}, opener=self.opener)
+        if status != 200:
+            raise _refusal(status, doc, "ticket")
+        return _ticket_answer(doc)
+
     def revoke(self, token: str) -> None:
         status, doc = _json_request(f"{self.api}/auth/device/revoke", method="POST", bearer=token, opener=self.opener)
         if status not in (204, 401):           # already revoked or expired: signed out all the same
             raise _refusal(status, doc, "sign-out")
+
+
+_DEVICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+_NONCE_RE = re.compile(r"[A-Za-z0-9_-]{22,64}")
+_TICKET_RE = re.compile(r"lt_[A-Za-z0-9_-]{43}")
+
+
+def _ticket_answer(doc: dict) -> dict:
+    if not isinstance(doc.get("ticket"), str) or not _TICKET_RE.fullmatch(doc["ticket"])             or not isinstance(doc.get("expiresAt"), str) or not doc["expiresAt"]:
+        raise AuthError("Ginnung's ticket answer has no ticket or expiresAt")
+    return {"ticket": doc["ticket"], "expiresAt": doc["expiresAt"]}
 
 
 def _answer(doc: dict) -> dict:
@@ -659,6 +683,23 @@ class Auth:
             if self._due(token):
                 token = self._renew(api, token, session, keyring, warn)
         return token
+
+    def ticket(self, api: str, audience_device: str, nonce: str, *, warn=lambda msg: print(msg, file=sys.stderr)) -> dict | None:
+        """A local ticket for ``audience_device`` and ``nonce`` with the sign-in for ``api``; None when not signed in
+        there (so the token only ever goes to an API this computer signed in to). Raises SignedOut when Ginnung
+        refuses the device token (the local copy is then removed), AuthError for anything else."""
+        token = self.token(api, warn=warn)
+        if not token:
+            return None
+        try:
+            return Client(api, opener=self.opener).ticket(token, audience_device, nonce)
+        except SignedOut:
+            session = self.record.session(api)
+            keyring = self.keyring_for(session)
+            if keyring:
+                keyring.delete(api)
+            self.record.drop(api)
+            raise
 
     def _due(self, token: str) -> bool:
         iat = _claims(token).get("iat")

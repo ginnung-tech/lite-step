@@ -4,12 +4,18 @@
     lite-step auth status [--api …] [--json]
     lite-step auth logout [--api …]
     lite-step auth token  [--api …]          for programs: {"api", "token", "expiresAt"} on stdout
+    lite-step auth ticket --audience DEVICE --nonce NONCE [--api …]
+                                             for programs: {"api", "ticket", "expiresAt"} on stdout
 
 ``token`` is how the VS Code extension, ``git-credential-ginnung`` and the BCF MCP server get the token:
 renewed when a day old, never logged. Exit 3: not signed in; exit 4: Ginnung refused it (this computer
 is then signed out). ``refused`` (hidden) reads a token on stdin that Ginnung answered 401 to and forgets
 it here when it is the signed-in one. ``login --json`` writes JSON lines (``code``, then ``signed-in``)
 for a program that shows the code itself.
+
+``ticket`` asks Ginnung for a local ticket (contract ``device-auth`` 0.2): a local program signed in to the
+same account (Ginnung Datum, ``native-control`` 0.34) names its device id and a nonce in its hello, and
+the ticket proves this computer's sign-in is that account. Same exit codes as ``token``.
 
 ``login`` shows a code and opens WorkOS's page; approve it there. The tool then holds a Ginnung device
 token for this computer in the OS keychain (contract ``device-auth``): 30 days, renewed while in use,
@@ -42,7 +48,8 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
     parser = argparse.ArgumentParser(prog="lite-step auth", description="Sign this computer in to Ginnung.")
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd, what in (("login", "sign in with your browser"), ("status", "who is signed in"), ("logout", "sign out"),
-                      ("token", "print the token for a program (JSON)"), ("refused", argparse.SUPPRESS)):
+                      ("token", "print the token for a program (JSON)"),
+                      ("ticket", "a local ticket for a program listening on this computer (JSON)"), ("refused", argparse.SUPPRESS)):
         p = sub.add_parser(cmd, help=what)
         p.add_argument("--api", help="staging, production or an https address (default: the last one signed in to)")
         if cmd == "login":
@@ -51,6 +58,9 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
             p.add_argument("--no-browser", action="store_true", help="print the link only")
             p.add_argument("--allow-file", action="store_true",
                            help="with no keyring (Linux without Secret Service): keep the token in ~/.ginnung/client-token.json")
+        if cmd == "ticket":
+            p.add_argument("--audience", required=True, help="the listening program's device id (its hello's auth.device)")
+            p.add_argument("--nonce", required=True, help="the nonce its hello carried (auth.nonce)")
         if cmd in ("status", "login"):
             p.add_argument("--json", action="store_true", help="one JSON object on stdout")
     a = parser.parse_args(argv)
@@ -75,6 +85,16 @@ def main(argv: list[str] | None = None, *, auth=None) -> int:
                 return 3
             s = auth.status(api)
             print(json.dumps({"api": api, "token": token, "expiresAt": s.expires_at if s else None}))
+        elif a.command == "ticket":
+            try:
+                t = auth.ticket(api, a.audience, a.nonce)
+            except store.SignedOut as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 4
+            if t is None:
+                print(f"error: not signed in to {api}: run `lite-step auth login`", file=sys.stderr)
+                return 3
+            print(json.dumps({"api": api, **t}))
         elif a.command == "refused":
             print(json.dumps({"forgotten": auth.refused(api, sys.stdin.read().strip())}))
         elif a.command == "login":

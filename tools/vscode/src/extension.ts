@@ -23,6 +23,7 @@ import {
   DEFAULT_NATIVE_PORT,
   NativeCommandError,
   NativeSession,
+  type LocalProof,
   type ProjectOpened,
   type RefusedRecord,
   asEvidenceList,
@@ -35,7 +36,7 @@ import {
 } from "./native-client";
 import { type SimSummary, describeSim, isScenarioPath, parseSimOutput, simRunArgs } from "./sim-runner";
 import { getGinnungConfigDir, getLegacyBrokerFilePath } from "./git-credentials";
-import { type AuthRunner, NotSignedIn, type SignedInToken, runnerFor, signOut, signedInToken, startSignIn } from "./ginnung-auth";
+import { type AuthRunner, NotSignedIn, type SignedInToken, localTicket, runnerFor, signOut, signedInToken, startSignIn } from "./ginnung-auth";
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_REMOTE_NAME,
@@ -653,11 +654,23 @@ function startNativeApp(s: ReturnType<typeof nativeSettings>): Promise<void> {
   });
 }
 
+/**
+ * How this extension proves who it is to Datum (native-control 0.34): a ticket from this computer's lite-step
+ * sign-in when Datum is signed in, else Datum's local secret file. A failure here falls back, logged; Datum
+ * refusing is an error the caller shows.
+ */
+function nativeProof(): LocalProof {
+  return {
+    ticket: (api, device, nonce) => localTicket(authRunner(), api, device, nonce),
+    log: (line) => nativeLog.appendLine(line),
+  };
+}
+
 /** A session with the app, starting it first when it is not running and a checkout is configured. */
 async function nativeSession(): Promise<NativeSession | undefined> {
   const s = nativeSettings();
   try {
-    return await NativeSession.connect(s.port, 2500);
+    return await NativeSession.connect(s.port, 2500, nativeProof());
   } catch (error_: any) {
     const first = error_ as Error;
     nativeLog.appendLine(`not reachable on port ${s.port}: ${first.message}`);
@@ -681,7 +694,7 @@ async function nativeSession(): Promise<NativeSession | undefined> {
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: "Starting the Ginnung native app…", cancellable: false },
         () => startNativeApp(s));
-      return await NativeSession.connect(s.port, 10000);
+      return await NativeSession.connect(s.port, 10000, nativeProof());
     } catch (e: any) {
       nativeLog.appendLine(`start failed: ${e.message}`);
       vscode.window.showErrorMessage(`Lite-STEP: ${e.message} (details in the "Lite-STEP: Ginnung Native" output)`);
