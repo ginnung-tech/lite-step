@@ -38,7 +38,7 @@ import {
   isAllowedBcfRoute,
   sameBcfBase,
 } from "./bcf-client";
-import { MCP_SERVER_NAME, TOOL_DEFINITIONS, type ToolContext, callTool } from "./bcf-tools";
+import { AGENT_GUIDE, MCP_SERVER_NAME, TOOL_DEFINITIONS, type ToolContext, callTool } from "./bcf-tools";
 import { type GinnungProject, findGinnungProject } from "./ginnung-project";
 import { type AuthRunner, type ExecImpl, NotSignedIn, reportRefused, resolveRunner, signedInToken } from "./ginnung-auth";
 import { readStandaloneClientAuth } from "./git-credentials";
@@ -231,10 +231,7 @@ async function main(): Promise<void> {
   await serveMcp(process.stdin, process.stdout, {
     name: MCP_SERVER_NAME,
     version: VERSION,
-    instructions:
-      "Modelling issues (BCF topics) submitted for this local agent, in the project of this folder (ginnung.json). " +
-      "list_issues finds them; get_issue reads one with its viewpoint snapshot; work in the local clone, commit and push, " +
-      "then comment and resolve. Never resolve an issue you did not change.",
+    instructions: AGENT_GUIDE,
     tools: TOOL_DEFINITIONS,
     callTool: async (name, args) => toMcpResult(await callTool(client, name, args, ctx)),
     log,

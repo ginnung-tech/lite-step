@@ -929,8 +929,23 @@ Those are the only writes: the extension relays no other BCF request.
    - An issue for a project other than the open folder's is shown as *Issue for another project*, with a summary and no prompt.
    - If VS Code was closed, nothing is lost: the issue is on the BCF server.
 2. You tell your agent "check and execute open modelling issues", or paste the prompt.
-3. The agent reads the issue (`list_issues`, `get_issue`), changes the model in your clone, commits and pushes (`git push ginnung`).
-4. It comments what it did and resolves the issue (`resolve`).
+3. The agent reads the issue (`list_issues`, `get_issue`), changes the model in your clone, commits and pushes (`lite-step project push`).
+4. It comments what it did, naming the commit, and resolves the issue (`resolve`).
+
+**Only you start the agent.** Submitting or assigning an issue starts nothing (decided 2026-12-08). An agent works on an issue when you tell it to, by pasting the prompt or asking it to work through the open issues. A later version will let the extension pull tasks and start the work on a signal you send.
+
+### What the agent is told
+
+The server gives every agent that connects a short guide, as its MCP `instructions` (`AGENT_GUIDE` in `src/bcf-tools.ts`):
+
+1. Read the issue: `list_issues`, then `get_issue`. Open the viewpoint's snapshot; its selection is the IFC GlobalIds of the elements picked.
+2. Change only what the issue asks, in the Lite-STEP Python under `model/`.
+3. Commit and push with `lite-step project push -m "…"`. A plain `git push` has credentials only in a folder VS Code linked.
+4. `resolve`, with a comment that says what changed and names the commit's short hash.
+
+When the issue is unclear or cannot be done, the agent comments with its question and leaves the issue Open. It never resolves an issue it did not change.
+
+Whether a real agent manages with only this guide is tested by hand: the canary in `datum-source` (README, "IDE flow on staging"). It runs Claude Code, with just this server and the prompt above, against a staging issue.
 
 The nudge comes over the local bridge from the native app (a program on this computer). A web page cannot send it, and a nudge with any field beyond `type`, `project`, `topic`, `bcfBaseUrl` and `title` is refused.
 

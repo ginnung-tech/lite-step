@@ -428,6 +428,16 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.ok(!fake.requests.some((q) => q.method !== "GET"));
   });
 
+  test("an agent that connects is told the whole flow: read, change model/, push with lite-step, resolve naming the commit", async () => {
+    // The canary (datum-source, 2026-12-09) showed an agent told only "commit and push" cannot find how to push.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bcf-guide-"));
+    const out = await runMcp(dir, { GINNUNG_CLIENT_TOKEN: TOKEN, GINNUNG_BCF_BASE_URL: fake.url }, []);
+    for (const needed of [/list_issues/, /get_issue/, /snapshot/, /GlobalIds/, /model\//, /`lite-step project push -m/, /resolve, with a comment/, /short hash/, /leave it Open/, /Never resolve an issue you did not change/]) {
+      assert.match(out.instructions, needed);
+    }
+    assert.deepEqual(out.tools, ["list_issues", "get_issue", "comment", "resolve"]);
+  });
+
   test("project scope from ginnung.json: default, refusal of another project, the override, and no descriptor", async () => {
     const other = await callTool(client(), "get_issue", { project: "P0009", topic: T_MINE }, ctx());
     assert.equal(other.ok, false);
@@ -670,6 +680,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
 });
 
 interface McpRun {
+  instructions: string;
   tools: string[];
   results: Array<{ isError?: boolean; content: Array<{ text: string }> }>;
   stdout: string;
@@ -717,11 +728,11 @@ function runMcp(cwd: string, env: Record<string, string>, calls: Array<[string, 
       if (code !== 0) return reject(new Error(`MCP server exited ${code}; stderr: ${stderr}`));
       const missing = [1, 2, ...calls.map((_, i) => 100 + i)].filter((id) => !byId.has(id));
       if (missing.length) return reject(new Error(`no answer to ${missing.join(", ")}; stderr: ${stderr}`));
-      const init = byId.get(1) as { result?: { protocolVersion?: string } } | undefined;
+      const init = byId.get(1) as { result?: { protocolVersion?: string; instructions?: string } } | undefined;
       if (init?.result?.protocolVersion !== "2025-06-18") return reject(new Error(`bad initialize: ${JSON.stringify(init)}`));
       const tools = ((byId.get(2) as { result: { tools: Array<{ name: string }> } }).result.tools ?? []).map((t) => t.name);
       const results = calls.map((_, i) => (byId.get(100 + i) as { result: McpRun["results"][number] }).result);
-      resolve({ tools, results, stdout, stderr });
+      resolve({ instructions: init.result.instructions ?? "", tools, results, stdout, stderr });
     });
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } });
   });
