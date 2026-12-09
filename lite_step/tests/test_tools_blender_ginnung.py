@@ -46,8 +46,9 @@ FAKE_MAIN = textwrap.dedent('''
     elif cmd == "logout":
         print("Signed out of https://api.example.test.")
     elif cmd == "login":
-        assert "--kind" in args and args[args.index("--kind") + 1] == "blender", args
-        assert "--json" in args and "--no-browser" in args, args
+        assert "--kind=blender" in args, args
+        assert "--json" in args, args
+        assert "--no-browser" in args, args
         print(json.dumps({"event": "code", "userCode": "ABCD-EFGH", "verificationUri": "https://auth.example.test/device?user_code=ABCD-EFGH"}), flush=True)
         if sc.get("login") == "hang":
             time.sleep(60)
@@ -107,12 +108,13 @@ def test_token_and_the_two_ways_of_not_having_one(lite_step):
     runner, scenario, calls = lite_step
     tok = g.signed_in_token(runner, "staging")
     assert (tok.api, tok.token) == (API, "tok-1")
-    assert calls()[-1]["args"][:4] == ["auth", "token", "--api", "staging"]
+    assert calls()[-1]["args"][:3] == ["auth", "token", "--api=staging"]
 
     scenario(token_exit=3, token_err="not signed in to https://api.example.test: run `lite-step auth login`")
     with pytest.raises(g.NotSignedIn) as e:
         g.signed_in_token(runner)
-    assert not e.value.refused and "lite-step auth login" in str(e.value)
+    assert not e.value.refused
+    assert "lite-step auth login" in str(e.value)
 
     scenario(token_exit=4, token_err="Ginnung refused this computer's sign-in")
     with pytest.raises(g.NotSignedIn) as e:
@@ -122,8 +124,9 @@ def test_token_and_the_two_ways_of_not_having_one(lite_step):
 
 def test_a_missing_python_is_said_not_crashed(lite_step):
     runner, _, _ = lite_step
+    missing = g.Runner(str(Path(runner.lite_step_path) / "no-such-python"), runner.lite_step_path)
     with pytest.raises(g.GinnungError, match="could not be run"):
-        g.signed_in_token(g.Runner(str(Path(runner.lite_step_path) / "no-such-python"), runner.lite_step_path))
+        g.signed_in_token(missing)
 
 
 def _wait(sign_in, seconds=20):
@@ -138,9 +141,9 @@ def test_sign_in_shows_the_code_then_the_account(lite_step):
     s = g.SignIn(runner, "staging", name="Blender på HOST")
     _wait(s)
     assert s.code == ("ABCD-EFGH", "https://auth.example.test/device?user_code=ABCD-EFGH")
-    assert s.signed_in["email"] == "ü@example.test" and s.error is None
-    args = calls()[-1]["args"]
-    assert args[args.index("--name") + 1] == "Blender på HOST"
+    assert s.signed_in["email"] == "ü@example.test"
+    assert s.error is None
+    assert "--name=Blender på HOST" in calls()[-1]["args"]
 
 
 def test_sign_in_error_and_cancel(lite_step):
@@ -148,7 +151,8 @@ def test_sign_in_error_and_cancel(lite_step):
     scenario(login="error")
     s = g.SignIn(runner)
     _wait(s)
-    assert s.signed_in is None and s.error == "the code expired"
+    assert s.signed_in is None
+    assert s.error == "the code expired"
 
     scenario(login="hang")
     s = g.SignIn(runner)
@@ -158,7 +162,8 @@ def test_sign_in_error_and_cancel(lite_step):
     assert s.code is not None
     s.cancel()
     _wait(s)
-    assert s.signed_in is None and s.error == "cancelled"
+    assert s.signed_in is None
+    assert s.error == "cancelled"
 
 
 def test_status_and_sign_out(lite_step):
@@ -211,24 +216,30 @@ def test_the_model_is_the_ginnung_document_even_when_an_upload_is_newer():
     m = g.project_model(API, "tok", "P0002", _opener({f"{API}/cde/ginnung/1.0/projects/P0002/documents": only_uploads}))
     assert m.document_id == "b"
     assert g.project_model(API, "tok", "P0002", _opener({f"{API}/cde/ginnung/1.0/projects/P0002/documents": {"documents": []}})) is None
+    nothing = _opener({})
     with pytest.raises(g.GinnungError, match="not a project id"):
-        g.project_model(API, "tok", "P0002/../x", _opener({}))
+        g.project_model(API, "tok", "P0002/../x", nothing)
 
 
 def test_download_writes_an_ifc_and_refuses_what_is_not_one(tmp_path):
     m = g.Model("P0002", "gm", "Hus / ø", 3, f"{API}/dl", 20)
     path = g.download_model(m, "tok", tmp_path, _opener({f"{API}/dl": b"ISO-10303-21;\nHEADER;"}))
-    assert path.name == "P0002-Hus-v3.ifc" and path.read_bytes().startswith(b"ISO-10303-21")
+    assert path.name == "P0002-Hus-v3.ifc"
+    assert path.read_bytes().startswith(b"ISO-10303-21")
+    html = _opener({f"{API}/dl": b"<html>sign in</html>"})
     with pytest.raises(g.GinnungError, match="not an IFC"):
-        g.download_model(m, "tok", tmp_path, _opener({f"{API}/dl": b"<html>sign in</html>"}))
+        g.download_model(m, "tok", tmp_path, html)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["P0002-Hus-v3.ifc"]  # no .part left behind
+    huge = g.Model("P0002", "gm", "x", 1, f"{API}/dl", 200 * 1024 * 1024)
+    nothing = _opener({})
     with pytest.raises(g.GinnungError, match="100 MB"):
-        g.download_model(g.Model("P0002", "gm", "x", 1, f"{API}/dl", 200 * 1024 * 1024), "tok", tmp_path, _opener({}))
+        g.download_model(huge, "tok", tmp_path, nothing)
 
 
 def test_only_https_is_called():
+    nothing = _opener({})
     with pytest.raises(g.GinnungError, match="non-https"):
-        g.list_projects("http://api.example.test", "tok", _opener({}))
+        g.list_projects("http://api.example.test", "tok", nothing)
 
 
 def test_a_refusal_is_reported_to_lite_step_which_forgets_the_token(lite_step):
@@ -236,9 +247,11 @@ def test_a_refusal_is_reported_to_lite_step_which_forgets_the_token(lite_step):
     opener = _opener({f"{API}/cde/ginnung/1.0/projects": 401})
     with pytest.raises(g.NotSignedIn) as e:
         g.with_token(runner, None, lambda t: g.list_projects(t.api, t.token, opener))
-    assert e.value.refused and "forgotten here" in str(e.value)
+    assert e.value.refused
+    assert "forgotten here" in str(e.value)
     refused = [c for c in calls() if c["args"][1] == "refused"]
-    assert refused and refused[-1]["stdin"] == "tok-1" and refused[-1]["args"][2:4] == ["--api", API]
+    assert refused[-1]["stdin"] == "tok-1"
+    assert refused[-1]["args"][2] == f"--api={API}"
 
 
 def test_an_empty_answer_is_a_refusal_not_an_empty_list(lite_step):
@@ -255,3 +268,27 @@ def test_other_http_errors_name_the_status_and_keep_the_sign_in(lite_step):
         g.with_token(runner, None, lambda t: g.list_projects(t.api, t.token, opener))
     assert not isinstance(e.value, g.NotSignedIn)
     assert not [c for c in calls() if c["args"][1] == "refused"]
+
+
+@pytest.mark.parametrize("api", ["--allow-file", "staging --allow-file", "http://api.example.test", "https://a b", "ftp://x"])
+def test_an_api_that_is_not_one_never_reaches_lite_step(lite_step, api):
+    runner, _, calls = lite_step
+    with pytest.raises(g.GinnungError, match="not a Ginnung API"):
+        g.signed_in_token(runner, api)
+    assert calls() == []
+
+
+@pytest.mark.parametrize("name", ["", "x" * 65, "evil\n--allow-file"])
+def test_a_bad_computer_name_is_refused_before_lite_step_runs(lite_step, name):
+    runner, _, calls = lite_step
+    with pytest.raises(g.GinnungError, match="1 to 64 characters"):
+        g.SignIn(runner, name=name)
+    assert calls() == []
+
+
+def test_a_name_starting_with_a_dash_stays_a_value(lite_step):
+    runner, _, calls = lite_step
+    s = g.SignIn(runner, name="--allow-file")
+    _wait(s)
+    assert s.signed_in is not None
+    assert "--name=--allow-file" in calls()[-1]["args"]

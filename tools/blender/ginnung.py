@@ -119,8 +119,34 @@ def _env(runner: Runner) -> dict:
     return env
 
 
+API_RE = re.compile(r"^(staging|production|https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?)$")
+COMMANDS = ("login", "logout", "status", "token", "refused")
+
+
+def check_api(api: Optional[str]) -> Optional[str]:
+    """``staging``, ``production`` or an https address; anything else (a flag, a space) is refused."""
+    if api is None or api == "":
+        return None
+    if not API_RE.match(api):
+        raise GinnungError(f"not a Ginnung API: {api[:80]!r} (staging, production or an https address)")
+    return api
+
+
+def check_name(name: Optional[str]) -> Optional[str]:
+    if name is None:
+        return None
+    name = name.strip()
+    if not name or len(name) > 64 or _CONTROL.search(name):
+        raise GinnungError("the computer's name must be 1 to 64 characters, without control characters")
+    return name
+
+
 def _args(command: str, api: Optional[str], extra=()) -> list:
-    return ["-m", "lite_step", "auth", command, *(["--api", api] if api else []), *extra]
+    """lite-step's arguments. Values go as ``--api=…`` so none can be read as a flag of its own."""
+    if command not in COMMANDS:
+        raise GinnungError(f"unknown lite-step auth command {command!r}")
+    api = check_api(api)
+    return ["-m", "lite_step", "auth", command, *([f"--api={api}"] if api else []), *extra]
 
 
 def _said(stderr: str, fallback: str) -> str:
@@ -193,7 +219,8 @@ class SignIn:
     from a timer: nothing here touches ``bpy`` from the reading thread."""
 
     def __init__(self, runner: Runner, api: Optional[str] = None, name: Optional[str] = None, popen=subprocess.Popen):
-        extra = ["--json", "--no-browser", "--kind", KIND, *(["--name", name] if name else [])]
+        name = check_name(name)
+        extra = ["--json", "--no-browser", f"--kind={KIND}", *([f"--name={name}"] if name else [])]
         try:
             self._proc = popen([runner.python, *_args("login", api, extra)], cwd=runner.lite_step_path,
                                env=_env(runner), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
@@ -207,21 +234,23 @@ class SignIn:
         self._cancelled = False
         threading.Thread(target=self._read, daemon=True).start()
 
+    def _event(self, line: str) -> None:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return
+        kind = ev.get("event") if isinstance(ev, dict) else None
+        if kind == "code" and isinstance(ev.get("userCode"), str) and isinstance(ev.get("verificationUri"), str):
+            self.code = (ev["userCode"], ev["verificationUri"])
+        elif kind == "signed-in":
+            self.signed_in = ev
+        elif kind == "error":
+            self.error = str(ev.get("message") or "sign-in failed")
+
     def _read(self) -> None:
         try:
             for line in self._proc.stdout:
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(ev, dict):
-                    continue
-                if ev.get("event") == "code" and isinstance(ev.get("userCode"), str) and isinstance(ev.get("verificationUri"), str):
-                    self.code = (ev["userCode"], ev["verificationUri"])
-                elif ev.get("event") == "signed-in":
-                    self.signed_in = ev
-                elif ev.get("event") == "error":
-                    self.error = str(ev.get("message") or "sign-in failed")
+                self._event(line)
             stderr = self._proc.stderr.read() if self._proc.stderr else ""
             code = self._proc.wait()
             if self.signed_in is None and self.error is None:
@@ -262,7 +291,7 @@ def _get(url: str, token: str, *, timeout: float = TIMEOUT_S, opener=urllib.requ
         except Exception:
             message = None
         raise GinnungError(f"Ginnung answered {exc.code}" + (f": {message}" if message else "")) from None
-    except (urllib.error.URLError, OSError) as exc:
+    except OSError as exc:  # URLError is an OSError
         raise GinnungError(f"Ginnung could not be reached: {getattr(exc, 'reason', exc)}") from None
 
 
