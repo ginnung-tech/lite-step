@@ -12,6 +12,35 @@ class View3dLiteStepPanel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
 
+        # Ginnung: the computer's sign-in, and a project's model without a web page
+        from .ginnung_ops import state as ginnung_state
+        box_g = layout.box()
+        box_g.label(text="Ginnung:", icon='URL')
+        sign_in = ginnung_state["sign_in"]
+        account = ginnung_state["account"]
+        if sign_in is not None:
+            if sign_in.code:
+                box_g.label(text=f"Code: {sign_in.code[0]}", icon='KEY_HLT')
+                box_g.label(text="Confirm it in the browser that opened")
+            else:
+                box_g.label(text="Starting the sign-in…", icon='TIME')
+            box_g.operator("litestep.ginnung_cancel_sign_in", icon='CANCEL')
+        elif account is not None:
+            box_g.label(text=account.get("email") or "Signed in", icon='CHECKMARK')
+            box_g.operator("litestep.ginnung_open_project", icon='IMPORT')
+            box_g.operator("litestep.ginnung_sign_out", icon='UNLINKED')
+        else:
+            box_g.label(text="Not signed in" if ginnung_state["checked"] else "Checking…", icon='INFO')
+            box_g.operator("litestep.ginnung_sign_in", icon='LINKED')
+        if ginnung_state.get("opened"):
+            box_g.label(text=f"Opened: {ginnung_state['opened']}", icon='FILE')
+        if ginnung_state["busy"]:
+            box_g.label(text=ginnung_state["busy"], icon='TIME')
+        if ginnung_state["problem"]:
+            for line in _wrap(ginnung_state["problem"], 48):
+                box_g.label(text=line)
+        layout.separator()
+
         # Server Status
         box = layout.box()
         box.label(text="Server Status:")
@@ -65,6 +94,18 @@ class View3dLiteStepPanel(bpy.types.Panel):
                 box_shell.label(text=f"Template: {os.path.basename(found)}", icon='FILE_BLEND')
             else:
                 box_shell.label(text="Template: None detected", icon='ERROR')
+
+def _wrap(text, width):
+    """Panel labels do not wrap: split a message into lines of about ``width`` characters."""
+    lines, line = [], ""
+    for word in str(text).split():
+        if line and len(line) + 1 + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return (lines + [line])[:6] if line else lines[:6]
+
 
 classes = (
     View3dLiteStepPanel,

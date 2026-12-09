@@ -2,7 +2,7 @@ bl_info = {
     "name": "Lite-STEP Bridge",
     "description": "Bridge Lite-STEP models to Blender via WebSocket and IFC (requires Bonsai)",
     "author": "Lite-STEP Contributors",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (5, 0, 0),
     "location": "View3D > N-Panel > Lite-STEP",
     "warning": "Requires Bonsai (formerly BlenderBIM) add-on for IFC import/export",
@@ -12,12 +12,14 @@ bl_info = {
 import bpy
 from . import preferences
 from . import operators
+from . import ginnung_ops
 from . import panels
 from .server import server_instance
 
 def register():
     preferences.register()
     operators.register()
+    ginnung_ops.register()
     panels.register()
     
     # Auto-start logic
@@ -37,6 +39,7 @@ def unregister():
         server_instance.stop()
         
     panels.unregister()
+    ginnung_ops.unregister()
     operators.unregister()
     preferences.unregister()
 
