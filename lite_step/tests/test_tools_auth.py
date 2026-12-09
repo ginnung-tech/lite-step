@@ -64,6 +64,7 @@ class Net:
         self.revoke_status = 204
         self.config_status = 200
         self.down = False
+        self.ticket_answer = "ok"
 
     def _reply(self, status: int, doc: dict | None, url: str):
         raw = json.dumps(doc).encode() if doc is not None else b""
@@ -115,6 +116,14 @@ class Net:
             if self.renew_answer == "unavailable":
                 return self._reply(503, {"code": "unavailable", "message": "try again"}, url)
             return self._reply(200, self._answer(), url)
+        if url == f"{API}/auth/local/ticket":
+            if self.ticket_answer == "revoked":
+                return self._reply(401, {"code": "token_revoked", "message": "Signed out by Ginnung: this device was removed in Connected apps"}, url)
+            if self.ticket_answer == "unavailable":
+                return self._reply(503, {"code": "unavailable", "message": "try again"}, url)
+            if self.ticket_answer == "broken":
+                return self._reply(200, {"ticket": "not-a-ticket", "expiresAt": "2026-12-09T00:01:00Z"}, url)
+            return self._reply(200, {"ticket": "lt_" + "K" * 43, "expiresAt": "2026-12-09T00:01:00Z"}, url)
         if url == f"{API}/auth/device/revoke":
             return self._reply(self.revoke_status, None if self.revoke_status == 204 else {"code": "token_revoked", "message": "x"}, url)
         raise AssertionError(f"unexpected {url}")
@@ -449,3 +458,53 @@ def test_windows_credential_manager_round_trip():
         k.delete(api)
     assert k.get(api) is None
     k.delete(api)                          # deleting what is not there is not an error
+
+
+# — the local ticket (device-auth 0.2) ————————————————————————————————————
+
+AUDIENCE = "datum_device_00000001"
+NONCE = "n" * 24
+
+
+def test_ticket_for_programs_asks_with_the_device_token_and_prints_the_ticket(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    assert auth_cli.main(["ticket", "--api", "staging", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 3
+    assert "lite-step auth login" in capsys.readouterr().err
+    assert not [c for c in net.calls if c["url"].endswith("/auth/local/ticket")], "nothing is asked without a sign-in"
+    login(auth)
+    assert auth_cli.main(["ticket", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out) == {"api": API, "ticket": "lt_" + "K" * 43, "expiresAt": "2026-12-09T00:01:00Z"}
+    call = net.calls[-1]
+    assert call["url"] == f"{API}/auth/local/ticket" and call["method"] == "POST"
+    assert call["headers"]["authorization"] == f"Bearer {keyring.get(API)}"
+    assert json.loads(call["body"]) == {"audienceDevice": AUDIENCE, "nonce": NONCE}
+    assert keyring.get(API) not in out.out + out.err, "the device token is never printed"
+
+
+def test_a_ticket_goes_only_to_an_api_this_computer_signed_in_to(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    # A local program names the API in its hello; one this computer is not signed in to gets nothing.
+    assert auth_cli.main(["ticket", "--api", "https://elsewhere.example.test", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 3
+    assert all(urllib.parse.urlsplit(c["url"]).netloc != "elsewhere.example.test" for c in net.calls)
+
+
+def test_a_ticket_refusal_bad_arguments_and_a_broken_answer(tmp_path, keyring, net, clock, capsys):
+    auth = make(tmp_path, keyring, net, clock)
+    login(auth)
+    asked = len(net.calls)
+    for audience, nonce in (("short", NONCE), (AUDIENCE, "short"), (AUDIENCE, "n" * 23 + "!")):
+        assert auth_cli.main(["ticket", "--audience", audience, "--nonce", nonce], auth=auth) == 1
+        assert "is not one" in capsys.readouterr().err
+    assert len(net.calls) == asked, "a malformed audience or nonce is refused before Ginnung is asked"
+    net.ticket_answer = "broken"
+    assert auth_cli.main(["ticket", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 1
+    assert "no ticket" in capsys.readouterr().err
+    net.ticket_answer = "unavailable"
+    assert auth_cli.main(["ticket", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 1
+    assert keyring.get(API), "Ginnung unavailable keeps the sign-in"
+    net.ticket_answer = "revoked"
+    assert auth_cli.main(["ticket", "--audience", AUDIENCE, "--nonce", NONCE], auth=auth) == 4
+    assert "Connected apps" in capsys.readouterr().err
+    assert keyring.get(API) is None and auth.status(API) is None, "a revoked device is signed out here too"

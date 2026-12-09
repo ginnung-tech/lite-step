@@ -135,6 +135,30 @@ export async function signedInToken(runner: AuthRunner, api?: string, exec: Exec
   return { api: doc.api, token: doc.token, expiresAt: typeof doc.expiresAt === "string" ? doc.expiresAt : null };
 }
 
+/**
+ * A local ticket (device-auth 0.2) for the program listening as `audienceDevice` (Ginnung Datum's hello names it
+ * and its `nonce`), from this computer's sign-in to `api`. lite-step answers exit 3 when this computer is not
+ * signed in to `api`, so the device token only ever goes to an API it signed in to, whatever a listener names.
+ */
+export async function localTicket(runner: AuthRunner, api: string, audienceDevice: string, nonce: string,
+  exec: ExecImpl = realExec, timeoutMs = 3500): Promise<string> {
+  const r = await exec(runner.python, authArgs("ticket", api, ["--audience", audienceDevice, "--nonce", nonce]),
+    { cwd: runner.liteStepPath, env: runEnv(runner), timeoutMs });
+  if (r.code === 3) throw new NotSignedIn(said(r.stderr, `not signed in to ${api}`), false);
+  if (r.code === 4) throw new NotSignedIn(said(r.stderr, "Ginnung refused this computer's sign-in"), true);
+  if (r.code !== 0) throw new Error(said(r.stderr, `lite-step auth ticket failed (exit ${r.code})`));
+  let doc: Record<string, unknown>;
+  try {
+    doc = JSON.parse(r.stdout) as Record<string, unknown>;
+  } catch {
+    throw new Error("lite-step auth ticket answered something that is not JSON");
+  }
+  if (typeof doc.ticket !== "string" || !/^lt_[A-Za-z0-9_-]{43}$/.test(doc.ticket)) {
+    throw new Error("lite-step auth ticket answered without a ticket");
+  }
+  return doc.ticket;
+}
+
 /** Ginnung answered 401 to `token`: let lite-step forget it when it is this computer's sign-in. Never throws. */
 export async function reportRefused(runner: AuthRunner, api: string, token: string, exec: ExecImpl = realExec): Promise<boolean> {
   try {
