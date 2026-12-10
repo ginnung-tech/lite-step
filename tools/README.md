@@ -860,6 +860,9 @@ agent's notes pinned to the pixels and places it reasoned about. The frames are 
 wrong is corrected where it is seen: a wrong label on a pixel, a camera that was refused, a mask that leaked.
 
 ```python
+import json
+from pathlib import Path
+
 from tools.duck import Deck, Survey, labels, at, note, circle, look_at
 from tools.duck.story import new_repo, survey_frames, camera_ring
 

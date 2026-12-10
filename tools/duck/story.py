@@ -186,9 +186,9 @@ def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds:
                             key=lambda g: -g.get("pixels", 0))[:5]
             for g in groups:
                 mid = [(g["worldMin"][i] + g["worldMax"][i]) / 2 for i in range(3)]
-                east, north, up = (v / 1000 for v in g["shiftWorldMm"])
-                moves = ", ".join(f"{abs(v):.2f} m {pos if v > 0 else neg}" for v, pos, neg in
-                                  ((east, "east", "west"), (north, "north", "south"), (up, "up", "down")) if abs(v) >= 0.0005)
+                east, north, up = g["shiftWorldMm"]
+                moves = ", ".join(f"{abs(v):g} mm {pos if v > 0 else neg}" for v, pos, neg in
+                                  ((east, "east", "west"), (north, "north", "south"), (up, "up", "down")) if v)
                 if not moves:
                     continue
                 name = str(g.get("element", "")).split(":")[1] if ":" in str(g.get("element", "")) else str(g.get("element", ""))
@@ -207,6 +207,13 @@ def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds:
 
 def _mm(v) -> str:
     return f"{abs(float(v)):.0f} mm"
+
+
+def _band_y(band: dict, cam: dict) -> Optional[float]:
+    """The middle row of a band, of the part of it that is in the picture: the tool's last band may run past the
+    picture's bottom. None for a band wholly outside."""
+    top, bottom = float(band["rowsPx"][0]), min(float(band["rowsPx"][1]), float(cam["imageH"]))
+    return (top + bottom) / 2 if 0 <= top < bottom else None
 
 
 def finding_notes(doc: dict, cam: dict, *, most: int = 6) -> tuple[list[dict], int, int]:
@@ -236,7 +243,9 @@ def finding_notes(doc: dict, cam: dict, *, most: int = 6) -> tuple[list[dict], i
             if hit is None:
                 continue
             b, i = hit
-            y = (b["rowsPx"][0] + b["rowsPx"][1]) / 2
+            y = _band_y(b, cam)
+            if y is None:
+                continue
             bars.append(line(at(px=(b["model"][i], y)), at(px=(b["picture"][i], y)), tone="load"))
             items.append((f"{head}: mean {_mm(f['meanMm'])}, at most {_mm(f['maxMm'])} (bar: rows {b['rowsPx'][0]}-{b['rowsPx'][1]})",
                           at(px=(b["picture"][i], y)), "warning"))
@@ -245,8 +254,11 @@ def finding_notes(doc: dict, cam: dict, *, most: int = 6) -> tuple[list[dict], i
             placed = [b for b in inside if b.get(key)]
             if not placed:
                 continue
+            placed = [b for b in placed if _band_y(b, cam) is not None]
+            if not placed:
+                continue
             b = placed[len(placed) // 2]
-            y = (b["rowsPx"][0] + b["rowsPx"][1]) / 2
+            y = _band_y(b, cam)
             items.append((f"{head}: {f['areaM2']} m2 in the {key} only", at(px=((b[key][0] + b[key][1]) / 2, y)), "warning"))
     items.sort(key=lambda t: t[1]["px"][1])
     return bars + labels(items, x=column_x(cam), ring=False), len(items), len(findings)

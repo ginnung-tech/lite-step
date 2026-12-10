@@ -241,6 +241,10 @@ def test_a_shape_findings_note_says_what_the_record_says_and_stands_where_the_re
     leaders = [n for n in notes[1:] if n["kind"] == "line"]
     assert [l["from"] for l in leaders] == [{"px": [240, 106.0]}, {"px": [160.0, 306.0]}], "the area finding stands mid its middle band"
     assert not [n for n in notes if n["kind"] == "callout" and "0 mm" in n["text"].split(":")[1][:8]], "no measure is made up for an area finding"
+    past = dict(doc, bands=[{"rowsPx": [380, 395], "picture": [60, 260], "model": None}, {"rowsPx": [395, 420], "picture": [60, 260], "model": None}],
+                findings=[{"kind": "missing", "rowsPx": [380, 420], "areaM2": 5.0, "errorM2": 5.0}])
+    leader = [n for n in finding_notes(past, PERSPECTIVE)[0] if n["kind"] == "line"][0]
+    assert leader["from"] == {"px": [160.0, 397.5]}, "a last band that runs past the picture's bottom is placed by the part inside it"
 
     trial = _survey(tmp_path)
     (trial / "survey/shape").mkdir()
