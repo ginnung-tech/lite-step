@@ -30,6 +30,10 @@ describe("running a simulation from the editor", () => {
     assert.equal(isScenarioPath("/work/office/model/simulations/results/evacuation/result.json"), false);
     assert.equal(isScenarioPath("/work/office/model/simulations/replays/tour.json"), false);
     assert.equal(isScenarioPath("/work/office/simulations/evacuation.json"), false);
+    // Layout 2: the shared simulations/ under project/; a model's own folder holds none.
+    assert.equal(isScenarioPath("C:\\work\\office\\project\\simulations\\evacuation.json"), true);
+    assert.equal(isScenarioPath("/work/office/project/simulations/results/evacuation/result.json"), false);
+    assert.equal(isScenarioPath("/work/office/project/models/main/simulations/evacuation.json"), false);
     assert.equal(isScenarioPath("/work/office/model/simulations/notes.txt"), false);
   });
 
