@@ -59,6 +59,7 @@ def test_a_step_is_a_view_that_looks_through_its_picture_with_notes_on_its_pixel
     assert frames["frames"] == "1.0"
     item = frames["items"][0]
     assert (item["id"], item["image"], item["w"], item["h"], item["source"]) == ("v1", "frames/v1.jpg", 300, 400, "survey/v1.png")
+    assert "principalPointPx" not in item["camera"], "no calibration was given"
     assert "extra" not in item["camera"] and item["camera"]["viewPoint"] == [100.0, -200.0, 50.0], "the survey's own coordinates"
     assert (project / "layers/photos/frames/v1.jpg").is_file()
     assert _read(project / "layers/photos/layer.json")["items"] == [{"id": "frames", "kind": "frames", "file": "frames.json"}]
@@ -90,6 +91,10 @@ def test_what_datum_would_refuse_is_refused_when_the_frame_is_written(tmp_path):
         deck.frame("d", "D again", through=photo)
     with pytest.raises(DuckError, match="already has a frame"):
         deck.layers["photos"].frame("v1", tmp_path / "v1.png", PERSPECTIVE)
+    with pytest.raises(DuckError, match="already has a frame"):
+        deck.layers["photos"].frame("v1", Image.new("RGB", (300, 400)), PERSPECTIVE)
+    calibrated = deck.layers["photos"].frame("v3", tmp_path / "v1.png", dict(PERSPECTIVE, principalPointPx=[100, 200], distortion=[0.1, 0, 0, 0]))
+    assert calibrated.camera["principalPointPx"] == [100, 200] and calibrated.camera["distortion"] == [0.1, 0, 0, 0], "the calibration is kept"
     with pytest.raises(DuckError, match="perspective or ortho"):
         deck.layers["photos"].frame("v2", tmp_path / "v1.png", {"kind": "fisheye"})
     with pytest.raises(DuckError, match="1 to 200 characters"):
@@ -133,9 +138,9 @@ def test_a_survey_source_becomes_the_steps_taken_with_it_in_order(tmp_path):
     assert survey.best("v1")["version"] == 2, "the latest camera that passed its gate"
     deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
     made = survey_frames(deck, survey, "v1", pictures=deck.layer("pictures", "p"), fits=deck.layer("fits", "f"),
-                         inks=deck.layer("edges", "e"))
+                         inks=deck.layer("edges", "e"), shapes=deck.layer("shapes", "never given a picture"))
     camera_ring(deck, survey, ["v1"], eye=(0, 0, 900), target=(0, 0, 0))
-    deck.write()
+    assert deck.write()["layers"] == 3 and not (tmp_path / "repo/project/layers/shapes").exists(), "a layer with no picture is not written"
     assert made == ["v1-evidence", "v1-points", "v1-camera-v1", "v1-camera", "v1-mask"]
     views = tmp_path / "repo/project/views"
     assert _read(views / "v1-evidence.json")["ginnung"]["overlays"] == [], "the picture as it came in, nothing on it"
@@ -163,8 +168,51 @@ def test_a_new_repo_holds_the_model_as_given_and_leaves_other_folders_alone(tmp_
     assert _read(repo / "project/scene.json")["items"][0]["source"] == {"kind": "ifc"}
     assert _read(repo / "ginnung.json")["projectId"] == "P1" and (repo / ".git").is_dir()
     assert new_repo(repo, project_id="P1", name="Trial", ifc=ifc) == repo, "again over its own repo"
+    ifc.write_text("ISO-10303-21;\r", encoding="utf-8")       # another model of the same size
+    new_repo(repo, project_id="P1", name="Trial", ifc=ifc)
+    assert (repo / "project/models/main/model.ifc").read_bytes() == ifc.read_bytes(), "a changed IFC replaces the old one"
     other = tmp_path / "notes"
     other.mkdir()
     (other / "todo.txt").write_text("x", encoding="utf-8")
     with pytest.raises(DuckError, match="not a project"):
         new_repo(other, project_id="P2", name="x", ifc=ifc)
+
+
+def test_sources_whose_ids_read_alike_or_run_long_keep_frames_of_their_own(tmp_path, monkeypatch):
+    trial = _survey(tmp_path)
+    s = trial / "survey"
+    long_id = "x" * 56
+    sources = [{"id": i, "file": "sources/v1.png"} for i in ("a_b", "a-b", long_id)]
+    (s / "sources.json").write_text(json.dumps({"sources": sources}), encoding="utf-8")
+    (s / "cameras.json").write_text(json.dumps({"cameras": [{"source": i["id"], "version": 1, "gate": "passed", "camera": PERSPECTIVE}
+                                                              for i in sources]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    survey = Survey("trial")                                  # a relative folder, as the README writes it
+    deck = Deck(tmp_path / "repo", title="t", evidence_root="trial")
+    pictures = deck.layer("pictures", "p")
+    made = [survey_frames(deck, survey, i["id"], pictures=pictures)[0] for i in sources]
+    assert made[0] == "a-b-evidence" and made[1].startswith("a-b-") and made[1] != made[0]
+    assert len(set(made)) == 3 and all(len(m) <= 63 for m in made)
+    deck.write()
+
+
+def test_a_round_is_shown_through_the_camera_it_used_and_never_as_a_crop(tmp_path):
+    trial = _survey(tmp_path)
+    s = trial / "survey"
+    for shot, crop in (("whole", [0, 0, 300, 400]), ("half", [0, 0, 150, 200])):     # the half has the whole's shape
+        (s / "rounds/3/shots").mkdir(parents=True, exist_ok=True)
+        (s / "rounds/3/overlays").mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (150, 200), (0, 160, 0)).save(s / f"rounds/3/overlays/{shot}.webp")
+        (s / f"rounds/3/shots/{shot}.json").write_text(json.dumps(
+            {"shot": shot, "source": "v1", "cameraVersion": 1, "f1": 0.8, "precision": 0.9, "recall": 0.7, "groups": []}), encoding="utf-8")
+    shots = [{"id": "half", "source": "v1", "cropPx": [0, 0, 150, 200]}, {"id": "whole", "source": "v1", "cropPx": [0, 0, 300, 400]}]
+    (s / "shots.json").write_text(json.dumps({"version": "1.0", "shots": shots}), encoding="utf-8")
+    survey = Survey(trial)
+    deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
+    made = survey_frames(deck, survey, "v1", pictures=deck.layer("pictures", "p"), rounds=deck.layer("rounds", "r"), history=False)
+    deck.write()
+    assert made[-1] == "v1-round"
+    frames = _read(tmp_path / "repo/project/layers/rounds/frames.json")["items"]
+    assert [f["source"] for f in frames] == ["survey/rounds/3/overlays/whole.webp"], "the crop is left out"
+    assert frames[0]["camera"]["fieldOfView"] == 55.0, "camera 1, which the round used, not the camera frozen later"
+    assert _read(tmp_path / "repo/project/views/v1-round.json")["perspective_camera"]["field_of_view"] == 55.0

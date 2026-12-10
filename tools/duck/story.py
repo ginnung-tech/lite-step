@@ -35,11 +35,24 @@ def new_repo(path: str | Path, *, project_id: str, name: str, ifc: str | Path, t
                                         "git": {"hub": "local", "upstreams": []}})
     (repo / ".gitattributes").write_text("project/** -text\n", encoding="utf-8")
     target = repo / "project/models/main/model.ifc"
-    if not target.is_file() or target.stat().st_size != Path(ifc).stat().st_size:
+    if not target.is_file() or not target.samefile(ifc):
         shutil.copyfile(ifc, target)
     _write_json(repo / "project/scene.json", {"scene": "1.0", "active": "main", "items": [
         {"id": "main", "kind": "model", "title": title or name, "source": {"kind": "ifc"}}]})
     return repo
+
+
+def _frame_base(deck: Deck, source_id: str) -> str:
+    """The start of a source's frame ids: its own id in the views' alphabet. Two sources that would read the same
+    (``a_b`` and ``a-b``) or one too long for its step's suffix get a few characters of the id's hash."""
+    import hashlib
+    import re
+
+    base = re.sub(r"[^a-z0-9-]+", "-", source_id.lower()).strip("-") or "source"
+    room = 63 - len(deck.prefix) - len("-camera-v999")
+    if len(base) > room or f"{deck.prefix}{base}-evidence" in deck.views:
+        base = f"{base[:room - 7].rstrip('-')}-{hashlib.sha256(source_id.encode('utf-8')).hexdigest()[:6]}"
+    return base
 
 
 def _short(text: str, limit: int) -> str:
@@ -56,7 +69,7 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
     what = label or src.get("title") or source_id
     best = survey.best(source_id)
     cam = best["camera"]
-    fid = source_id.replace("_", "-").lower()
+    fid = _frame_base(deck, source_id)
     made: list[str] = []
     photo = pictures.frame(source_id, survey.picture(source_id), cam, source=f"survey/{src['file']}")
     drawing = cam["kind"] == "ortho"
@@ -139,15 +152,27 @@ def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds:
 
     numbered = sorted((int(p.name), p) for p in (survey.dir / "rounds").glob("*") if p.name.isdigit()) \
         if (survey.dir / "rounds").is_dir() else []
+    listed = survey.dir / "shots.json"
+    crops = {s["id"]: s["cropPx"] for s in json.loads(listed.read_text(encoding="utf-8")).get("shots", [])
+             if s.get("cropPx")} if listed.is_file() else {}
     for n, folder in reversed(numbered):
         for shot_file in sorted((folder / "shots").glob("*.json")) if (folder / "shots").is_dir() else ():
             shot = json.loads(shot_file.read_text(encoding="utf-8"))
             overlay = folder / "overlays" / f"{shot_file.stem}.webp"
             if shot.get("source") != source_id or not overlay.is_file():
                 continue
+            # The round saw through the camera it names, which a later fit may have replaced.
+            cam = next((v["camera"] for v in survey.versions(source_id) if v["version"] == shot.get("cameraVersion")), cam)
+            # Only a shot of the whole picture: a crop's pixels are not the camera's. The survey's shot list says
+            # what was cropped; without it the overlay's shape is all there is to go by.
+            crop = crops.get(shot.get("shot") or shot_file.stem)
+            w, h = float(cam["imageW"]), float(cam["imageH"])
             with Image.open(overlay) as im:
-                if abs(im.width / im.height - float(cam["imageW"]) / float(cam["imageH"])) > 0.01:
-                    continue          # a crop of the picture: its pixels are not the camera's
+                whole = abs(im.width / im.height - w / h) <= 0.01
+            if crop is not None:
+                whole = whole and crop[0] <= 1 and crop[1] <= 1 and crop[2] >= w - 1 and crop[3] >= h - 1
+            if not whole:
+                continue
             ref = rounds.frame(source_id, overlay, cam, source=f"survey/rounds/{n}/overlays/{overlay.name}")
             notes = []
             groups = sorted((g for g in shot.get("groups") or [] if g.get("shiftWorldMm") and g.get("worldMin")),

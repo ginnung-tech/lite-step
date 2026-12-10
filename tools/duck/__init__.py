@@ -177,15 +177,14 @@ class Layer:
         import io
         from PIL import Image
 
-        if isinstance(picture, Image.Image):
-            buf = io.BytesIO()
-            picture.save(buf, "PNG")
-            return self._add(frame_id, buf.getvalue(), f"{frame_id}.png", camera, source)
-
         if frame_id in self._refs:
             raise DuckError(f"layer {self.id!r} already has a frame {frame_id!r}")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", frame_id):
             raise DuckError(f"frame id {frame_id!r}: letters, digits, . _ -")
+        if isinstance(picture, Image.Image):
+            buf = io.BytesIO()
+            picture.save(buf, "PNG")
+            return self._add(frame_id, buf.getvalue(), f"{frame_id}.png", camera, source)
         path = Path(picture)
         if not path.is_absolute():
             path = self.deck.evidence_root / path
@@ -239,7 +238,10 @@ def survey_camera(camera: dict) -> dict:
         keep = ("kind", "direction", "up", "pxPerM", "k", "axPx", "cPx", "imageW", "imageH", "depthRangeM")
     else:
         raise DuckError(f"a frame's camera is perspective or ortho, not {kind!r}")
-    missing = [k for k in keep if k not in camera and k != "depthRangeM"]
+    optional = ("depthRangeM", "principalPointPx", "distortion")
+    if kind == "perspective":
+        keep += ("principalPointPx", "distortion")      # the calibration, when the survey has it
+    missing = [k for k in keep if k not in camera and k not in optional]
     if missing:
         raise DuckError(f"the {kind} camera lacks {', '.join(missing)}")
     return {k: camera[k] for k in keep if k in camera}
@@ -378,14 +380,15 @@ class Deck:
 
     def write(self) -> dict:
         """Write the layers, the views and the presentation. Returns what was written, by count."""
-        for layer in self.layers.values():
+        used = [layer for layer in self.layers.values() if layer.items]   # one asked for and never given a picture is not written
+        for layer in used:
             layer.write()
         views_dir = self.repo / self.folder / "views"
         for view_id, view in self.views.items():
             _write_json(views_dir / f"{view_id}.json", view)
         _write_json(self.repo / self.folder / "presentations" / f"{self.name}.json",
                     {"presentation": "1.0", "title": self.title, "slides": self.slides})
-        return {"layers": len(self.layers), "pictures": sum(len(l.items) for l in self.layers.values()),
+        return {"layers": len(used), "pictures": sum(len(l.items) for l in used),
                 "frames": len(self.slides), "presentation": f"{self.folder}/presentations/{self.name}.json"}
 
 
@@ -409,7 +412,7 @@ class Survey:
     """A project's ``survey/`` folder (contract ``survey``): its sources and every camera frozen for them."""
 
     def __init__(self, workdir: str | Path):
-        self.dir = Path(workdir) / "survey"
+        self.dir = Path(workdir).resolve() / "survey"
         raw = json.loads((self.dir / "sources.json").read_text(encoding="utf-8"))
         self.sources = {s["id"]: s for s in (raw["sources"] if isinstance(raw, dict) else raw)}
         self.cameras: dict[str, list[dict]] = {}
