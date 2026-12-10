@@ -9,6 +9,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
+- **[Duck](duck/)**: the rubber ducky flow. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
 
 ---
 
@@ -848,6 +849,43 @@ lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file
   source and `GODOT_BIN` its Godot build.
 
 ---
+
+## 3g. Duck: an agent's visual work as frames (`tools/duck`)
+
+An agent that aligns a camera, traces a picture or compares an outline reasons with pictures. `tools/duck` writes each
+such step as a **frame**: the evidence the step used (a photo, a drawing, a point cloud), the camera it used, and the
+agent's notes pinned to the pixels and places it reasoned about. The frames are an ordinary presentation of the project
+(`project/presentations/<name>.json`, one view per frame in `project/views/`, the pictures as `frames` layers in
+`project/layers/`), so Ginnung Datum plays them and the person and the agent look at the same thing. A step that went
+wrong is corrected where it is seen: a wrong label on a pixel, a camera that was refused, a mask that leaked.
+
+```python
+from tools.duck import Deck, Survey, labels, at, note, circle, look_at
+from tools.duck.story import new_repo, survey_frames, camera_ring
+
+new_repo("trial-repo", project_id="P9003", name="Empire State", ifc="output.ifc")   # only for a model given as an IFC
+deck = Deck("trial-repo", title="How the model was fitted to its pictures", evidence_root="trial")
+photos = deck.layer("survey-pictures", "The survey's pictures")
+survey = Survey("trial")                                   # trial/survey/: sources.json, cameras.json, shape/, ink/
+survey_frames(deck, survey, "v19", pictures=photos, fits=deck.layer("survey-fits", "Cameras tried"),
+              shapes=deck.layer("survey-shapes", "Outline against outline"), inks=deck.layer("survey-masks", "Masks"))
+deck.frame("tip", "The tip is 8% short", about="…", camera=look_at((120, -150, 95), (5, 2, 60)),
+           show={"site-cloud": {"pointSizePx": 2}}, notes=[circle(world=(10, 4.5, 68), tone="warning")])
+deck.write()
+```
+
+- `Layer.frame(id, picture, camera)` takes a survey camera (perspective or ortho, IFC metres). An ortho camera makes the
+  picture a drawing: Datum stands it at true size on the plane through the origin.
+- `Deck.frame(..., through=photo, opacity=…)` looks through the picture's own camera; give `camera=` as well to stand
+  back and see the picture in the model. `hide_model=True` shows the evidence alone. `show=` names the other layers
+  (clouds, meshes; `Deck.adopt(folder)` takes one a tool already wrote).
+- Notes: `note`, `circle`, `line`, `dimension`, `polyline`, `path`, each at a pixel of the picture (`px=`), a place
+  (`world=`, `ref=`) or the screen. `labels([...])` sets notes that would overlap in a column with a line to each place.
+- `survey_frames` tells one survey source in order: the picture, its named points, every camera tried with why it was
+  refused, the frozen camera with each point's miss, the outline comparison in false colour with its largest findings,
+  and the mask the outline was read from.
+- What Datum would refuse (a pixel outside its picture, a second frame of one name, a camera of another kind) is
+  refused when the frame is written. Needs Pillow and numpy; Datum 0.44 or later plays the result.
 
 ## 4. Who may connect (Blender and VS Code)
 
