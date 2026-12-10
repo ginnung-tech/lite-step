@@ -25,11 +25,17 @@ export interface SimSummary {
 
 export type SimOutcome = { ok: true; summary: SimSummary } | { ok: false; at: string; reason: string };
 
-/** True for `<project>/model/simulations/<name>.json`: a scenario, not a result or a replay. */
+/**
+ * True for `<repo>/model/simulations/<name>.json` (layout 1) or `<repo>/project/simulations/<name>.json` (layout 2,
+ * contract git-workspace "The repository layout"): a scenario, not a result or a replay.
+ */
 export function isScenarioPath(file: string): boolean {
   const parts = file.split(/[\\/]/);
   const n = parts.length;
-  return n >= 3 && parts[n - 1].toLowerCase().endsWith(".json") && parts[n - 2] === "simulations" && parts[n - 3] === "model";
+  if (n < 3 || !parts[n - 1].toLowerCase().endsWith(".json") || parts[n - 2] !== "simulations") return false;
+  // A model's own folder holds no scenarios, whatever its id (`project/models/model/simulations/` is not one).
+  if (n >= 5 && parts[n - 4] === "models" && parts[n - 5] === "project") return false;
+  return parts[n - 3] === "model" || parts[n - 3] === "project";
 }
 
 /** The arguments after the Python executable. */

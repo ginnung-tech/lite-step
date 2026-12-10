@@ -798,7 +798,7 @@ async function showEvidenceInNative(): Promise<void> {
     const listed = asEvidenceList(await session.call("evidence.list"));
     warnRefused(listed.refused);
     if (!listed.scenes.length) {
-      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no evidence scenes (model/evidence/). Open the project there first.");
+      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no evidence scenes (model/evidence/, or project/evidence/ in a project/ repository). Open the project there first.");
       return;
     }
     const pick = await vscode.window.showQuickPick(
@@ -821,9 +821,11 @@ async function pickScenario(uri?: vscode.Uri): Promise<string | undefined> {
   for (const file of [uri?.fsPath, vscode.window.activeTextEditor?.document.uri.fsPath]) {
     if (file && isScenarioPath(file)) return file;
   }
-  const found = await vscode.workspace.findFiles("**/model/simulations/*.json", "**/node_modules/**", 200);
+  // Every extension isScenarioPath accepts (.JSON on a case-sensitive disk), and only what it accepts.
+  const found = (await vscode.workspace.findFiles("**/{model,project}/simulations/*.[jJ][sS][oO][nN]", "**/node_modules/**", 200))
+    .filter((f) => isScenarioPath(f.fsPath));
   if (!found.length) {
-    vscode.window.showWarningMessage("Lite-STEP: no scenario here. A scenario is a JSON file in model/simulations/ (see `lite-step sim solvers` for what it may ask).");
+    vscode.window.showWarningMessage("Lite-STEP: no scenario here. A scenario is a JSON file in model/simulations/ (project/simulations/ in a project/ repository; see `lite-step sim solvers` for what it may ask).");
     return undefined;
   }
   if (found.length === 1) return found[0].fsPath;
@@ -903,7 +905,7 @@ async function playSimulationInNative(): Promise<void> {
     const listed = asSimResults(await session.call("sim.results"));
     warnRefused(listed.refused);
     if (!listed.results.length) {
-      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no simulation results (model/simulations/results/). Open the project there first.");
+      vscode.window.showInformationMessage("Lite-STEP: the project open in the native app has no simulation results (model/simulations/results/, or project/simulations/results/). Open the project there first.");
       return;
     }
     const pick = await vscode.window.showQuickPick(
