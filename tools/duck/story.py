@@ -8,6 +8,9 @@
 4. the camera that was frozen, with each named point's miss drawn from its pixel to where the model has it;
 5. what a tool then measured through that camera (the shape overlay with its findings, the traced edges).
 
+A note states only what a record states, in the record's units, and stands where the record places it; the
+frame's text names the file. What no record places is left off the frame.
+
 A story script calls it for the sources that matter and adds the frames only that project has.
 """
 from __future__ import annotations
@@ -55,6 +58,11 @@ def _frame_base(deck: Deck, source_id: str) -> str:
     return base
 
 
+def _sentence(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if not text or text[-1] in ".!?" else text + "."
+
+
 def _short(text: str, limit: int) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -83,9 +91,10 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
         notes = labels([(_short(f"{p.get('note') or i + 1}: ({p['world'][0]:.1f}, {p['world'][1]:.1f}, {p['world'][2]:.1f}) m", 90),
                          at(px=p["px"]), "load") for i, p in enumerate(shown)], x=column_x(cam))
         made.append(deck.frame(f"{fid}-points", f"{len(points)} points tie it to the model",
-                               about=_short(f"Each circle is a pixel named in the picture; its label is the model point it stands for "
-                                            f"(east, north, up, in metres). Named by {points[0].get('by', 'heimdal')}. "
-                                            f"A wrong label here is the usual cause of a camera that will not fit.", 400),
+                               about=_short(f"From survey/cameras.json, camera version {best['version']}: each circle is a pixel named in the "
+                                            f"picture; its label is the note and the model point recorded for it (east, north, up, in metres)."
+                                            + (f" Named by {points[0]['by']}." if points[0].get("by") else "")
+                                            + (f" {len(points) - max_points} more are not drawn." if len(points) > max_points else ""), 400),
                                through=photo, opacity=1.0, hide_model=True, notes=notes))
     versions = survey.versions(source_id)
     if history and fits is not None and len(versions) > 1:
@@ -98,7 +107,8 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
             ref = fits.frame(f"{source_id}-v{v['version']}", overlay, v["camera"], source=f"survey/{v['overlay']}")
             verdict = "refused" if v.get("gate") != "passed" else "passed, later replaced"
             made.append(deck.frame(f"{fid}-camera-v{v['version']}", f"Camera {v['version']}: {verdict}",
-                                   about=_short(f"{v.get('reason', '')} Red is the model's outline through this camera, drawn on the picture.", 400),
+                                   about=_short(f"survey/cameras.json, gate {v.get('gate')}: {_sentence(v.get('reason', ''))} The picture is the overlay the survey "
+                                                f"wrote for this camera ({v['overlay']}).", 400),
                                    through=ref, opacity=0.75))
     notes = []
     if points and cam["kind"] == "perspective":
@@ -106,9 +116,9 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
             notes.append(circle(px=p["px"], tone="load"))
             notes.append(line(at(px=p["px"]), at(world=p["world"]), tone="warning"))
     residual = best.get("residualMm")
-    fit_words = f"Residual {residual / 1000:.2f} m over its points. " if isinstance(residual, (int, float)) and residual else ""
+    fit_words = f"residualMm {residual}. " if isinstance(residual, (int, float)) and residual else ""
     made.append(deck.frame(f"{fid}-camera", f"The camera that was frozen (version {best['version']}, {best.get('gate', 'no gate')})",
-                           about=_short(f"{best.get('reason', '')} {fit_words}The picture lies half over the model. "
+                           about=_short(f"survey/cameras.json: {_sentence(best.get('reason', ''))} {fit_words}The picture lies half over the model. "
                                         f"{'Each circle is a named pixel; the line runs to where the model has that point, so its length is the miss.' if notes else ''}", 400),
                            through=photo, opacity=0.5, notes=notes))
     shape = _latest(survey.dir / "shape", source_id)
@@ -117,21 +127,18 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
         overlay = survey.dir / doc["overlay"]
         if overlay.is_file() and doc.get("cameraVersion") == best["version"]:
             ref = shapes.frame(source_id, overlay, cam, source=f"survey/{doc['overlay']}")
-            found = []
-            sides = sorted({str(f.get("side", "")) for f in doc.get("findings") or []})
-            measured = [f for f in doc.get("findings") or [] if f.get("meanMm") and f.get("rowsPx")]
-            for f in sorted(measured, key=lambda f: -abs(f["meanMm"]))[:6]:
-                rows = f.get("rowsPx") or [0, 0]
-                x = _coloured_x(overlay, cam, rows, right=sides.index(str(f.get("side", ""))) > 0)
-                found.append((_short(f"{f.get('kind', '').replace('_', ' ')} {abs(f.get('meanMm', 0)) / 1000:.1f} m mean, "
-                                     f"{abs(f.get('maxMm', 0)) / 1000:.1f} m at most, {f.get('side', '')}", 90),
-                              at(px=(x, (rows[0] + rows[1]) / 2)), "warning"))
-            found.sort(key=lambda t: t[1]["px"][1])
-            notes = labels(found, x=column_x(cam), ring=False)
-            made.append(deck.frame(f"{fid}-shape", f"Outline against outline: {doc.get('iou', 0) * 100:.0f}% overlap",
-                                   about=_short(f"False colour: grey is where the model and the building in the picture agree, blue where the picture has "
-                                                f"building and the model has none, red the reverse. Tolerance {doc.get('toleranceMm', 0) / 1000:.1f} m "
-                                                f"at {doc.get('mmPerPx', [0])[0] / 1000:.2f} m per pixel.", 400),
+            rel = f"survey/shape/{shape.name}"
+            notes, drawn, total = finding_notes(doc, cam)
+            contour = doc.get("contour") or {}
+            words = f"From {rel}. "
+            if contour:
+                words += f"Contour distance: mean {contour.get('meanMm')} mm, max {contour.get('maxMm')} mm. "
+            words += f"Tolerance {doc.get('toleranceMm')} mm at {(doc.get('mmPerPx') or [None])[0]} mm per pixel. "
+            words += (f"Grey: both outlines; blue: the picture's only; red: the model's only. {drawn} of {total} findings drawn, "
+                      f"largest error area first; a bar spans model edge to picture edge where the finding is at its most.")
+            if doc.get("scaleNote") and len(words) + len(doc["scaleNote"]) + 14 <= 400:
+                words += f" Tool's note: {doc['scaleNote']}"
+            made.append(deck.frame(f"{fid}-shape", f"Outline against outline: IoU {doc.get('iou')}", about=_short(words, 400),
                                    through=ref, opacity=1.0, hide_model=True, notes=notes))
     ink = survey.dir / "ink" / f"{source_id}.png"
     if inks is not None and ink.is_file():
@@ -180,40 +187,69 @@ def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds:
             for g in groups:
                 mid = [(g["worldMin"][i] + g["worldMax"][i]) / 2 for i in range(3)]
                 east, north, up = (v / 1000 for v in g["shiftWorldMm"])
-                moves = ", ".join(f"{abs(v):.1f} m {pos if v > 0 else neg}" for v, pos, neg in
-                                  ((east, "east", "west"), (north, "north", "south"), (up, "up", "down")) if abs(v) >= 0.05)
+                moves = ", ".join(f"{abs(v):.2f} m {pos if v > 0 else neg}" for v, pos, neg in
+                                  ((east, "east", "west"), (north, "north", "south"), (up, "up", "down")) if abs(v) >= 0.0005)
                 if not moves:
                     continue
                 name = str(g.get("element", "")).split(":")[1] if ":" in str(g.get("element", "")) else str(g.get("element", ""))
-                notes.append((_short(f"{name}: picture has it {moves} ({g.get('support', 0) * 100:.0f}% agree as built, "
-                                     f"{g.get('supportShifted', 0) * 100:.0f}% if moved)", 90), at(world=mid), "warning", -mid[2]))
+                notes.append((_short(f"{name}: lines land on ink if moved {moves}; support {g.get('support')} as built, "
+                                     f"{g.get('supportShifted')} moved", 110), at(world=mid), "warning", -mid[2]))
             notes = labels([n[:3] for n in sorted(notes, key=lambda n: n[3])], x=column_x(cam))
-            made = deck.frame(f"{fid}-round", f"Minion round {n}: {shot.get('f1', 0) * 100:.0f}% of the lines agree",
-                              about=_short(f"False colour through the frozen camera: green where the model's lines lie on the picture's, red where "
-                                           f"only the model has a line, blue where only the picture has. Precision {shot.get('precision', 0) * 100:.0f}%, "
-                                           f"recall {shot.get('recall', 0) * 100:.0f}%. The notes are the elements the round would move.", 400),
+            made = deck.frame(f"{fid}-round", f"Minion round {n}: F1 {shot.get('f1')}",
+                              about=_short(f"From survey/rounds/{n}/shots/{shot_file.name}: precision {shot.get('precision')}, recall "
+                                           f"{shot.get('recall')}. Green: the model's lines on the picture's; red: the model's only; blue: the "
+                                           f"picture's only. Each note is one of the record's groups: its shiftWorldMm and support, standing at "
+                                           f"the middle of the element's box. The {len(groups)} with most pixels are shown.", 400),
                               through=ref, opacity=1.0, hide_model=True, notes=notes)
             return [made]
     return []
 
 
-def _coloured_x(overlay: Path, cam: dict, rows: Sequence[float], *, right: bool) -> float:
-    """The column, in the camera's pixels, where a false-colour overlay is red or blue within ``rows``, on the left
-    or the right half of what is coloured there: where a finding of that side stands."""
-    import numpy as np
-    from PIL import Image
+def _mm(v) -> str:
+    return f"{abs(float(v)):.0f} mm"
 
-    w, h = int(cam["imageW"]), int(cam["imageH"])
-    with Image.open(overlay) as im:
-        a = np.asarray(im.convert("RGB").resize((w, h), Image.NEAREST)).astype(int)
-    band = a[max(0, int(rows[0])):max(int(rows[0]) + 1, int(rows[1]))]
-    r, g, b = band[..., 0], band[..., 1], band[..., 2]
-    cols = np.nonzero(((r - np.maximum(g, b) > 70) | (b - np.maximum(r, g) > 50)).any(axis=0))[0]
-    if cols.size == 0:
-        return w * (0.65 if right else 0.35)
-    mid = (cols.min() + cols.max()) / 2
-    half = cols[cols >= mid] if right else cols[cols <= mid]
-    return float(np.median(half if half.size else cols))
+
+def finding_notes(doc: dict, cam: dict, *, most: int = 6) -> tuple[list[dict], int, int]:
+    """The notes of a shape record's findings, and how many of how many are drawn. Nothing here is estimated:
+    the words are the finding's own fields in the record's units, and each finding stands where the record's
+    bands put it. A side finding (falls short, sticks out) is drawn in the band whose edge distance is the
+    finding's ``maxMm``, as a bar from the model's edge column to the picture's; an area finding (missing, extra)
+    at the middle of the columns its middle band recorded. A finding the bands cannot place is not drawn."""
+    bands = doc.get("bands") or []
+    side_index = {name: i for i, name in enumerate(((doc.get("sides") or {}).get("left"), (doc.get("sides") or {}).get("right"))) if name}
+    findings = doc.get("findings") or []
+    ranked = sorted(findings, key=lambda f: -float(f.get("errorM2") or 0))
+    items, bars = [], []
+    for f in ranked:
+        if len(items) >= most:
+            break
+        rows = f.get("rowsPx")
+        if not rows:
+            continue
+        inside = [b for b in bands if b.get("rowsPx") and b["rowsPx"][0] >= rows[0] and b["rowsPx"][1] <= rows[1]]
+        kind = str(f.get("kind", "")).replace("_", " ")
+        head = f"{kind}, {f['side']}, rows {rows[0]}-{rows[1]}" if f.get("side") else f"{kind}, rows {rows[0]}-{rows[1]}"
+        if f.get("maxMm") is not None and f.get("meanMm") is not None:
+            want = [side_index[f["side"]]] if f.get("side") in side_index else [0, 1]
+            hit = next(((b, i) for b in inside for i in want
+                        if b.get("outMm") and b.get("picture") and b.get("model") and abs(b["outMm"][i] - f["maxMm"]) < 1.0), None)
+            if hit is None:
+                continue
+            b, i = hit
+            y = (b["rowsPx"][0] + b["rowsPx"][1]) / 2
+            bars.append(line(at(px=(b["model"][i], y)), at(px=(b["picture"][i], y)), tone="load"))
+            items.append((f"{head}: mean {_mm(f['meanMm'])}, at most {_mm(f['maxMm'])} (bar: rows {b['rowsPx'][0]}-{b['rowsPx'][1]})",
+                          at(px=(b["picture"][i], y)), "warning"))
+        elif f.get("areaM2") is not None:
+            key = "picture" if f.get("kind") == "missing" else "model"
+            placed = [b for b in inside if b.get(key)]
+            if not placed:
+                continue
+            b = placed[len(placed) // 2]
+            y = (b["rowsPx"][0] + b["rowsPx"][1]) / 2
+            items.append((f"{head}: {f['areaM2']} m2 in the {key} only", at(px=((b[key][0] + b[key][1]) / 2, y)), "warning"))
+    items.sort(key=lambda t: t[1]["px"][1])
+    return bars + labels(items, x=column_x(cam), ring=False), len(items), len(findings)
 
 
 def _inked(photo: Path, ink: Path):

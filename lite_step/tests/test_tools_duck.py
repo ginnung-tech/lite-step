@@ -147,10 +147,10 @@ def test_a_survey_source_becomes_the_steps_taken_with_it_in_order(tmp_path):
     points = _read(views / "v1-points.json")["ginnung"]["overlays"]
     assert [o["text"] for o in points if o["kind"] == "callout"] == ["tip: (0.0, 0.0, 90.0) m", "base: (0.0, 0.0, 0.0) m"], "top of the picture first"
     refused = _read(views / "v1-camera-v1.json")
-    assert refused["title"] == "Camera 1: refused" and refused["about"].startswith("Two points, both on one edge.")
+    assert refused["title"] == "Camera 1: refused" and refused["about"].startswith("survey/cameras.json, gate refused: Two points, both on one edge.")
     assert refused["ginnung"]["lookThrough"]["layer"] == "fits" and refused["perspective_camera"]["field_of_view"] == 55.0
     frozen = _read(views / "v1-camera.json")
-    assert "Residual 0.42 m" in frozen["about"]
+    assert "residualMm 420.0" in frozen["about"]
     misses = [o for o in frozen["ginnung"]["overlays"] if o["kind"] == "line"]
     assert misses[0]["from"]["px"] == [150, 300] and misses[0]["to"] == {"world": [0, 0, 0]}, "from the named pixel to where the model has the point"
     with Image.open(tmp_path / "repo/project/layers/edges/frames/v1.jpg") as inked:
@@ -216,3 +216,39 @@ def test_a_round_is_shown_through_the_camera_it_used_and_never_as_a_crop(tmp_pat
     assert [f["source"] for f in frames] == ["survey/rounds/3/overlays/whole.webp"], "the crop is left out"
     assert frames[0]["camera"]["fieldOfView"] == 55.0, "camera 1, which the round used, not the camera frozen later"
     assert _read(tmp_path / "repo/project/views/v1-round.json")["perspective_camera"]["field_of_view"] == 55.0
+
+
+def test_a_shape_findings_note_says_what_the_record_says_and_stands_where_the_record_put_it(tmp_path):
+    from tools.duck.story import finding_notes
+
+    doc = {"source": "v1", "cameraVersion": 2, "overlay": "shape/v1-v2.png", "iou": 0.6541, "toleranceMm": 715.8, "mmPerPx": [477.17, 477.17],
+           "sides": {"left": "north (+Y)", "right": "south (-Y)"},
+           "bands": [{"rowsPx": [100, 104], "picture": [80, 220], "model": [120, 200], "outMm": [-19000.0, -9500.0]},
+                     {"rowsPx": [104, 108], "picture": [80, 240], "model": [120, 200], "outMm": [-19000.0, -19000.0]},
+                     {"rowsPx": [300, 304], "picture": [60, 260], "model": None},
+                     {"rowsPx": [304, 308], "picture": [70, 250], "model": None}],
+           "findings": [
+               {"kind": "falls_short", "side": "south (-Y)", "rowsPx": [100, 108], "meanMm": -14250.0, "maxMm": -19000.0, "errorM2": 50.0},
+               {"kind": "missing", "rowsPx": [300, 308], "areaM2": 735.45, "errorM2": 735.45},
+               {"kind": "sticks_out", "side": "north (+Y)", "rowsPx": [10, 20], "meanMm": 954.0, "maxMm": 954.0, "errorM2": 9.0}]}
+    notes, drawn, total = finding_notes(doc, PERSPECTIVE)
+    assert (drawn, total) == (2, 3), "the finding no band places is counted and left off"
+    words = [n["text"] for n in notes if n["kind"] == "callout"]
+    assert words == ["falls short, south (-Y), rows 100-108: mean 14250 mm, at most 19000 mm (bar: rows 104-108)",
+                     "missing, rows 300-308: 735.45 m2 in the picture only"]
+    bar = notes[0]
+    assert (bar["from"], bar["to"]) == ({"px": [200, 106.0]}, {"px": [240, 106.0]}), "model edge to picture edge, in the band at its most, on the finding's side"
+    leaders = [n for n in notes[1:] if n["kind"] == "line"]
+    assert [l["from"] for l in leaders] == [{"px": [240, 106.0]}, {"px": [160.0, 306.0]}], "the area finding stands mid its middle band"
+    assert not [n for n in notes if n["kind"] == "callout" and "0 mm" in n["text"].split(":")[1][:8]], "no measure is made up for an area finding"
+
+    trial = _survey(tmp_path)
+    (trial / "survey/shape").mkdir()
+    _picture(trial / "survey/shape/v1-v2.png", colour=(120, 120, 120))
+    (trial / "survey/shape/v1-v2.json").write_text(json.dumps(doc), encoding="utf-8")
+    deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
+    made = survey_frames(deck, Survey(trial), "v1", pictures=deck.layer("pictures", "p"), shapes=deck.layer("shapes", "s"), history=False)
+    deck.write()
+    view = _read(tmp_path / "repo/project/views/v1-shape.json")
+    assert "v1-shape" in made and view["title"] == "Outline against outline: IoU 0.6541"
+    assert view["about"].startswith("From survey/shape/v1-v2.json.") and "2 of 3 findings drawn" in view["about"]

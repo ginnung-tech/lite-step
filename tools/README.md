@@ -869,8 +869,9 @@ photos = deck.layer("survey-pictures", "The survey's pictures")
 survey = Survey("trial")                                   # trial/survey/: sources.json, cameras.json, shape/, ink/
 survey_frames(deck, survey, "v19", pictures=photos, fits=deck.layer("survey-fits", "Cameras tried"),
               shapes=deck.layer("survey-shapes", "Outline against outline"), inks=deck.layer("survey-masks", "Masks"))
-deck.frame("tip", "The tip is 8% short", about="…", camera=look_at((120, -150, 95), (5, 2, 60)),
-           show={"site-cloud": {"pointSizePx": 2}}, notes=[circle(world=(10, 4.5, 68), tone="warning")])
+tip = json.loads(Path("trial/placement_site.json").read_text())["tip"]["site"]      # a figure is read, never typed
+deck.frame("tip", "Where the placement puts the tip", about=f"placement_site.json: tip {tip}", camera=look_at((120, -150, 95), tip),
+           show={"site-cloud": {"pointSizePx": 2}}, notes=[circle(world=tip, tone="warning")])
 deck.write()
 ```
 
@@ -884,6 +885,13 @@ deck.write()
 - `survey_frames` tells one survey source in order: the picture, its named points, every camera tried with why it was
   refused, the frozen camera with each point's miss, the outline comparison in false colour with its largest findings,
   and the mask the outline was read from.
+- **A frame assembles; it does not measure and it does not estimate.** Every figure on a frame is read from a record
+  the work left behind (a JSON file of the survey, a tool's result, the trial's notes) when the frame is written, in
+  the record's own units, and the frame's text names the file. A note stands where the record places it: a shape
+  finding is drawn in the band whose edge distance is the finding's `maxMm`, as a bar from the model's edge column to
+  the picture's (`finding_notes`); a finding the record cannot place is counted and left off. A figure that exists only
+  in prose is quoted with its file and said to be quoted. Never type a number, a point or a verdict into a story
+  script, and never place a note by looking at the picture's colours.
 - What Datum would refuse (a pixel outside its picture, a second frame of one name, a camera of another kind) is
   refused when the frame is written. Needs Pillow and numpy; Datum 0.44 or later plays the result.
 
