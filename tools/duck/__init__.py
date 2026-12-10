@@ -1,0 +1,442 @@
+"""The rubber ducky flow: an agent's visual and spatial reasoning, written as frames a person can step through.
+
+Each step of a workflow (a camera aligned, a photo traced, a difference measured, a site located) becomes one
+frame: the evidence the step used (a photo, a drawing, a point cloud) shown with the model through the camera
+the step used, and the agent's notes pinned to the pixels and places it reasoned about. The frames are a
+presentation of the project (``project/presentations/<name>.json``) that Ginnung Datum plays, so the person
+and the agent look at the same thing and the person can redirect a step where it went wrong.
+
+    deck = Deck(repo, title="Empire State Building: how the model was fitted")
+    photos = deck.layer("survey-photos", "The survey's photos")
+    photos.frame("v19", "survey/sources/v19.jpg", camera)             # a survey camera, perspective or ortho
+    deck.frame("v19-control-points", "Seven points tie the photo to the model",
+               about="Each circle is a pixel Heimdal named; the label is the model point it stands for.",
+               through=photos["v19"], opacity=1.0,
+               notes=[note("NE corner of the 86th floor", px=(559, 605)), circle(px=(559, 605))])
+    deck.write()
+
+What it writes is checked by Datum when the project opens (contract ``repo-files``: views 1.4, presentations;
+contract ``layers`` 1.6: ``frames`` 1.1, so a drawing with an orthographic camera stands at true size).
+Coordinates are the survey's: IFC world metres, Z up. ``origin_offset`` is the model's (``project.open`` says
+it); views and world notes are written less it, as Datum's view frame is.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Iterable, Optional, Sequence
+
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+#: How far before the IFC origin's plane an orthographic view of a drawing stands (Datum's own distance).
+DRAWING_EYE_M = 2000.0
+#: A frame's picture, on its long side (frames 1.1 allows 4096; this keeps a deck's textures small).
+PICTURE_PX = 1600
+IDENTITY = {"scale": 1.0, "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "translation": [0, 0, 0], "to": "ifc", "units": "m"}
+
+
+class DuckError(Exception):
+    pass
+
+
+def _name(value: str, what: str) -> str:
+    if not NAME.fullmatch(value):
+        raise DuckError(f"{what} {value!r}: a-z, 0-9 and -, at most 63 long")
+    return value
+
+
+def _unit(v: Sequence[float]) -> list[float]:
+    n = math.sqrt(sum(float(c) ** 2 for c in v))
+    if n < 1e-12:
+        raise DuckError("a direction must not be zero")
+    return [float(c) / n for c in v]
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _xyz(v: Sequence[float]) -> dict:
+    return {"x": round(float(v[0]), 6), "y": round(float(v[1]), 6), "z": round(float(v[2]), 6)}
+
+
+# --- notes -----------------------------------------------------------------------------------------------------
+
+def _anchor(px=None, world=None, ref=None, point=None, screen=None) -> dict:
+    given = [k for k, v in (("px", px), ("world", world), ("ref", ref), ("screen", screen)) if v is not None]
+    if len(given) != 1:
+        raise DuckError(f"a note stands at one of px, world, ref or screen; got {given or 'none'}")
+    if px is not None:
+        return {"px": [float(px[0]), float(px[1])]}          # the frame is filled in by Deck.frame
+    if world is not None:
+        return {"world": [float(c) for c in world]}           # less the origin offset, by Deck.frame
+    if screen is not None:
+        return {"screen": [float(screen[0]), float(screen[1])]}
+    return {"ref": ref, **({"point": point} if point else {})}
+
+
+def note(text: str, *, px=None, world=None, ref=None, point=None, screen=None, tone: str = "neutral") -> dict:
+    """Words at a pixel of the frame's picture (``px``), a place of the model (``world``, ``ref``) or of the
+    screen (``screen``, fractions from the top left)."""
+    if not text or len(text) > 200:
+        raise DuckError("a note is 1 to 200 characters")
+    return {"kind": "callout", "at": _anchor(px, world, ref, point, screen), "text": text, "tone": tone}
+
+
+def circle(*, px=None, world=None, ref=None, point=None, tone: str = "neutral") -> dict:
+    """A ring around a pixel or a place: this is the thing meant."""
+    return {"kind": "circle", "at": _anchor(px, world, ref, point), "tone": tone}
+
+
+def line(a: dict, b: dict, *, tone: str = "neutral") -> dict:
+    """A line between two places, each ``at(px=…)``, ``at(world=…)`` or ``at(ref=…)``: an edge traced, a horizon."""
+    return {"kind": "line", "from": a, "to": b, "tone": tone}
+
+
+def at(*, px=None, world=None, ref=None, point=None, screen=None) -> dict:
+    return _anchor(px, world, ref, point, screen)
+
+
+def dimension(a: Sequence[float], b: Sequence[float], label: str = "{m} m", *, tone: str = "neutral") -> dict:
+    """A measured length between two places of the model (never of a picture)."""
+    return {"kind": "dimension", "from": _anchor(world=a), "to": _anchor(world=b), "label": label, "tone": tone}
+
+
+def polyline(points: Iterable[Sequence[float]], *, tone: str = "neutral", closed: bool = False, every: int = 1) -> list[dict]:
+    """An outline traced in the picture, as lines between its pixels (every ``every``-th point is kept)."""
+    pts = [p for i, p in enumerate(points) if i % max(1, every) == 0]
+    if closed and pts:
+        pts.append(pts[0])
+    return [line(at(px=pts[i]), at(px=pts[i + 1]), tone=tone) for i in range(len(pts) - 1)]
+
+
+def labels(items: Sequence[tuple], *, x: float = 0.72, top: float = 0.08, bottom: float = 0.92, ring: bool = True) -> list[dict]:
+    """Notes that would lie on top of each other where they point, set in a column instead: each ``(text, place)``
+    or ``(text, place, tone)`` gets its words at ``x`` of the screen, one under the other in the order given, a
+    ring at its place and a line between the two. ``place`` is ``at(px=…)``, ``at(world=…)`` or ``at(ref=…)``."""
+    out: list[dict] = []
+    n = len(items)
+    for i, item in enumerate(items):
+        text, place = item[0], item[1]
+        tone = item[2] if len(item) > 2 else "neutral"
+        y = (top + bottom) / 2 if n == 1 else top + (bottom - top) * i / (n - 1)
+        if ring:
+            out.append({"kind": "circle", "at": place, "tone": tone})
+        out.append(line(place, at(screen=(max(0.0, x - 0.004), y)), tone=tone))
+        out.append(note(text, screen=(x, y), tone=tone))
+    return out
+
+
+def column_x(camera: dict, frame_aspect: float = 16 / 9) -> float:
+    """Where a column of labels stands beside a picture that is looked through: just right of the picture when
+    the screen has room there, else over its right side."""
+    edge = 0.5 + (float(camera["imageW"]) / float(camera["imageH"])) / frame_aspect / 2
+    return round(edge + 0.012, 4) if edge <= 0.74 else 0.76
+
+
+def path(points: Iterable[Sequence[float]], *, tone: str = "neutral") -> list[dict]:
+    """A route through places of the model (a flight, a walk), as lines between them."""
+    pts = [list(p) for p in points]
+    return [line(at(world=pts[i]), at(world=pts[i + 1]), tone=tone) for i in range(len(pts) - 1)]
+
+
+# --- layers ----------------------------------------------------------------------------------------------------
+
+class FrameRef:
+    """One frame of a layer: what ``Deck.frame(through=…)`` and px notes point at."""
+
+    def __init__(self, layer: "Layer", frame_id: str, camera: dict):
+        self.layer, self.id, self.camera = layer, frame_id, camera
+
+
+class Layer:
+    """A layer of pictures (photos through their cameras, drawings at true size), written as
+    ``project/layers/<id>/`` with ``layer.json``, ``frames.json`` and the pictures."""
+
+    def __init__(self, deck: "Deck", layer_id: str, title: str, kind: str, tool: str):
+        self.deck, self.id, self.title, self.kind, self.tool = deck, _name(layer_id, "layer"), title, kind, tool
+        self.items: list[dict] = []
+        self.inputs: list[dict] = []
+        self._refs: dict[str, FrameRef] = {}
+        self.dir = deck.repo / deck.folder / "layers" / self.id
+
+    def __getitem__(self, frame_id: str) -> FrameRef:
+        if frame_id not in self._refs:
+            raise DuckError(f"layer {self.id!r} has no frame {frame_id!r}")
+        return self._refs[frame_id]
+
+    def __contains__(self, frame_id: str) -> bool:
+        return frame_id in self._refs
+
+    def frame(self, frame_id: str, picture: Any, camera: dict, *, source: Optional[str] = None) -> FrameRef:
+        """Add a picture with the survey camera it was registered with (``kind`` ``perspective`` or ``ortho``,
+        IFC coordinates). The picture is a file, or a PIL image a step made (a mask drawn over its photo). It is
+        copied in, made at most ``PICTURE_PX`` on its long side; one with transparency stays a PNG."""
+        import io
+        from PIL import Image
+
+        if frame_id in self._refs:
+            raise DuckError(f"layer {self.id!r} already has a frame {frame_id!r}")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", frame_id):
+            raise DuckError(f"frame id {frame_id!r}: letters, digits, . _ -")
+        if isinstance(picture, Image.Image):
+            buf = io.BytesIO()
+            picture.save(buf, "PNG")
+            return self._add(frame_id, buf.getvalue(), f"{frame_id}.png", camera, source)
+        path = Path(picture)
+        if not path.is_absolute():
+            path = self.deck.evidence_root / path
+        if not path.is_file():
+            raise DuckError(f"frame {frame_id!r}: no picture at {path}")
+        return self._add(frame_id, path.read_bytes(), path.name, camera, source)
+
+    def _add(self, frame_id: str, raw: bytes, name: str, camera: dict, source: Optional[str]) -> FrameRef:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as im:
+            im.load()
+            alpha = im.mode in ("RGBA", "LA", "P") and "A" in im.convert("RGBA").getbands() and \
+                im.convert("RGBA").getextrema()[3][0] < 255
+            im = im.convert("RGBA" if alpha else "RGB")
+            if max(im.size) > PICTURE_PX:
+                s = PICTURE_PX / max(im.size)
+                im = im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
+            rel = f"frames/{frame_id}.{'png' if alpha else 'jpg'}"
+            (self.dir / "frames").mkdir(parents=True, exist_ok=True)
+            im.save(self.dir / rel, **({} if alpha else {"quality": 88}))
+            w, h = im.size
+        cam = survey_camera(camera)
+        self.items.append({"id": frame_id, "image": rel, "w": w, "h": h,
+                           "sha256": hashlib.sha256((self.dir / rel).read_bytes()).hexdigest(),
+                           **({"source": source} if source else {}), "camera": cam})
+        self.inputs.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest()})
+        self._refs[frame_id] = FrameRef(self, frame_id, cam)
+        return self._refs[frame_id]
+
+    def write(self) -> None:
+        if not self.items:
+            raise DuckError(f"layer {self.id!r} has no frames")
+        drawings = any(i["camera"]["kind"] == "ortho" for i in self.items) or any(max(i["w"], i["h"]) > 1024 for i in self.items)
+        _write_json(self.dir / "frames.json", {"frames": "1.1" if drawings else "1.0", "items": self.items})
+        _write_json(self.dir / "layer.json", {
+            "layers": "1.5", "id": self.id, "title": self.title,
+            "source": {"kind": self.kind, "tool": self.tool, "by": self.deck.by, "created": self.deck.now, "inputs": self.inputs},
+            "transform": IDENTITY,
+            "alignment": {"method": "identity", "gate": {"passed": True, "rmsMm": 0, "limitMm": 100}, "points": []},
+            "modelCommit": None, "items": [{"id": "frames", "kind": "frames", "file": "frames.json"}]})
+
+
+def survey_camera(camera: dict) -> dict:
+    """A survey camera as a frame carries it: only the keys of its kind."""
+    kind = camera.get("kind")
+    if kind == "perspective":
+        keep = ("kind", "viewPoint", "direction", "upVector", "fieldOfView", "imageW", "imageH")
+    elif kind == "ortho":
+        keep = ("kind", "direction", "up", "pxPerM", "k", "axPx", "cPx", "imageW", "imageH", "depthRangeM")
+    else:
+        raise DuckError(f"a frame's camera is perspective or ortho, not {kind!r}")
+    optional = ("depthRangeM", "principalPointPx", "distortion")
+    if kind == "perspective":
+        keep += ("principalPointPx", "distortion")      # the calibration, when the survey has it
+    missing = [k for k in keep if k not in camera and k not in optional]
+    if missing:
+        raise DuckError(f"the {kind} camera lacks {', '.join(missing)}")
+    return {k: camera[k] for k in keep if k in camera}
+
+
+def view_camera(camera: dict, origin_offset: Sequence[float] = (0, 0, 0)) -> dict:
+    """The view (a BCF camera, in Datum's view frame) that looks through a survey camera."""
+    if camera["kind"] == "perspective":
+        eye = [float(camera["viewPoint"][i]) - float(origin_offset[i]) for i in range(3)]
+        return {"perspective_camera": {"camera_view_point": _xyz(eye), "camera_direction": _xyz(_unit(camera["direction"])),
+                                       "camera_up_vector": _xyz(_unit(camera["upVector"])),
+                                       "field_of_view": float(camera["fieldOfView"])}}
+    d = _unit(camera["direction"])
+    up = _unit([camera["up"][i] - d[i] * sum(camera["up"][j] * d[j] for j in range(3)) for i in range(3)])
+    right = _cross(d, up)
+    sx, sy = float(camera["k"]) * float(camera["pxPerM"]), float(camera["pxPerM"])
+    u = (-float(camera["axPx"]) + float(camera["imageW"]) / 2) / sx
+    v = (float(camera["cPx"]) - float(camera["imageH"]) / 2) / sy
+    eye = [right[i] * u + up[i] * v - d[i] * DRAWING_EYE_M - float(origin_offset[i]) for i in range(3)]
+    return {"orthogonal_camera": {"camera_view_point": _xyz(eye), "camera_direction": _xyz(d), "camera_up_vector": _xyz(up),
+                                  "view_to_world_scale": round(float(camera["imageH"]) / sy, 6)}}
+
+
+def look_at(eye: Sequence[float], target: Sequence[float], *, fov: float = 45.0,
+            origin_offset: Sequence[float] = (0, 0, 0)) -> dict:
+    """A free view: standing at ``eye`` looking at ``target`` (IFC coordinates), upright."""
+    d = _unit([target[i] - eye[i] for i in range(3)])
+    side = _cross(d, [0, 0, 1])
+    up = [0.0, 1.0, 0.0] if math.sqrt(sum(c * c for c in side)) < 1e-9 else _unit(_cross(_unit(side), d))
+    return {"perspective_camera": {"camera_view_point": _xyz([eye[i] - origin_offset[i] for i in range(3)]),
+                                   "camera_direction": _xyz(d), "camera_up_vector": _xyz(up), "field_of_view": float(fov)}}
+
+
+# --- the deck --------------------------------------------------------------------------------------------------
+
+class Deck:
+    """The frames of one workflow, written into a project repository as views and a presentation."""
+
+    def __init__(self, repo: str | Path, *, name: str = "main", title: str, evidence_root: str | Path | None = None,
+                 origin_offset: Sequence[float] = (0, 0, 0), by: str = "heimdal", now: Optional[str] = None,
+                 prefix: str = ""):
+        self.repo = Path(repo)
+        self.folder = "project" if (self.repo / "project").is_dir() or not (self.repo / "model").is_dir() else "model"
+        self.name, self.title = _name(name, "presentation"), title
+        self.evidence_root = Path(evidence_root) if evidence_root else self.repo
+        self.origin_offset = [float(c) for c in origin_offset]
+        self.by, self.prefix = by, prefix
+        if now is None:
+            import datetime
+            now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.now = now
+        self.layers: dict[str, Layer] = {}
+        self.slides: list[dict] = []
+        self.views: dict[str, dict] = {}
+
+    def layer(self, layer_id: str, title: str, *, kind: str = "photos", tool: str = "lite-step duck") -> Layer:
+        if layer_id in self.layers:
+            raise DuckError(f"layer {layer_id!r} is already in the deck")
+        self.layers[layer_id] = Layer(self, layer_id, title, kind, tool)
+        return self.layers[layer_id]
+
+    def frame(self, frame_id: str, title: str, *, about: str = "", through: Optional[FrameRef] = None, opacity: float = 0.6,
+              camera: Optional[dict] = None, show: Optional[dict] = None, notes: Sequence[dict | list] = (),
+              style: Optional[str] = None, ghost: Optional[dict] = None, hide_model: bool = False,
+              color: Optional[dict] = None, fly_ms: Optional[int] = None, font: Optional[str] = None) -> str:
+        """One step, as a view and a slide.
+
+        ``through``: the picture the step looked at, shown over the model at ``opacity`` (1 shows the picture
+        alone, 0 the model alone through the picture's camera). ``camera``: a view of its own (``look_at``),
+        else the picture's camera. ``show``: other layers to show (``{"site-cloud": {"pointSizePx": 3}}``).
+        ``notes``: what the agent saw or concluded, pinned where it is. ``hide_model``: the evidence alone.
+        """
+        view_id = _name(self.prefix + frame_id, "frame")
+        if view_id in self.views:
+            raise DuckError(f"frame {view_id!r} is already in the deck")
+        if not title or len(title) > 120:
+            raise DuckError(f"frame {view_id!r}: a title is 1 to 120 characters")
+        if len(about) > 400:
+            raise DuckError(f"frame {view_id!r}: about is at most 400 characters ({len(about)})")
+        if camera is None:
+            if through is None:
+                raise DuckError(f"frame {view_id!r}: give a camera or a picture to look through")
+            camera = view_camera(through.camera, self.origin_offset)
+        view: dict[str, Any] = {"title": title, **({"about": about} if about else {}), **camera}
+        g: dict[str, Any] = {"layers": dict(show or {}),
+                             "lookThrough": {"layer": through.layer.id, "frame": through.id, "imageOpacity": float(opacity)} if through else None}
+        overlays = []
+        for n in _flat(notes):
+            ov = json.loads(json.dumps(n))
+            for key in ("at", "from", "to"):
+                a = ov.get(key)
+                if a is None:
+                    continue
+                if "px" in a:
+                    if through is None:
+                        raise DuckError(f"frame {view_id!r}: a px note needs a picture (through=…)")
+                    w, h = float(through.camera["imageW"]), float(through.camera["imageH"])
+                    if not (0 <= a["px"][0] <= w and 0 <= a["px"][1] <= h):
+                        raise DuckError(f"frame {view_id!r}: pixel {a['px']} is outside the {w:.0f} x {h:.0f} picture")
+                    ov[key] = {"layer": through.layer.id, "frame": through.id, "px": a["px"]}
+                elif "world" in a:
+                    ov[key] = {"world": [round(a["world"][i] - self.origin_offset[i], 6) for i in range(3)]}
+            if ov.get("tone") == "neutral":
+                ov.pop("tone")
+            overlays.append({"id": f"n{len(overlays) + 1}", **ov})
+        if len(overlays) > 200:
+            raise DuckError(f"frame {view_id!r}: {len(overlays)} notes; a view holds at most 200")
+        g["overlays"] = overlays
+        if style:
+            g["style"] = style
+        if font:
+            g["fonts"] = {"text": font}
+        if ghost:
+            g["ghost"] = ghost
+        if color:
+            g["colorBy"] = color
+        view["ginnung"] = g
+        if hide_model:
+            view["components"] = {"visibility": {"default_visibility": False, "exceptions": []}}
+        self.views[view_id] = view
+        self.slides.append({"view": view_id, **({"transitionMs": int(fly_ms)} if fly_ms is not None else {})})
+        return view_id
+
+    def adopt(self, layer_dir: str | Path) -> str:
+        """Take a layer a tool already wrote (a folder with ``layer.json``: a point cloud, a mesh) into the
+        project as it is. Returns its id, for ``show=``."""
+        import shutil
+
+        src = Path(layer_dir)
+        doc = json.loads((src / "layer.json").read_text(encoding="utf-8"))
+        layer_id = _name(doc["id"], "layer")
+        dst = self.repo / self.folder / "layers" / layer_id
+        if dst.resolve() != src.resolve():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        return layer_id
+
+    def write(self) -> dict:
+        """Write the layers, the views and the presentation. Returns what was written, by count."""
+        used = [layer for layer in self.layers.values() if layer.items]   # one asked for and never given a picture is not written
+        for layer in used:
+            layer.write()
+        views_dir = self.repo / self.folder / "views"
+        for view_id, view in self.views.items():
+            _write_json(views_dir / f"{view_id}.json", view)
+        _write_json(self.repo / self.folder / "presentations" / f"{self.name}.json",
+                    {"presentation": "1.0", "title": self.title, "slides": self.slides})
+        return {"layers": len(used), "pictures": sum(len(l.items) for l in used),
+                "frames": len(self.slides), "presentation": f"{self.folder}/presentations/{self.name}.json"}
+
+
+def _flat(notes: Iterable) -> list[dict]:
+    out: list[dict] = []
+    for n in notes:
+        out.extend(_flat(n) if isinstance(n, (list, tuple)) else [n])
+    return out
+
+
+def _write_json(path: Path, doc: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes((json.dumps(doc, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
+    tmp.replace(path)
+
+
+# --- a survey folder ---------------------------------------------------------------------------------------------
+
+class Survey:
+    """A project's ``survey/`` folder (contract ``survey``): its sources and every camera frozen for them."""
+
+    def __init__(self, workdir: str | Path):
+        self.dir = Path(workdir).resolve() / "survey"
+        raw = json.loads((self.dir / "sources.json").read_text(encoding="utf-8"))
+        self.sources = {s["id"]: s for s in (raw["sources"] if isinstance(raw, dict) else raw)}
+        self.cameras: dict[str, list[dict]] = {}
+        for c in json.loads((self.dir / "cameras.json").read_text(encoding="utf-8"))["cameras"]:
+            self.cameras.setdefault(c["source"], []).append(c)
+        for versions in self.cameras.values():
+            versions.sort(key=lambda c: c["version"])
+
+    def picture(self, source_id: str) -> Path:
+        return self.dir / self.sources[source_id]["file"]
+
+    def versions(self, source_id: str) -> list[dict]:
+        """Every camera frozen for the source, oldest first: the alignment's history."""
+        return self.cameras.get(source_id, [])
+
+    def best(self, source_id: str) -> dict:
+        """The camera to trust: the latest that passed its gate, else the latest."""
+        versions = self.versions(source_id)
+        if not versions:
+            raise DuckError(f"source {source_id!r} has no camera")
+        passed = [c for c in versions if c.get("gate") == "passed"]
+        return (passed or versions)[-1]
+
+    def overlay(self, entry: dict) -> Optional[Path]:
+        """The fit overlay written when the camera was frozen (the model's outline on the picture)."""
+        rel = entry.get("overlay")
+        return self.dir / rel if rel and (self.dir / rel).is_file() else None

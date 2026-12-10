@@ -1,0 +1,218 @@
+"""tools/duck: an agent's visual steps written as frames (views, a presentation and frame layers) that Ginnung
+Datum plays. What is checked is what a person opening the project depends on: the picture a step looked through,
+the notes on its pixels, the camera, and the order of the steps."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from tools.duck import Deck, DuckError, Survey, at, circle, column_x, dimension, labels, look_at, note, view_camera
+from tools.duck.story import camera_ring, new_repo, survey_frames
+
+PERSPECTIVE = {"kind": "perspective", "viewPoint": [100.0, -200.0, 50.0], "direction": [-0.4, 0.9, 0.1],
+               "upVector": [0, 0, 1], "fieldOfView": 40.0, "imageW": 300, "imageH": 400, "extra": "dropped"}
+PLAN = {"kind": "ortho", "direction": [0, 0, -1], "up": [0, 1, 0], "pxPerM": 2.0, "k": 1.0, "axPx": 800.0, "cPx": 500.0,
+        "imageW": 1600, "imageH": 1600}
+
+
+def _picture(path: Path, size=(300, 400), colour=(120, 130, 140)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, colour).save(path)
+    return path
+
+
+def _read(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_a_step_is_a_view_that_looks_through_its_picture_with_notes_on_its_pixels(tmp_path):
+    deck = Deck(tmp_path / "repo", title="How it was fitted", origin_offset=(10, 20, 0), now="2026-12-10T00:00:00Z")
+    photos = deck.layer("photos", "The photos")
+    photo = photos.frame("v1", _picture(tmp_path / "v1.png"), PERSPECTIVE, source="survey/v1.png")
+    deck.frame("points", "Two points", about="Each circle is a named pixel.", through=photo, opacity=1.0, hide_model=True,
+               notes=[circle(px=(10, 20), tone="load"), [note("the tip", px=(10, 20)), note("the base", world=(10, 20, 5))]])
+    deck.frame("apart", "Standing back", camera=look_at((110, 20, 0), (10, 20, 0), origin_offset=(10, 20, 0)),
+               through=photo, opacity=0.4, show={"cloud": {"pointSizePx": 2}})
+    assert deck.write() == {"layers": 1, "pictures": 1, "frames": 2, "presentation": "project/presentations/main.json"}
+
+    project = tmp_path / "repo/project"
+    assert _read(project / "presentations/main.json") == {"presentation": "1.0", "title": "How it was fitted",
+                                                           "slides": [{"view": "points"}, {"view": "apart"}]}
+    view = _read(project / "views/points.json")
+    g = view["ginnung"]
+    assert g["lookThrough"] == {"layer": "photos", "frame": "v1", "imageOpacity": 1.0}
+    assert g["layers"] == {}, "a whole view: nothing else is shown"
+    assert [o["at"] for o in g["overlays"]] == [{"layer": "photos", "frame": "v1", "px": [10, 20]},
+                                                 {"layer": "photos", "frame": "v1", "px": [10, 20]},
+                                                 {"world": [0, 0, 5]}], "pixels name their picture; places are less the origin offset"
+    assert "tone" not in g["overlays"][1] and g["overlays"][0]["tone"] == "load"
+    assert view["perspective_camera"]["camera_view_point"] == {"x": 90.0, "y": -220.0, "z": 50.0}
+    assert view["components"]["visibility"]["default_visibility"] is False
+    apart = _read(project / "views/apart.json")
+    assert apart["perspective_camera"]["camera_view_point"] == {"x": 100.0, "y": 0.0, "z": 0.0}
+    assert apart["ginnung"]["layers"] == {"cloud": {"pointSizePx": 2}} and "components" not in apart
+
+    frames = _read(project / "layers/photos/frames.json")
+    assert frames["frames"] == "1.0"
+    item = frames["items"][0]
+    assert (item["id"], item["image"], item["w"], item["h"], item["source"]) == ("v1", "frames/v1.jpg", 300, 400, "survey/v1.png")
+    assert "principalPointPx" not in item["camera"], "no calibration was given"
+    assert "extra" not in item["camera"] and item["camera"]["viewPoint"] == [100.0, -200.0, 50.0], "the survey's own coordinates"
+    assert (project / "layers/photos/frames/v1.jpg").is_file()
+    assert _read(project / "layers/photos/layer.json")["items"] == [{"id": "frames", "kind": "frames", "file": "frames.json"}]
+
+
+def test_a_drawing_is_looked_at_square_on_with_its_middle_in_the_middle(tmp_path):
+    cam = view_camera(PLAN)["orthogonal_camera"]
+    # pixel (800, 800) is the picture's middle: x = (800 - axPx) / 2 = 0 m, y = (cPx - 800) / 2 = -150 m
+    assert cam["camera_view_point"] == {"x": 0.0, "y": -150.0, "z": 2000.0}
+    assert cam["camera_direction"] == {"x": 0.0, "y": 0.0, "z": -1.0} and cam["view_to_world_scale"] == 800.0
+    deck = Deck(tmp_path / "repo", title="Plan")
+    deck.layer("geo", "The map").frame("plan", _picture(tmp_path / "plan.png", (1600, 1600)), PLAN)
+    deck.frame("map", "The map", through=deck.layers["geo"]["plan"], opacity=1.0)
+    deck.write()
+    assert _read(tmp_path / "repo/project/layers/geo/frames.json")["frames"] == "1.1", "a drawing needs frames 1.1"
+
+
+def test_what_datum_would_refuse_is_refused_when_the_frame_is_written(tmp_path):
+    deck = Deck(tmp_path / "repo", title="t")
+    photo = deck.layer("photos", "p").frame("v1", _picture(tmp_path / "v1.png"), PERSPECTIVE)
+    with pytest.raises(DuckError, match=r"outside the 300 x 400 picture"):
+        deck.frame("a", "A", through=photo, notes=[note("off the edge", px=(301, 5))])
+    with pytest.raises(DuckError, match="needs a picture"):
+        deck.frame("b", "B", camera=look_at((1, 1, 1), (0, 0, 0)), notes=[circle(px=(1, 1))])
+    with pytest.raises(DuckError, match="give a camera or a picture"):
+        deck.frame("c", "C")
+    deck.frame("d", "D", through=photo)
+    with pytest.raises(DuckError, match="already in the deck"):
+        deck.frame("d", "D again", through=photo)
+    with pytest.raises(DuckError, match="already has a frame"):
+        deck.layers["photos"].frame("v1", tmp_path / "v1.png", PERSPECTIVE)
+    with pytest.raises(DuckError, match="already has a frame"):
+        deck.layers["photos"].frame("v1", Image.new("RGB", (300, 400)), PERSPECTIVE)
+    calibrated = deck.layers["photos"].frame("v3", tmp_path / "v1.png", dict(PERSPECTIVE, principalPointPx=[100, 200], distortion=[0.1, 0, 0, 0]))
+    assert calibrated.camera["principalPointPx"] == [100, 200] and calibrated.camera["distortion"] == [0.1, 0, 0, 0], "the calibration is kept"
+    with pytest.raises(DuckError, match="perspective or ortho"):
+        deck.layers["photos"].frame("v2", tmp_path / "v1.png", {"kind": "fisheye"})
+    with pytest.raises(DuckError, match="1 to 200 characters"):
+        note("x" * 201, world=(0, 0, 0))
+    assert dimension((0, 0, 0), (0, 0, 3), "{m} m up")["to"] == {"world": [0, 0, 3]}
+
+
+def test_labels_stand_in_a_column_in_the_order_given_each_tied_to_its_place():
+    out = labels([("top", at(px=(5, 10)), "load"), ("middle", at(px=(5, 200))), ("bottom", at(world=(0, 0, 0)))], x=0.7)
+    assert [o["kind"] for o in out] == ["circle", "line", "callout"] * 3
+    words = [o for o in out if o["kind"] == "callout"]
+    assert [(w["text"], w["at"]["screen"]) for w in words] == [("top", [0.7, 0.08]), ("middle", [0.7, 0.5]), ("bottom", [0.7, 0.92])]
+    lines = [o for o in out if o["kind"] == "line"]
+    assert lines[0]["from"] == {"px": [5, 10]} and lines[0]["to"]["screen"][1] == 0.08 and lines[0]["tone"] == "load"
+    assert lines[2]["from"] == {"world": [0, 0, 0]}
+    assert column_x(PERSPECTIVE) == pytest.approx(0.5 + (300 / 400) / (16 / 9) / 2 + 0.012, abs=1e-4), "beside a portrait picture"
+    assert column_x({"imageW": 1600, "imageH": 900}) == 0.76, "over a picture that fills the screen"
+
+
+def _survey(root: Path) -> Path:
+    s = root / "trial/survey"
+    _picture(s / "sources/v1.png")
+    _picture(s / "fit/v1-v1.png", colour=(200, 0, 0))
+    ink = Image.new("L", (300, 400), 0)
+    for x in range(50, 250):
+        ink.putpixel((x, 100), 1)
+    (s / "ink").mkdir(parents=True)
+    ink.save(s / "ink/v1.png")
+    (s / "sources.json").write_text(json.dumps({"sources": [{"id": "v1", "file": "sources/v1.png", "title": "North side"}]}), encoding="utf-8")
+    cams = [{"source": "v1", "version": 1, "gate": "refused", "reason": "Two points, both on one edge.", "overlay": "fit/v1-v1.png",
+             "camera": dict(PERSPECTIVE, fieldOfView=55.0)},
+            {"source": "v1", "version": 2, "gate": "passed", "reason": "Four points.", "residualMm": 420.0, "camera": PERSPECTIVE,
+             "controlPoints": [{"px": [150, 300], "world": [0, 0, 0], "note": "base"}, {"px": [150, 20], "world": [0, 0, 90], "note": "tip"}]}]
+    (s / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
+    return root / "trial"
+
+
+def test_a_survey_source_becomes_the_steps_taken_with_it_in_order(tmp_path):
+    trial = _survey(tmp_path)
+    survey = Survey(trial)
+    assert survey.best("v1")["version"] == 2, "the latest camera that passed its gate"
+    deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
+    made = survey_frames(deck, survey, "v1", pictures=deck.layer("pictures", "p"), fits=deck.layer("fits", "f"),
+                         inks=deck.layer("edges", "e"), shapes=deck.layer("shapes", "never given a picture"))
+    camera_ring(deck, survey, ["v1"], eye=(0, 0, 900), target=(0, 0, 0))
+    assert deck.write()["layers"] == 3 and not (tmp_path / "repo/project/layers/shapes").exists(), "a layer with no picture is not written"
+    assert made == ["v1-evidence", "v1-points", "v1-camera-v1", "v1-camera", "v1-mask"]
+    views = tmp_path / "repo/project/views"
+    assert _read(views / "v1-evidence.json")["ginnung"]["overlays"] == [], "the picture as it came in, nothing on it"
+    points = _read(views / "v1-points.json")["ginnung"]["overlays"]
+    assert [o["text"] for o in points if o["kind"] == "callout"] == ["tip: (0.0, 0.0, 90.0) m", "base: (0.0, 0.0, 0.0) m"], "top of the picture first"
+    refused = _read(views / "v1-camera-v1.json")
+    assert refused["title"] == "Camera 1: refused" and refused["about"].startswith("Two points, both on one edge.")
+    assert refused["ginnung"]["lookThrough"]["layer"] == "fits" and refused["perspective_camera"]["field_of_view"] == 55.0
+    frozen = _read(views / "v1-camera.json")
+    assert "Residual 0.42 m" in frozen["about"]
+    misses = [o for o in frozen["ginnung"]["overlays"] if o["kind"] == "line"]
+    assert misses[0]["from"]["px"] == [150, 300] and misses[0]["to"] == {"world": [0, 0, 0]}, "from the named pixel to where the model has the point"
+    with Image.open(tmp_path / "repo/project/layers/edges/frames/v1.jpg") as inked:
+        on, off = inked.getpixel((150, 100)), inked.getpixel((150, 300))
+    assert on[2] > 200 and max(off) < 100, "the mask's edge is bright on the dimmed photo"
+    ring = _read(views / "cameras.json")["ginnung"]["overlays"]
+    assert {"world": [100.0, -200.0, 50.0]} in [o.get("at") for o in ring]
+
+
+def test_a_new_repo_holds_the_model_as_given_and_leaves_other_folders_alone(tmp_path):
+    ifc = tmp_path / "m.ifc"
+    ifc.write_text("ISO-10303-21;\n", encoding="utf-8")
+    repo = new_repo(tmp_path / "repo", project_id="P1", name="Trial", ifc=ifc)
+    assert (repo / "project/models/main/model.ifc").read_text(encoding="utf-8") == "ISO-10303-21;\n"
+    assert _read(repo / "project/scene.json")["items"][0]["source"] == {"kind": "ifc"}
+    assert _read(repo / "ginnung.json")["projectId"] == "P1" and (repo / ".git").is_dir()
+    assert new_repo(repo, project_id="P1", name="Trial", ifc=ifc) == repo, "again over its own repo"
+    ifc.write_text("ISO-10303-21;\r", encoding="utf-8")       # another model of the same size
+    new_repo(repo, project_id="P1", name="Trial", ifc=ifc)
+    assert (repo / "project/models/main/model.ifc").read_bytes() == ifc.read_bytes(), "a changed IFC replaces the old one"
+    other = tmp_path / "notes"
+    other.mkdir()
+    (other / "todo.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(DuckError, match="not a project"):
+        new_repo(other, project_id="P2", name="x", ifc=ifc)
+
+
+def test_sources_whose_ids_read_alike_or_run_long_keep_frames_of_their_own(tmp_path, monkeypatch):
+    trial = _survey(tmp_path)
+    s = trial / "survey"
+    long_id = "x" * 56
+    sources = [{"id": i, "file": "sources/v1.png"} for i in ("a_b", "a-b", long_id)]
+    (s / "sources.json").write_text(json.dumps({"sources": sources}), encoding="utf-8")
+    (s / "cameras.json").write_text(json.dumps({"cameras": [{"source": i["id"], "version": 1, "gate": "passed", "camera": PERSPECTIVE}
+                                                              for i in sources]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    survey = Survey("trial")                                  # a relative folder, as the README writes it
+    deck = Deck(tmp_path / "repo", title="t", evidence_root="trial")
+    pictures = deck.layer("pictures", "p")
+    made = [survey_frames(deck, survey, i["id"], pictures=pictures)[0] for i in sources]
+    assert made[0] == "a-b-evidence" and made[1].startswith("a-b-") and made[1] != made[0]
+    assert len(set(made)) == 3 and all(len(m) <= 63 for m in made)
+    deck.write()
+
+
+def test_a_round_is_shown_through_the_camera_it_used_and_never_as_a_crop(tmp_path):
+    trial = _survey(tmp_path)
+    s = trial / "survey"
+    for shot, crop in (("whole", [0, 0, 300, 400]), ("half", [0, 0, 150, 200])):     # the half has the whole's shape
+        (s / "rounds/3/shots").mkdir(parents=True, exist_ok=True)
+        (s / "rounds/3/overlays").mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (150, 200), (0, 160, 0)).save(s / f"rounds/3/overlays/{shot}.webp")
+        (s / f"rounds/3/shots/{shot}.json").write_text(json.dumps(
+            {"shot": shot, "source": "v1", "cameraVersion": 1, "f1": 0.8, "precision": 0.9, "recall": 0.7, "groups": []}), encoding="utf-8")
+    shots = [{"id": "half", "source": "v1", "cropPx": [0, 0, 150, 200]}, {"id": "whole", "source": "v1", "cropPx": [0, 0, 300, 400]}]
+    (s / "shots.json").write_text(json.dumps({"version": "1.0", "shots": shots}), encoding="utf-8")
+    survey = Survey(trial)
+    deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
+    made = survey_frames(deck, survey, "v1", pictures=deck.layer("pictures", "p"), rounds=deck.layer("rounds", "r"), history=False)
+    deck.write()
+    assert made[-1] == "v1-round"
+    frames = _read(tmp_path / "repo/project/layers/rounds/frames.json")["items"]
+    assert [f["source"] for f in frames] == ["survey/rounds/3/overlays/whole.webp"], "the crop is left out"
+    assert frames[0]["camera"]["fieldOfView"] == 55.0, "camera 1, which the round used, not the camera frozen later"
+    assert _read(tmp_path / "repo/project/views/v1-round.json")["perspective_camera"]["field_of_view"] == 55.0
