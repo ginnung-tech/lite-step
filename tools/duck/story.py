@@ -160,8 +160,9 @@ def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds:
                 if not moves:
                     continue
                 name = str(g.get("element", "")).split(":")[1] if ":" in str(g.get("element", "")) else str(g.get("element", ""))
-                notes.append(note(_short(f"{name}: the picture has it {moves} (agreement {g.get('support', 0) * 100:.0f}% as built, "
-                                         f"{g.get('supportShifted', 0) * 100:.0f}% if moved)", 200), world=mid, tone="warning"))
+                notes.append((_short(f"{name}: picture has it {moves} ({g.get('support', 0) * 100:.0f}% agree as built, "
+                                     f"{g.get('supportShifted', 0) * 100:.0f}% if moved)", 90), at(world=mid), "warning", -mid[2]))
+            notes = labels([n[:3] for n in sorted(notes, key=lambda n: n[3])], x=column_x(cam))
             made = deck.frame(f"{fid}-round", f"Minion round {n}: {shot.get('f1', 0) * 100:.0f}% of the lines agree",
                               about=_short(f"False colour through the frozen camera: green where the model's lines lie on the picture's, red where "
                                            f"only the model has a line, blue where only the picture has. Precision {shot.get('precision', 0) * 100:.0f}%, "
