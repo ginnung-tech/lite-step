@@ -34,6 +34,11 @@ describe("running a simulation from the editor", () => {
     assert.equal(isScenarioPath("C:\\work\\office\\project\\simulations\\evacuation.json"), true);
     assert.equal(isScenarioPath("/work/office/project/simulations/results/evacuation/result.json"), false);
     assert.equal(isScenarioPath("/work/office/project/models/main/simulations/evacuation.json"), false);
+    // A model whose id is `project` or `model`: its folder still holds no scenarios.
+    assert.equal(isScenarioPath("/work/office/project/models/project/simulations/evacuation.json"), false);
+    assert.equal(isScenarioPath("/work/office/project/models/model/simulations/evacuation.json"), false);
+    // A layout-1 clone inside a folder named models is still layout 1.
+    assert.equal(isScenarioPath("/work/models/office/model/simulations/evacuation.json"), true);
     assert.equal(isScenarioPath("/work/office/model/simulations/notes.txt"), false);
   });
 

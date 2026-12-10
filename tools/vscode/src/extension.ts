@@ -821,7 +821,9 @@ async function pickScenario(uri?: vscode.Uri): Promise<string | undefined> {
   for (const file of [uri?.fsPath, vscode.window.activeTextEditor?.document.uri.fsPath]) {
     if (file && isScenarioPath(file)) return file;
   }
-  const found = await vscode.workspace.findFiles("**/{model,project}/simulations/*.json", "**/node_modules/**", 200);
+  // Every extension isScenarioPath accepts (.JSON on a case-sensitive disk), and only what it accepts.
+  const found = (await vscode.workspace.findFiles("**/{model,project}/simulations/*.[jJ][sS][oO][nN]", "**/node_modules/**", 200))
+    .filter((f) => isScenarioPath(f.fsPath));
   if (!found.length) {
     vscode.window.showWarningMessage("Lite-STEP: no scenario here. A scenario is a JSON file in model/simulations/ (project/simulations/ in a project/ repository; see `lite-step sim solvers` for what it may ask).");
     return undefined;
