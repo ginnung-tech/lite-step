@@ -1175,6 +1175,11 @@ def compile_main(
             "Did you forget `result = generate_project()`?"
         )
 
+    if result.lod is not None and result.model_id is None:
+        # contract repo-files 1.5: a model at project/models/<id>/output.py is the model <id>.
+        from lite_step.project_layout import model_id_of
+        result.model_id = model_id_of(source_path)
+
     flags = _script_flags(source_path)
     if flags.get("query") is not None:
         return _run_query(result, flags["query"])

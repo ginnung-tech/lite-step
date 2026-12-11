@@ -23,6 +23,16 @@ ATTR_OLD, ATTR_NEW = "model/** -text", "project/** -text"
 MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
+def model_id_of(source: str | Path) -> str | None:
+    """The model id of a script at ``project/models/<id>/output.py`` (contract repo-files 1.5); None elsewhere."""
+    p = Path(source)
+    parts = p.parts
+    if len(parts) >= 4 and p.name == "output.py" and parts[-3] == "models" and parts[-4] == "project" \
+            and MODEL_ID.match(parts[-2]):
+        return parts[-2]
+    return None
+
+
 class LayoutError(Exception):
     """The repository is not one the move may touch; the message names why."""
 

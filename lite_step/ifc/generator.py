@@ -1231,6 +1231,7 @@ def generate_ifc(
 
         # Create project first (required before adding context)
         project = _create_ifc_entity(model, "IfcProject", name=proj.name)
+        _attach_ginnung_model(model, project, proj)
 
         # Assign SI units with METRE as length unit (no prefix = meters)
         run("unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"})
@@ -3967,6 +3968,25 @@ def _create_marker_peg(model, context, elem: ReferencePoint, cache: EntityCache)
         GlobalId=ifcopenshell.guid.new(), RelatedObjects=[ifc_proxy], RelatingPropertyDefinition=pset)
 
     return ifc_proxy
+
+
+def _attach_ginnung_model(model, ifc_project, proj) -> None:
+    """``Ginnung_Model`` on IfcProject (contract repo-files 1.5): the model's LOD and, when known, its id.
+
+    Written only for a project that states ``lod``, so a model that does not is byte for byte what it was.
+    GlobalIds are made stable afterwards (``stable_ids``), as every other one.
+    """
+    if proj.lod is None:
+        return
+    props = [model.create_entity("IfcPropertySingleValue", Name="LOD",
+                                 NominalValue=model.create_entity("IfcInteger", wrappedValue=int(proj.lod)))]
+    if proj.model_id is not None:
+        props.append(model.create_entity("IfcPropertySingleValue", Name="ModelId",
+                                         NominalValue=model.create_entity("IfcIdentifier", wrappedValue=proj.model_id)))
+    pset = model.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name="Ginnung_Model",
+                               HasProperties=props)
+    model.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(),
+                        RelatedObjects=[ifc_project], RelatingPropertyDefinition=pset)
 
 
 def _create_reference_point(model, context, elem: ReferencePoint, cache: EntityCache):
