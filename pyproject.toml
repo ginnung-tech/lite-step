@@ -1,6 +1,6 @@
 # pyproject.toml — Lite-STEP as an installable package, plus tool config.
 #
-#   pip install -e .        # from the repo root, inside a virtual environment
+#   uv pip install -e .     # from the repo root, inside a virtual environment (or: python -m pip install -e .)
 #
 # installs the dependencies and the `lite-step` command, and makes
 # `import lite_step` work from any folder. Editable (-e) on purpose: the
@@ -32,6 +32,10 @@ lite-step = "lite_step.__main__:main"
 # The built-in solver ginnung.physics (tools/sim/physics.py): NVIDIA Warp runs its kernels on a CUDA GPU
 # or the CPU; SciPy finds the solids and the faces. Not the DSL's: `pip install -e .[physics]`.
 physics = ["warp-lang==1.20.0", "scipy>=1.17,<2"]
+# The factor graph and its test harness (tools/factorgraph, tools/factortest): the solve is NumPy and SciPy
+# (tools/factorgraph/lm.py), OpenCV finds the evidence. `uv pip install -e ".[factorgraph]"` (or pip). The same
+# list as tools/factorgraph/requirements.txt.
+factorgraph = ["scipy>=1.17,<2", "pillow", "opencv-python-headless>=4.10"]
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

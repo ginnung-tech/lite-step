@@ -23,11 +23,12 @@ You need Python 3.11 or later with the packages below, plus a Godot 4 build.
 **Python.** Everything installs with pip, on Windows, macOS and Linux:
 
 ```bash
-python -m venv .venv
-.venv/bin/python -m pip install -r tools/factorgraph/requirements.txt   # Windows: .venv\Scripts\python
+uv venv --python 3.12                    # or: python -m venv .venv, then turn it on (README, "Start")
+uv pip install -e ".[factorgraph]"       # or: python -m pip install -e ".[factorgraph]"
 ```
 
-That also installs Lite-STEP's own requirements, which the review uses to compile the test scene's model. The
+That installs Lite-STEP too, which the review uses to compile the test scene's model
+(`tools/factorgraph/requirements.txt` is the same list, for `pip install -r`). The
 factor graph is solved by [`tools/factorgraph/lm.py`](../factorgraph/lm.py) (Levenberg-Marquardt in NumPy and
 SciPy). GTSAM is not needed: it has no Windows wheel. The test `AgainstGtsam` holds `lm.py` to GTSAM on the same
 graphs (`tools/factorgraph/gtsam_reference.py`); it runs where GTSAM is installed (CI, Linux) and skips elsewhere.

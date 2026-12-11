@@ -135,7 +135,7 @@ source so a person can see it. It is a library first because the useful question
 fixed command foresaw: Heimdal (or any coding agent) writes short scripts on top of it.
 
 ```bash
-pip install -r tools/survey/requirements.txt   # OpenCV; numpy comes with Lite-STEP
+uv pip install -r tools/survey/requirements.txt   # or pip; OpenCV; numpy comes with Lite-STEP
 ```
 
 | Module | What it does |

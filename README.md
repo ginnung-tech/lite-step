@@ -43,10 +43,11 @@ cd lite-step
 ```
 
 **2. Make a virtual environment** (once). It keeps Lite-STEP's packages apart
-from the rest of your computer.
+from the rest of your computer. With [uv](https://docs.astral.sh/uv/) (fast, and
+it can fetch a Python 3.12 for you), or with the Python you have:
 
 ```bash
-python -m venv .venv
+uv venv --python 3.12             # or: python -m venv .venv
 ```
 
 **3. Turn it on** (every time you open a new terminal). The prompt then starts
@@ -69,9 +70,12 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 `git pull` that changes `requirements.txt`):
 
 ```bash
-python -m pip install --upgrade pip
-python -m pip install -e .
+uv pip install -e .               # or: python -m pip install -e .
 ```
+
+The tools beside the DSL install the same way, as extras: `uv pip install -e ".[factorgraph]"` for the
+factor graph and its test harness, `".[physics]"` for the physics solver. Everything installs from PyPI on
+Windows, macOS and Linux: no conda.
 
 The `-e` keeps the package as this folder, so `git pull` updates it with no
 reinstall.
@@ -234,7 +238,7 @@ Both run locally, on CPU, with no network. From this checkout, with your project
 `output.py`, `output.ifc` and pictures):
 
 ```bash
-pip install -r tools/survey/requirements.txt          # OpenCV and Embree
+uv pip install -r tools/survey/requirements.txt       # or pip; OpenCV and Embree
 
 # take a photo in: four or more control points (pixel -> model coordinate) fit its camera
 python -m tools.survey add --workdir ../carport --picture files/site.jpg --kind photo \
