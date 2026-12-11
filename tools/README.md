@@ -9,6 +9,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
+- **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph that GTSAM solves, with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Godot, against their known truth, with a rubber-ducky review of every run.
 - **[Duck](duck/)**: the rubber ducky flow. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
 
 ---

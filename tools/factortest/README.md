@@ -1,0 +1,195 @@
+# The factor graph and the factor test harness
+
+Two halves, kept apart:
+
+- **The factor graph** ([`tools/factorgraph/`](../factorgraph/)) is the computed graph over evidence. Nodes are unknowns (camera
+  poses, points), factors are evidence (a corner seen in a photo, a printed marker size, a surveyed point). GTSAM
+  solves it. A solve gives each factor a whitened residual and a chi-squared verdict, and each node a marginal
+  covariance. Every solve is a version: a hash of the evidence set and the settings. A **run** means "model this scene
+  using the factor graph approach": evidence in, solved graph out. The factor graph never sees the true scene.
+- **The factor test harness** (this folder) checks the factor graph against scenes whose truth is known. For each **test
+  scene** `L<x>` it builds the scene in Godot, plans where photos are taken, renders them and adds noise. It hands the
+  factor graph an evidence file, then measures the resulting graph against the original model. Only the harness knows
+  the truth.
+
+Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1 and E5,
+noise tiers T0 and T1. L1 to L6, video, IMU, scans, sketches and T2 to T4 are not built yet.
+
+## Setting up
+
+You need Python with GTSAM, OpenCV, SciPy and NumPy, plus a Godot 4 build.
+
+**Python.** GTSAM has wheels on PyPI for Linux and macOS only. On Windows it comes from conda-forge.
+
+- Linux, macOS: `python -m pip install -r tools/factorgraph/requirements.txt`. That also installs Lite-STEP's
+  own requirements, which the review uses to compile the test scene's model.
+- Windows: create the environment once with micromamba (or conda), from
+  [`tools/factorgraph/environment.yml`](../factorgraph/environment.yml):
+
+  ```bash
+  micromamba create -y -p <env folder> -f tools/factorgraph/environment.yml
+  ```
+
+  Then add Lite-STEP's own requirements (the review compiles the test scene's model):
+  `micromamba run -p <env folder> python -m pip install -r requirements.txt`.
+
+  Run every command below through `micromamba run -p <env folder> python ...`. Starting the environment's
+  `python.exe` directly, without activating it, crashes inside NumPy: Windows exception `0xc06d007f`, a DLL that
+  failed to load.
+
+**Godot.** Set `GODOT_BIN` to a Godot 4 binary. On Windows use the `_console.exe` build, so its output is captured.
+Godot renders in a window: a headless Godot cannot render. Rendering is needed only when a scene or the harness changes;
+everything else runs on the cached renders.
+
+Run every command from the repository root, by path: `python tools/factortest/cli.py ...`.
+
+## Commands
+
+```bash
+python tools/factortest/cli.py render --level L0          # render every set (cached) and run the projection check
+python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seeds 0
+python tools/factortest/cli.py suite --level L0           # every combination; compares with baselines/L0.json
+python tools/factortest/cli.py suite --level L0 --write-baseline   # only after a change you have reviewed
+python tools/factortest/cli.py review <run folder>        # the rubber-ducky review of one run (below)
+python tools/factorgraph/cli.py model <evidence.json>     # the factor graph alone, on any evidence file
+```
+
+`--capture`, `--evidence`, `--noise` and `--seeds` narrow a command (`--seeds 0-9` or `--seeds 0,3`). Without
+them the test scene's own lists apply ([`scenes/L0.json`](scenes/L0.json)).
+
+Each command writes into `runs/<level>-<time>/`: one folder per run (`evidence.json`, `solution.json`, `run.json`)
+and, for a suite, `summary.json` and `summary.md`. `run.json` records the run id, the code version (commit, and
+whether `tools/` had uncommitted changes), the render set, the evidence hash, the solve version and every metric.
+Renders are cached in `.cache/renders/`, keyed by the scene spec and the harness code. `runs/` and `.cache/` are
+not committed.
+
+## A run
+
+A run is one combination of **test scene**, **capture**, **evidence mix**, **noise tier** and **seed**:
+
+| Axis | Built | Meaning |
+|---|---|---|
+| Test scene | L0 | A 2 x 1 m board with twelve ArUco markers (DICT_4X4_50, 0.25 m), flat on a textured ground |
+| Capture | C1, C2 | C1: 16 photos all round, 2 to 4 m away. C2: 6 photos from anywhere, 2.5 to 5 m away. Eye height 1.5 to 1.8 m |
+| Evidence | E1, E5 | E1: photos (with K) and the printed marker size. E5: also surveyed control points (marker corners, 2 mm), one of them held out as a checkpoint |
+| Noise | T0, T1 | T0: the clean render. T1: Gaussian pixel noise (2 DN), then JPEG at quality 85 |
+| Seed | 0 to 9 | The capture plan, the real print's scale, the noise draw, the survey noise and which control point is held out |
+
+The evidence file is what a person on site would hand over: photos with their K, the marker print spec and the
+control points. **The harness applies every noise its evidence states.** The marker size is "0.25 m ± 0.5 mm,
+measured once on the print". So for each seed the board is printed at a scale drawn to match, and the truth's
+markers are `0.25 m x printScale` (`cameras.json` records it). The control points carry the survey noise they
+state. Its shape is described in [`tools/factorgraph/model.py`](../factorgraph/model.py). The factor graph:
+
+1. detects the markers;
+2. initializes every camera and corner in one frame;
+3. adds a reprojection factor per corner and photo, a size factor per marker side, and either the control points
+   (E5: an absolute solve in the project frame) or a prior on the first photo (E1: a local frame, scaled by the
+   printed size);
+4. solves the graph with GTSAM.
+
+## Metrics and pass criteria
+
+| Metric | How | Criterion |
+|---|---|---|
+| Projection check | Per render set. **Conventions**: Godot's `unproject_position` against the harness's own projection, with K and the pose. **Rendered**: marker corners measured in the rendered picture (in linear light, from the edges) against the same projection | Every measured corner within 0.5 px, and at least 48 corners measured per set. Fixed |
+| Camera position | RMSE. E1: after a Sim3 alignment to the truth. E5: absolute | Baseline, then ratchet |
+| Camera rotation | Mean angle, degrees (after the same alignment) | Baseline, then ratchet |
+| Point error | Median and 95th percentile over every marker corner | Baseline, then ratchet |
+| Checkpoint | E5: the error at the held-out control point | Baseline, then ratchet |
+| Completeness | Share of the true corners that were estimated | Baseline, then ratchet |
+| NEES | E5 only (E1's covariances depend on the gauge). Each run's joint NEES uses the points' joint covariance and is one chi-squared draw with 3N degrees of freedom. Pooled over runs and divided by the degrees of freedom | Inside the two-sided 95% chi-squared bounds. The per-point mean (near 3 when honest) is reported |
+| Ellipsoid coverage | E5: share of the corners inside their 95% ellipsoid | Within 3 standard errors of 95%, counted over runs |
+
+**Ratchet.** `baselines/L0.json` holds each group's median over seeds (group = capture/evidence/noise). A suite
+fails a group whose median is worse than the baseline's by more than 10% (plus a small absolute slack). Write a new
+baseline only after a change that made things better, and say so in the commit.
+
+**Uncertainty honesty is the headline.** A solve that is accurate but overconfident fails, and so does one that is
+underconfident.
+
+## The iteration loop
+
+1. Run `suite --level L0`. Read `summary.md` and the `FAIL` lines.
+2. **Triage each failure to exactly one cause** before changing anything:
+   - **Harness**: the projection check fails. Nothing else can be trusted until it passes.
+   - **Front-end**: wrong or biased detections. Compare the detected corners with the truth: the harness's
+     `projection.py` measures the rendered corners independently of the front-end.
+   - **Initialization**: a camera far off while its neighbours are fine; a solve that stops after a few
+     iterations with a large error; many factors outside the gate.
+   - **Graph or solver**: the wrong factor model or settings.
+   - **Noise model**: a sigma that does not match the evidence. Look at NEES and coverage, and at the whitened
+     residuals.
+3. **Change one thing.** One solver setting, one factor model, one noise model, or the front-end. Rerun the
+   suite on the cached renders, so that change is the only difference between the two runs.
+4. **Review the run with the rubber-ducky flow** (below), then decide: keep the change, or undo it and try another.
+5. A level passes when every metric meets its criterion on every seed, capture, evidence mix and noise tier.
+   Passed runs join the regression suite, and every later change reruns the whole suite.
+6. Log every iteration: what you changed, why (the triage), the suite folder, and the numbers before and after.
+
+## Review: the rubber-ducky flow
+
+```bash
+python tools/factortest/cli.py review tools/factortest/runs/<suite>/<run id>
+```
+
+The review presents every piece of evidence and what it contributes to the factor graph:
+
+- **One slide per photo**, looked at through its solved camera. Each detected corner is circled, green when
+  inside the 99% gate and red when outside. A line runs from the detected corner to where the solved graph puts
+  that point; it is the residual, drawn 20 times its length. The slide's text gives the photo's factors, its share
+  of the graph's chi-squared and its largest whitened residual.
+- **One overview slide**: every solved point with its uncertainty, and the control points with their residuals.
+
+It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository that Ginnung
+Datum plays as a presentation (`project/presentations/main.json`), with the test scene's model
+([`scenes/L0_model.py`](scenes/L0_model.py)) under the photos. The deck needs `lite_step` importable to compile the
+model.
+
+**Take one last look at every slide's picture before you accept a run.** Check that:
+
+- the circles sit on the marker corners;
+- the residual lines are short and point in no common direction;
+- no photo carries a large share of the chi-squared;
+- no corner is red.
+
+A pattern is a finding:
+
+- all lines pointing into the markers: a biased front-end;
+- one photo with long lines: a bad initialization or a bad photo;
+- lines growing towards the image edge: the camera model.
+
+If the graph or the model is not as good as it can be, triage the pattern and iterate. Every figure on a slide is
+read from `evidence.json` and `solution.json`, never typed in.
+
+## Files
+
+| File | What |
+|---|---|
+| `scenes/L0.json`, `scenes/L0_model.py` | Test scene L0: its spec (board, ground, sun, captures, control points, noise) and its original model |
+| `scene.py` | The board picture, the true marker corners, the control points |
+| `capture.py` | Where the photos are taken from, and K (OpenCV pixels: the centre of the top-left pixel is (0, 0)) |
+| `godot/render.gd` | Builds the scene, renders every photo, and reports Godot's own camera transforms and `unproject_position` |
+| `render.py` | Runs Godot. Writes `cameras.json` (K, `T_project_cam` in OpenCV's camera frame) and `scene.json` (`T_project_godot`) |
+| `projection.py` | The projection check |
+| `noise.py` | Noise tiers |
+| `evaluate.py` | The metrics of one run, and the pooled NEES |
+| `run.py`, `cli.py` | Runs, suites, the ratchet |
+| `../factorgraph/graph.py` | Nodes, factors, the GTSAM solve, residuals, covariances, versions |
+| `../factorgraph/model.py` | Evidence file in, graph out: front-end, initialization, factors |
+| `../factorgraph/frontend.py` | ArUco detection |
+| `../factorgraph/review.py` | The rubber-ducky review |
+| `../factorgraph/se3.py` | Rotations, frames, projection, Umeyama alignment |
+
+## Frames and conventions
+
+- **Project frame**: right-handed, Z up, metres. Godot's world is Y up: `p_project = R @ p_godot`, with
+  `R = [[1,0,0],[0,0,-1],[0,1,0]]`. Godot's -Z is the project's +Y.
+- **Camera frame**: OpenCV's, with x right, y down and z forward. Godot's camera has y up and looks along -Z, so
+  `R_cv = R_godot @ diag(1, -1, -1)`.
+- **Pixels**: OpenCV's convention throughout, with the centre of the top-left pixel at (0, 0), so
+  `cx = (w - 1) / 2`. Godot's `unproject_position` puts that centre at (0.5, 0.5). The spec writes `cx = w/2`,
+  which is Godot's convention.
+- The board's picture is 2048 x 1024 texels, with every marker edge on a multiple of 64 texels. Each mipmap level
+  halves the texture, rounding down, so a size that is not a power of two shifts edges by up to half a texel per
+  level. Keep this in mind for every textured test scene.

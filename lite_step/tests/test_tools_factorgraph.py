@@ -1,0 +1,244 @@
+"""The factor graph (tools/factorgraph) and the factor test harness's own measures (tools/factortest).
+
+No Godot here: the solver, initialization, the projection check's corner measure and the evaluator run on
+synthetic numbers and pictures. They skip when GTSAM or OpenCV is not installed
+(tools/factorgraph/requirements.txt)."""
+from __future__ import annotations
+
+import importlib.util
+import unittest
+
+import numpy as np
+
+HAVE = all(importlib.util.find_spec(m) for m in ("gtsam", "cv2", "scipy"))
+
+
+def _board(size=0.25, cols=4, rows=3, gap=0.0625):
+    out = {}
+    for r in range(rows):
+        for c in range(cols):
+            x0 = -0.75 + c * (size + gap) - 0.0
+            y0 = 0.5 - 0.0625 - r * (size + gap)
+            out[r * cols + c] = np.array([[x0, y0, 0], [x0 + size, y0, 0], [x0 + size, y0 - size, 0],
+                                          [x0, y0 - size, 0]], float)
+    return out
+
+
+K = np.array([[1029.0, 0, 639.5], [0, 1029.0, 479.5], [0, 0, 1]])
+
+
+@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class Frames(unittest.TestCase):
+    def test_a_godot_camera_converts_to_opencv_and_back(self):
+        from tools.factorgraph import se3
+        R = se3.look_at([3.0, -2.0, 1.6], [0.0, 0.0, 0.0])
+        B = se3.R_PROJECT_GODOT.T @ R @ se3.GODOT_CAM_TO_CV
+        R2, c2 = se3.godot_camera_to_project(B, se3.project_to_godot([3.0, -2.0, 1.6]))
+        np.testing.assert_allclose(R2, R, atol=1e-12)
+        np.testing.assert_allclose(c2, [3.0, -2.0, 1.6], atol=1e-12)
+        # Godot's camera looks along its -Z: in the project frame that is the OpenCV camera's +z
+        np.testing.assert_allclose(se3.R_PROJECT_GODOT @ -B[:, 2], R[:, 2], atol=1e-12)
+
+    def test_look_at_puts_the_target_on_the_principal_point(self):
+        from tools.factorgraph import se3
+        R = se3.look_at([2.0, 3.0, 1.7], [0.1, -0.2, 0.0])
+        uv, z = se3.project_points(K, R, [2.0, 3.0, 1.7], [[0.1, -0.2, 0.0]])
+        np.testing.assert_allclose(uv[0], [K[0, 2], K[1, 2]], atol=1e-9)
+        self.assertGreater(z[0], 0)
+        uv_up, _ = se3.project_points(K, R, [2.0, 3.0, 1.7], [[0.1, -0.2, 0.5]])
+        self.assertLess(uv_up[0, 1], K[1, 2], "a point above the target is higher in the picture (smaller v)")
+
+    def test_umeyama_recovers_a_similarity(self):
+        from tools.factorgraph import se3
+        rng = np.random.default_rng(3)
+        X = rng.normal(size=(20, 3))
+        R = se3.so3_exp([0.3, -0.2, 1.1])
+        Y = 1.7 * X @ R.T + [0.5, -1.0, 2.0]
+        s, R2, t = se3.umeyama(X, Y, with_scale=True)
+        self.assertAlmostEqual(s, 1.7, places=9)
+        np.testing.assert_allclose(R2, R, atol=1e-9)
+        np.testing.assert_allclose(t, [0.5, -1.0, 2.0], atol=1e-9)
+
+    def test_k_uses_opencv_pixel_centres(self):
+        from tools.factortest import capture
+        Kc = capture.intrinsics({"width": 1280, "height": 960, "fovY": 50.0})
+        self.assertEqual((Kc[0, 2], Kc[1, 2]), (639.5, 479.5))
+        self.assertAlmostEqual(Kc[1, 1], 480 / np.tan(np.radians(25)), places=9)
+
+
+def _graph(rng, *, control: bool, gauge: bool = True, outlier: bool = False, pixel_sigma=0.5):
+    from tools.factorgraph import graph as G, se3
+    pts = {f"m{m}c{k}": p for m, cs in _board().items() for k, p in enumerate(cs)}
+    cams = {}
+    for i, a in enumerate(np.linspace(0, 2 * np.pi, 9)[:-1]):
+        c = np.array([3 * np.cos(a), 3 * np.sin(a), 1.6])
+        cams[f"cam{i}"] = (se3.look_at(c, [0, 0, 0]), c)
+    g = G.Graph()
+    for k, (R, c) in cams.items():
+        g.add_node(G.Node(k, "camera_pose", [k], {"R": se3.so3_exp(rng.normal(0, 0.01, 3)) @ R,
+                                                   "c": c + rng.normal(0, 0.03, 3)}))
+    for k, p in pts.items():
+        g.add_node(G.Node(k, "marker_point", [], {"p": p + rng.normal(0, 0.01, 3)}))
+    for ck, (R, c) in cams.items():
+        uv, _ = se3.project_points(K, R, c, np.stack(list(pts.values())))
+        for (pk, _), m in zip(pts.items(), uv):
+            meas = m + rng.normal(0, pixel_sigma, 2)
+            if outlier and ck == "cam3" and pk == "m5c2":
+                meas = m + [25.0, -18.0]
+            g.add_factor(G.Factor(f"r/{ck}/{pk}", "reprojection", [ck, pk], meas.tolist(), pixel_sigma, ck,
+                                  kernel="huber", K=K.tolist()))
+    for m in _board():
+        for k in range(4):
+            g.add_factor(G.Factor(f"s/{m}/{k}", "marker_size", [f"m{m}c{k}", f"m{m}c{(k + 1) % 4}"], 0.25, 1e-4,
+                                  "print"))
+    if control:
+        for pk in ("m0c0", "m3c1", "m8c3", "m11c2"):
+            g.add_factor(G.Factor(f"c/{pk}", "control_prior", [pk], (pts[pk] + rng.normal(0, 0.002, 3)).tolist(),
+                                  0.002, "survey"))
+    elif gauge:
+        R, c = cams["cam0"]
+        g.add_factor(G.Factor("gauge", "gauge_prior", ["cam0"], {"R": R.tolist(), "c": c.tolist()}, 1e-6, "gauge"))
+    truth = {"cameras": {k: {"R": R, "c": c} for k, (R, c) in cams.items()}, "points": pts}
+    return g, truth
+
+
+@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class Solve(unittest.TestCase):
+    def test_control_points_give_an_absolute_honest_solve(self):
+        from tools.factorgraph import graph as G
+        from tools.factortest import evaluate as EV
+        runs = []
+        for seed in range(8):
+            g, truth = _graph(np.random.default_rng(seed), control=True)
+            sol = G.solve(g)
+            self.assertTrue(sol.settings["gaugeFixed"])
+            m = EV.evaluate(sol, truth, absolute=True)
+            self.assertLess(m["pointErrorMedianM"], 0.005)
+            runs.append(m)
+        pooled = EV.pooled_nees(runs)
+        # joint NEES per degree of freedom near 1 when the covariances are honest; wide band: 8 runs
+        self.assertGreater(pooled["jointPerDof"], 0.4)
+        self.assertLess(pooled["jointPerDof"], 2.0)
+
+    def test_a_free_gauge_is_said_not_hidden(self):
+        from tools.factorgraph import graph as G
+        g, _ = _graph(np.random.default_rng(0), control=False, gauge=False)
+        sol = G.solve(g)
+        self.assertFalse(sol.settings["gaugeFixed"])
+        self.assertIn("singular", sol.settings["covarianceWhyNot"])
+        self.assertEqual(sol.covariance, {})
+
+    def test_an_outlier_lands_outside_the_gate_and_the_rest_inside(self):
+        from tools.factorgraph import graph as G
+        g, _ = _graph(np.random.default_rng(1), control=False, outlier=True)
+        sol = G.solve(g)
+        bad = {r["id"]: r for r in sol.residuals}["r/cam3/m5c2"]
+        self.assertFalse(bad["inlier"])
+        inl = [r["inlier"] for r in sol.residuals if r["type"] == "reprojection"]
+        self.assertGreater(sum(inl) / len(inl), 0.97)
+
+    def test_a_version_follows_the_evidence(self):
+        g1, _ = _graph(np.random.default_rng(2), control=True)
+        g2, _ = _graph(np.random.default_rng(2), control=True)
+        self.assertEqual(g1.evidence_hash(), g2.evidence_hash())
+        g2.factors[0].enabled = False
+        self.assertNotEqual(g1.evidence_hash(), g2.evidence_hash())
+
+    def test_photos_only_are_compared_after_a_similarity(self):
+        from tools.factorgraph import graph as G
+        from tools.factortest import evaluate as EV
+        g, truth = _graph(np.random.default_rng(4), control=False)
+        m = EV.evaluate(G.solve(g), truth, absolute=False)
+        self.assertLess(m["pointErrorMedianM"], 0.005)
+        self.assertIsNone(m["nees"])
+        self.assertIn("gauge", m["neesWhyNot"])
+
+
+@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class Initialization(unittest.TestCase):
+    def test_far_grazing_photos_are_placed_without_the_planar_flip(self):
+        from tools.factorgraph import model as M, se3
+        board = _board()
+        dets, Ks, truth = {}, {}, {}
+        rng = np.random.default_rng(5)
+        for i, a in enumerate(np.linspace(0, 2 * np.pi, 7)[:-1]):
+            c = np.array([5.0 * np.cos(a), 5.0 * np.sin(a), 1.5])  # far and low: single markers are ambiguous
+            R = se3.look_at(c, [0, 0, 0])
+            truth[f"p{i}"] = (R, c)
+            Ks[f"p{i}"] = K
+            dets[f"p{i}"] = {m: se3.project_points(K, R, c, cs)[0] + rng.normal(0, 0.3, (4, 2))
+                             for m, cs in board.items()}
+        cams, markers, rep = M.initialize(dets, Ks, 0.25)
+        self.assertEqual(len(cams), 6)
+        self.assertLess(rep["initReprojRmsPx"]["max"], 2.0)
+        # the initialization frame is a marker's: compare relative camera distances, which do not depend on it
+        est = np.array([cams[f"p{i}"][1] for i in range(6)])
+        tru = np.array([truth[f"p{i}"][1] for i in range(6)])
+        de = np.linalg.norm(est[:, None] - est[None], axis=2)
+        dt = np.linalg.norm(tru[:, None] - tru[None], axis=2)
+        self.assertLess(np.max(np.abs(de - dt)), 0.25)
+
+
+@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class ProjectionCheck(unittest.TestCase):
+    def test_a_blurred_square_is_measured_where_it_is_in_linear_light(self):
+        """A dark square drawn at 8x, averaged down in linear light and stored as sRGB (as a renderer does):
+        the corner measure finds the true corners to within a quarter pixel; on the sRGB values it misses by half one."""
+        import cv2
+        from tools.factortest import projection as PC
+        S = 8
+        W = H = 200
+        true = np.array([[70.3, 68.6], [132.1, 73.4], [128.7, 135.2], [67.9, 130.8]])
+        hi = np.ones((H * S, W * S), np.float64)
+        cv2.fillPoly(hi, [np.round(true * S + (S - 1) / 2.0).astype(np.int32)], 0.02)
+        lin = hi.reshape(H, S, W, S).mean(axis=(1, 3))
+        lin = cv2.GaussianBlur(lin, (0, 0), 0.6)
+        srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+        gray = np.clip(np.round(srgb * 255), 0, 255).astype(np.uint8)
+        guess = true + np.array([[0.6, 0.5], [-0.6, 0.5], [-0.5, -0.6], [0.5, -0.6]])  # biased inward
+        got = PC.refine_quad(PC.srgb_to_linear(gray), guess, bits=1, min_bit_px=4.0)
+        self.assertIsNotNone(got)
+        # 0.15 px here; the same measure on the sRGB values misses by 0.5 px
+        self.assertLess(np.max(np.linalg.norm(got - true, axis=1)), 0.25)
+
+    def test_the_print_carries_the_size_error_the_evidence_states(self):
+        from tools.factortest import scene
+        spec = scene.load("L0")
+        b = spec["board"]
+        sizes = np.array([b["markerSize"] * scene.print_scale(spec, s) for s in range(400)])
+        self.assertAlmostEqual(float(np.std(sizes)), b["sizeSigma"], delta=0.15 * b["sizeSigma"])
+        self.assertAlmostEqual(float(np.mean(sizes)), b["markerSize"], delta=0.2 * b["sizeSigma"])
+        c = scene.marker_corners(b, 1.01)[0]
+        self.assertAlmostEqual(float(np.linalg.norm(c[1] - c[0])), b["markerSize"] * 1.01, places=12)
+
+    def test_a_board_picture_must_be_a_power_of_two(self):
+        import tempfile
+        from pathlib import Path
+        from tools.factortest import scene
+        b = {"dictionary": "DICT_4X4_50", "cols": 4, "rows": 3, "markerSize": 0.25, "gap": 0.0625,
+             "marginX": 0.40625, "marginY": 0.0625, "pxPerMetre": 1024}
+        with tempfile.TemporaryDirectory() as d:
+            scene.board_image(b, Path(d) / "ok.png")
+            with self.assertRaises(ValueError):
+                scene.board_image({**b, "pxPerMetre": 1000}, Path(d) / "bad.png")
+
+
+@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class Plots(unittest.TestCase):
+    def test_tukey_whiskers_stop_at_one_and_a_half_iqr_and_the_rest_are_outliers(self):
+        from tools.factorgraph import plots
+        s = plots.tukey([1, 2, 3, 4, 5, 6, 7, 8, 9, 30])
+        self.assertEqual((s["q1"], s["median"], s["q3"]), (3.25, 5.5, 7.75))
+        self.assertEqual(s["high"], 9.0)        # 7.75 + 1.5 * 4.5 = 14.5: 30 is beyond
+        self.assertEqual(s["outliers"], [30.0])
+        self.assertIsNone(plots.tukey([None, float("nan")]))
+
+    def test_a_box_plot_is_a_picture_of_the_asked_size(self):
+        from tools.factorgraph import plots
+        img = plots.box_plot([("a", [0.1, 0.2, 0.3]), ("b", [])], title="t", unit="px", limit=0.25,
+                             limit_label="gate", size=(300, 200))
+        self.assertEqual(img.shape, (200, 300, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

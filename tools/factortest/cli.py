@@ -1,0 +1,202 @@
+"""The factor test harness's command line (README "Commands"). Run it by path, from the repository root:
+
+    python tools/factortest/cli.py render --level L0
+    python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seed 0
+    python tools/factortest/cli.py suite --level L0 [--write-baseline]
+    python tools/factortest/cli.py review <run folder>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.factortest import run as RUN  # noqa: E402
+from tools.factortest import render as R  # noqa: E402
+from tools.factortest import scene as S  # noqa: E402
+
+
+def _list(value: str | None, default: list) -> list:
+    return default if not value else [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _seeds(value: str | None, default: list) -> list[int]:
+    if not value:
+        return list(default)
+    out = []
+    for part in value.split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            out.extend(range(int(a), int(b) + 1))
+        else:
+            out.append(int(part))
+    return out
+
+
+def _table(summary: dict) -> str:
+    rows = ["| group | runs | camera RMSE mm | rotation deg | point p50 mm | point p95 mm | checkpoint mm | NEES per point "
+            "| joint NEES / dof (95% bounds) | coverage |", "|---|---|---|---|---|---|---|---|---|---|"]
+
+    def f(m, k, scale=1000.0):
+        v = m.get(k)
+        return "n/a" if v is None else f"{v['median'] * scale:.2f}"
+    for g, row in summary["groups"].items():
+        m, n = row["metrics"], row["nees"]
+        nees = "n/a | n/a" if n is None else (f"{n['mean']:.2f} | {n['jointPerDof']:.2f} "
+                                              f"({n['jointBounds95'][0]:.2f}-{n['jointBounds95'][1]:.2f})")
+        cov = "n/a" if n is None else f"{n['coverage95'] * 100:.0f}%"
+        rows.append(f"| {g} | {row['runs']} | {f(m, 'cameraPositionRmseM')} | {f(m, 'cameraRotationMeanDeg', 1)} | "
+                    f"{f(m, 'pointErrorMedianM')} | {f(m, 'pointErrorP95M')} | {f(m, 'checkpointErrorM')} | {nees} | "
+                    f"{cov} |")
+    return "\n".join(rows)
+
+
+def _plots(runs: list[dict], path: Path) -> None:
+    """The suite's errors as vertical box plots: one panel per metric (its own axis), one box per group, each
+    box the spread over seeds."""
+    import cv2
+    import numpy as np
+
+    from tools.factorgraph import plots
+    groups = sorted({f"{r['capture']}/{r['evidence']}/{r['noise']}" for r in runs})
+
+    def vals(key, scale, g):
+        return [r["metrics"][key] * scale for r in runs if "metrics" in r and r["metrics"].get(key) is not None
+                and f"{r['capture']}/{r['evidence']}/{r['noise']}" == g]
+
+    def nees(g):
+        return [r["metrics"]["jointNees"]["value"] / r["metrics"]["jointNees"]["dof"] for r in runs
+                if "metrics" in r and r["metrics"].get("jointNees")
+                and f"{r['capture']}/{r['evidence']}/{r['noise']}" == g]
+    size = (max(480, 70 * len(groups) + 90), 360)
+    panels = [
+        plots.box_plot([(g, vals("cameraPositionRmseM", 1000, g)) for g in groups],
+                       title="Camera position RMSE", unit="mm", size=size),
+        plots.box_plot([(g, vals("pointErrorMedianM", 1000, g)) for g in groups],
+                       title="Point error, median per run", unit="mm", size=size),
+        plots.box_plot([(g, vals("checkpointErrorM", 1000, g)) for g in groups if "/E5/" in g],
+                       title="Checkpoint error (E5)", unit="mm", size=size),
+        plots.box_plot([(g, nees(g)) for g in groups if "/E5/" in g], title="Joint NEES per dof, per run (E5)",
+                       unit="", limit=1.0, limit_label="honest = 1", size=size),
+    ]
+    row1, row2 = np.concatenate(panels[:2], axis=1), np.concatenate(panels[2:], axis=1)
+    cv2.imwrite(str(path), np.concatenate([row1, row2], axis=0))
+
+
+def _review(run_dir: Path) -> int:
+    """Review one run: slides from its evidence and solution, the deck over the test scene's model."""
+    import subprocess
+
+    from tools.factorgraph import review as RV
+
+    rec = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    if "error" in rec:
+        print(f"{rec['runId']} failed, nothing to review: {rec['error']}")
+        return 1
+    model_ifc = None
+    script = S.SCENES / f"{rec['level']}_model.py"
+    if script.is_file():
+        build = R.CACHE.parent / "models" / rec["level"]
+        build.mkdir(parents=True, exist_ok=True)
+        target = build / "output.ifc"
+        if not target.is_file() or target.stat().st_mtime < script.stat().st_mtime:
+            proc = subprocess.run([sys.executable, str(script)], cwd=build, capture_output=True, text=True)
+            if proc.returncode != 0 or not target.is_file():
+                print(f"the model of {rec['level']} did not compile (the deck is skipped; the slides are not):\n"
+                      f"{proc.stderr[-2000:]}")
+            else:
+                model_ifc = target
+        else:
+            model_ifc = target
+    doc = RV.review(run_dir / "evidence.json", run_dir / "solution.json", run_dir / "review", model_ifc=model_ifc,
+                    name=f"{rec['runId']}: the factor graph's evidence")
+    for sl in doc["slides"]:
+        if sl["kind"] == "photo" and sl.get("picture"):
+            print(f"{sl['slide']}: {sl['factors']} factors, chi2 share {sl['chi2Share']:.1%}, worst "
+                  f"{sl['worstWhitened']:.2f} sigma, {sl['outsideGate']} outside the gate -> {sl['picture']}")
+        elif sl["kind"] == "photo":
+            print(sl["about"])
+    o = doc["slides"][-1]
+    print(f"overview: {o['points']} points, 1-sigma median {o['pointSigmaMm']['median']:.2f} mm, "
+          f"max {o['pointSigmaMm']['max']:.2f} mm; control {len(o['control'])}")
+    print(f"deck: {doc['deck']}" if doc["deck"] else "deck: skipped (no model)")
+    print(f"review written to {run_dir / 'review'}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="factortest", description="The factor test harness")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("render", "run", "suite"):
+        p = sub.add_parser(name)
+        p.add_argument("--level", required=True, help="test scene, e.g. L0")
+        p.add_argument("--capture", help="comma list, e.g. C1,C2 (default: the scene's)")
+        p.add_argument("--seeds", help="e.g. 0-9 or 0,3 (default: the scene's)")
+        if name != "render":
+            p.add_argument("--evidence", help="comma list, e.g. E1,E5 (default: the scene's)")
+            p.add_argument("--noise", help="comma list, e.g. T0,T1 (default: the scene's)")
+        if name == "render":
+            p.add_argument("--force", action="store_true", help="render again even when cached")
+        if name == "suite":
+            p.add_argument("--write-baseline", action="store_true",
+                           help="write baselines/<level>.json from this suite (only after a reviewed change)")
+    rv = sub.add_parser("review", help="the rubber-ducky review of one run")
+    rv.add_argument("run_dir", type=Path)
+    ap_args = ap.parse_args(argv)
+    if ap_args.cmd == "review":
+        return _review(ap_args.run_dir)
+    spec = S.load(ap_args.level)
+    caps = _list(ap_args.capture, spec["captures"])
+    seeds = _seeds(ap_args.seeds, spec["seeds"])
+    if ap_args.cmd == "render":
+        bad = 0
+        for c in caps:
+            for s in seeds:
+                d = R.render(spec, c, s, force=ap_args.force)
+                pc = RUN.projection_check(spec, d)
+                bad += not pc["pass"]
+                print(f"{c} seed {s}: projection check {'pass' if pc['pass'] else 'FAIL'} "
+                      f"(conventions {pc['conventionsMaxPx']:.1e} px, rendered max {pc['renderedMaxPx']:.3f} px, "
+                      f"median {pc['renderedMedianPx']:.3f} px, {pc['cornersMeasured']} corners measured"
+                      + (f"; nothing measurable in {', '.join(pc['photosUnmeasured'])}" if pc["photosUnmeasured"] else "")
+                      + ")")
+        return 1 if bad else 0
+    mixes = _list(ap_args.evidence, spec["evidence"])
+    tiers = _list(ap_args.noise, spec["noise"])
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    root = RUN.RUNS / f"{spec['level']}-{stamp}"
+    runs = [RUN.run_one(spec, c, e, t, s, root) for c in caps for e in mixes for t in tiers for s in seeds]
+    if ap_args.cmd == "run":
+        for r in runs:
+            print(json.dumps({k: r.get(k) for k in ("runId", "metrics", "error")}, indent=1))
+        print(f"runs written to {root}")
+        return 1 if any("error" in r for r in runs) else 0
+    baseline = RUN.load_baseline(spec["level"])
+    summary = RUN.summarize(spec, runs, baseline)
+    summary["runsDir"] = str(root)
+    summary["code"] = RUN.code_version()
+    (root / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    md = _table(summary)
+    (root / "summary.md").write_text(md + "\n", encoding="utf-8")
+    _plots(runs, root / "summary.png")
+    print(md)
+    print(f"plots: {root / 'summary.png'}")
+    for f in summary["failures"]:
+        print(f"FAIL {f['group']}: {f['what']}" + (f" {json.dumps(f.get('detail'))}" if f.get("detail") else ""))
+    if baseline is None:
+        print(f"no baseline for {spec['level']} yet (baselines/{spec['level']}.json)")
+    if ap_args.write_baseline:
+        print(f"baseline written: {RUN.write_baseline(spec, summary)}")
+    print(f"{spec['level']}: {'PASS' if summary['pass'] else 'FAIL'} ({len(runs)} runs; {root})")
+    return 0 if summary["pass"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

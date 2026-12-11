@@ -1,0 +1,8 @@
+# The factor graph and the factor test harness (Linux, macOS; Windows: environment.yml).
+gtsam==4.3.0
+numpy
+scipy
+pillow
+opencv-python-headless>=4.10
+# Lite-STEP's own (the review compiles the test scene's model)
+-r ../../requirements.txt
