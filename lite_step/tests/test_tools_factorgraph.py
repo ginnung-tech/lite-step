@@ -211,12 +211,23 @@ class ProjectionCheck(unittest.TestCase):
         c = scene.marker_corners(b, 1.01)[0]
         self.assertAlmostEqual(float(np.linalg.norm(c[1] - c[0])), b["markerSize"] * 1.01, places=12)
 
+    def test_the_l0_board_looks_different_flipped_or_turned(self):
+        from tools.factortest import scene
+        b = scene.load("L0")["board"]
+        centres = {m: c.mean(0)[:2] for m, c in scene.marker_corners(b).items()}
+        self.assertEqual(len(centres), 9)
+        P = np.array(sorted(map(tuple, np.round(list(centres.values()), 6))))
+        for M in (np.diag([-1, 1]), np.diag([1, -1]), np.diag([-1, -1])):  # mirror x, mirror y, half turn
+            Q = np.array(sorted(map(tuple, np.round(P @ M.T, 6))))
+            self.assertFalse(np.allclose(P, Q), f"the layout maps onto itself under {M.tolist()}")
+
     def test_a_board_picture_must_be_a_power_of_two(self):
         import tempfile
         from pathlib import Path
         from tools.factortest import scene
         b = {"dictionary": "DICT_4X4_50", "cols": 4, "rows": 3, "markerSize": 0.25, "gap": 0.0625,
-             "marginX": 0.40625, "marginY": 0.0625, "pxPerMetre": 1024}
+             "marginX": 0.40625, "marginY": 0.0625, "pxPerMetre": 1024, "removed": [2, 7, 9],
+             "offsets": {"10": [-0.0625, 0.0]}}
         with tempfile.TemporaryDirectory() as d:
             scene.board_image(b, Path(d) / "ok.png")
             with self.assertRaises(ValueError):

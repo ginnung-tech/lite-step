@@ -42,6 +42,23 @@ def print_scale(spec: dict, seed: int) -> float:
     return 1.0 + float(rng.normal(0.0, b["sizeSigma"] / b["markerSize"]))
 
 
+def marker_origins(b: dict) -> dict[int, tuple[float, float]]:
+    """Each printed marker's top-left corner, metres from the board's top-left corner (x right, y down the
+    picture): the grid, less ``removed``, with ``offsets`` (``{id: [dx, dy]}`` in the project's x and y)."""
+    s, g = b["markerSize"], b["gap"]
+    removed = set(b.get("removed", []))
+    offsets = {int(k): v for k, v in b.get("offsets", {}).items()}
+    out = {}
+    for r in range(b["rows"]):
+        for c in range(b["cols"]):
+            i = r * b["cols"] + c
+            if i in removed:
+                continue
+            dx, dy = offsets.get(i, (0.0, 0.0))
+            out[i] = (b["marginX"] + c * (s + g) + dx, b["marginY"] + r * (s + g) - dy)
+    return out
+
+
 def marker_corners(b: dict, scale: float = 1.0) -> dict[int, np.ndarray]:
     """Every marker's four corners in the project frame, in ArUco's order (top-left, top-right, bottom-right,
     bottom-left as printed: the board's top is the project's +Y). The board is centred on the origin; ``scale``
@@ -49,13 +66,11 @@ def marker_corners(b: dict, scale: float = 1.0) -> dict[int, np.ndarray]:
     W, H = board_size(b)
     s, z = b["markerSize"], b["height"]
     out = {}
-    for r in range(b["rows"]):
-        for c in range(b["cols"]):
-            x0 = -W / 2 + b["marginX"] + c * (s + b["gap"])
-            y0 = H / 2 - b["marginY"] - r * (s + b["gap"])
-            q = np.array([[x0, y0, z], [x0 + s, y0, z], [x0 + s, y0 - s, z], [x0, y0 - s, z]])
-            q[:, :2] *= scale
-            out[r * b["cols"] + c] = q
+    for i, (u, v) in marker_origins(b).items():
+        x0, y0 = -W / 2 + u, H / 2 - v
+        q = np.array([[x0, y0, z], [x0 + s, y0, z], [x0 + s, y0 - s, z], [x0, y0 - s, z]])
+        q[:, :2] *= scale
+        out[i] = q
     return out
 
 
@@ -81,11 +96,12 @@ def board_image(b: dict, path: Path) -> Path:
     img = np.full((hpx, wpx), 255, np.uint8)
     d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, b["dictionary"]))
     side = int(round(b["markerSize"] * ppm))
-    for r in range(b["rows"]):
-        for c in range(b["cols"]):
-            u0 = int(round((b["marginX"] + c * (b["markerSize"] + b["gap"])) * ppm))
-            v0 = int(round((b["marginY"] + r * (b["markerSize"] + b["gap"])) * ppm))
-            img[v0:v0 + side, u0:u0 + side] = cv2.aruco.generateImageMarker(d, r * b["cols"] + c, side)
+    for i, (u, v) in marker_origins(b).items():
+        u0, v0 = u * ppm, v * ppm
+        if abs(u0 - round(u0)) > 1e-9 or abs(v0 - round(v0)) > 1e-9:
+            raise ValueError(f"marker {i}: its edge is not on a whole texel")
+        u0, v0 = int(round(u0)), int(round(v0))
+        img[v0:v0 + side, u0:u0 + side] = cv2.aruco.generateImageMarker(d, i, side)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(path), img):
         raise OSError(f"could not write {path}")

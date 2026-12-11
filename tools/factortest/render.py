@@ -90,7 +90,10 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
     }
     (out / "job.json").write_text(json.dumps(job, indent=1), encoding="utf-8")
     log(f"render {spec['level']} {capture} seed {seed}: {len(planned)} photos -> {out}")
-    proc = subprocess.run([str(godot_bin()), "--path", str(GODOT_PROJECT), "-s", "render.gd", "--",
+    # Godot needs a window to render (a headless Godot has no renderer); it is kept small, off screen and
+    # without focus, and all pictures are drawn in an off-screen SubViewport at full size.
+    proc = subprocess.run([str(godot_bin()), "--path", str(GODOT_PROJECT), "--position", "-4000,-4000",
+                           "-s", "render.gd", "--",
                            str(out / "job.json")], capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=600)
     (out / "godot.log").write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")

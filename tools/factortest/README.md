@@ -69,7 +69,7 @@ A run is one combination of **test scene**, **capture**, **evidence mix**, **noi
 
 | Axis | Built | Meaning |
 |---|---|---|
-| Test scene | L0 | A 2 x 1 m board with twelve ArUco markers (DICT_4X4_50, 0.25 m), flat on a textured ground |
+| Test scene | L0 | A 2 x 1 m board with nine ArUco markers (DICT_4X4_50, 0.25 m), flat on a textured ground: a 4 x 3 grid with markers 2, 7 and 9 left out and marker 10 moved one gap, so no flip or turn of the board looks the same |
 | Capture | C1, C2 | C1: 16 photos all round, 2 to 4 m away. C2: 6 photos from anywhere, 2.5 to 5 m away. Eye height 1.5 to 1.8 m |
 | Evidence | E1, E5 | E1: photos (with K) and the printed marker size. E5: also surveyed control points (marker corners, 2 mm), one of them held out as a checkpoint |
 | Noise | T0, T1 | T0: the clean render. T1: Gaussian pixel noise (2 DN), then JPEG at quality 85 |
