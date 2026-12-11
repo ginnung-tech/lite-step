@@ -23,15 +23,17 @@ You need Python 3.11 or later with the packages below, plus a Godot 4 build.
 **Python.** Everything installs with pip, on Windows, macOS and Linux:
 
 ```bash
-uv venv --python 3.12                    # or: python -m venv .venv, then turn it on (README, "Start")
-uv pip install -e ".[factorgraph]"       # or: python -m pip install -e ".[factorgraph]"
+python -m venv .venv                     # then turn it on (README, "Start")
+python -m pip install -e ".[factorgraph]"
 ```
 
 That installs Lite-STEP too, which the review uses to compile the test scene's model
 (`tools/factorgraph/requirements.txt` is the same list, for `pip install -r`). The
 factor graph is solved by [`tools/factorgraph/lm.py`](../factorgraph/lm.py) (Levenberg-Marquardt in NumPy and
-SciPy). GTSAM is not needed: it has no Windows wheel. The test `AgainstGtsam` holds `lm.py` to GTSAM on the same
-graphs (`tools/factorgraph/gtsam_reference.py`); it runs where GTSAM is installed (CI, Linux) and skips elsewhere.
+SciPy). The main flow always solves with `lm.py`, on every platform. GTSAM stays in the repository for specialised
+workflows and the tests (`tools/factorgraph/gtsam_reference.py`, `pip install -e ".[gtsam]"`; no Windows wheel):
+the test `AgainstGtsam` holds `lm.py` to GTSAM on the same graphs where GTSAM is installed (CI, Linux) and skips
+elsewhere.
 
 **Godot.** Set `GODOT_BIN` to a Godot 4 binary. On Windows use the `_console.exe` build, so its output is captured.
 Godot renders in a window: a headless Godot cannot render. Keep `GODOT_BIN` set even when every render is cached:

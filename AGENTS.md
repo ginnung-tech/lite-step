@@ -14,14 +14,13 @@ truth for the API.** Where this file disagrees with it, it wins.
 
 ## 1. Environment
 
-Python 3.12 or newer, in a virtual environment made with `uv venv` or
-`python -m venv .venv` (README, "Start"). From the repo root,
-`uv pip install -e .` (or `pip install -e .`) installs the dependencies and the `lite-step`
+Python 3.12 or newer, in a virtual environment (README, "Start"). From the
+repo root, `pip install -e .` installs the dependencies and the `lite-step`
 command, and makes `import lite_step` work from any folder. Without the
 install, work from the repo root: that is what puts `lite_step` on the path.
 
 ```bash
-uv pip install -e .               # or pip; plus pytest, ruff and ty to run the checks below
+pip install -e .                  # plus pytest, ruff and ty to run the checks below
 
 ruff check output.py              # lint — fix before compiling
 ty check output.py                # types — when a signature changed
@@ -172,7 +171,7 @@ A `spec.md` follows [`agents/spec-template.md`](agents/spec-template.md).
 
 **Running as Heimdal.** Read the whole skill first. The library is `tools/survey`, run from this repo's root
 with `--workdir` at the project (`python -m tools.survey …`; `tools/` is not installed by `pip install -e .`).
-Install its extras once: `uv pip install -r tools/survey/requirements.txt` (or pip). One round on a request:
+Install its extras once: `pip install -r tools/survey/requirements.txt`. One round on a request:
 
 1. `python -m tools.survey plan begin --workdir P --request R`: prints the round, `maxRounds` and the rules
    for this round, and keeps the plan and the survey as they were.

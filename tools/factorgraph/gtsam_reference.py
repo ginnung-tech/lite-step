@@ -1,6 +1,7 @@
 """The same solve as ``graph.solve``, through GTSAM: the reference the tests hold ``lm.py`` to
-(``lite_step/tests/test_tools_factorgraph.py`` ``AgainstGtsam``). Not used by any tool: GTSAM has no Windows wheel,
-and lite-step's solve must pip-install everywhere.
+(``lite_step/tests/test_tools_factorgraph.py`` ``AgainstGtsam``), and the way in for specialised workflows that
+want GTSAM itself (its other factors, iSAM2). The main flow never uses it: ``graph.solve`` is ``lm.py`` on every
+platform. Install with ``pip install -e ".[gtsam]"`` (Linux and macOS: GTSAM has no Windows wheel).
 
 GTSAM's own factors for what it has (the reprojection, the point and pose priors) and its optimizer and marginals;
 the factors it lacks (length, the scalar priors, sun_shadow) wrap ``graph.factor_fn``.

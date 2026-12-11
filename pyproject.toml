@@ -1,6 +1,6 @@
 # pyproject.toml — Lite-STEP as an installable package, plus tool config.
 #
-#   uv pip install -e .     # from the repo root, inside a virtual environment (or: python -m pip install -e .)
+#   pip install -e .        # from the repo root, inside a virtual environment
 #
 # installs the dependencies and the `lite-step` command, and makes
 # `import lite_step` work from any folder. Editable (-e) on purpose: the
@@ -33,9 +33,12 @@ lite-step = "lite_step.__main__:main"
 # or the CPU; SciPy finds the solids and the faces. Not the DSL's: `pip install -e .[physics]`.
 physics = ["warp-lang==1.20.0", "scipy>=1.17,<2"]
 # The factor graph and its test harness (tools/factorgraph, tools/factortest): the solve is NumPy and SciPy
-# (tools/factorgraph/lm.py), OpenCV finds the evidence. `uv pip install -e ".[factorgraph]"` (or pip). The same
+# (tools/factorgraph/lm.py), OpenCV finds the evidence. `pip install -e ".[factorgraph]"`. The same
 # list as tools/factorgraph/requirements.txt.
 factorgraph = ["scipy>=1.17,<2", "pillow", "opencv-python-headless>=4.10"]
+# GTSAM, for specialised workflows and the tests only (tools/factorgraph/gtsam_reference.py): the main flow always
+# solves with lm.py. Wheels for Linux and macOS; none for Windows.
+gtsam = ["gtsam==4.3.0"]
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }
