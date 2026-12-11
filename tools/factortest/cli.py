@@ -261,12 +261,22 @@ def main(argv: list[str] | None = None) -> int:
     ho.add_argument("--seed", type=int, required=True)
     ho.add_argument("--noise", default="T0", help="T0 or T1")
     ho.add_argument("--out", type=Path, required=True, help="a new folder")
+    sc = sub.add_parser("shadow-check", help="does the rendered shadow fall where the scene's sun puts it? (L3)")
+    sc.add_argument("--level", required=True)
+    sc.add_argument("--variant")
+    sc.add_argument("--capture", default="C1")
+    sc.add_argument("--seed", type=int, default=0)
     rv = sub.add_parser("review", help="the rubber-ducky review of one run")
     rv.add_argument("run_dir", type=Path)
     ap_args = ap.parse_args(argv)
     if ap_args.cmd == "review":
         return _review(ap_args.run_dir)
     spec = S.load(ap_args.level, ap_args.variant)
+    if ap_args.cmd == "shadow-check":
+        from tools.factortest import shadow_check as SC
+        r = SC.check(spec, R.render(spec, ap_args.capture, ap_args.seed))
+        print(json.dumps({k: v for k, v in r.items() if k != "edgeProfile"}, indent=1))
+        return 0 if r["pass"] else 1
     if ap_args.cmd == "handoff":
         return _handoff(spec, ap_args.capture, ap_args.seed, ap_args.noise, ap_args.out)
     caps = _list(ap_args.capture, spec["captures"])

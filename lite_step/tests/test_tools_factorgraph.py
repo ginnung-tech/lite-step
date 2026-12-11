@@ -587,6 +587,28 @@ class SceneL3(unittest.TestCase):
         self.assertAlmostEqual(light["elevationDeg"], 28.8, delta=0.1)
 
 
+class ShadowCheck(unittest.TestCase):
+    """The shadow check's closed-form sphere shadow: the signed distance of a ground point to the true edge."""
+
+    def test_signed_edge_under_inside_and_behind(self):
+        from tools.factortest import shadow_check as SC
+        toward = np.array([1.0, 0.0, 1.0]) / np.sqrt(2.0)  # the sun 45 deg up, toward +X
+        g = np.array([[-1.0, 0.0, 0.0],   # its ray toward the sun passes the centre: deepest shadow
+                      [-1.0, 2.0, 0.0],   # passes 2 m from the centre: 1 m outside the shadow
+                      [-1.0, 0.5, 0.0],   # 0.5 m from the centre: inside by 0.5 m
+                      [5.0, 0.0, 0.0]])   # the sphere is behind it: no shadow possible
+        e = SC.signed_edge(g, np.array([0.0, 0.0, 1.0]), 1.0, toward)
+        np.testing.assert_allclose(e[:3], [-1.0, 1.0, -0.5], atol=1e-12)
+        self.assertTrue(np.isnan(e[3]))
+
+    def test_shadow_check_needs_a_timed_sphere(self):
+        from pathlib import Path
+
+        from tools.factortest import scene as S, shadow_check as SC
+        with self.assertRaises(ValueError):
+            SC.check(S.load("L1"), Path("."))
+
+
 class Suite(unittest.TestCase):
     def test_a_seed_given_twice_is_refused(self):
         from tools.factortest import cli
