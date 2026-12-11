@@ -136,7 +136,9 @@ LayerSet(layers: list[Material], outward: (dx, dy, dz), name=None)
 
 # --- elements ---
 Wall()  Slab()  Roof()  Column()  Beam()  Site()
-Project(name='Project', site_longitude=, site_latitude=, site_elevation=, site_true_north=)
+Project(name='Project', site_longitude=, site_latitude=, site_elevation=, site_true_north=, lod=None, model_id=None)
+#   lod: the model's LOD, a whole number 100-500, written on IfcProject as Ginnung_Model (repo-files 1.5);
+#   model_id: its folder under project/models/ (taken from the script's path when left out)
 Storey(elevation=0)
 Space(space_type=None, bounds: list[str] = None)
 Element(ifc_class: str, predefined_type=None)              # PHYSICAL product — see the whitelist below

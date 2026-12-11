@@ -298,6 +298,32 @@ class Project(BaseModel):
     site_elevation: Optional[float] = None   # meters above sea level (geoid)
     site_true_north: Optional[float] = None  # degrees from local Y-axis to true north (0 = Y points north)
 
+    #: The model's level of detail, a whole number from 100 to 500 (contract repo-files 1.5,
+    #: ``Ginnung_Model``). Set, it is written on IfcProject; left out, the IFC is what it was.
+    lod: Optional[int] = None
+    #: The model's id in its repository: its folder's name under ``project/models/``. Left out, a
+    #: compile of ``project/models/<id>/output.py`` takes ``<id>``.
+    model_id: Optional[str] = None
+
+    @field_validator("lod", mode="before")
+    @classmethod
+    def _lod_whole_100_to_500(cls, v):
+        if v is None:
+            return v
+        if isinstance(v, bool) or not isinstance(v, int) or not 100 <= v <= 500:
+            raise ValueError(f"lod must be a whole number from 100 to 500, got {v!r}")
+        return v
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def _model_id_pattern(cls, v):
+        from lite_step.project_layout import MODEL_ID
+        if v is None:
+            return v
+        if not isinstance(v, str) or not MODEL_ID.match(v):
+            raise ValueError(f"model_id must match [a-z0-9][a-z0-9-]{{0,62}} (a folder name under project/models/), got {v!r}")
+        return v
+
     #: Idempotency guard for the geometric-displacement pass
     #: (``lite_step.compiler.displacement.apply_displacement``) — the pass
     #: appends occupant cut-operands to hosts and rewrites terrain meshes, which
