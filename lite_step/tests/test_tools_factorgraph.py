@@ -297,37 +297,33 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
 class SceneL1(unittest.TestCase):
-    def test_an_upright_print_faces_its_normal_with_its_top_up(self):
+    def test_every_face_faces_out_with_its_picture_upright(self):
         from tools.factortest import scene as S
-        spec = S.load("L1", "noncoplanar")
-        b = next(r for r in spec["rectangles"] if r["id"] == "b")
-        u, v, n = S.rect_axes(b)
-        np.testing.assert_allclose(v, [0, 0, 1], atol=1e-12)
-        np.testing.assert_allclose(np.cross(u, v), n, atol=1e-12)
-        c = S.rect_corners(b)
-        self.assertAlmostEqual(float(c[:, 2].min()), 0.0, places=9)       # it stands on the ground
-        self.assertAlmostEqual(float(np.linalg.norm(c[0] - c[1])), 0.5)    # top edge: its width
-        self.assertAlmostEqual(float(np.linalg.norm(c[1] - c[2])), 1.0)    # side: its height
+        spec = S.load("L1")
+        faces = {f["id"]: f for f in S.box_faces(spec)}
+        for f in faces.values():
+            u, v, n = f["axes"]
+            np.testing.assert_allclose(np.cross(u, v), n, atol=1e-12)
+            box = next(b for b in spec["boxes"] if f["id"].startswith(b["id"] + "-"))
+            middle = (np.asarray(box["min"]) + np.asarray(box["max"])) / 2
+            self.assertGreater(float((np.asarray(f["centre"]) - middle) @ n), 0, f"{f['id']} faces out")
+        np.testing.assert_allclose(faces["hall-y-"]["axes"][1], [0, 0, 1])
+        self.assertEqual(faces["tower-y+"]["size"], [4.0, 8.0])
+        self.assertNotIn("hall-z-", faces, "the floor stands on the ground")
 
-    def test_the_variants_differ_only_in_where_the_prints_lie(self):
+    def test_where_the_tower_stands_against_the_hall_only_the_open_part_is_drawn(self):
         from tools.factortest import scene as S
-        a, b = S.load("L1", "noncoplanar"), S.load("L1", "coplanar")
-        self.assertEqual((a["variant"], b["variant"]), ("noncoplanar", "coplanar"))
-        self.assertEqual(S.load("L1")["variant"], "noncoplanar", "the first variant by default")
-        flat = np.stack(list(S.scene_truth(b).values()))
-        self.assertLess(float(np.ptp(flat[:, 2])), 1e-9, "coplanar: every corner at one height")
-        self.assertGreater(float(np.ptp(np.stack(list(S.scene_truth(a).values()))[:, 2])), 0.9)
-        with self.assertRaises(ValueError):
-            S.load("L1", "upside-down")
-        with self.assertRaises(ValueError):
-            S.load("L0", "coplanar")
+        end = next(f for f in S.box_faces(S.load("L1")) if f["id"] == "hall-x+")
+        self.assertEqual(end["size"], [2.0, 4.0])
+        np.testing.assert_allclose(end["centre"], [8.0, -1.0, 2.0])
 
     def test_every_planned_photo_holds_every_corner_and_they_go_round(self):
         from tools.factorgraph import se3
         from tools.factortest import capture as C, scene as S
-        spec = S.load("L1", "noncoplanar")
+        spec = S.load("L1")
         K = C.intrinsics(spec["image"])
         P = S.subject_outline(spec)
+        self.assertEqual(len(P), 16)
         cams = C.plan(spec, "C1", 0)
         self.assertLessEqual(len(cams), 10, "at most 10 photos of evidence")
         for cam in cams:
@@ -335,22 +331,23 @@ class SceneL1(unittest.TestCase):
             self.assertTrue((z > 0).all() and (uv[:, 0] > 0).all() and (uv[:, 0] < 1279).all())
         mid = P[:, :2].mean(0)
         az = sorted(np.degrees(np.arctan2(c["c"][1] - mid[1], c["c"][0] - mid[0])) % 360 for c in cams)
-        gaps = np.diff(az + [az[0] + 360])
-        self.assertLess(float(gaps.max()), 90.0, "spread all round: no quarter left out")
+        self.assertLess(float(np.diff(az + [az[0] + 360]).max()), 90.0, "spread all round: no quarter left out")
+        with self.assertRaises(ValueError):
+            S.load("L1", "cathedral")
 
-    def test_a_print_is_a_power_of_two_picture_that_repeats_nowhere(self):
+    def test_a_face_is_a_power_of_two_picture_that_repeats_nowhere(self):
         import tempfile
         from pathlib import Path
         import cv2
         from tools.factortest import scene as S
-        r = S.load("L1")["rectangles"][0]
+        f = next(f for f in S.box_faces(S.load("L1")) if f["id"] == "hall-y-")
         with tempfile.TemporaryDirectory() as d:
-            img = cv2.imread(str(S.pattern_image(r, Path(d) / "a.png")), cv2.IMREAD_GRAYSCALE)
+            img = cv2.imread(str(S.pattern_image(f, Path(d) / "a.png")), cv2.IMREAD_GRAYSCALE)
             self.assertEqual(img.shape, (256, 512))
             left, right = img[:, :256].astype(int), img[:, 256:].astype(int)
             self.assertGreater(np.abs(left - right[:, ::-1]).mean(), 10, "its halves are not mirror images")
             with self.assertRaises(ValueError):
-                S.pattern_image({**r, "size": [1.0, 0.6]}, Path(d) / "bad.png")
+                S.pattern_image({**f, "size": [8.0, 3.0]}, Path(d) / "bad.png")
 
 
 class Suite(unittest.TestCase):
