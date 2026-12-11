@@ -3,8 +3,8 @@
 Two halves, kept apart:
 
 - **The factor graph** ([`tools/factorgraph/`](../factorgraph/)) is the computed graph over evidence. Nodes are unknowns (camera
-  poses, points), factors are evidence (a corner seen in a photo, a printed marker size, a surveyed point). GTSAM
-  solves it. A solve gives each factor a whitened residual and a chi-squared verdict, and each node a marginal
+  poses, points), factors are evidence (a corner seen in a photo, a printed marker size, a surveyed point).
+  `lm.py` solves it, as GTSAM would. A solve gives each factor a whitened residual and a chi-squared verdict, and each node a marginal
   covariance. Every solve is a version: a hash of the evidence set and the settings. A **run** means "model this scene
   using the factor graph approach": evidence in, solved graph out. The factor graph never sees the true scene.
 - **The factor test harness** (this folder) checks the factor graph against scenes whose truth is known. For each **test
@@ -18,26 +18,19 @@ graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches an
 
 ## Setting up
 
-You need Python with GTSAM, OpenCV, SciPy and NumPy, plus a Godot 4 build.
+You need Python 3.11 or later with the packages below, plus a Godot 4 build.
 
-**Python.** GTSAM has wheels on PyPI for Linux and macOS only. On Windows it comes from conda-forge.
+**Python.** Everything installs with pip, on Windows, macOS and Linux:
 
-- Linux, macOS: `python -m pip install -r tools/factorgraph/requirements.txt`. That also installs Lite-STEP's
-  own requirements, which the review uses to compile the test scene's model.
-- Windows: create the environment once with micromamba (or conda), from
-  [`tools/factorgraph/environment.yml`](../factorgraph/environment.yml):
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -r tools/factorgraph/requirements.txt   # Windows: .venv\Scripts\python
+```
 
-  ```bash
-  micromamba create -y -p <env folder> -f tools/factorgraph/environment.yml
-  ```
-
-  Then add Lite-STEP's own requirements (the review compiles the test scene's model):
-  `micromamba run -p <env folder> python -m pip install -r requirements.txt`.
-
-  Run every command below through `micromamba run -p <env folder> python ...`. Starting the environment's
-  `python.exe` directly, without activating it, crashes inside NumPy: Windows exception `0xc06d007f`, a DLL that
-  failed to load. `micromamba run` on Windows takes one line: a multi-line `python -c "..."` does not reach
-  Python whole, so put longer snippets in a file and run that.
+That also installs Lite-STEP's own requirements, which the review uses to compile the test scene's model. The
+factor graph is solved by [`tools/factorgraph/lm.py`](../factorgraph/lm.py) (Levenberg-Marquardt in NumPy and
+SciPy). GTSAM is not needed: it has no Windows wheel. The test `AgainstGtsam` holds `lm.py` to GTSAM on the same
+graphs (`tools/factorgraph/gtsam_reference.py`); it runs where GTSAM is installed (CI, Linux) and skips elsewhere.
 
 **Godot.** Set `GODOT_BIN` to a Godot 4 binary. On Windows use the `_console.exe` build, so its output is captured.
 Godot renders in a window: a headless Godot cannot render. Keep `GODOT_BIN` set even when every render is cached:
@@ -101,7 +94,7 @@ state. Its shape is described in [`tools/factorgraph/model.py`](../factorgraph/m
    (E5: an absolute solve in the project frame) or a prior on the first photo (E1: a local frame, scaled by the
    printed size). The size factors all share one measurement of the print, so its sigma is spread over them
    (`sizeFactorSigma` in the run's settings): counted per side, the one measurement would be counted 36 times;
-4. solves the graph with GTSAM.
+4. solves the graph (`lm.py`).
 
 ### The resulting model
 
@@ -304,7 +297,9 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `noise.py` | Noise tiers |
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
-| `../factorgraph/graph.py` | Nodes, factors, the GTSAM solve, residuals, covariances, versions |
+| `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
+| `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |
+| `../factorgraph/gtsam_reference.py` | The same solve through GTSAM, for the tests only |
 | `../factorgraph/model.py` | Evidence file in, graph out: front-end, initialization, factors |
 | `../factorgraph/frontend.py` | ArUco detection |
 | `../factorgraph/review.py` | The rubber-ducky review |

@@ -1,3 +1,5 @@
 # The factor graph's CI install: tools/factorgraph/requirements.txt plus pytest.
 -r factorgraph/requirements.txt
+# the reference the solve is tested against (AgainstGtsam); not a requirement of the tools
+gtsam==4.3.0
 pytest
