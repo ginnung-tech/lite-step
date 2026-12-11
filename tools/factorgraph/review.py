@@ -40,27 +40,31 @@ def _survey_camera(R, c, K, w, h) -> dict:
 TRACED = 4
 
 
-def _screen_box_plot(items: list[dict], gate_px: float | None) -> list[dict]:
-    """The photo's residual box plot drawn on the screen's right edge, its (up to) ``TRACED`` largest residuals
-    joined by a line to their corners in the photo. Every value is read from ``items`` (solution.json)."""
+def _box_plot_in_photo(items: list[dict], gate_px: float | None, w: int, h: int) -> list[dict]:
+    """The photo's residual box plot, drawn in the photo itself (its pixels, near the right edge) so it stands in
+    3D on the photo's plane and moves with it; its (up to) ``TRACED`` largest residuals joined by a line to their
+    corners. Every value is read from ``items`` (solution.json)."""
     from tools.duck import circle, line, note, at
     from tools.factorgraph import plots
+
+    def P(fx: float, fy: float) -> list[float]:
+        return [min(max(fx, 0.0), 1.0) * w, min(max(fy, 0.0), 1.0) * h]
+
     errs = [i["err"] for i in items]
     t = plots.tukey(errs)
     if t is None:
-        return [note("no reprojection factors in this photo", screen=[0.82, 0.12], tone="neutral")]
+        return [note("no reprojection factors in this photo", px=P(0.7, 0.1))]
     top = plots._nice_top(max(t["max"], gate_px or 0.0))
-    # On the screen's right, inside the photo's frame, with room for the labels to its right.
-    x, half, y0, y1 = 0.8, 0.015, 0.85, 0.25
+    x, half, y0, y1 = 0.86, 0.015, 0.85, 0.25
 
     def y(v: float) -> float:
         return y0 - (y0 - y1) * min(max(v / top, 0.0), 1.0)
 
     def seg(a, b, tone="neutral"):
-        return line(at(screen=list(a)), at(screen=list(b)), tone=tone)
+        return line(at(px=P(*a)), at(px=P(*b)), tone=tone)
 
-    out = [note(f"residual per corner, px (n={t['n']})", screen=[x - 0.07, y1 - 0.08]),
-           note(f"{top:g}", screen=[x - 0.06, y1]), note("0", screen=[x - 0.06, y0]),
+    out = [note(f"residual per corner, px (n={t['n']})", px=P(x - 0.1, y1 - 0.08)),
+           note(f"{top:g}", px=P(x - 0.06, y1)), note("0", px=P(x - 0.06, y0)),
            seg((x - 0.035, y0), (x - 0.035, y1)),
            seg((x, y(t["low"])), (x, y(t["q1"]))), seg((x, y(t["q3"])), (x, y(t["high"]))),
            seg((x - half / 2, y(t["low"])), (x + half / 2, y(t["low"]))),
@@ -70,14 +74,14 @@ def _screen_box_plot(items: list[dict], gate_px: float | None) -> list[dict]:
            seg((x - half, y(t["median"])), (x + half, y(t["median"])), tone="load")]
     if gate_px is not None:
         out += [seg((x - 0.03, y(gate_px)), (x + 0.03, y(gate_px)), tone="warning"),
-                note(f"99% gate {gate_px:.2f}", screen=[x - 0.115, y(gate_px)], tone="warning")]
+                note(f"99% gate {gate_px:.2f}", px=P(x - 0.13, y(gate_px)), tone="warning")]
     worst = sorted(items, key=lambda i: i["err"], reverse=True)[:TRACED]
     label_y = -1.0
     for it in worst:
-        p = [x, y(it["err"])]
-        label_y = max(p[1], label_y + 0.035)        # a column of labels, never on top of each other
-        out += [circle(screen=p, tone="warning"), line(at(screen=p), at(px=it["px"]), tone="warning"),
-                note(f"{it['point']} {it['err']:.2f}", screen=[x + 0.03, label_y], tone="warning")]
+        p = P(x, y(it["err"]))
+        label_y = max(y(it["err"]), label_y + 0.035)        # a column of labels, never on top of each other
+        out += [circle(px=p, tone="warning"), line(at(px=p), at(px=it["px"]), tone="warning"),
+                note(f"{it['point']} {it['err']:.2f}", px=P(x + 0.025, label_y), tone="warning")]
     return out
 
 
@@ -252,7 +256,7 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                 end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
                 notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
                 notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
-            notes += _screen_box_plot(items, gate_px)
+            notes += _box_plot_in_photo(items, gate_px, w, h)
             import re
             deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
                        through=ref, opacity=0.5, notes=notes)

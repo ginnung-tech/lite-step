@@ -169,7 +169,8 @@ The review presents every piece of evidence and what it contributes to the facto
   inside the 99% gate and red when outside. A line runs from the detected corner to where the solved graph puts
   that point; it is the residual, drawn 20 times its length. The slide's text gives the photo's factors, its share
   of the graph's chi-squared and its largest whitened residual.
-  On the right, the photo's residuals as a box plot (a 99% gate line across it); its four largest residuals are
+  In the photo itself, near its right edge, the residuals as a box plot (a 99% gate line across it): drawn in the
+  photo's pixels, it stands in 3D with the photo and moves with it. Its four largest residuals are
   joined by a line to their corners in the photo.
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
   side. In the deck the overview frame shows every solved point with its uncertainty, and the control points with

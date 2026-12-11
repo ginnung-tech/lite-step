@@ -266,18 +266,20 @@ class Plots(unittest.TestCase):
         from tools.factorgraph import review
         errs = [0.05, 0.4, 0.1, 0.38, 0.12, 0.39, 0.37, 0.08]
         items = [{"point": f"m{i}c0", "px": [10.0 * i, 20.0 * i], "err": e} for i, e in enumerate(errs)]
-        notes = review._screen_box_plot(items, gate_px=0.2)
-        traced = [n for n in notes if n["kind"] == "line" and "px" in n["to"]]
+        notes = review._box_plot_in_photo(items, 0.2, 1280, 960)
+        anchors = [n[k] for n in notes for k in ("at", "from", "to") if k in n]
+        self.assertTrue(all(set(a) == {"px"} and 0 <= a["px"][0] <= 1280 and 0 <= a["px"][1] <= 960 for a in anchors),
+                        "everything stands in the photo, so it moves with it in 3D")
+        traced = [n for n in notes if n["kind"] == "line" and n["to"]["px"] in [it["px"] for it in items]]
         self.assertEqual([n["to"]["px"] for n in traced], [[10.0, 20.0], [50.0, 100.0], [30.0, 60.0], [60.0, 120.0]])
-        self.assertTrue(all("screen" in n["from"] for n in traced))
         labels = [n for n in notes if n["kind"] == "callout" and n["text"].startswith("m")]
         self.assertEqual([n["text"] for n in labels], ["m1c0 0.40", "m5c0 0.39", "m3c0 0.38", "m6c0 0.37"])
-        ys = [n["at"]["screen"][1] for n in labels]
-        self.assertTrue(all(b - a >= 0.035 - 1e-9 for a, b in zip(ys, ys[1:])), ys)
+        ys = [n["at"]["px"][1] for n in labels]
+        self.assertTrue(all(b - a >= 0.035 * 960 - 1e-6 for a, b in zip(ys, ys[1:])), ys)
         self.assertTrue(any(n["kind"] == "callout" and n["text"] == "99% gate 0.20" for n in notes))
-        three = review._screen_box_plot(items[:3], gate_px=None)
-        self.assertEqual(sum(1 for n in three if n["kind"] == "line" and "px" in n["to"]), 3)
-        self.assertEqual([n["kind"] for n in review._screen_box_plot([], gate_px=0.2)], ["callout"])
+        three = review._box_plot_in_photo(items[:3], None, 1280, 960)
+        self.assertEqual(sum(1 for n in three if n["kind"] == "circle"), 3)
+        self.assertEqual([n["kind"] for n in review._box_plot_in_photo([], 0.2, 1280, 960)], ["callout"])
 
 
 if __name__ == "__main__":
