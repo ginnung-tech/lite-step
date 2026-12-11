@@ -285,9 +285,11 @@ def listening(port: int) -> bool:
 
 
 def project_root(start: Path) -> Optional[Path]:
-    """The project around ``start``: the nearest folder, itself or above, that holds ``model/output.py``."""
+    """The project around ``start``: the nearest folder, itself or above, that holds ``model/output.py``
+    (layout 1) or ``project/scene.json`` (layout 2, the ``project/`` layout Datum reads since native-control
+    0.43). Datum refuses a clone with both, so this does not choose between them."""
     for folder in (start, *start.parents):
-        if (folder / "model" / "output.py").is_file():
+        if (folder / "model" / "output.py").is_file() or (folder / "project" / "scene.json").is_file():
             return folder
     return None
 
@@ -353,7 +355,8 @@ def _what_to_open(d: Datum, target: Path, port: int) -> list[str]:
         raise ValueError(f"{target} is not a project folder, a .py model or a .ifc")
     root = project_root(target)
     if root is None:
-        raise ValueError(f"no project at or above {target} (a project holds model/output.py); "
+        raise ValueError(f"no project at or above {target} (a project holds model/output.py or "
+                         "project/scene.json); "
                          "name a model file instead: lite-step datum open model.py")
     ensure_running(d, port)
     return ["open", str(root)]
@@ -388,9 +391,23 @@ def _open_cmd(a: argparse.Namespace) -> int:
             print(r.stdout.strip())
         if r.returncode != 0:
             print(f"error: Datum refused `{' '.join(step[:2])}`: {r.stderr.strip()[-2000:]}", file=sys.stderr)
+            hint = stale_layout_hint(step, r.stderr, d)
+            if hint:
+                print(hint, file=sys.stderr)
             return EXIT_FAILED
     print(f"Shown in Datum (port {a.port}).")
     return EXIT_OK
+
+
+def stale_layout_hint(step: list[str], stderr: str, d: Datum) -> Optional[str]:
+    """When a Datum older than the ``project/`` layout refuses a project in it, say so: it answers "no
+    model/output.py", which reads like a broken project when the Datum is what is old."""
+    if step[:1] != ["open"] or "no model/output.py" not in stderr:
+        return None
+    if not (Path(step[1]) / "project" / "scene.json").is_file():
+        return None
+    return (f"hint: this project is in the project/ layout, which Datum reads from native-control 0.43; the "
+            f"Datum at {d.path} is older. Update it (git fetch, then git merge --ff-only origin/main) and restart it.")
 
 
 def _chosen(_a: argparse.Namespace) -> Optional[Datum]:

@@ -65,7 +65,7 @@ and fitted, but it measures nothing about the building and is never reported as 
 
 ## The plan
 
-`survey/plan.json` (contract `survey` 1.4) is what you hold the building to be, how sure you are of each part, and what
+`survey/plan.json` (contract `survey` 1.5) is what you hold the building to be, how sure you are of each part, and what
 you cannot settle yet. Each time you run on a request is a **round**: read everything, update the plan, measure the
 model against it, decide.
 
@@ -351,7 +351,9 @@ the same camera and writes `survey/shape/{source}-v{camera}.json` and an overlay
 model; blue: only the picture). Per band of height it gives each side's edge error in millimetres; runs of
 bands off the same way are **findings**: side in world terms (east, north, ...), height range, mean and largest
 error, and the elements that make the model's edge there. `missing` and `extra` are whole heights one of them
-lacks. Read `iou` and `contour` (mean, p90, max mm) for the overall agreement; a check is one of these numbers
+lacks. When `silhouette.status` is `failed` the picture's silhouette was not found (a sky the
+segmentation cannot tell from the subject): `iou` is null, the file says nothing about the model, and a passed
+camera gate beside it is not agreement either; measure on another picture or by edges and corners. Read `iou` and `contour` (mean, p90, max mm) for the overall agreement; a check is one of these numbers
 on a named source. Two views at right angles (south and east elevations) place an error in 3D: the south one
 measures X at each height, the east one Y. Picture parts farther than 3 m from the model (lettering, the next
 figure on the sheet) and lines as wide as the picture (the frame, the ground) are left out and reported as

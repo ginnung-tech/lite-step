@@ -207,6 +207,23 @@ def test_open_finds_the_project_around_a_folder(tmp_path):
     assert cli.project_root(tmp_path) is None
 
 
+def test_open_finds_a_project_in_the_project_layout(tmp_path):
+    """lite-step#200: a deck tools/duck writes (project/scene.json, project/models/<id>/output.py) is a project."""
+    proj = tmp_path / "P9002"
+    (proj / "project" / "models" / "main").mkdir(parents=True)
+    (proj / "project" / "scene.json").write_text("{}", encoding="utf-8")
+    (proj / "project" / "models" / "main" / "output.py").write_text("", encoding="utf-8")
+    (proj / "project" / "views").mkdir()
+    assert cli.project_root(proj / "project" / "views") == proj
+    assert cli.project_root(proj / "project" / "models" / "main") == proj
+    assert cli.project_root(tmp_path) is None
+    old = "project.open refused: not_found: no model/output.py in the working tree"
+    d = Datum(kind="source", path=tmp_path / "datum")
+    assert "older" in cli.stale_layout_hint(["open", str(proj)], old, d)
+    assert cli.stale_layout_hint(["open", str(tmp_path)], old, d) is None, "a layout-1 clone has no such hint"
+    assert cli.stale_layout_hint(["open", str(proj)], "build_failed", d) is None
+
+
 def test_open_refuses_without_a_datum_and_with_nothing_to_show(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     locate.write_config(Datum(kind="none"))

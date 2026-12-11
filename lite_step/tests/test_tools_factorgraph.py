@@ -296,6 +296,58 @@ if __name__ == "__main__":
 
 
 @unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+class ReviewWithoutMarkers(unittest.TestCase):
+    """A reconstruction from photos alone (no markers, no control) whose model was built from the solve: the
+    review makes its deck, and a relative evidence path is not joined twice (Codex's L1 run hit both)."""
+
+    def _write(self, root):
+        import json
+        import os
+        import cv2
+        from tools.factorgraph import se3
+        ev_dir = root / "ev"
+        (ev_dir / "photos").mkdir(parents=True)
+        cv2.imwrite(str(ev_dir / "photos" / "p1.png"), np.full((240, 320, 3), 128, np.uint8))
+        K1 = [[300.0, 0, 159.5], [0, 300.0, 119.5], [0, 0, 1]]
+        (ev_dir / "evidence.json").write_text(json.dumps({"photos": [{"id": "photo-01", "image": "photos/p1.png",
+                                                                       "K": K1, "distortion": None}]}))
+        R, c = se3.look_at([0.0, -6.0, 1.5], [0.0, 0.0, 1.0]), np.array([0.0, -6.0, 1.5])
+        pts = {"a": [-1.0, 0.0, 0.0], "b": [1.0, 0.0, 0.0], "c": [0.0, 0.0, 2.0]}
+        res = []
+        for k, p in pts.items():
+            uv, _ = se3.project_points(np.array(K1), R, c, np.array([p]))
+            res.append({"id": f"r/{k}", "type": "reprojection", "enabled": True, "nodes": ["photo-01", k],
+                        "measurement": (uv[0] + 0.1).tolist(), "sigma": 0.1, "source": "test",
+                        "whitened": [1.0, 1.0], "chi2": 2.0, "dof": 2, "inlier": True})
+        sol = {"version": "v", "evidenceHash": "h", "settings": {"gaugeFixed": True},
+               "estimates": {"photo-01": {"R": R.tolist(), "c": c.tolist()}, **{k: {"p": p} for k, p in pts.items()}},
+               "covariance": {}, "residuals": res, "cost": 3.0, "iterations": 1, "converged": True, "message": ""}
+        (root / "solution.json").write_text(json.dumps(sol))
+        (root / "model.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n")
+        return os.getcwd()
+
+    def test_a_model_built_from_the_solve_gets_its_deck_from_a_relative_evidence_path(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from tools.factorgraph import review as RV
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            old = self._write(root)
+            os.chdir(root)
+            try:
+                none = RV.review(Path("ev/evidence.json"), Path("solution.json"), Path("out1"),
+                                 model_ifc=Path("model.ifc"), project_id="P9003")
+                self.assertIsNone(none["deck"])
+                self.assertIn("model_in_solve_frame", next(s for s in none["slides"] if s["slide"] == "deck")["about"])
+                doc = RV.review(Path("ev/evidence.json"), Path("solution.json"), Path("out2"),
+                                model_ifc=Path("model.ifc"), project_id="P9003", model_in_solve_frame=True)
+            finally:
+                os.chdir(old)
+            self.assertIsNotNone(doc["deck"], "the deck is made")
+            self.assertTrue(any(s.get("slide") == "photo-01" and s.get("factors") == 3 for s in doc["slides"]))
+
+
 class SceneL1(unittest.TestCase):
     def test_every_face_faces_out_with_its_picture_upright(self):
         from tools.factortest import scene as S

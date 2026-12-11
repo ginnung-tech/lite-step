@@ -735,6 +735,23 @@ def test_988_a_reported_result_on_the_request_needs_no_camera_but_its_file(tmp_p
         wd, plan, {"measure/round-2.json": hashlib.sha256(b"{}").hexdigest()}))
 
 
+def test_a_result_file_named_from_the_workdir_as_the_skill_writes_it_is_the_same_file(tmp_path):
+    """The skill says survey/measure/<run>.json; the checker read it under survey/ again and refused it."""
+    import hashlib
+
+    wd = _viewer_only(tmp_path)
+    (wd / "survey" / "measure").mkdir()
+    (wd / "survey" / "measure" / "outline.json").write_text("{}")
+    plan = _round1_citing_the_request()
+    plan["decision"]["checkResult"] = {**plan["decision"]["checkSpec"], "measured": 980,
+                                       "output": "survey/measure/outline.json"}
+    assert sp.check_evidence(wd, plan, {}) == []
+    assert any("not written this round" in b for b in sp.check_evidence(
+        wd, plan, {"measure/outline.json": hashlib.sha256(b"{}").hexdigest()})), "and it is still the round's file"
+    plan["decision"]["checkResult"]["output"] = "survey/../output.ifc"
+    assert any("is not a file in survey/" in b for b in sp.check_evidence(wd, plan, {}))
+
+
 def test_987_dropping_checkspec_still_breaks_the_rules(tmp_path):
     dropped = _round1_citing_the_request()
     dropped["decision"].pop("checkSpec")

@@ -536,6 +536,8 @@ def check_evidence(workdir: Path, plan: Plan, written_before: dict[str, str]) ->
     res = d.get("checkResult")
     if isinstance(res, dict) and isinstance(res.get("output"), str) and res["output"]:
         rel = res["output"].lstrip("/")
+        if rel.startswith("survey/"):  # named from the workdir, as the skill writes it: survey/measure/x.json
+            rel = rel[len("survey/"):]
         base = (workdir / "survey").resolve()
         f = (base / rel).resolve()
         if ".." in rel.split("/") or base not in f.parents or not f.is_file():

@@ -31,6 +31,9 @@ BAND_M = 0.25
 MIN_RUN_M = 0.5  # a finding spans at least this much height
 NEAR_M = 3.0  # a part of the picture farther than this from the model is not measured (and is reported)
 FRAME_SHARE = 0.9  # a part of the picture at least this share of its width is a frame or ground line
+# A picture silhouette smaller than this share of the model's is the segmentation failing (a sky it cannot tell
+# from the subject, a subject the colour of the sky), not a model that is mostly not there: the IoU is withheld.
+SILHOUETTE_MIN_SHARE = 0.1
 
 
 def leaf(label: str) -> str:
@@ -200,6 +203,17 @@ def compare(picture: np.ndarray, ids: np.ndarray, depth: np.ndarray, cam: OrthoC
     }
     if not ortho:
         out["scaleNote"] = "perspective: millimetres at the model's median depth, so approximate away from it"
+    if mod.any() and pic.sum() < SILHOUETTE_MIN_SHARE * mod.sum():
+        # loud, never an IoU of 0 that reads as "the model disagrees": the picture's silhouette was not found
+        out["iou"] = None
+        out["silhouette"] = {
+            "status": "failed",
+            "reason": f"the picture's silhouette covers {out['pictureM2']} m2 against the model's {out['modelM2']} m2 "
+                      f"(under {SILHOUETTE_MIN_SHARE:.0%}): the segmentation did not find the subject, so this "
+                      "says nothing about the model; measure on another picture or another way (an edge or corner "
+                      "check), and do not report it as agreement or disagreement"}
+    else:
+        out["silhouette"] = {"status": "found"}
     return out
 
 
@@ -333,7 +347,7 @@ def view_check(picture: np.ndarray, caster, cam: OrthoCamera, labels: list[str],
         alt = OrthoCamera(alt.direction, alt.up, alt.px_per_m, alt.k, alt.ax_px + shift, alt.c_px, alt.image_w,
                           alt.image_h, alt.depth_range_m)
         f = caster.render(alt)
-        return compare(picture, f.element, f.depth, alt, labels, selected=selected, window=window)["iou"]
+        return compare(picture, f.element, f.depth, alt, labels, selected=selected, window=window)["iou"] or 0.0
 
     chosen_best = max(chosen_iou, iou_centred(fwd))
     alts = {"opposite": -fwd, "turned left": np.cross(up, fwd), "turned right": np.cross(fwd, up)}
@@ -412,7 +426,7 @@ def _shape_with(eyes, wd: Path, src: dict, entry: dict, cam, img, picture, *, mo
             raise IntakeError(f"no element's canonical name ends with any of {elements}")
     report = compare(picture, frame.element, frame.depth, cam, labels, selected=selected, window=window,
                      band_m=band_m, tol_mm=tol_mm)
-    if isinstance(cam, OrthoCamera):
+    if isinstance(cam, OrthoCamera) and report["iou"] is not None:
         report["viewCheck"] = view_check(picture, eyes, cam, labels, report["iou"], selected=selected, window=window)
     model = frame.element >= 0 if selected is None else (frame.element >= 0) & selected[np.clip(frame.element, 0, None)]
     win = _window_mask(cam, picture.shape, window or Window())
