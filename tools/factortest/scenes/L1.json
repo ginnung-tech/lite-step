@@ -1,0 +1,44 @@
+{
+  "level": "L1",
+  "name": "Two rectangles, not symmetric from any view",
+  "tests": "Basic pose and structure; planar degeneracy detection (the coplanar variant)",
+  "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  "captures": ["C1", "C2"],
+  "evidence": ["E1", "E5"],
+  "noise": ["T0", "T1"],
+  "image": {"width": 1280, "height": 960, "fovY": 50.0},
+  "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979",
+          "note": "a stand-in anchor: L1 does not use geo"},
+  "ground": {"size": 40.0, "texturePx": 1024, "tiles": 8, "frequency": 0.02},
+  "sun": {"pitch": -55.0, "yaw": 30.0, "energy": 1.0},
+  "rectanglesNote": "two prints of different sizes, each with its own pattern (no part repeats; a dark border one twentieth of the short side wide), so no view of the pair looks like another. Sizes in whole powers of two of texels at pxPerMetre (the renderer's mipmaps). An upright print has a plain back.",
+  "variants": {
+    "noncoplanar": {
+      "rectangles": [
+        {"id": "a", "size": [1.0, 0.5], "pxPerMetre": 512, "centre": [-0.45, -0.1, 0.002], "yawDeg": 12.0,
+         "tiltDeg": 0.0, "pattern": {"seed": 101, "shapes": 500}},
+        {"id": "b", "size": [0.5, 1.0], "pxPerMetre": 512, "centre": [0.55, 0.35, 0.5], "yawDeg": -35.0,
+         "tiltDeg": 90.0, "back": [0.55, 0.55, 0.55], "pattern": {"seed": 202, "shapes": 500}}
+      ]
+    },
+    "coplanar": {
+      "rectangles": [
+        {"id": "a", "size": [1.0, 0.5], "pxPerMetre": 512, "centre": [-0.45, -0.1, 0.002], "yawDeg": 12.0,
+         "tiltDeg": 0.0, "pattern": {"seed": 101, "shapes": 500}},
+        {"id": "b", "size": [0.5, 1.0], "pxPerMetre": 512, "centre": [0.55, 0.35, 0.002], "yawDeg": -35.0,
+         "tiltDeg": 0.0, "pattern": {"seed": 202, "shapes": 500}}
+      ]
+    }
+  },
+  "capture": {
+    "C1": {"photos": 8, "distance": [1.8, 3.0], "eyeHeight": [1.5, 1.8], "targetJitter": 0.1, "targetHeight": 0.25,
+           "rollDeg": 1.5, "azimuth": "around",
+           "note": "at most 10 photos of evidence, spread wide in azimuth"},
+    "C2": {"photos": 6, "distance": [2.0, 3.5], "eyeHeight": [1.5, 1.8], "targetJitter": 0.15, "targetHeight": 0.25,
+           "rollDeg": 2.0, "azimuth": "random"}
+  },
+  "tape": {"between": ["ac0", "ac1"], "sigma": 0.002,
+           "note": "E1's scale: one tape measurement, the long top edge of print a, stated with its sigma and drawn with it per seed"},
+  "control": {"points": ["ac0", "ac2", "bc0", "bc2", "bc3"], "sigma": 0.002, "checkpoints": 1},
+  "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}
+}

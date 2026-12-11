@@ -4,6 +4,8 @@
     python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seeds 0
     python tools/factortest/cli.py suite --level L0 [--write-baseline]
     python tools/factortest/cli.py review <run folder>
+    python tools/factortest/cli.py render --level L1 --variant noncoplanar --capture C1 --seeds 0
+    python tools/factortest/cli.py handoff --level L1 --variant noncoplanar --capture C1 --seed 0 --out <folder>
 """
 
 from __future__ import annotations
@@ -148,6 +150,77 @@ def _review(run_dir: Path) -> int:
     return 0
 
 
+def _conventions_check(spec: dict, set_dir: Path) -> dict:
+    """The projection check's conventions part for a scene without markers (L1): Godot's own
+    ``unproject_position`` of every true corner against the harness's projection with the exported K and pose,
+    and every corner inside every photo. The rendered part measures marker corners; L1 has none."""
+    import numpy as np
+
+    from tools.factorgraph import se3
+    from tools.factortest import projection as PC
+    rs = R.load_set(set_dir)
+    truth = S.scene_truth(spec)
+    P = np.stack([truth[k] for k in rs["checkPoints"]])
+    errs, inside = [], True
+    w, h = spec["image"]["width"], spec["image"]["height"]
+    for cam in rs["cameras"]:
+        uv, z = se3.project_points(cam["K"], cam["R_project_cam"], cam["centre"], P)
+        g = np.asarray(cam["checkPixelsGodot"], dtype=float)
+        errs.extend(np.linalg.norm(uv + 0.5 - g, axis=1).tolist())
+        inside &= bool((z > 0).all() and (uv[:, 0] >= 0).all() and (uv[:, 0] <= w - 1).all()
+                       and (uv[:, 1] >= 0).all() and (uv[:, 1] <= h - 1).all())
+    worst = max(errs)
+    return {"pass": worst <= PC.LIMIT_PX and inside, "conventionsMaxPx": worst, "corners": len(P),
+            "photos": len(rs["cameras"]), "allInside": inside}
+
+
+def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
+    """One render set as a person would hand it over (E1): the photos under neutral names, each with its K,
+    and one tape measurement with its sigma. No poses, no truth: those stay in the render cache."""
+    import shutil
+
+    import numpy as np
+
+    from tools.factortest import noise as N
+    if not S.has_rectangles(spec):
+        raise SystemExit("handoff is built for scenes of rectangles (L1)")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty")
+    d = R.render(spec, capture, seed)
+    pc = _conventions_check(spec, d)
+    if not pc["pass"]:
+        raise SystemExit(f"the render set fails its conventions check: {pc}")
+    rs = R.load_set(d)
+    photos = N.apply(tier, spec, d, [c["image"] for c in rs["cameras"]], seed,
+                     d / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
+    (out / "photos").mkdir(parents=True)
+    ev_photos = []
+    for i, c in enumerate(rs["cameras"]):
+        src = Path(photos[c["image"]])
+        name = f"photo-{i + 1:02d}{src.suffix}"
+        shutil.copyfile(src, out / "photos" / name)
+        ev_photos.append({"id": f"photo-{i + 1:02d}", "image": f"photos/{name}", "K": np.asarray(c["K"]).tolist(),
+                          "distortion": None, "size": c["size"]})
+    t = spec["tape"]
+    truth = S.scene_truth(spec)
+    true_len = float(np.linalg.norm(truth[t["between"][0]] - truth[t["between"][1]]))
+    measured = true_len + float(np.random.default_rng([30_000, seed]).normal(0.0, t["sigma"]))
+    ev = {
+        "about": "Photos of two flat printed rectangles in a yard, taken walking round them. K is OpenCV's "
+                 "(the centre of the top-left pixel is (0, 0)); no lens distortion. Nothing else is known: no "
+                 "camera poses, no GPS, no survey.",
+        "photos": ev_photos,
+        "tape": {"what": "one long edge of the larger print, corner to corner", "lengthM": round(measured, 4),
+                 "sigmaM": t["sigma"]},
+        "frame": "Build the model in a right-handed frame with Z up, metres; put its origin and heading where you "
+                 "like and say where.",
+    }
+    (out / "evidence.json").write_text(json.dumps(ev, indent=1), encoding="utf-8")
+    print(f"handoff: {len(ev_photos)} photos, tape {measured:.4f} m -> {out}")
+    print(f"(the truth stays in the render cache: {d})")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factortest", description="The factor test harness")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -164,12 +237,22 @@ def main(argv: list[str] | None = None) -> int:
         if name == "suite":
             p.add_argument("--write-baseline", action="store_true",
                            help="write baselines/<level>.json from this suite (only after a reviewed change)")
+        p.add_argument("--variant", help="the scene's variant, e.g. L1's noncoplanar or coplanar (default: its first)")
+    ho = sub.add_parser("handoff", help="the evidence of one render set as a person would hand it over, no truth")
+    ho.add_argument("--level", required=True)
+    ho.add_argument("--variant")
+    ho.add_argument("--capture", required=True)
+    ho.add_argument("--seed", type=int, required=True)
+    ho.add_argument("--noise", default="T0", help="T0 or T1")
+    ho.add_argument("--out", type=Path, required=True, help="a new folder")
     rv = sub.add_parser("review", help="the rubber-ducky review of one run")
     rv.add_argument("run_dir", type=Path)
     ap_args = ap.parse_args(argv)
     if ap_args.cmd == "review":
         return _review(ap_args.run_dir)
-    spec = S.load(ap_args.level)
+    spec = S.load(ap_args.level, ap_args.variant)
+    if ap_args.cmd == "handoff":
+        return _handoff(spec, ap_args.capture, ap_args.seed, ap_args.noise, ap_args.out)
     caps = _list(ap_args.capture, spec["captures"])
     seeds = _seeds(ap_args.seeds, spec["seeds"])
     if ap_args.cmd == "render":
@@ -177,6 +260,13 @@ def main(argv: list[str] | None = None) -> int:
         for c in caps:
             for s in seeds:
                 d = R.render(spec, c, s, force=ap_args.force)
+                if S.has_rectangles(spec):
+                    pc = _conventions_check(spec, d)
+                    bad += not pc["pass"]
+                    print(f"{c} seed {s}: conventions check {'pass' if pc['pass'] else 'FAIL'} (max "
+                          f"{pc['conventionsMaxPx']:.1e} px over {pc['corners']} corners in {pc['photos']} photos; "
+                          f"every corner inside every photo: {pc['allInside']}) -> {d}")
+                    continue
                 pc = RUN.projection_check(spec, d)
                 bad += not pc["pass"]
                 print(f"{c} seed {s}: projection check {'pass' if pc['pass'] else 'FAIL'} "
@@ -185,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
                       + (f"; nothing measurable in {', '.join(pc['photosUnmeasured'])}" if pc["photosUnmeasured"] else "")
                       + ")")
         return 1 if bad else 0
+    if S.has_rectangles(spec):
+        raise SystemExit(f"{spec['level']}: runs and suites are not built yet (the factor graph's front-end "
+                         "detects markers only); render and handoff are")
     mixes = _list(ap_args.evidence, spec["evidence"])
     tiers = _list(ap_args.noise, spec["noise"])
     stamp = time.strftime("%Y%m%dT%H%M%S")

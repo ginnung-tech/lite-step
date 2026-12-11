@@ -13,7 +13,8 @@ Two halves, kept apart:
   the truth.
 
 Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1 and E5,
-noise tiers T0 and T1. L1 to L6, video, IMU, scans, sketches and T2 to T4 are not built yet.
+noise tiers T0 and T1. **L1** (two rectangles) is rendered and handed over, but not yet run or scored: the factor
+graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches and T2 to T4 are not built yet.
 
 ## Setting up
 
@@ -109,6 +110,25 @@ marker's four solved corners ([`tools/factorgraph/plates.py`](../factorgraph/pla
 Lite-STEP script and compiled to IFC (`model/model.py`, `model/output.ifc` in the run's folder, `resultingModel` in
 `run.json`). The harness compares the plates' corners with the truth (`plateCornerError*`), and the review lays the
 photos over it.
+
+## L1: two rectangles
+
+Two prints of different sizes on the textured ground ([`scenes/L1.json`](scenes/L1.json)): `a`, 1.0 x 0.5 m, lying
+face up; `b`, 0.5 x 1.0 m. Each has its own pattern (grey shapes drawn from a seed, a dark border) so no part
+repeats and no view of the pair looks like another. Two variants: `noncoplanar` stands `b` upright (a plain back,
+so a photo from behind sees no picture), `coplanar` lays it down too (the planar degeneracy case). The truth is the
+eight corners, `ac0`..`bc3` (top-left, top-right, bottom-right, bottom-left as printed). Capture C1 is 8 photos
+all round from 1.8 to 3 m (at most 10 photos of evidence, spread wide in azimuth); C2 is 6 from anywhere.
+
+```bash
+python tools/factortest/cli.py render --level L1 --variant noncoplanar --capture C1 --seeds 0
+python tools/factortest/cli.py handoff --level L1 --variant noncoplanar --capture C1 --seed 0 --out <new folder>
+```
+
+`render` runs the projection check's conventions part (L1 has no markers for the rendered part) and checks every
+corner is inside every photo. `handoff` writes what a person would hand over, E1: `photos/photo-01.png`... with
+their K, and one tape measurement of a long edge of `a` (drawn with its sigma per seed), in `evidence.json`. No
+poses and no truth: those stay in the render cache, for scoring.
 
 ## Metrics and pass criteria
 

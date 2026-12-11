@@ -1,8 +1,8 @@
 """Where the photos are taken from (README "A run"): sampled like a person, from a seed.
 
 Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A pose whose
-image would not hold the whole board is drawn again, so every planned photo sees the subject (L0 tests
-conventions, not coverage).
+image would not hold the whole subject (L0's board, L1's rectangles) is drawn again, so every planned photo
+sees all of it (L0 tests conventions, not coverage).
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
     rng = np.random.default_rng(seed * 100 + int(capture[1:]))
     K = intrinsics(spec["image"])
     w, h = spec["image"]["width"], spec["image"]["height"]
-    W, H = S.board_size(spec["board"])
-    outline = np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
+    outline = S.subject_outline(spec)
+    middle = np.array([*outline[:, :2].mean(0), 0.0])   # L0: the origin, as before
     n = cfg["photos"]
     cams = []
     for i in range(n):
@@ -38,8 +38,8 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
                 az = rng.uniform(0, 2 * np.pi)
             d = rng.uniform(*cfg["distance"])
             eye = rng.uniform(*cfg["eyeHeight"])
-            c = np.array([d * np.cos(az), d * np.sin(az), eye])
-            target = np.array([*rng.normal(0.0, cfg["targetJitter"], 2), 0.0])
+            c = middle + np.array([d * np.cos(az), d * np.sin(az), eye])
+            target = middle + np.array([*rng.normal(0.0, cfg["targetJitter"], 2), cfg.get("targetHeight", 0.0)])
             R = se3.look_at(c, target) @ se3.so3_exp([0.0, 0.0, np.radians(rng.normal(0.0, cfg["rollDeg"]))])
             uv, z = se3.project_points(K, R, c, outline)
             if (z > 0).all() and (uv[:, 0] > 5).all() and (uv[:, 0] < w - 6).all() \
@@ -47,5 +47,5 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
                 cams.append({"id": f"{capture}-s{seed}-{i:02d}", "R": R, "c": c})
                 break
         else:
-            raise RuntimeError(f"capture {capture} seed {seed}: no pose {i} sees the whole board")
+            raise RuntimeError(f"capture {capture} seed {seed}: no pose {i} sees the whole subject")
     return cams

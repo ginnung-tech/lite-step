@@ -2,6 +2,10 @@
 
 L0 is a marker board lying on a textured ground plane: ArUco markers on a white board, generated here with
 OpenCV so the truth (every marker corner, in the project frame) is known exactly.
+
+L1 is two textured rectangles of different sizes (a scene spec with ``rectangles``), each with a pattern that
+repeats nowhere, so no view of the pair looks like another. Its variants place them (``variants``): one upright
+(non-coplanar) or both on the ground (coplanar). The truth is the rectangles' corners.
 """
 
 from __future__ import annotations
@@ -16,11 +20,92 @@ HERE = Path(__file__).resolve().parent
 SCENES = HERE / "scenes"
 
 
-def load(level: str) -> dict:
+def load(level: str, variant: str | None = None) -> dict:
+    """The scene's spec. A scene with ``variants`` (L1) is resolved to one: its ``rectangles`` are the variant's,
+    and ``variant`` names it (the first variant when none is given)."""
     path = SCENES / f"{level}.json"
     if not path.is_file():
         raise FileNotFoundError(f"no test scene {level}: {path} does not exist")
-    return json.loads(path.read_text(encoding="utf-8"))
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    variants = spec.pop("variants", None)
+    if variants is None:
+        if variant:
+            raise ValueError(f"test scene {level} has no variants")
+        return spec
+    name = variant or next(iter(variants))
+    if name not in variants:
+        raise ValueError(f"test scene {level} has no variant {name!r}: {', '.join(variants)}")
+    return {**spec, **variants[name], "variant": name}
+
+
+def has_rectangles(spec: dict) -> bool:
+    return "rectangles" in spec
+
+
+def rect_axes(r: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A rectangle's axes in the project frame: ``u`` along its width (the picture's right), ``v`` along its
+    height (the picture's up) and ``n = u x v`` the side the picture faces. ``yawDeg`` turns it about +Z; ``tiltDeg``
+    stands it up about ``u`` (0: lying face up, 90: upright)."""
+    yaw, tilt = np.radians(r["yawDeg"]), np.radians(r.get("tiltDeg", 0.0))
+    u = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    v0 = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+    v = np.cos(tilt) * v0 + np.sin(tilt) * np.array([0.0, 0.0, 1.0])
+    return u, v, np.cross(u, v)
+
+
+def rect_corners(r: dict) -> np.ndarray:
+    """Top-left, top-right, bottom-right, bottom-left as the picture is printed, in the project frame."""
+    u, v, _ = rect_axes(r)
+    c = np.asarray(r["centre"], dtype=float)
+    w, h = r["size"][0] / 2.0, r["size"][1] / 2.0
+    return np.array([c - w * u + h * v, c + w * u + h * v, c + w * u - h * v, c - w * u - h * v])
+
+
+def scene_truth(spec: dict, scale: float = 1.0) -> dict[str, np.ndarray]:
+    """Every true point of the scene: L0's marker corners, or L1's rectangle corners (``<id>c<k>``)."""
+    if has_rectangles(spec):
+        return {f"{r['id']}c{k}": p for r in spec["rectangles"] for k, p in enumerate(rect_corners(r))}
+    return truth_points(spec["board"], scale)
+
+
+def subject_outline(spec: dict) -> np.ndarray:
+    """What every planned photo must hold whole: the board's outline (L0) or every rectangle's corners (L1)."""
+    if has_rectangles(spec):
+        return np.concatenate([rect_corners(r) for r in spec["rectangles"]])
+    W, H = board_size(spec["board"])
+    return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
+
+
+def pattern_image(r: dict, path: Path) -> Path:
+    """A rectangle's picture: grey shapes of many sizes drawn from ``pattern.seed``, on a light ground with a dark
+    border one twentieth of the short side wide, so its corners and its features are both there to find, and no
+    part of it repeats another. Power-of-two in pixels each way (the renderer's mipmaps)."""
+    import cv2
+
+    ppm = r["pxPerMetre"]
+    wpx, hpx = r["size"][0] * ppm, r["size"][1] * ppm
+    for n, val in (("width", wpx), ("height", hpx)):
+        if abs(val - round(val)) > 1e-9 or int(round(val)) & (int(round(val)) - 1):
+            raise ValueError(f"rectangle {r['id']}: its {n} is {val} px, it must be a whole power of two")
+    wpx, hpx = int(round(wpx)), int(round(hpx))
+    rng = np.random.default_rng(r["pattern"]["seed"])
+    img = np.full((hpx, wpx), 225, np.uint8)
+    for _ in range(int(r["pattern"].get("shapes", 220))):
+        g = int(rng.integers(0, 200))
+        x, y = int(rng.integers(0, wpx)), int(rng.integers(0, hpx))
+        size = int(max(3, rng.lognormal(np.log(min(wpx, hpx) / 30), 0.7)))
+        if rng.random() < 0.5:
+            cv2.circle(img, (x, y), size, g, -1, cv2.LINE_AA)
+        else:
+            pts = (np.array([x, y]) + rng.normal(0, size, (int(rng.integers(3, 6)), 2))).astype(np.int32)
+            cv2.fillPoly(img, [pts], g, cv2.LINE_AA)
+    b = max(2, min(wpx, hpx) // 20)
+    img[:b, :] = img[-b:, :] = 20
+    img[:, :b] = img[:, -b:] = 20
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(path), img):
+        raise OSError(f"could not write {path}")
+    return path
 
 
 def spec_hash(spec: dict) -> str:
