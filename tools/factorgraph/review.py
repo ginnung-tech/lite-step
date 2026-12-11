@@ -174,11 +174,16 @@ def _sigma_text(s: dict) -> str:
 
 
 def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc: Path | None = None,
-           project_id: str = "P9001", name: str = "Factor graph review") -> dict:
-    """Write the review into ``out_dir``: ``deck/`` (a project repository with the presentation, when a model
-    is given and the solve is absolute: without control points the solve sits in a local frame the model does
-    not share, and an overlay would show a misregistration that is not the graph's) and ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures."""
-    evidence_path, solution_path, out_dir = Path(evidence_path), Path(solution_path), Path(out_dir)
+           project_id: str = "P9001", name: str = "Factor graph review", model_in_solve_frame: bool = False) -> dict:
+    """Write the review into ``out_dir``: ``deck/`` (a project repository with the presentation) and
+    ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures.
+
+    The deck needs the model and the solve in one frame: an absolute solve (control points), or a model built from
+    this solve's own estimates (``model_in_solve_frame``: a reconstruction from photos alone, whose model is drawn
+    in the frame the solve chose). Otherwise the solve sits in a local frame the model does not share, an overlay
+    would show a misregistration that is not the graph's, and no deck is made (a note slide says why)."""
+    # one absolute base: tools/duck joins a relative picture to its evidence_root again
+    evidence_path, solution_path, out_dir = Path(evidence_path).resolve(), Path(solution_path), Path(out_dir)
     ev = json.loads(evidence_path.read_text(encoding="utf-8"))
     sol = json.loads(solution_path.read_text(encoding="utf-8"))
     est = sol["estimates"]
@@ -187,11 +192,12 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
     base = evidence_path.parent
     slides = []
     deck = photos = None
-    if model_ifc is not None and not ev.get("control"):
+    if model_ifc is not None and not ev.get("control") and not model_in_solve_frame:
         model_ifc = None
         slides.append({"slide": "deck", "kind": "note",
                        "about": "no deck: the evidence has no control points, so the solve is in a local frame "
-                                "and the model (project frame) would not register with the photos"})
+                                "and the model (project frame) would not register with the photos; a model built "
+                                "from this solve's estimates says so (model_in_solve_frame)"})
     if model_ifc is not None:
         from tools.duck import Deck, circle, line, at
         from tools.duck.story import new_repo
@@ -201,8 +207,10 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
     from tools.factorgraph import plots
     from tools.factorgraph import plates as PL
     from tools.factorgraph.graph import CHI2_99
-    size = float(ev["markers"]["size"])
-    plates = PL.fit_plates({k: {kk: np.asarray(vv) for kk, vv in v.items()} for k, v in est.items()}, size)
+    # marker plates are drawn only for evidence with markers (L0); a reconstruction of anything else has none
+    size = float(ev["markers"]["size"]) if ev.get("markers") else None
+    plates = PL.fit_plates({k: {kk: np.asarray(vv) for kk, vv in v.items()} for k, v in est.items()}, size) \
+        if size else {}
     px_err = {p: [float(np.linalg.norm(r["whitened"])) * r["sigma"] for r in rs] for p, rs in rows.items()}
     sigmas = [r["sigma"] for rs in rows.values() for r in rs]
     gate_px = float(np.sqrt(CHI2_99[2]) * np.median(sigmas)) if sigmas else None

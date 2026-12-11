@@ -106,6 +106,19 @@ def test_a_picture_wider_on_one_side_is_a_shortfall_on_that_side_at_that_height_
     assert not [g for g in r["findings"] if g["side"] == "west (-X)" if "side" in g]
 
 
+def test_a_silhouette_the_segmentation_did_not_find_withholds_the_iou_and_says_why():
+    """A photo's not-sky found 0.42 m2 of a 74 m2 model (the L1 Codex run): an IoU of 0 read as disagreement."""
+    frame = Raycaster(scene_of(BODY)).render(SOUTH)
+    labels = [e.label for e in scene_of(BODY).elements]
+    pic = np.zeros((H, W), bool)
+    pic[500:510, 195:205] = True  # a speck where the body stands
+    r = compare(pic, frame.element, frame.depth, SOUTH, labels)
+    assert r["iou"] is None and r["silhouette"]["status"] == "failed"
+    assert "says nothing about the model" in r["silhouette"]["reason"]
+    whole = compare(drawing_silhouette(drawing((-1, 0, 1, 10)), close_px=3), frame.element, frame.depth, SOUTH, labels)
+    assert whole["silhouette"]["status"] == "found" and whole["iou"] > 0.95, "its twin keeps its IoU"
+
+
 def test_what_the_model_lacks_entirely_is_missing_with_its_area():
     img = drawing((-1, 0, 1, 10), (-0.3, 10, 0.3, 13))  # a torch 3 m above the body the model does not have
     f = measure(scene_of(BODY), img)["findings"][0]

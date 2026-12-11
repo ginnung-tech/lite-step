@@ -96,6 +96,11 @@ storey is unnamed; once it is named, pass `wall:north:storey:ground`.
    (`wall.add(*bars)`), never loose on the storey: loose parts flood
    `IfcRelContainedInSpatialStructure` and make the spatial tree unnavigable.
    Nothing raises if you ignore this — the file is simply worse.
+   An `Element(ifc_class=...)` wrapper is an assembly: in the IFC it has **no
+   `Representation`**, and its geometry is on its parts, aggregated under it
+   (`IfcRelAggregates`; an anonymous solid is named `proxy#<n>:<wrapper>`). When
+   you read a compiled model back, take the geometry from products that have a
+   `Representation` and the name from the wrapper they decompose.
 7. **The namespace is restricted.** Imports are limited to `lite_step`, `math`,
    `numpy` and `random`; there is no file I/O. The one sanctioned read is a cleaned mesh named by path and
    hash, `Mesh(asset="meshes/statue.ply", sha256="...")`: a scan belongs in a file, not in the script. A host may install a stricter
