@@ -183,7 +183,7 @@ def write_baseline(spec: dict, summary: dict) -> Path:
     data = {"level": spec["level"], "code": code_version(), "written": time.strftime("%Y-%m-%d"),
             "tolerance": TOLERANCE,
             "groups": {g: {"metrics": row["metrics"]} for g, row in summary["groups"].items()}}
-    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
