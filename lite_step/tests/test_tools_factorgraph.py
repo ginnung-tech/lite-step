@@ -420,6 +420,69 @@ class Sun(unittest.TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(sol.estimates["b"]["p"])), 1.0, delta=1e-3)
 
 
+class Observed(unittest.TestCase):
+    """A graph from named points (no markers): L1's corners and the figure seen through L1's planned cameras, a
+    tower corner's shadow, the figure's size, the place and the time. North and the scale come out."""
+
+    def _doc(self, stated="2026-06-21T15:00:00+02:00"):
+        from tools.factorgraph import se3, sun
+        from tools.factortest import capture as C, scene as S
+        spec = S.load("L1")
+        truth = S.scene_truth(spec)
+        az, el = sun.position(spec["geo"]["latitude"], spec["geo"]["longitude"], spec["sun"]["time"])
+        s = sun.toward_sun(az, el, spec["geo"]["headingDeg"])
+        truth["towerc7shadow"] = truth["towerc7"] - s * (truth["towerc7"][2] / s[2])
+        K = C.intrinsics(spec["image"])
+        rng = np.random.default_rng(5)
+        photos, obs = [], []
+        for cam in C.plan(spec, "C1", 0):
+            photos.append({"id": cam["id"], "K": K.tolist()})
+            uv, z = se3.project_points(K, cam["R"], cam["c"], np.array(list(truth.values())))
+            for (k, _), p, zz in zip(truth.items(), uv, z):
+                if zz > 0 and 0 <= p[0] < 1280 and 0 <= p[1] < 960:
+                    obs.append({"photo": cam["id"], "point": k, "px": (p + rng.normal(0, 0.1, 2)).tolist(),
+                                "sigmaPx": 0.1})
+        a, b = "onestemc7", "onefootc3"
+        return {"photos": photos,
+                "points": {k: {"p": (v + rng.normal(0, 0.15, 3)).tolist()} for k, v in truth.items()},
+                "observations": obs,
+                "lengths": [{"a": a, "b": b, "m": float(np.linalg.norm(truth[a] - truth[b])), "sigma": 0.002,
+                             "source": "the figure's drawing"}],
+                "where": {"latitude": spec["geo"]["latitude"], "longitude": spec["geo"]["longitude"],
+                          "sigmaDeg": 0.001},
+                "when": {"time": stated, "sigmaS": 60},
+                "shadows": [{"caster": "towerc7", "shadow": "towerc7shadow", "sigmaRad": 0.003}]}, truth
+
+    def test_the_figure_gives_scale_and_the_shadow_gives_north(self):
+        from tools.factorgraph import graph as G, observed as O
+        doc, truth = self._doc()
+        g, rep = O.build(doc, log=lambda *_: None)
+        self.assertEqual(rep["photosPlaced"], 8)
+        sol = G.solve(g)
+        self.assertTrue(sol.converged)
+        est = {k: v["p"] for k, v in sol.estimates.items() if "p" in v}
+        tower_h = float(np.linalg.norm(est["towerc7"] - est["towerc3"]))
+        self.assertAlmostEqual(tower_h, 8.0, delta=0.03, msg="the 1 m figure scales an 8 m tower")
+        # the frame is the first photo's initial pose, a little off the truth's: the solved +Y's bearing is the
+        # truth's 20 deg plus where that +Y points in the truth frame
+        from tools.factorgraph import se3
+        ks = list(truth)
+        _, R, _ = se3.umeyama(np.array([est[k] for k in ks]), np.array([truth[k] for k in ks]), with_scale=True)
+        y_in_truth = R @ [0.0, 1.0, 0.0]
+        expected = 20.0 + float(np.degrees(np.arctan2(y_in_truth[0], y_in_truth[1])))
+        h = float(sol.estimates["heading"]["v"][0]) % 360
+        sigma = float(np.sqrt(sol.covariance["heading"][0, 0]))
+        self.assertLess(sigma, 1.0, "one shadow pins north to under a degree")
+        self.assertLess(abs(h - expected), 3 * sigma, f"north from the shadow: {h:.2f} against {expected:.2f} deg")
+
+    def test_shadows_without_a_place_and_a_time_are_refused(self):
+        from tools.factorgraph import observed as O
+        doc, _ = self._doc()
+        doc.pop("when")
+        with self.assertRaises(ValueError):
+            O.build(doc, log=lambda *_: None)
+
+
 class SceneL3(unittest.TestCase):
     def test_between_30_and_70_percent_of_the_sphere_stands_above_ground_and_seeds_differ(self):
         from tools.factortest import scene as S

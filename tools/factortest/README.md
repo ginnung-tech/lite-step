@@ -150,6 +150,16 @@ north and the vertical; it gives no scale (a shadow's length is in proportion to
 place shows as a residual, never as a silent turn of the model. A spec without a time (L0) keeps its `pitch` and
 `yaw`.
 
+### A graph from named points: `tools/factorgraph/observed.py`
+
+`model.py` builds its graph from printed markers. For anything else, write the points you found as
+`observations.json` (photos with K, initial points in the frame you chose, pixel observations with their sigma,
+`lengths` such as the tape or two corners of the figure, `where`, `when`, and `shadows`: a point and where its
+shadow falls) and `observed.model(path)` solves it: SQPnP places each photo with four or more points, the first
+placed photo fixes the frame, lengths give the scale, and with a place, a time and a shadow the heading comes out
+with its sigma (on L1's geometry one tower-corner shadow gives north to about 0.4 deg). The module's docstring has
+the file's shape.
+
 ## L3: a sphere sunk in the ground
 
 A sphere of radius 3 m with 30 to 70% of its height above ground, the fraction drawn per seed
