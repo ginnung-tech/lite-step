@@ -21,9 +21,11 @@ def _chi2_bounds(dof: int, n: int, p: float = 0.95) -> tuple[float, float]:
     return float(chi2.ppf(a, dof * n) / n), float(chi2.ppf(1.0 - a, dof * n) / n)
 
 
-def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None = None) -> dict:
+def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None = None,
+             plates: dict | None = None) -> dict:
     """``truth``: {"cameras": {node id: {"R","c"}}, "points": {node id: xyz}}. ``checkpoint``: {"node", "p"}, a
-    control point held out of the solve. Returns the metrics, each with its value (None when it does not apply,
+    control point held out of the solve. ``plates``: the resulting model's plates (tools/factorgraph/plates.py),
+    compared corner by corner with the true markers. Returns the metrics, each with its value (None when it does not apply,
     with the reason)."""
     est = solution.estimates
     cams = [c for c in truth["cameras"] if c in est]
@@ -53,6 +55,15 @@ def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None =
         "completeness": len(pts) / max(1, len(truth["points"])),
         "camerasSolved": len(cams) / max(1, len(truth["cameras"])),
     }
+    if plates:
+        errs = [float(np.linalg.norm(to_truth(pl["corners"][k]) - truth["points"][f"m{m}c{k}"]))
+                for m, pl in plates.items() for k in range(4) if f"m{m}c{k}" in truth["points"]]
+        out["plateCornerErrorMedianM"] = float(np.median(errs)) if errs else None
+        out["plateCornerErrorP95M"] = float(np.percentile(errs, 95)) if errs else None
+        out["plates"] = len(plates)
+    else:
+        out["plateCornerErrorMedianM"] = out["plateCornerErrorP95M"] = None
+        out["plates"] = 0
     inl = [r for r in solution.residuals if r.get("enabled")]
     out["inlierShare"] = sum(1 for r in inl if r["inlier"]) / max(1, len(inl))
     if checkpoint is not None and checkpoint["node"] in est:

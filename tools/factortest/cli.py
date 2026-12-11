@@ -107,7 +107,13 @@ def _review(run_dir: Path) -> int:
         build.mkdir(parents=True, exist_ok=True)
         target = build / "output.ifc"
         if not target.is_file() or target.stat().st_mtime < script.stat().st_mtime:
-            proc = subprocess.run([sys.executable, str(script)], cwd=build, capture_output=True, text=True)
+            # compile_main writes beside its script: compile a copy in the cache, never in scenes/
+            import os
+            import shutil
+            copy = build / "model.py"
+            shutil.copyfile(script, copy)
+            env = {**os.environ, "PYTHONPATH": str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+            proc = subprocess.run([sys.executable, str(copy)], cwd=build, capture_output=True, text=True, env=env)
             if proc.returncode != 0 or not target.is_file():
                 print(f"the model of {rec['level']} did not compile (the deck is skipped; the slides are not):\n"
                       f"{proc.stderr[-2000:]}")

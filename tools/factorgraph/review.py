@@ -49,7 +49,7 @@ def _photo_rows(solution: dict) -> dict:
 
 
 def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *, worst: int = 3,
-          zoom: int = 16, half: int = 6, panel: np.ndarray | None = None) -> None:
+          zoom: int = 16, half: int = 6, panel: np.ndarray | None = None, shapes: list | None = None) -> None:
     """The slide's picture: a legend on top; the photo with every corner circled by its verdict and its residual
     drawn ``MAGNIFY`` times longer; underneath, the ``worst`` corners zoomed ``zoom`` times (nearest neighbour)
     with the detected pixel (blue x) and the solved graph's projection (green +)."""
@@ -59,6 +59,9 @@ def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *
     if im is None:
         raise FileNotFoundError(picture)
     photo = im.copy()
+    for poly, colour, closed in shapes or []:
+        pts = np.round(np.asarray(poly)).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(photo, [pts], closed, colour, 1, cv2.LINE_AA)
     for it in items:
         (u, v), (pu, pv) = it["px"], it["proj"]
         col = (60, 200, 40) if it["inlier"] else (40, 40, 230)
@@ -72,10 +75,17 @@ def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *
     W = photo.shape[1]
     text = [title, *lines,
             f"Circles: detected corners (green inside the 99% gate, red outside); orange: residual x{MAGNIFY:.0f}. "
-            f"Zooms x{zoom}: blue x detected, green + solved projection."]
-    legend = np.full((26 * len(text) + 10, W, 3), 255, np.uint8)
-    for i, t in enumerate(text):
-        cv2.putText(legend, t[:150], (8, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+            f"Zooms x{zoom}: blue x detected, green + solved projection."
+            + (" Teal: the resulting model's plates; magenta: a 0.25 m cube on each (a pose check, not evidence)."
+               if shapes else "")]
+    width = max(40, (W - 16) // 10)  # characters per line at this font
+    wrapped = []
+    for t in text:
+        import textwrap
+        wrapped.extend(textwrap.wrap(t, width) or [""])
+    legend = np.full((26 * len(wrapped) + 10, W, 3), 255, np.uint8)
+    for i, t in enumerate(wrapped):
+        cv2.putText(legend, t, (8, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
     parts = [legend, photo]
     ranked = sorted(items, key=lambda i: -float(np.linalg.norm(i["whitened"])))[:worst]
     crops = []
@@ -121,7 +131,10 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
         deck = Deck(repo, title=name, evidence_root=base, by="factorgraph review")
         photos = deck.layer("evidence-photos", "The photos, through their solved cameras")
     from tools.factorgraph import plots
+    from tools.factorgraph import plates as PL
     from tools.factorgraph.graph import CHI2_99
+    size = float(ev["markers"]["size"])
+    plates = PL.fit_plates({k: {kk: np.asarray(vv) for kk, vv in v.items()} for k, v in est.items()}, size)
     px_err = {p: [float(np.linalg.norm(r["whitened"])) * r["sigma"] for r in rs] for p, rs in rows.items()}
     sigmas = [r["sigma"] for rs in rows.values() for r in rs]
     gate_px = float(np.sqrt(CHI2_99[2]) * np.median(sigmas)) if sigmas else None
@@ -151,11 +164,23 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                  f"largest whitened residual {worst:.2f} sigma; {out_of_gate} outside the 99% gate; "
                  f"lines drawn {MAGNIFY:.0f}x their length"]
         png = out_dir / "slides" / f"{pid}.png"
+        shapes = []
+        for pl in plates.values():
+            top = pl["corners"] + size * pl["R"][:, 2]
+            P = np.concatenate([pl["corners"], top])
+            uvp, zp = se3.project_points(K, R, c, P)
+            if (zp <= 0).any():
+                continue
+            shapes.append((uvp[:4], (160, 160, 0), True))
+            shapes.append((uvp[4:], (200, 0, 200), True))
+            for k in range(4):
+                shapes.append((np.stack([uvp[k], uvp[4 + k]]), (200, 0, 200), False))
         others = [v for p, vs in px_err.items() if p != pid for v in vs]
         panel = plots.box_plot([(pid, px_err.get(pid, [])), ("other photos", others)],
                                title="Residual per corner", unit="px", limit=gate_px,
                                limit_label="99% gate", context={"other photos"}, size=(360, 480))
-        _draw(picture, items, png, f"{pid}: detected corners and the solved graph's residuals", lines, panel=panel)
+        _draw(picture, items, png, f"{pid}: detected corners and the solved graph's residuals", lines, panel=panel,
+              shapes=shapes)
         slide = {"slide": pid, "kind": "photo", "picture": str(png), "factors": len(items), "chi2": chi2,
                  "chi2Share": chi2 / max(total_chi2, 1e-12), "worstWhitened": worst, "outsideGate": out_of_gate}
         slides.append(slide)
@@ -169,7 +194,8 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                 end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
                 notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
                 notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
-            deck.frame(f"photo-{pid}", f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
+            import re
+            deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
                        through=ref, opacity=0.5, notes=notes)
     # The overview: points with their uncertainty, control points with their residuals.
     cov = sol.get("covariance", {})

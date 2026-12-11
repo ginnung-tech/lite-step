@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from tools.factorgraph import model as M
+from tools.factorgraph import plates as PL
 from tools.factortest import evaluate as EV
 from tools.factortest import noise as N
 from tools.factortest import projection as PC
@@ -30,12 +31,13 @@ EVIDENCE_MIXES = ("E1", "E5")
 
 #: lower is better; the ratchet compares each group's median over seeds with the baseline's
 RATCHET_LOWER = ("cameraPositionRmseM", "cameraRotationMeanDeg", "pointErrorMedianM", "pointErrorP95M",
-                 "checkpointErrorM")
+                 "checkpointErrorM", "plateCornerErrorMedianM", "plateCornerErrorP95M")
 #: higher is better
 RATCHET_HIGHER = ("completeness", "camerasSolved")
 TOLERANCE = 0.10      # relative slack over the baseline
 ABS_SLACK = {"cameraPositionRmseM": 1e-4, "cameraRotationMeanDeg": 1e-3, "pointErrorMedianM": 1e-4,
-             "pointErrorP95M": 1e-4, "checkpointErrorM": 1e-4, "completeness": 1e-9, "camerasSolved": 1e-9}
+             "pointErrorP95M": 1e-4, "checkpointErrorM": 1e-4, "plateCornerErrorMedianM": 1e-4,
+             "plateCornerErrorP95M": 1e-4, "completeness": 1e-9, "camerasSolved": 1e-9}
 
 
 def code_version() -> dict:
@@ -75,7 +77,8 @@ def evidence_for(spec: dict, set_dir: Path, rs: dict, mix: str, tier: str, seed:
     return ev, held
 
 
-def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path, *, log=print) -> dict:
+def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path, *, log=print,
+            compile_models: bool = True) -> dict:
     run_id = f"{spec['level']}.{capture}.{mix}.{tier}.s{seed}"
     out = root / run_id
     set_dir = R.render(spec, capture, seed, log=log)
@@ -100,7 +103,13 @@ def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path
         truth = {"cameras": {c["id"]: {"R": c["R_project_cam"], "c": c["centre"]} for c in rs["cameras"]},
                  "points": S.truth_points(spec["board"], rs["printScale"])}
         cp = {"node": held[0]["node"], "p": held[0]["true"]} if held else None
-        metrics = EV.evaluate(sol, truth, absolute=(mix == "E5"), checkpoint=cp)
+        plates = PL.fit_plates(sol.estimates, spec["board"]["markerSize"])
+        script = PL.write_model(plates, out / "model" / "model.py", name=f"{run_id}: the resulting model")
+        model_ifc = PL.compile_model(script, REPO) if compile_models else None
+        metrics = EV.evaluate(sol, truth, absolute=(mix == "E5"), checkpoint=cp, plates=plates)
+        rec["resultingModel"] = {"script": str(script.relative_to(out)),
+                                 "ifc": str(model_ifc.relative_to(out)) if model_ifc else None,
+                                 "plates": len(plates)}
         rec.update({"evidenceHash": sol.evidence_hash, "solveVersion": sol.version, "frontEnd": report,
                     "solve": {"message": sol.message, "iterations": sol.iterations, "converged": sol.converged,
                               "settings": sol.settings}, "metrics": metrics})
