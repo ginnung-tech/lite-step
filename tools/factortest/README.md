@@ -150,6 +150,17 @@ north and the vertical; it gives no scale (a shadow's length is in proportion to
 place shows as a residual, never as a silent turn of the model. A spec without a time (L0) keeps its `pitch` and
 `yaw`.
 
+The rendered shadow must fall where that sun puts it, or an agent that reads the shadows perfectly solves for the
+wrong clock. `python tools/factortest/cli.py shadow-check --level L3 --variant textured` renders the set a second
+time with the shadow off (their ratio is the rendered shadow, whatever the texture) and compares it with the
+sphere's shadow in closed form: it reports where the rendered edge sits against the true one (`edgeOffsetM`) and
+the clock offset that fits the rendered shadow best (`bestClockS`, at most 20 s to pass). With Godot's defaults
+the edge sat 2 cm in (89 s). `render.gd` now uses one orthogonal shadow map (16384, over `shadowMaxDistance`,
+60 m), a hard filter and no normal bias (it moves the lookup along the receiver's normal: 0.6 still put the edge
+5 mm in). Acne needs no bias either: the ground casts no shadow and every other mesh casts from its back faces only,
+through a shadow-only twin with its front faces culled (L3: the edge within 1 mm, 6 s, 0.998 of ground pixels
+agreeing; L0's projection check unchanged).
+
 ### A graph from named points: `tools/factorgraph/observed.py`
 
 `model.py` builds its graph from printed markers. For anything else, write the points you found as

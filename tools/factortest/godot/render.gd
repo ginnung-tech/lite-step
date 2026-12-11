@@ -139,7 +139,17 @@ func _build(world: Node3D) -> void:
 	var s: Dictionary = job["sun"]
 	sun.rotation_degrees = Vector3(float(s["pitch"]), float(s["yaw"]), 0.0)
 	sun.light_energy = float(s.get("energy", 1.0))
-	sun.shadow_enabled = true
+	sun.shadow_enabled = bool(s.get("shadow", true))  # false: the shadow check's unshadowed twin
+	# The shadow edge must lie where the sun puts it (shadow_check.py): Godot's defaults (bias 0.1, normal bias 1.0,
+	# four PSSM splits over 100 m, a 4096 map, soft PCF) pull the edge about 2 cm in, which an agent reads as the
+	# sun 89 s later. One orthogonal map over the scene, a hard edge and no normal bias (it moves the receiver's lookup
+	# along its normal, which is what pulled the edge in). Nothing needs a bias against acne: the ground casts no
+	# shadow and everything else casts from its back faces only (_cast_from_back).
+	sun.shadow_bias = float(s.get("shadowBias", 0.02))
+	sun.shadow_normal_bias = float(s.get("shadowNormalBias", 0.0))
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = float(s.get("shadowMaxDistance", 60.0))
+	sun.shadow_blur = 0.0
 	world.add_child(sun)
 
 	# The ground: always present, textured with FastNoiseLite so it has features at capture distance.
@@ -165,6 +175,8 @@ func _build(world: Node3D) -> void:
 	var ground := MeshInstance3D.new()
 	ground.name = "ground"
 	ground.mesh = gp
+	# The ground casts no shadow (nothing lies under it): a plane at a low sun shadowing itself is where the acne was.
+	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	world.add_child(ground)
 
 	# Textured quads (L0: the marker board; L1: the building's walls and roofs, each with its basis). PlaneMesh lies in XZ facing +Y; its UV (0, 0) is the -X, -Z
@@ -196,6 +208,7 @@ func _build(world: Node3D) -> void:
 			mi.basis = Basis(_v3(b[0]), _v3(b[1]), _v3(b[2]))
 		mi.position = _v3(q["centre"])
 		world.add_child(mi)
+		_cast_from_back(world, mi)
 
 	# Spheres (L3): a SphereMesh fine enough that its outline is within about a millimetre of the true sphere
 	# (256 segments: the chord sags r(1 - cos(pi/256)), 0.2 mm at r = 3 m), its picture wrapped equirectangular.
@@ -223,3 +236,20 @@ func _build(world: Node3D) -> void:
 		smi.mesh = smesh
 		smi.position = _v3(sp["centre"])
 		world.add_child(smi)
+		_cast_from_back(world, smi)
+
+
+# A mesh casts its shadow from its back faces only: a twin drawn into the shadow map alone, front faces culled. A
+# face the sun lights then never shadows itself (no acne, so no bias that moves the edge), and a closed solid's
+# shadow is still bounded by its full silhouette, where its lit and unlit faces meet.
+func _cast_from_back(world: Node3D, mi: MeshInstance3D) -> void:
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var twin := MeshInstance3D.new()
+	twin.name = mi.name + "-shadow"
+	twin.mesh = mi.mesh
+	twin.transform = mi.transform
+	var m := StandardMaterial3D.new()
+	m.cull_mode = BaseMaterial3D.CULL_FRONT
+	twin.material_override = m
+	twin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	world.add_child(twin)
