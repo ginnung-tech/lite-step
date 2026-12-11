@@ -7,10 +7,13 @@
   "evidence": ["E1", "E5"],
   "noise": ["T0", "T1"],
   "image": {"width": 1280, "height": 960, "fovY": 50.0},
-  "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979",
-          "note": "a stand-in anchor: L1 does not use geo"},
+  "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979", "headingDeg": 20.0,
+          "note": "the place the sun is computed for; headingDeg is the compass bearing of the project's +Y (truth only: the handoff gives the place and the time, never the heading)"},
   "ground": {"size": 120.0, "texturePx": 1024, "tiles": 24, "frequency": 0.02},
-  "sun": {"pitch": -50.0, "yaw": 30.0, "energy": 1.0},
+  "sun": {"time": "2026-06-21T15:00:00+02:00", "energy": 1.0,
+          "note": "the sun of geo at this time (tools/factorgraph/sun.py): azimuth 222.9, elevation 52.1 deg"},
+  "scaleFigure": {"at": [-3.0, -4.0], "height": 1.0, "sigma": 0.002,
+                  "note": "a figure '1' 1 m tall beside the building: the scale a person can read off a photo"},
   "boxesNote": "a long low block (8 x 4 m, 4 m high) and an upright one (4 x 4 m, 8 m high) against its end, set 2 m to one side so no view of the building looks like another; where the tower stands against the hall's end wall, that wall keeps only the part in the open (spans). Every face is textured with its own pattern; sizes in whole powers of two of texels at pxPerMetre (the renderer's mipmaps).",
   "variants": {
     "church": {
@@ -30,7 +33,7 @@
     "C2": {"photos": 6, "distance": [16.0, 28.0], "eyeHeight": [1.5, 1.8], "targetJitter": 0.8, "targetHeight": 3.0,
            "rollDeg": 2.0, "azimuth": "random"}
   },
-  "handoff": {"about": "Photos of a building, taken walking round it."},
+  "handoff": {"about": "Photos of a building, taken walking round it.", "clockSigmaS": 60, "geoSigmaDeg": 0.001},
   "tape": {"between": ["hallc0", "hallc1"], "sigma": 0.01,
            "what": "along the foot of the building's longest wall, from corner to corner",
            "note": "E1's scale: one tape measurement, drawn with its sigma per seed"},

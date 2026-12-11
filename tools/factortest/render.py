@@ -51,6 +51,7 @@ def _harness_hash() -> str:
     for name in ("render.py", "scene.py", "capture.py"):
         h.update((HERE / name).read_bytes())
     h.update((HERE.parent / "factorgraph" / "se3.py").read_bytes())  # the camera poses and frames
+    h.update((HERE.parent / "factorgraph" / "sun.py").read_bytes())  # where the sun stands
     g = os.environ.get("GODOT_BIN")
     if g and Path(g).is_file():  # the Godot build: its name and size
         h.update(f"{Path(g).name}:{Path(g).stat().st_size}".encode())
@@ -98,14 +99,23 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         scale = S.print_scale(spec, seed)
         quads = [_quad(b["id"], S.board_image(b, out / "board.png"), out / "board.mips", [W * scale, H * scale],
                        [0.0, 0.0, b["height"]])]
-    truth = S.scene_truth(spec, scale)
+    spheres = []
+    if "sphere" in spec:
+        st = S.sphere_truth(spec, seed)
+        png = S.sphere_image(spec, out / f"{spec['sphere']['id']}.png")
+        spheres.append({"id": spec["sphere"]["id"], "radius": st["radius"], "image": str(png),
+                        "mips": S.mip_chain(png, out / f"{spec['sphere']['id']}.mips"),
+                        "centre": se3.project_to_godot(st["centre"]).tolist()})
+    light = S.sun_light(spec)
+    truth = S.scene_truth(spec, scale, seed)
     check_ids = sorted(truth)
     job = {
         "out": str(out),
         "image": spec["image"],
-        "sun": spec["sun"],
+        "sun": {k: light[k] for k in ("pitch", "yaw", "energy")},
         "ground": {**spec["ground"], "seed": seed},
         "quads": quads,
+        "spheres": spheres,
         "cameras": [dict(zip(("basis", "origin"), _godot_camera(p["R"], p["c"])), id=p["id"]) for p in planned],
         "checkPoints": [se3.project_to_godot(truth[k]).tolist() for k in check_ids],
     }
@@ -134,7 +144,9 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
                      "distortion": None, "R_project_cam": R.tolist(), "centre": c.tolist(),
                      "checkPixelsGodot": r["checkPixels"], "checkBehind": r["checkBehind"]})
     (out / "scene.json").write_text(json.dumps({
-        "spec": spec, "seed": seed, "capture": capture, "geo": spec["geo"], "printScale": scale,
+        "spec": spec, "seed": seed, "capture": capture, "geo": spec["geo"], "printScale": scale, "sun": light,
+        "sphere": ({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in S.sphere_truth(spec, seed).items()}
+                   if "sphere" in spec else None),
         "T_project_godot": np.block([[se3.R_PROJECT_GODOT, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(),
         "godot": raw["godot"]}, indent=1), encoding="utf-8")
     # cameras.json marks the set complete: written last, and whole (a rename), so an interrupted render is redone

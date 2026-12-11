@@ -159,7 +159,8 @@ def _conventions_check(spec: dict, set_dir: Path) -> dict:
     from tools.factorgraph import se3
     from tools.factortest import projection as PC
     rs = R.load_set(set_dir)
-    truth = S.scene_truth(spec)
+    seed = json.loads((set_dir / "scene.json").read_text(encoding="utf-8"))["seed"]
+    truth = S.scene_truth(spec, 1.0, seed)
     P = np.stack([truth[k] for k in rs["checkPoints"]])
     errs, inside = [], True
     w, h = spec["image"]["width"], spec["image"]["height"]
@@ -175,15 +176,17 @@ def _conventions_check(spec: dict, set_dir: Path) -> dict:
 
 
 def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
-    """One render set as a person would hand it over (E1): the photos under neutral names, each with its K,
-    and one tape measurement with its sigma. No poses, no truth: those stay in the render cache."""
+    """One render set as a person would hand it over (E1): the photos under neutral names, each with its K; the
+    tape (one measurement with its sigma) when the scene has one; the figure's drawing when one stands there; the
+    place and the time the photos were taken (the sun's, with the clock's and the place's own sigmas), never the
+    heading. No poses, no truth: those stay in the render cache."""
     import shutil
 
     import numpy as np
 
     from tools.factortest import noise as N
     if not S.has_boxes(spec):
-        raise SystemExit("handoff is built for scenes of blocks (L1)")
+        raise SystemExit("handoff is built for scenes of solids (L1 on)")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty")
     d = R.render(spec, capture, seed)
@@ -201,21 +204,35 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
         shutil.copyfile(src, out / "photos" / name)
         ev_photos.append({"id": f"photo-{i + 1:02d}", "image": f"photos/{name}", "K": np.asarray(c["K"]).tolist(),
                           "distortion": None, "size": c["size"]})
-    t = spec["tape"]
-    truth = S.scene_truth(spec)
-    true_len = float(np.linalg.norm(truth[t["between"][0]] - truth[t["between"][1]]))
-    measured = true_len + float(np.random.default_rng([30_000, seed]).normal(0.0, t["sigma"]))
+    truth = S.scene_truth(spec, 1.0, seed)
     ev = {
         "about": spec["handoff"]["about"] + " K is OpenCV's (the centre of the top-left pixel is (0, 0)); no lens "
                  "distortion. Nothing else is known: no camera poses, no GPS, no survey.",
         "photos": ev_photos,
-        "tape": {"what": t["what"], "lengthM": round(measured, 4),
-                 "sigmaM": t["sigma"]},
-        "frame": "Build the model in a right-handed frame with Z up, metres; put its origin and heading where you "
-                 "like and say where.",
     }
+    said = []
+    if "tape" in spec:
+        t = spec["tape"]
+        true_len = float(np.linalg.norm(truth[t["between"][0]] - truth[t["between"][1]]))
+        measured = true_len + float(np.random.default_rng([30_000, seed]).normal(0.0, t["sigma"]))
+        ev["tape"] = {"what": t["what"], "lengthM": round(measured, 4), "sigmaM": t["sigma"]}
+        said.append(f"tape {measured:.4f} m")
+    if "scaleFigure" in spec:
+        ev["figure"] = {**S.figure_drawing(spec), "sigmaM": spec["scaleFigure"].get("sigma", 0.002),
+                        "note": "made to these sizes; sigmaM is the maker's tolerance on each"}
+        said.append("figure '1'")
+    if "time" in spec["sun"]:
+        h = spec["handoff"]
+        g = spec["geo"]
+        ev["where"] = {"latitude": g["latitude"], "longitude": g["longitude"], "sigmaDeg": h.get("geoSigmaDeg", 0.001),
+                       "note": "from the phone, for the whole walk"}
+        ev["when"] = {"time": spec["sun"]["time"], "sigmaS": h.get("clockSigmaS", 60),
+                      "note": "the phone's clock, for the whole walk; the sky was clear"}
+        said.append(f"place and time {spec['sun']['time']}")
+    ev["frame"] = ("Build the model in a right-handed frame with Z up, metres; put its origin and heading where you "
+                   "like and say where. If you can tell where north is, give the compass bearing of your +Y.")
     (out / "evidence.json").write_text(json.dumps(ev, indent=1), encoding="utf-8")
-    print(f"handoff: {len(ev_photos)} photos, tape {measured:.4f} m -> {out}")
+    print(f"handoff: {len(ev_photos)} photos, {', '.join(said) or 'nothing else'} -> {out}")
     print(f"(the truth stays in the render cache: {d})")
     return 0
 

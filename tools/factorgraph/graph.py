@@ -10,6 +10,14 @@ compared.
 Built so far (L0): camera pose (SE(3), the camera centre and a rotation perturbation in the tangent space), tie /
 marker / control point (R^3); reprojection, control prior, gauge prior and marker size factors. Intrinsics are
 known (fixed) at L0 and say so in the output.
+
+Facts of the place and the day (L1 on): ``length`` (a tape, or a figure of known height: |a - b| = metres);
+``heading`` (the compass bearing of the project's +Y, degrees), ``clock`` (seconds after the stated time) and
+``geo`` (latitude, longitude in degrees) are nodes, each with its prior (``heading_prior``, ``clock_prior``,
+``geo_prior``), so a wrong clock or place shows as a residual like any other evidence. ``sun_shadow`` ties a
+point that casts a shadow and the point its shadow falls on to the sun's direction at that place and time
+(``tools/factorgraph/sun.py``): the unit vector from the shadow to the caster minus the unit vector toward the sun
+in the project frame, in radians. It fixes the heading (north) and the vertical; it does not give scale.
 """
 
 from __future__ import annotations
@@ -21,9 +29,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
-NODE_TYPES = ("camera_pose", "tie_point", "marker_point", "control_point")
-FACTOR_TYPES = ("reprojection", "control_prior", "gauge_prior", "marker_size")
-DOF = {"camera_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3}
+NODE_TYPES = ("camera_pose", "tie_point", "marker_point", "control_point", "heading", "clock", "geo")
+FACTOR_TYPES = ("reprojection", "control_prior", "gauge_prior", "marker_size", "length", "heading_prior",
+                "clock_prior", "geo_prior", "sun_shadow")
+DOF = {"camera_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3, "heading": 1, "clock": 1, "geo": 2}
+#: nodes held as plain vectors (degrees or seconds), not as points
+SCALAR_NODES = ("heading", "clock", "geo")
 CHI2_99 = {1: 6.635, 2: 9.210, 3: 11.345, 6: 16.812}
 HUBER_K = 1.345  # in sigmas: 95% efficiency on Gaussian residuals
 
@@ -33,7 +44,7 @@ class Node:
     id: str
     type: str
     evidence: list[str]
-    #: camera_pose: {"R": 3x3 R_project_cam, "c": centre}; points: {"p": xyz}
+    #: camera_pose: {"R": 3x3 R_project_cam, "c": centre}; points: {"p": xyz}; heading, clock, geo: {"v": [..]}
     value: dict
 
     def __post_init__(self):
@@ -46,7 +57,9 @@ class Factor:
     id: str
     type: str
     nodes: list[str]
-    #: reprojection: pixel [u, v]; control_prior: xyz; gauge_prior: {"R", "c"}; marker_size: metres
+    #: reprojection: pixel [u, v]; control_prior: xyz; gauge_prior: {"R", "c"}; marker_size, length: metres;
+    #: heading_prior: degrees; clock_prior: seconds; geo_prior: [lat, lon] degrees; sun_shadow: {"when": ISO
+    #: time with offset} (nodes: heading, clock, geo, caster, shadow)
     measurement: object
     sigma: float
     source: str
@@ -118,6 +131,68 @@ def _marker_size_factor(gtsam, noise, ka, kb, length):
     return gtsam.CustomFactor(noise, [ka, kb], error)
 
 
+def _scalar_prior_factor(gtsam, noise, k, value, wrap=False):
+    """A prior on a vector node (heading, clock, geo); ``wrap``: the difference is an angle in degrees."""
+    m = np.atleast_1d(np.asarray(value, dtype=np.float64))
+
+    def error(this, values, jacobians):
+        d = values.atVector(this.keys()[0]) - m
+        if wrap:
+            d = (d + 180.0) % 360.0 - 180.0
+        if jacobians is not None:
+            jacobians[0] = np.eye(len(m))
+        return d
+    return gtsam.CustomFactor(noise, [k], error)
+
+
+def sun_shadow_residual(heading: float, clock: float, geo, caster, shadow, when: str) -> np.ndarray:
+    """The ``sun_shadow`` residual (radians): unit(caster - shadow) minus the unit vector toward the sun."""
+    from tools.factorgraph import sun
+
+    az, el = sun.position(float(geo[0]), float(geo[1]), when, float(clock))
+    d = np.asarray(caster, float) - np.asarray(shadow, float)
+    return d / max(float(np.linalg.norm(d)), 1e-12) - sun.toward_sun(az, el, float(heading))
+
+
+def _sun_shadow_factor(gtsam, noise, keys5, when):
+    """unit(caster - shadow) = toward the sun at (geo, stated time + clock), in a frame at ``heading``.
+    Analytic Jacobians for the points and the heading; the clock and geo ones by central differences (the solar
+    formula is smooth: 1 s and 1e-5 deg steps)."""
+    from tools.factorgraph import sun
+
+    def error(this, values, jacobians):
+        k = this.keys()
+        psi = float(values.atVector(k[0])[0])
+        clk = float(values.atVector(k[1])[0])
+        geo = values.atVector(k[2])
+        P, Q = np.asarray(values.atPoint3(k[3])), np.asarray(values.atPoint3(k[4]))
+        r = sun_shadow_residual(psi, clk, geo, P, Q, when)
+        if jacobians is not None:
+            d = P - Q
+            n = max(float(np.linalg.norm(d)), 1e-12)
+            u = d / n
+            Ju = (np.eye(3) - np.outer(u, u)) / n
+            az, el = sun.position(float(geo[0]), float(geo[1]), when, clk)
+            a, e = np.radians(az - psi), np.radians(el)
+            # d(toward_sun)/d(heading in degrees)
+            ds_dpsi = -np.radians(1.0) * np.array([np.cos(a) * np.cos(e), -np.sin(a) * np.cos(e), 0.0])
+            jacobians[0] = (-ds_dpsi).reshape(3, 1)
+            jc = (sun_shadow_residual(psi, clk + 1.0, geo, P, Q, when)
+                  - sun_shadow_residual(psi, clk - 1.0, geo, P, Q, when)) / 2.0
+            jacobians[1] = jc.reshape(3, 1)
+            jg = np.zeros((3, 2))
+            for i in range(2):
+                dg = np.zeros(2)
+                dg[i] = 1e-5
+                jg[:, i] = (sun_shadow_residual(psi, clk, geo + dg, P, Q, when)
+                            - sun_shadow_residual(psi, clk, geo - dg, P, Q, when)) / 2e-5
+            jacobians[2] = jg
+            jacobians[3] = Ju
+            jacobians[4] = -Ju
+        return r
+    return gtsam.CustomFactor(noise, list(keys5), error)
+
+
 def _build(graph: Graph):
     import gtsam
 
@@ -127,6 +202,9 @@ def _build(graph: Graph):
             k = gtsam.symbol("x", i)
             initial.insert(k, gtsam.Pose3(gtsam.Rot3(np.asarray(node.value["R"], dtype=np.float64)),
                                           np.asarray(node.value["c"], dtype=np.float64)))
+        elif node.type in SCALAR_NODES:
+            k = gtsam.symbol("s", i)
+            initial.insert(k, np.atleast_1d(np.asarray(node.value["v"], dtype=np.float64)))
         else:
             k = gtsam.symbol("p", i)
             initial.insert(k, np.asarray(node.value["p"], dtype=np.float64))
@@ -152,8 +230,12 @@ def _build(graph: Graph):
             m = f.measurement
             g = gtsam.PriorFactorPose3(keys[f.nodes[0]], gtsam.Pose3(gtsam.Rot3(np.asarray(m["R"], dtype=float)),
                                                                      np.asarray(m["c"], dtype=float)), noise)
-        elif f.type == "marker_size":
+        elif f.type in ("marker_size", "length"):
             g = _marker_size_factor(gtsam, noise, keys[f.nodes[0]], keys[f.nodes[1]], float(f.measurement))
+        elif f.type in ("heading_prior", "clock_prior", "geo_prior"):
+            g = _scalar_prior_factor(gtsam, noise, keys[f.nodes[0]], f.measurement, wrap=f.type == "heading_prior")
+        elif f.type == "sun_shadow":
+            g = _sun_shadow_factor(gtsam, noise, [keys[n] for n in f.nodes], f.measurement["when"])
         else:
             raise ValueError(f.type)
         fg.add(g)
@@ -162,7 +244,8 @@ def _build(graph: Graph):
 
 
 def _dim(f: Factor) -> int:
-    return {"reprojection": 2, "control_prior": 3, "gauge_prior": 6, "marker_size": 1}[f.type]
+    return {"reprojection": 2, "control_prior": 3, "gauge_prior": 6, "marker_size": 1, "length": 1,
+            "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3}[f.type]
 
 
 @dataclass
@@ -189,7 +272,7 @@ class Solution:
         est = {}
         for k, v in self.estimates.items():
             est[k] = {"R": np.asarray(v["R"]).tolist(), "c": np.asarray(v["c"]).tolist()} if "R" in v \
-                else {"p": np.asarray(v["p"]).tolist()}
+                else {"v": np.asarray(v["v"]).tolist()} if "v" in v else {"p": np.asarray(v["p"]).tolist()}
         cov = {k: np.asarray(v).tolist() for k, v in self.covariance.items()}
         return {"version": self.version, "evidenceHash": self.evidence_hash, "settings": self.settings,
                 "estimates": est, "covariance": cov, "residuals": self.residuals, "cost": self.cost,
@@ -218,6 +301,8 @@ def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
         if node.type == "camera_pose":
             P = result.atPose3(keys[nid])
             estimates[nid] = {"R": np.asarray(P.rotation().matrix()), "c": np.asarray(P.translation())}
+        elif node.type in SCALAR_NODES:
+            estimates[nid] = {"v": np.asarray(result.atVector(keys[nid]))}
         else:
             estimates[nid] = {"p": np.asarray(result.atPoint3(keys[nid]))}
     covariance = {}
@@ -235,7 +320,7 @@ def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
                 J[3:, 3:] = R
                 C = J @ C @ J.T
             covariance[nid] = C
-        pids = [nid for nid, node in graph.nodes.items() if node.type != "camera_pose"]
+        pids = [nid for nid, node in graph.nodes.items() if node.type not in ("camera_pose", *SCALAR_NODES)]
         point_joint = None
         if pids:
             kv = gtsam.KeyVector()

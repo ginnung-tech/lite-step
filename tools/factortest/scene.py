@@ -6,6 +6,14 @@ OpenCV so the truth (every marker corner, in the project frame) is known exactly
 L1 is a building of two connected rectangular volumes (a scene spec with ``boxes``): a long low block and an
 upright one against its end, as a church's nave and tower. Every wall and roof is a textured face with a pattern
 that repeats nowhere. The truth is the blocks' corners.
+
+L3 is a sphere sunk in the ground (a spec with ``sphere``): 30 to 70% of its height above ground, drawn per seed.
+Its truth is its centre and radius, with points on it for the projection check.
+
+Any scene may stand a figure "1" of known height beside the subject (``scaleFigure``: three blocks, the scale a
+person can read off a photo) and light it with the sun of a place and a time (``sun.time`` with ``geo``; the
+project's +Y is at compass bearing ``geo.headingDeg``). Both are facts the factor graph takes (``length``,
+``sun_shadow``).
 """
 
 from __future__ import annotations
@@ -39,7 +47,92 @@ def load(level: str, variant: str | None = None) -> dict:
 
 
 def has_boxes(spec: dict) -> bool:
-    return "boxes" in spec
+    """A scene of solids (L1's blocks, L3's sphere), as against L0's marker board."""
+    return "boxes" in spec or "sphere" in spec
+
+
+def figure_boxes(spec: dict) -> list[dict]:
+    """The figure "1" as three blocks standing at ``scaleFigure.at``: a stem 0.2 m square and ``height`` tall, a
+    foot 0.6 x 0.3 x 0.12 m and a flag 0.2 m long at the top, toward -X. Faces inside another block are left out;
+    the blocks do not share a visible plane (the foot and flag are set back), so nothing fights for depth. One dark
+    grey with no pattern: its corners are found by its outline and its shading."""
+    f = spec.get("scaleFigure")
+    if not f:
+        return []
+    x, y = f["at"]
+    h = float(f["height"])
+    pat = {"seed": 0, "wall": f.get("grey", 45), "roof": f.get("grey", 45), "shapesPerM2": 0, "uniform": True}
+    rows = (("stem", [0.0, 0.0, 0.0], [0.2, 0.2, h], []),
+            ("foot", [-0.2, -0.05, 0.0], [0.4, 0.25, 0.12], []),
+            ("flag", [-0.2, 0.03, h - 0.15], [0.0, 0.17, h - 0.03], ["x+"]))
+    return [{"id": f"one{n}", "min": [x + lo[0], y + lo[1], lo[2]], "max": [x + hi[0], y + hi[1], hi[2]],
+             "pxPerMetre": 1, "omit": omit, "figure": True, "pattern": pat} for n, lo, hi, omit in rows]
+
+
+def all_boxes(spec: dict) -> list[dict]:
+    return list(spec.get("boxes", [])) + figure_boxes(spec)
+
+
+def figure_drawing(spec: dict) -> dict:
+    """The figure as its maker would draw it: each block's corners in the figure's own frame (metres; origin at
+    the stem's -X-Y foot, Z up, the flag toward -X). The handoff gives this; it is the figure's scale."""
+    x, y = spec["scaleFigure"]["at"]
+    return {"what": "a figure '1' standing on the ground, made of three blocks: a stem, a foot and a flag",
+            "heightM": float(spec["scaleFigure"]["height"]),
+            "blocks": [{"name": b["id"][3:], "min": [round(b["min"][0] - x, 4), round(b["min"][1] - y, 4),
+                                                     b["min"][2]],
+                        "max": [round(b["max"][0] - x, 4), round(b["max"][1] - y, 4), b["max"][2]]}
+                       for b in figure_boxes(spec)]}
+
+
+def sphere_truth(spec: dict, seed: int) -> dict:
+    """The sphere for ``seed``: its centre, radius and the part of its height above ground (drawn from
+    ``sphere.visible``)."""
+    sp = spec["sphere"]
+    r = float(sp["radius"])
+    lo, hi = sp["visible"]
+    f = float(np.random.default_rng([40_000, seed]).uniform(lo, hi))
+    cx, cy = sp.get("centreXY", [0.0, 0.0])
+    return {"centre": np.array([cx, cy, r * (2 * f - 1)]), "radius": r, "visibleFraction": f}
+
+
+def sphere_points(spec: dict, seed: int) -> dict[str, np.ndarray]:
+    """Points on the sphere for the projection check: its top and eight where it meets the ground."""
+    t = sphere_truth(spec, seed)
+    c, r = t["centre"], t["radius"]
+    ring = float(np.sqrt(max(r * r - c[2] ** 2, 0.0)))
+    sid = spec["sphere"]["id"]
+    out = {f"{sid}top": c + [0.0, 0.0, r]}
+    for k in range(8):
+        a = 2 * np.pi * k / 8
+        out[f"{sid}g{k}"] = np.array([c[0] + ring * np.cos(a), c[1] + ring * np.sin(a), 0.0])
+    return out
+
+
+def sphere_image(spec: dict, path: Path) -> Path:
+    """The sphere's picture, wrapped round it as an equirectangular map (2048 x 1024): the face pattern with no
+    border, shapes per square metre of the sphere; plain for the uniform variant."""
+    sp = spec["sphere"]
+    area = 4 * np.pi * float(sp["radius"]) ** 2
+    pat = sp["pattern"]
+    return pattern_image({"id": sp["id"], "size": [2048, 1024], "pxPerMetre": 1,
+                          "pattern": {"seed": pat["seed"], "background": pat["background"],
+                                      "shapes": int(pat.get("shapesPerM2", 0) * area), "border": False,
+                                      "uniform": bool(pat.get("uniform"))}}, path)
+
+
+def sun_light(spec: dict) -> dict:
+    """The sun the renderer draws: from ``sun.time`` at ``geo`` (azimuth and elevation, then Godot's light) or,
+    for a spec without a time (L0), its ``pitch`` and ``yaw`` as given."""
+    from tools.factorgraph import sun as SUN
+
+    s = spec["sun"]
+    if "time" not in s:
+        return {"pitch": s["pitch"], "yaw": s["yaw"], "energy": s.get("energy", 1.0)}
+    g = spec["geo"]
+    az, el = SUN.position(g["latitude"], g["longitude"], s["time"])
+    return {**SUN.godot_light(az, el, g.get("headingDeg", 0.0)), "energy": s.get("energy", 1.0),
+            "azimuthDeg": az, "elevationDeg": el}
 
 
 # A box's faces: name, the axis its normal is on and its sign. Walls stand up (the picture's up is +Z); the roof's
@@ -58,7 +151,7 @@ def box_faces(spec: dict) -> list[dict]:
     outward), texels per metre and pattern. A face may be cut to a span (``spans``: a face where another block
     stands against it keeps only the part left in the open) or left out (``omit``)."""
     out = []
-    for box in spec["boxes"]:
+    for box in all_boxes(spec):
         lo, hi = np.asarray(box["min"], float), np.asarray(box["max"], float)
         for f_i, (name, axis, sign) in enumerate(_FACES):
             if name in box.get("omit", []):
@@ -78,23 +171,46 @@ def box_faces(spec: dict) -> list[dict]:
                         "pxPerMetre": box["pxPerMetre"],
                         "pattern": {"seed": box["pattern"]["seed"] * 10 + f_i,
                                     "background": box["pattern"]["roof" if axis == 2 else "wall"],
-                                    "shapes": int(box["pattern"]["shapesPerM2"] * size[0] * size[1])}})
+                                    "shapes": int(box["pattern"]["shapesPerM2"] * size[0] * size[1]),
+                                    "uniform": bool(box["pattern"].get("uniform"))}})
     return out
 
 
-def scene_truth(spec: dict, scale: float = 1.0) -> dict[str, np.ndarray]:
-    """Every true point of the scene: L0's marker corners, or L1's block corners (``<block>c<k>``)."""
+def scene_truth(spec: dict, scale: float = 1.0, seed: int = 0) -> dict[str, np.ndarray]:
+    """Every true point of the scene: L0's marker corners, the blocks' corners (``<block>c<k>``, the figure's
+    too) and the sphere's points (its truth depends on ``seed``)."""
+    if not has_boxes(spec):
+        return truth_points(spec["board"], scale)
+    out = {f"{b['id']}c{k}": p for b in all_boxes(spec) for k, p in enumerate(box_corners(b))}
+    if "sphere" in spec:
+        out.update(sphere_points(spec, seed))
+    return out
+
+
+def subject_middle(spec: dict) -> np.ndarray:
+    """Where the photos look: the middle of the subject on the ground (the figure beside it does not move it)."""
+    if "sphere" in spec:
+        return np.array([*spec["sphere"].get("centreXY", [0.0, 0.0]), 0.0])
     if has_boxes(spec):
-        return {f"{b['id']}c{k}": p for b in spec["boxes"] for k, p in enumerate(box_corners(b))}
-    return truth_points(spec["board"], scale)
+        return np.array([*np.concatenate([box_corners(b) for b in spec["boxes"]])[:, :2].mean(0), 0.0])
+    return np.zeros(3)
 
 
 def subject_outline(spec: dict) -> np.ndarray:
-    """What every planned photo must hold whole: the board's outline (L0) or every block's corners (L1)."""
-    if has_boxes(spec):
-        return np.concatenate([box_corners(b) for b in spec["boxes"]])
-    W, H = board_size(spec["board"])
-    return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
+    """What every planned photo must hold whole: the board's outline (L0), every block's corners (L1; the figure's
+    too), or the sphere at its highest (its top at the most visible fraction, its widest ring on the ground)."""
+    if not has_boxes(spec):
+        W, H = board_size(spec["board"])
+        return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
+    parts = [box_corners(b) for b in all_boxes(spec)]
+    if "sphere" in spec:
+        sp = spec["sphere"]
+        r = float(sp["radius"])
+        cx, cy = sp.get("centreXY", [0.0, 0.0])
+        a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+        parts.append(np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a), np.zeros(12)]))
+        parts.append(np.array([[cx, cy, 2 * r * sp["visible"][1]]]))
+    return np.concatenate(parts)
 
 
 def pattern_image(r: dict, path: Path) -> Path:
@@ -103,6 +219,11 @@ def pattern_image(r: dict, path: Path) -> Path:
     part of it repeats another. Power-of-two in pixels each way (the renderer's mipmaps)."""
     import cv2
 
+    if r["pattern"].get("uniform"):  # one grey, no border: a 4 x 4 picture stretched over the face
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not cv2.imwrite(str(path), np.full((4, 4), int(r["pattern"]["background"]), np.uint8)):
+            raise OSError(f"could not write {path}")
+        return path
     ppm = r["pxPerMetre"]
     wpx, hpx = r["size"][0] * ppm, r["size"][1] * ppm
     for n, val in (("width", wpx), ("height", hpx)):
@@ -120,9 +241,10 @@ def pattern_image(r: dict, path: Path) -> Path:
         else:
             pts = (np.array([x, y]) + rng.normal(0, size, (int(rng.integers(3, 6)), 2))).astype(np.int32)
             cv2.fillPoly(img, [pts], g, cv2.LINE_AA)
-    b = max(2, min(wpx, hpx) // 20)
-    img[:b, :] = img[-b:, :] = 20
-    img[:, :b] = img[:, -b:] = 20
+    if r["pattern"].get("border", True):
+        b = max(2, min(wpx, hpx) // 20)
+        img[:b, :] = img[-b:, :] = 20
+        img[:, :b] = img[:, -b:] = 20
     path.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(path), img):
         raise OSError(f"could not write {path}")
