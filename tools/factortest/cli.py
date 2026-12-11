@@ -4,8 +4,8 @@
     python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seeds 0
     python tools/factortest/cli.py suite --level L0 [--write-baseline]
     python tools/factortest/cli.py review <run folder>
-    python tools/factortest/cli.py render --level L1 --variant noncoplanar --capture C1 --seeds 0
-    python tools/factortest/cli.py handoff --level L1 --variant noncoplanar --capture C1 --seed 0 --out <folder>
+    python tools/factortest/cli.py render --level L1 --variant church --capture C1 --seeds 0
+    python tools/factortest/cli.py handoff --level L1 --variant church --capture C1 --seed 0 --out <folder>
 """
 
 from __future__ import annotations
@@ -182,8 +182,8 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
     import numpy as np
 
     from tools.factortest import noise as N
-    if not S.has_rectangles(spec):
-        raise SystemExit("handoff is built for scenes of rectangles (L1)")
+    if not S.has_boxes(spec):
+        raise SystemExit("handoff is built for scenes of blocks (L1)")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty")
     d = R.render(spec, capture, seed)
@@ -206,11 +206,10 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
     true_len = float(np.linalg.norm(truth[t["between"][0]] - truth[t["between"][1]]))
     measured = true_len + float(np.random.default_rng([30_000, seed]).normal(0.0, t["sigma"]))
     ev = {
-        "about": "Photos of two flat printed rectangles in a yard, taken walking round them. K is OpenCV's "
-                 "(the centre of the top-left pixel is (0, 0)); no lens distortion. Nothing else is known: no "
-                 "camera poses, no GPS, no survey.",
+        "about": spec["handoff"]["about"] + " K is OpenCV's (the centre of the top-left pixel is (0, 0)); no lens "
+                 "distortion. Nothing else is known: no camera poses, no GPS, no survey.",
         "photos": ev_photos,
-        "tape": {"what": "one long edge of the larger print, corner to corner", "lengthM": round(measured, 4),
+        "tape": {"what": t["what"], "lengthM": round(measured, 4),
                  "sigmaM": t["sigma"]},
         "frame": "Build the model in a right-handed frame with Z up, metres; put its origin and heading where you "
                  "like and say where.",
@@ -237,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "suite":
             p.add_argument("--write-baseline", action="store_true",
                            help="write baselines/<level>.json from this suite (only after a reviewed change)")
-        p.add_argument("--variant", help="the scene's variant, e.g. L1's noncoplanar or coplanar (default: its first)")
+        p.add_argument("--variant", help="the scene's variant, e.g. L1's church (default: its first)")
     ho = sub.add_parser("handoff", help="the evidence of one render set as a person would hand it over, no truth")
     ho.add_argument("--level", required=True)
     ho.add_argument("--variant")
@@ -260,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         for c in caps:
             for s in seeds:
                 d = R.render(spec, c, s, force=ap_args.force)
-                if S.has_rectangles(spec):
+                if S.has_boxes(spec):
                     pc = _conventions_check(spec, d)
                     bad += not pc["pass"]
                     print(f"{c} seed {s}: conventions check {'pass' if pc['pass'] else 'FAIL'} (max "
@@ -275,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                       + (f"; nothing measurable in {', '.join(pc['photosUnmeasured'])}" if pc["photosUnmeasured"] else "")
                       + ")")
         return 1 if bad else 0
-    if S.has_rectangles(spec):
+    if S.has_boxes(spec):
         raise SystemExit(f"{spec['level']}: runs and suites are not built yet (the factor graph's front-end "
                          "detects markers only); render and handoff are")
     mixes = _list(ap_args.evidence, spec["evidence"])

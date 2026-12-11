@@ -9,7 +9,7 @@ The set's ground truth is written from what Godot reports it used, not from what
 - ``scene.json``: the spec, the seed, the geo anchor and ``T_project_godot``.
 - ``cameras.json``: per photo its id, image size, K and distortion (none) and ``T_project_cam`` (OpenCV camera),
   converted from Godot's own camera transform; and ``printScale``, the real print's scale (the truth's markers
-  are ``markerSize * printScale``; 1 for L1, whose rectangles are as specified).
+  are ``markerSize * printScale``; 1 for L1, whose blocks are as specified).
 - ``scene.glb``: the meshes (glTF, Y up as Godot's world is; ``T_project_godot`` turns it into the project frame).
 - ``cameras.godot.json``: Godot's raw report, with ``unproject_position`` of the check points.
 """
@@ -62,7 +62,7 @@ def set_dir(spec: dict, capture: str, seed: int) -> Path:
     return CACHE / spec["level"] / f"{variant}{capture}-s{seed}-{S.spec_hash(spec)}-{_harness_hash()}"
 
 
-def _quad(qid: str, png: Path, mips_out: Path, size, centre_project, axes=None, back=None) -> dict:
+def _quad(qid: str, png: Path, mips_out: Path, size, centre_project, axes=None) -> dict:
     """A textured quad for render.gd: its picture's mip chain, its size and centre, and (when it does not lie
     face up) its Godot basis: PlaneMesh's X along the picture's right, its Y the side the picture faces, its Z
     down the picture."""
@@ -71,8 +71,6 @@ def _quad(qid: str, png: Path, mips_out: Path, size, centre_project, axes=None, 
     if axes is not None:
         u, v, n = axes
         q["basis"] = [(se3.R_PROJECT_GODOT.T @ a).tolist() for a in (u, n, -v)]
-    if back is not None:
-        q["back"] = back
     return q
 
 
@@ -90,10 +88,10 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         shutil.rmtree(out)
     out.mkdir(parents=True)
     planned = C.plan(spec, capture, seed)
-    if S.has_rectangles(spec):
+    if S.has_boxes(spec):
         scale = 1.0
-        quads = [_quad(r["id"], S.pattern_image(r, out / f"{r['id']}.png"), out / f"{r['id']}.mips", r["size"],
-                       r["centre"], S.rect_axes(r), r.get("back")) for r in spec["rectangles"]]
+        quads = [_quad(f["id"], S.pattern_image(f, out / f"{f['id']}.png"), out / f"{f['id']}.mips", f["size"],
+                       f["centre"], f["axes"]) for f in S.box_faces(spec)]
     else:
         b = spec["board"]
         W, H = S.board_size(b)

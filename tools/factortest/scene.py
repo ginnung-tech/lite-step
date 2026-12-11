@@ -3,9 +3,9 @@
 L0 is a marker board lying on a textured ground plane: ArUco markers on a white board, generated here with
 OpenCV so the truth (every marker corner, in the project frame) is known exactly.
 
-L1 is two textured rectangles of different sizes (a scene spec with ``rectangles``), each with a pattern that
-repeats nowhere, so no view of the pair looks like another. Its variants place them (``variants``): one upright
-(non-coplanar) or both on the ground (coplanar). The truth is the rectangles' corners.
+L1 is a building of two connected rectangular volumes (a scene spec with ``boxes``): a long low block and an
+upright one against its end, as a church's nave and tower. Every wall and roof is a textured face with a pattern
+that repeats nowhere. The truth is the blocks' corners.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ SCENES = HERE / "scenes"
 
 
 def load(level: str, variant: str | None = None) -> dict:
-    """The scene's spec. A scene with ``variants`` (L1) is resolved to one: its ``rectangles`` are the variant's,
+    """The scene's spec. A scene with ``variants`` (L1) is resolved to one: its ``boxes`` are the variant's,
     and ``variant`` names it (the first variant when none is given)."""
     path = SCENES / f"{level}.json"
     if not path.is_file():
@@ -38,46 +38,67 @@ def load(level: str, variant: str | None = None) -> dict:
     return {**spec, **variants[name], "variant": name}
 
 
-def has_rectangles(spec: dict) -> bool:
-    return "rectangles" in spec
+def has_boxes(spec: dict) -> bool:
+    return "boxes" in spec
 
 
-def rect_axes(r: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """A rectangle's axes in the project frame: ``u`` along its width (the picture's right), ``v`` along its
-    height (the picture's up) and ``n = u x v`` the side the picture faces. ``yawDeg`` turns it about +Z; ``tiltDeg``
-    stands it up about ``u`` (0: lying face up, 90: upright)."""
-    yaw, tilt = np.radians(r["yawDeg"]), np.radians(r.get("tiltDeg", 0.0))
-    u = np.array([np.cos(yaw), np.sin(yaw), 0.0])
-    v0 = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
-    v = np.cos(tilt) * v0 + np.sin(tilt) * np.array([0.0, 0.0, 1.0])
-    return u, v, np.cross(u, v)
+# A box's faces: name, the axis its normal is on and its sign. Walls stand up (the picture's up is +Z); the roof's
+# picture's up is +X. The floor stands on the ground and is never seen.
+_FACES = (("x-", 0, -1), ("x+", 0, 1), ("y-", 1, -1), ("y+", 1, 1), ("z+", 2, 1))
 
 
-def rect_corners(r: dict) -> np.ndarray:
-    """Top-left, top-right, bottom-right, bottom-left as the picture is printed, in the project frame."""
-    u, v, _ = rect_axes(r)
-    c = np.asarray(r["centre"], dtype=float)
-    w, h = r["size"][0] / 2.0, r["size"][1] / 2.0
-    return np.array([c - w * u + h * v, c + w * u + h * v, c + w * u - h * v, c - w * u - h * v])
+def box_corners(box: dict) -> np.ndarray:
+    """The eight corners of an axis-aligned box: corner k has x from bit 0, y from bit 1, z from bit 2 (0: min)."""
+    lo, hi = np.asarray(box["min"], float), np.asarray(box["max"], float)
+    return np.array([[(hi if k >> i & 1 else lo)[i] for i in range(3)] for k in range(8)])
+
+
+def box_faces(spec: dict) -> list[dict]:
+    """Every face drawn: its id, size, centre, axes (``u`` the picture's right, ``v`` its up, ``n = u x v``
+    outward), texels per metre and pattern. A face may be cut to a span (``spans``: a face where another block
+    stands against it keeps only the part left in the open) or left out (``omit``)."""
+    out = []
+    for box in spec["boxes"]:
+        lo, hi = np.asarray(box["min"], float), np.asarray(box["max"], float)
+        for f_i, (name, axis, sign) in enumerate(_FACES):
+            if name in box.get("omit", []):
+                continue
+            n = np.zeros(3)
+            n[axis] = sign
+            v = np.array([0.0, 0.0, 1.0]) if axis != 2 else np.array([1.0, 0.0, 0.0])
+            u = np.cross(v, n)
+            a, b = lo.copy(), hi.copy()
+            for ax, (s0, s1) in box.get("spans", {}).get(name, {}).items():
+                i = "xyz".index(ax)
+                a[i], b[i] = max(a[i], s0), min(b[i], s1)
+            a[axis] = b[axis] = (hi if sign > 0 else lo)[axis]
+            centre = (a + b) / 2
+            size = [float(abs((b - a) @ u)), float(abs((b - a) @ v))]
+            out.append({"id": f"{box['id']}-{name}", "size": size, "centre": centre.tolist(), "axes": (u, v, n),
+                        "pxPerMetre": box["pxPerMetre"],
+                        "pattern": {"seed": box["pattern"]["seed"] * 10 + f_i,
+                                    "background": box["pattern"]["roof" if axis == 2 else "wall"],
+                                    "shapes": int(box["pattern"]["shapesPerM2"] * size[0] * size[1])}})
+    return out
 
 
 def scene_truth(spec: dict, scale: float = 1.0) -> dict[str, np.ndarray]:
-    """Every true point of the scene: L0's marker corners, or L1's rectangle corners (``<id>c<k>``)."""
-    if has_rectangles(spec):
-        return {f"{r['id']}c{k}": p for r in spec["rectangles"] for k, p in enumerate(rect_corners(r))}
+    """Every true point of the scene: L0's marker corners, or L1's block corners (``<block>c<k>``)."""
+    if has_boxes(spec):
+        return {f"{b['id']}c{k}": p for b in spec["boxes"] for k, p in enumerate(box_corners(b))}
     return truth_points(spec["board"], scale)
 
 
 def subject_outline(spec: dict) -> np.ndarray:
-    """What every planned photo must hold whole: the board's outline (L0) or every rectangle's corners (L1)."""
-    if has_rectangles(spec):
-        return np.concatenate([rect_corners(r) for r in spec["rectangles"]])
+    """What every planned photo must hold whole: the board's outline (L0) or every block's corners (L1)."""
+    if has_boxes(spec):
+        return np.concatenate([box_corners(b) for b in spec["boxes"]])
     W, H = board_size(spec["board"])
     return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
 
 
 def pattern_image(r: dict, path: Path) -> Path:
-    """A rectangle's picture: grey shapes of many sizes drawn from ``pattern.seed``, on a light ground with a dark
+    """A face's picture: grey shapes of many sizes drawn from ``pattern.seed``, on its ``background`` grey with a dark
     border one twentieth of the short side wide, so its corners and its features are both there to find, and no
     part of it repeats another. Power-of-two in pixels each way (the renderer's mipmaps)."""
     import cv2
@@ -86,10 +107,10 @@ def pattern_image(r: dict, path: Path) -> Path:
     wpx, hpx = r["size"][0] * ppm, r["size"][1] * ppm
     for n, val in (("width", wpx), ("height", hpx)):
         if abs(val - round(val)) > 1e-9 or int(round(val)) & (int(round(val)) - 1):
-            raise ValueError(f"rectangle {r['id']}: its {n} is {val} px, it must be a whole power of two")
+            raise ValueError(f"face {r['id']}: its {n} is {val} px, it must be a whole power of two")
     wpx, hpx = int(round(wpx)), int(round(hpx))
     rng = np.random.default_rng(r["pattern"]["seed"])
-    img = np.full((hpx, wpx), 225, np.uint8)
+    img = np.full((hpx, wpx), int(r["pattern"].get("background", 225)), np.uint8)
     for _ in range(int(r["pattern"].get("shapes", 220))):
         g = int(rng.integers(0, 200))
         x, y = int(rng.integers(0, wpx)), int(rng.integers(0, hpx))

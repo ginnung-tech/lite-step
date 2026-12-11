@@ -1,7 +1,7 @@
 """Where the photos are taken from (README "A run"): sampled like a person, from a seed.
 
 Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A pose whose
-image would not hold the whole subject (L0's board, L1's rectangles) is drawn again, so every planned photo
+image would not hold the whole subject (L0's board, L1's building) is drawn again, so every planned photo
 sees all of it (L0 tests conventions, not coverage).
 """
 
