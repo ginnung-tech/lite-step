@@ -100,11 +100,10 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         quads = [_quad(b["id"], S.board_image(b, out / "board.png"), out / "board.mips", [W * scale, H * scale],
                        [0.0, 0.0, b["height"]])]
     spheres = []
-    if "sphere" in spec:
-        st = S.sphere_truth(spec, seed)
-        png = S.sphere_image(spec, out / f"{spec['sphere']['id']}.png")
-        spheres.append({"id": spec["sphere"]["id"], "radius": st["radius"], "image": str(png),
-                        "mips": S.mip_chain(png, out / f"{spec['sphere']['id']}.mips"),
+    for i, st in enumerate(S.spheres_truth(spec, seed)):
+        png = S.sphere_image(spec, out / f"{st['id']}.png", i)
+        spheres.append({"id": st["id"], "radius": st["radius"], "image": str(png),
+                        "mips": S.mip_chain(png, out / f"{st['id']}.mips"),
                         "centre": se3.project_to_godot(st["centre"]).tolist()})
     light = S.sun_light(spec)
     truth = S.scene_truth(spec, scale, seed)
@@ -112,7 +111,8 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
     job = {
         "out": str(out),
         "image": spec["image"],
-        "sun": {k: light[k] for k in ("pitch", "yaw", "energy")},
+        "sun": {**{k: light[k] for k in ("pitch", "yaw", "energy")},
+                **{k: spec["sun"][k] for k in ("shadowMaxDistance",) if k in spec["sun"]}},
         "ground": {**spec["ground"], "seed": seed},
         "quads": quads,
         "spheres": spheres,
@@ -146,7 +146,9 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
     (out / "scene.json").write_text(json.dumps({
         "spec": spec, "seed": seed, "capture": capture, "geo": spec["geo"], "printScale": scale, "sun": light,
         "sphere": ({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in S.sphere_truth(spec, seed).items()}
-                   if "sphere" in spec else None),
+                   if S.spheres(spec) else None),
+        "spheres": [{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()}
+                    for t in S.spheres_truth(spec, seed)],
         "T_project_godot": np.block([[se3.R_PROJECT_GODOT, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(),
         "godot": raw["godot"]}, indent=1), encoding="utf-8")
     # cameras.json marks the set complete: written last, and whole (a rename), so an interrupted render is redone

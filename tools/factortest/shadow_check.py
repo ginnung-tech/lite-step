@@ -70,12 +70,12 @@ def signed_edge(g: np.ndarray, centre: np.ndarray, radius: float, toward: np.nda
 
 
 def check(spec: dict, set_dir: Path, *, step: int = 2) -> dict:
-    if "sphere" not in spec or "time" not in spec["sun"]:
-        raise ValueError("the shadow check needs a sphere scene lit by sun.time (L3)")
+    if not S.spheres(spec) or "time" not in spec["sun"]:
+        raise ValueError("the shadow check needs a sphere scene lit by sun.time (L3, L4)")
     import cv2
 
     seed = json.loads((set_dir / "scene.json").read_text(encoding="utf-8"))["seed"]
-    st = S.sphere_truth(spec, seed)
+    sts = S.spheres_truth(spec, seed)
     g0 = spec["geo"]
     rs = R.load_set(set_dir)
     flat = _unshadowed(set_dir)
@@ -86,30 +86,38 @@ def check(spec: dict, set_dir: Path, *, step: int = 2) -> dict:
         b = cv2.imread(str(flat / cam["image"]), cv2.IMREAD_GRAYSCALE).astype(float)
         h, w = a.shape
         us, vs, g, ok, d, c = _ground_rays(cam, w, h, step)
-        # not the sphere: the ray must not meet it before the ground
-        oc = c - st["centre"]
-        bq = d @ oc
-        disc = bq * bq - ((oc * oc).sum() - st["radius"] ** 2) * (d * d).sum(1)
-        hits_sphere = disc > 0
+        # not a sphere: the ray must not meet one before the ground
+        hits_sphere = np.zeros(len(g), bool)
+        for st in sts:
+            oc = c - st["centre"]
+            bq = d @ oc
+            hits_sphere |= bq * bq - ((oc * oc).sum() - st["radius"] ** 2) * (d * d).sum(1) > 0
         near_fig = np.zeros(len(g), bool)
         if len(fig):
-            lo, hi = fig.min(0) - 2.5, fig.max(0) + 2.5   # the figure and its own short shadow
+            m = 2.5 * float(spec["scaleFigure"]["height"])  # the figure and its own short shadow
+            lo, hi = fig.min(0) - m, fig.max(0) + m
             near_fig = (g[:, 0] > lo[0]) & (g[:, 0] < hi[0]) & (g[:, 1] > lo[1]) & (g[:, 1] < hi[1])
         keep = ok & ~hits_sphere & ~near_fig & (b[vs, us] > 20)
         ratio = a[vs, us][keep] / b[vs, us][keep]
         rows.append((g[keep], ratio < 0.75))
+    # the band and the bins in metres of ground (``shadowCheck`` in the spec): seen from eye height at 300 m (L4) a
+    # pixel covers metres of ground, at 15 m (L3) centimetres
+    sc = {"bandM": 0.5, "binM": 0.01, **spec.get("shadowCheck", {})}
+    band_m, bin_m = float(sc["bandM"]), float(sc["binM"])
     G = np.concatenate([r[0] for r in rows])
     shadowed = np.concatenate([r[1] for r in rows])
 
     def agreement(seconds: float) -> tuple[float, np.ndarray]:
         az, el = SUN.position(g0["latitude"], g0["longitude"], spec["sun"]["time"], seconds)
-        e = signed_edge(G, st["centre"], st["radius"], SUN.toward_sun(az, el, g0.get("headingDeg", 0.0)))
-        band = np.isfinite(e) & (np.abs(e) < 0.5)
+        tw = SUN.toward_sun(az, el, g0.get("headingDeg", 0.0))
+        # in any sphere's shadow: the nearest edge over the spheres (NaN only where no sphere can shadow it)
+        e = np.fmin.reduce([signed_edge(G, st["centre"], st["radius"], tw) for st in sts])
+        band = np.isfinite(e) & (np.abs(e) < band_m)
         return float(np.mean((e[band] < 0) == shadowed[band])), e
 
     stated, e = agreement(0.0)
     # the rendered edge: where the shadowed share crosses 50%, by distance to the true edge
-    bins = np.linspace(-0.3, 0.3, 61)
+    bins = np.linspace(-30 * bin_m, 30 * bin_m, 61)
     mid, share = [], []
     for lo, hi in zip(bins[:-1], bins[1:]):
         m = np.isfinite(e) & (e >= lo) & (e < hi)

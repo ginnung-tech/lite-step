@@ -609,6 +609,47 @@ class ShadowCheck(unittest.TestCase):
             SC.check(S.load("L1"), Path("."))
 
 
+class SceneL4(unittest.TestCase):
+    """L4: two sunk spheres that run into each other, one a 157 m dome."""
+
+    def test_spheres_overlap_at_every_drawn_fraction(self):
+        from tools.factortest import scene as S
+        for variant in ("textured", "uniform"):
+            spec = S.load("L4", variant)
+            for seed in range(10):
+                dome, ball = S.spheres_truth(spec, seed)
+                self.assertEqual((dome["id"], dome["radius"]), ("dome", 78.5))
+                for t in (dome, ball):
+                    self.assertTrue(0.3 <= t["visibleFraction"] <= 0.7)
+                ring = [np.sqrt(t["radius"] ** 2 - t["centre"][2] ** 2) for t in (dome, ball)]
+                self.assertLess(np.linalg.norm(dome["centre"][:2] - ball["centre"][:2]), sum(ring))
+                self.assertNotEqual(dome["visibleFraction"], ball["visibleFraction"])  # each its own draw
+
+    def test_points_inside_the_other_sphere_are_left_out(self):
+        from tools.factortest import scene as S
+        spec = S.load("L4")
+        ts = S.spheres_truth(spec, 0)
+        pts = S.sphere_points(spec, 0)
+        self.assertIn("dometop", pts)
+        self.assertIn("balltop", pts)
+        self.assertLess(len(pts), 18)  # some ground points of each lie inside the other
+        for name, p in pts.items():
+            for t in ts:
+                if not name.startswith(t["id"]):
+                    self.assertGreater(np.linalg.norm(p - t["centre"]), t["radius"])
+
+    def test_the_first_sphere_draws_as_l3_did_and_the_figure_scales(self):
+        from tools.factortest import scene as S
+        l3 = S.load("L3")
+        self.assertEqual([s["id"] for s in S.spheres(l3)], ["ball"])
+        f = float(np.random.default_rng([40_000, 3]).uniform(0.3, 0.7))
+        self.assertAlmostEqual(S.sphere_truth(l3, 3)["visibleFraction"], f)
+        stem = S.figure_boxes(S.load("L4"))[0]
+        self.assertAlmostEqual(stem["max"][0] - stem["min"][0], 1.6)
+        self.assertAlmostEqual(stem["max"][2], 8.0)
+        self.assertEqual(S.figure_drawing(S.load("L4"))["heightM"], 8.0)
+
+
 class Suite(unittest.TestCase):
     def test_a_seed_given_twice_is_refused(self):
         from tools.factortest import cli
