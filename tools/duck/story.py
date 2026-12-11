@@ -16,6 +16,7 @@ A story script calls it for the sources that matter and adds the frames only tha
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,9 +25,15 @@ from typing import Optional, Sequence
 from . import Deck, DuckError, Layer, Survey, at, circle, column_x, labels, line, note, _write_json
 
 
+#: A project id Datum opens (ginnung-native tools/ginnung_project/refs.py CANONICAL_PROJECT_ID_RE): P0001 and up.
+PROJECT_ID_RE = re.compile(r"P(?:000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3,5})")
+
+
 def new_repo(path: str | Path, *, project_id: str, name: str, ifc: str | Path, title: Optional[str] = None) -> Path:
     """A project repository in the ``project/`` layout with one model, given as an IFC. Refuses a folder that
-    already holds something else."""
+    already holds something else, and a project id Datum would not open."""
+    if not PROJECT_ID_RE.fullmatch(project_id):
+        raise DuckError(f"project id {project_id!r} is not one Datum opens (P0001, P0002, ...)")
     repo = Path(path)
     if repo.exists() and any(p.name not in ("duck", "project") for p in repo.iterdir()) and not (repo / "ginnung.json").is_file():
         raise DuckError(f"{repo} holds something that is not a project")
@@ -43,6 +50,20 @@ def new_repo(path: str | Path, *, project_id: str, name: str, ifc: str | Path, t
     _write_json(repo / "project/scene.json", {"scene": "1.0", "active": "main", "items": [
         {"id": "main", "kind": "model", "title": title or name, "source": {"kind": "ifc"}}]})
     return repo
+
+
+def commit(repo: str | Path, message: str) -> Optional[str]:
+    """Commit everything in the deck's repository; Datum opens a repository only at a commit. Returns the commit,
+    or None when nothing changed. The author is the deck's tool, not whoever runs it."""
+    repo = Path(repo)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    if not subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True,
+                          check=True).stdout.strip():
+        return None
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=lite-step duck", "-c", "user.email=duck@localhost",
+                    "commit", "-q", "-m", message], check=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
 
 
 def _frame_base(deck: Deck, source_id: str) -> str:

@@ -1,4 +1,4 @@
-"""The rubber-ducky review of a solved factor graph (README "Review"): every piece of evidence and what it
+"""The rubber-ducky review of a solved factor graph (tools/factortest/README.md "Review: the rubber-ducky flow"): every piece of evidence and what it
 contributes, as a Ginnung Datum presentation (tools/duck), and the same slides as pictures for an agent to look at.
 
 One slide per photo, looking through the photo's solved camera with the model half over it:
@@ -35,6 +35,50 @@ def _survey_camera(R, c, K, w, h) -> dict:
     return {"kind": "perspective", "viewPoint": [float(v) for v in c], "direction": [float(v) for v in R[:, 2]],
             "upVector": [float(v) for v in -R[:, 1]], "fieldOfView": fov_v, "imageW": int(w), "imageH": int(h),
             "principalPointPx": [float(K[0][2]), float(K[1][2])]}
+
+
+TRACED = 4
+
+
+def _screen_box_plot(items: list[dict], gate_px: float | None) -> list[dict]:
+    """The photo's residual box plot drawn on the screen's right edge, its (up to) ``TRACED`` largest residuals
+    joined by a line to their corners in the photo. Every value is read from ``items`` (solution.json)."""
+    from tools.duck import circle, line, note, at
+    from tools.factorgraph import plots
+    errs = [i["err"] for i in items]
+    t = plots.tukey(errs)
+    if t is None:
+        return [note("no reprojection factors in this photo", screen=[0.82, 0.12], tone="neutral")]
+    top = plots._nice_top(max(t["max"], gate_px or 0.0))
+    # On the screen's right, inside the photo's frame, with room for the labels to its right.
+    x, half, y0, y1 = 0.8, 0.015, 0.85, 0.25
+
+    def y(v: float) -> float:
+        return y0 - (y0 - y1) * min(max(v / top, 0.0), 1.0)
+
+    def seg(a, b, tone="neutral"):
+        return line(at(screen=list(a)), at(screen=list(b)), tone=tone)
+
+    out = [note(f"residual per corner, px (n={t['n']})", screen=[x - 0.07, y1 - 0.08]),
+           note(f"{top:g}", screen=[x - 0.06, y1]), note("0", screen=[x - 0.06, y0]),
+           seg((x - 0.035, y0), (x - 0.035, y1)),
+           seg((x, y(t["low"])), (x, y(t["q1"]))), seg((x, y(t["q3"])), (x, y(t["high"]))),
+           seg((x - half / 2, y(t["low"])), (x + half / 2, y(t["low"]))),
+           seg((x - half / 2, y(t["high"])), (x + half / 2, y(t["high"]))),
+           seg((x - half, y(t["q1"])), (x + half, y(t["q1"]))), seg((x - half, y(t["q3"])), (x + half, y(t["q3"]))),
+           seg((x - half, y(t["q1"])), (x - half, y(t["q3"]))), seg((x + half, y(t["q1"])), (x + half, y(t["q3"]))),
+           seg((x - half, y(t["median"])), (x + half, y(t["median"])), tone="load")]
+    if gate_px is not None:
+        out += [seg((x - 0.03, y(gate_px)), (x + 0.03, y(gate_px)), tone="warning"),
+                note(f"99% gate {gate_px:.2f}", screen=[x - 0.115, y(gate_px)], tone="warning")]
+    worst = sorted(items, key=lambda i: i["err"], reverse=True)[:TRACED]
+    label_y = -1.0
+    for it in worst:
+        p = [x, y(it["err"])]
+        label_y = max(p[1], label_y + 0.035)        # a column of labels, never on top of each other
+        out += [circle(screen=p, tone="warning"), line(at(screen=p), at(px=it["px"]), tone="warning"),
+                note(f"{it['point']} {it['err']:.2f}", screen=[x + 0.03, label_y], tone="warning")]
+    return out
 
 
 def _photo_rows(solution: dict) -> dict:
@@ -119,7 +163,7 @@ def _sigma_text(s: dict) -> str:
 
 
 def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc: Path | None = None,
-           project_id: str = "P-FACTORGRAPH", name: str = "Factor graph review") -> dict:
+           project_id: str = "P9001", name: str = "Factor graph review") -> dict:
     """Write the review into ``out_dir``: ``deck/`` (a project repository with the presentation, when a model
     is given and the solve is absolute: without control points the solve sits in a local frame the model does
     not share, and an overlay would show a misregistration that is not the graph's) and ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures."""
@@ -168,7 +212,8 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
             uv, _ = se3.project_points(K, R, c, np.asarray(est[r["point"]]["p"])[None, :])
             items.append({"point": r["point"], "px": [float(v) for v in r["measurement"]],
                           "proj": uv[0].tolist(), "inlier": r["inlier"], "chi2": r["chi2"],
-                          "whitened": r["whitened"]})
+                          "whitened": r["whitened"],
+                          "err": float(np.linalg.norm(r["whitened"])) * r["sigma"]})
         chi2 = sum(i["chi2"] for i in items)
         worst = max((float(np.linalg.norm(i["whitened"])) for i in items), default=0.0)
         out_of_gate = sum(1 for i in items if not i["inlier"])
@@ -207,6 +252,7 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                 end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
                 notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
                 notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
+            notes += _screen_box_plot(items, gate_px)
             import re
             deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
                        through=ref, opacity=0.5, notes=notes)
@@ -243,6 +289,9 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                           f"{_sigma_text(over['pointSigmaMm'])}; gauge fixed: {over['gaugeFixed']}.")[:400],
                    camera=look_at((ctr[0] - 1.5, ctr[1] - 2.5, ctr[2] + 2.5), ctr.tolist()), notes=notes)
     written = deck.write() if deck is not None else None
+    if written is not None:
+        from tools.duck.story import commit
+        written["commit"] = commit(out_dir / "deck", f"the review: {name}")   # Datum opens a repository at a commit
     doc = {"magnify": MAGNIFY, "slides": slides, "deck": written}
     (out_dir / "review.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
     return doc

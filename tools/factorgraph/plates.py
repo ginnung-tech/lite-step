@@ -1,5 +1,5 @@
-"""The resulting model of a marker scene: one plate per marker, placed from the solved graph (README "The
-resulting model").
+"""The resulting model of a marker scene: one plate per marker, placed from the solved graph (tools/factortest/README.md
+"The resulting model").
 
 Each plate is a rigid square of the printed size fitted (Umeyama, no scale) to the marker's four solved corners:
 the plate is what is really there (a flat print), so the harness can compare it with the original model, and a

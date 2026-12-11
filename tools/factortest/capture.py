@@ -1,4 +1,4 @@
-"""Where the photos are taken from (README "Capture"): sampled like a person, from a seed.
+"""Where the photos are taken from (README "A run"): sampled like a person, from a seed.
 
 Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A pose whose
 image would not hold the whole board is drawn again, so every planned photo sees the subject (L0 tests

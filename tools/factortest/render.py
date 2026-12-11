@@ -1,4 +1,4 @@
-"""Clean renders and their ground truth, from Godot (README "Rendering"); cached.
+"""Clean renders and their ground truth, from Godot (README "Rendering and the cache"); cached.
 
 A render set is one test scene, one capture and one seed. It is rendered once and reused by every evidence mix
 and noise tier; it is rendered again only when the scene spec, the capture plan or the Godot side changes (all

@@ -1,11 +1,11 @@
-"""Model a scene with the factor graph: evidence in, solved graph out (README "Modelling a scene").
+"""Model a scene with the factor graph: evidence in, solved graph out (tools/factortest/README.md "A run").
 
 The evidence is what a person on site would hand over, as one JSON file (``evidence.json``):
 
     {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, OpenCV pixels), "distortion": null}],
      "markers":  {"dictionary": "DICT_4X4_50", "size": metres, "sizeSigma": metres},
      "control":  [{"point": "m<marker>c<corner>", "p": [x, y, z] project frame, "sigma": metres}],   (optional)
-     "settings": {"reprojectionSigmaPx": 0.5, "kernel": "huber"}}                                 (optional)
+     "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)
 
 ``markers.size`` is the printed marker's side as measured once on the print, ``sizeSigma`` that measurement's
 1-sigma: one measurement, shared by every marker of the print (they were printed together).
@@ -30,7 +30,9 @@ import numpy as np
 from tools.factorgraph import frontend, se3
 from tools.factorgraph import graph as G
 
-DEFAULT_SETTINGS = {"reprojectionSigmaPx": 0.5, "kernel": "huber"}
+# reprojectionSigmaPx: the front-end's per-axis corner error, measured on the L0 renders against the truth:
+# 0.056 px (C1, clean) to 0.084 px (C2, T1 noise + JPEG); 0.5 px was ~8x too wide (whitened RMS 0.08-0.12)
+DEFAULT_SETTINGS = {"reprojectionSigmaPx": 0.07, "kernel": "huber"}
 
 
 def corner_id(marker: int, corner: int) -> str:
@@ -216,11 +218,16 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
                 g.add_factor(G.Factor(f"reproj/{p}/{corner_id(m, k)}", "reprojection", [p, corner_id(m, k)],
                                       cs[k].tolist(), sig, f"photo:{p}", kernel=settings["kernel"],
                                       K=Ks[p].tolist()))
+    # The printed size is ONE measurement shared by every side (markers.sizeSigma), not one per side: n factors
+    # at sizeSigma each would know the print's scale sqrt(n) times better than the evidence says. Each side gets
+    # sizeSigma * sqrt(n), so together they carry one measurement's information about the shared scale.
+    n_sides = 4 * len(markers)
+    side_sigma = float(mk["sizeSigma"]) * float(np.sqrt(max(n_sides, 1)))
+    report["sizeFactorSigma"] = side_sigma
     for m in markers:
         for k in range(4):
             a, b = corner_id(m, k), corner_id(m, (k + 1) % 4)
-            g.add_factor(G.Factor(f"size/{a}-{b}", "marker_size", [a, b], size, float(mk["sizeSigma"]),
-                                  "markers:print"))
+            g.add_factor(G.Factor(f"size/{a}-{b}", "marker_size", [a, b], size, side_sigma, "markers:print"))
     if control:
         for c in control:
             if c["point"] in pts:

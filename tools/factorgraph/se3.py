@@ -1,6 +1,6 @@
 """Rotations and rigid transforms (numpy only).
 
-Conventions (README "Frames"):
+Conventions (tools/factortest/README.md "Frames and conventions"):
 
 - ``T_a_b`` maps points from frame b into frame a: ``p_a = R_a_b @ p_b + t_a_b``.
 - Rotations live on SO(3); a perturbation is a rotation vector (the tangent space), applied on the left:
