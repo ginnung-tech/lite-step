@@ -8,11 +8,12 @@
 // against the contract's write fields. With `captured: true` it serves the
 // captured fixtures themselves (project P0001), unchanged.
 //
-// Preconditions (bcf-api "Preconditions", orchestrator#727): every
-// single-topic answer carries a strong ETag that moves on any write to the
-// topic (fields, status, comments); a PUT with a stale `If-Match` gets 412 with
-// the current topic and its ETag. No 412 pair has been captured yet, so that
-// answer is built from the contract text.
+// Preconditions (bcf-api "Preconditions", orchestrator#727, #794): every
+// single-topic answer carries an ETag that moves on any write to the topic
+// (fields, status, comments). It is served WEAK (`W/"…"`), as staging serves it
+// through Cloudflare (captured 2026-12-11); the tag sent back as served, or its
+// strong form, holds. A PUT with a stale `If-Match` gets 412 with the current
+// topic and its ETag (the shape of the captured `topic-precondition-failed.json`).
 import * as http from "node:http";
 import { fixture, writeFields } from "./bcf-fixtures";
 
@@ -73,7 +74,7 @@ export interface FakeBcf {
   beforePut: ((guid: string, n: number) => void) | null;
   /** Another writer's change to a topic: moves its ETag like any write. */
   edit(guid: string, patch: Json): void;
-  /** The topic's current ETag. */
+  /** The topic's current ETag, as served: weak, as through the edge. */
   etag(guid: string): string;
   close(): Promise<void>;
 }
@@ -134,14 +135,16 @@ function refuseWrite(body: unknown, rules: { allowed: Set<string>; required: str
 }
 
 /**
- * RFC 9110 If-Match against the current tag: `*`, or a list of entity tags
- * compared strongly (a weak tag never matches). Malformed: "bad".
+ * If-Match against the current tag as the server compares it (orchestrator#794):
+ * `*`, or a list of entity tags, each holding when it is the current tag as served
+ * (weak) or its strong form. Malformed: "bad".
  */
 function ifMatchHolds(header: string, current: string): boolean | "bad" {
   if (header.trim() === "*") return true;
   const tags = header.split(",").map((t) => t.trim());
   if (tags.some((t) => !/^(W\/)?"[^"]*"$/.test(t))) return "bad";
-  return tags.some((t) => !t.startsWith("W/") && t === current);
+  const strong = current.replace(/^W\//, "");
+  return tags.some((t) => t === current || t === strong);
 }
 
 export async function startFakeBcf(opts: { project?: string; captured?: boolean } = {}): Promise<FakeBcf> {
@@ -170,7 +173,7 @@ export async function startFakeBcf(opts: { project?: string; captured?: boolean 
       state.topics.set(guid, { ...t, ...patch, modified_date: "2026-11-30T11:30:00Z", modified_author: "someone@example.com" });
       bump(guid);
     },
-    etag: (guid) => `"${guid.slice(0, 8)}-v${versions.get(guid) ?? 1}"`,
+    etag: (guid) => `W/"${guid.slice(0, 8)}-v${versions.get(guid) ?? 1}"`,
     close: async () => undefined,
   };
   if (opts.captured) seedCaptured(state);

@@ -246,7 +246,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     const r = await callTool(client(), "resolve", { topic: T_MINE, comment: "Carport added" }, ctx());
     assert.ok(r.ok, JSON.stringify(r));
     assert.deepEqual(fake.requests.filter((q) => q.method !== "GET").map((q) => q.method), ["POST", "PUT"]);
-    assert.equal(puts()[0].ifMatch, `"${T_MINE.slice(0, 8)}-v2"`);
+    assert.equal(puts()[0].ifMatch, `W/"${T_MINE.slice(0, 8)}-v2"`);
   });
 
   test("412, still open: the 412 body is the fresh read, and the PUT is sent once more with its ETag, keeping the other edit", async () => {
@@ -259,7 +259,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
     assert.equal(puts().length, 2);
     const [first, second] = puts();
     assert.notEqual(first.ifMatch, second.ifMatch);
-    assert.equal(second.ifMatch, `"${T_MINE.slice(0, 8)}-v3"`, "the retry matches the 412's ETag");
+    assert.equal(second.ifMatch, `W/"${T_MINE.slice(0, 8)}-v3"`, "the retry matches the 412's ETag");
     assert.equal((second.body as { title: string }).title, "Carport east, 600 mm wider", "the retry is built from the 412 body");
     const stored = fake.topics.get(T_MINE)!;
     assert.equal(stored.title, "Carport east, 600 mm wider");
@@ -349,7 +349,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       const tp = `/projects/${CAPTURED.project}/topics`;
       const one = await get(`${tp}/${CAPTURED.open}`);
       assert.deepEqual(one.body, fixture("topic-open.json"));
-      assert.match(one.etag ?? "", /^"[^"]+"$/);
+      assert.match(one.etag ?? "", /^W\/"[^"]+"$/, "served weak, as through the edge");
       const list = await get(`${tp}?$top=100&$skip=0`);
       assert.deepEqual(list.body, fixture("topics-list.json"));
       assert.equal(list.etag, null);
@@ -383,7 +383,7 @@ describe("BCF agent tools", { timeout: 30000 }, () => {
       const { allowed: commentFields } = writeFields("commentWrite");
       assert.deepEqual(Object.keys(comment.body as object).filter((k) => !commentFields.has(k)), [], "every comment field is a commentWrite field");
       const [put] = puts();
-      assert.match(put.ifMatch ?? "", /^"[^"]+"$/);
+      assert.match(put.ifMatch ?? "", /^W\/"[^"]+"$/, "sent back as served");
       const body = put.body as Record<string, unknown>;
       const { allowed } = writeFields("topicWrite");
       assert.deepEqual(Object.keys(body).filter((k) => !allowed.has(k)), [], "every PUT field is a topicWrite field");
