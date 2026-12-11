@@ -1,4 +1,4 @@
-"""A test scene's spec, its generated assets and its ground truth (README "Test scenes").
+"""A test scene's spec, its generated assets and its ground truth (README "A run").
 
 L0 is a marker board lying on a textured ground plane: ArUco markers on a white board, generated here with
 OpenCV so the truth (every marker corner, in the project frame) is known exactly.

@@ -1,4 +1,4 @@
-"""The evidence factor graph: unknowns are nodes, evidence is factors (README "The graph").
+"""The evidence factor graph: unknowns are nodes, evidence is factors (tools/factortest/README.md "A run").
 
 GTSAM holds the graph and solves it (batch Levenberg-Marquardt with robust kernels; marginal covariances from
 ``gtsam.Marginals``). This module keeps the evidence as plain records, so a graph can be hashed, stored and

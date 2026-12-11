@@ -1,4 +1,4 @@
-"""The projection check (README "Projection check"): does Godot draw the scene where K and the exported pose say?
+"""The projection check (README "Metrics and pass criteria"): does Godot draw the scene where K and the exported pose say?
 
 Two parts, both against the ground-truth marker corners:
 

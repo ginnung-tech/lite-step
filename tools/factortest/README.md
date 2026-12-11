@@ -35,11 +35,12 @@ You need Python with GTSAM, OpenCV, SciPy and NumPy, plus a Godot 4 build.
 
   Run every command below through `micromamba run -p <env folder> python ...`. Starting the environment's
   `python.exe` directly, without activating it, crashes inside NumPy: Windows exception `0xc06d007f`, a DLL that
-  failed to load.
+  failed to load. `micromamba run` on Windows takes one line: a multi-line `python -c "..."` does not reach
+  Python whole, so put longer snippets in a file and run that.
 
 **Godot.** Set `GODOT_BIN` to a Godot 4 binary. On Windows use the `_console.exe` build, so its output is captured.
-Godot renders in a window: a headless Godot cannot render. Rendering is needed only when a scene or the harness changes;
-everything else runs on the cached renders.
+Godot renders in a window: a headless Godot cannot render. Keep `GODOT_BIN` set even when every render is cached:
+the cache is keyed by it (below).
 
 Run every command from the repository root, by path: `python tools/factortest/cli.py ...`.
 
@@ -60,8 +61,20 @@ them the test scene's own lists apply ([`scenes/L0.json`](scenes/L0.json)).
 Each command writes into `runs/<level>-<time>/`: one folder per run (`evidence.json`, `solution.json`, `run.json`)
 and, for a suite, `summary.json` and `summary.md`. `run.json` records the run id, the code version (commit, and
 whether `tools/` had uncommitted changes), the render set, the evidence hash, the solve version and every metric.
-Renders are cached in `.cache/renders/`, keyed by the scene spec and the harness code. `runs/` and `.cache/` are
-not committed.
+`runs/` and `.cache/` are not committed.
+
+## Rendering and the cache
+
+Renders are cached in `.cache/renders/`. A render set's key is the scene spec, the harness's rendering code
+(`render.gd`, `project.godot`, `render.py`, `scene.py`, `capture.py`, `../factorgraph/se3.py`) and the Godot build
+(the name and size of `GODOT_BIN`). Change any of these and the photos are rendered again. Leave `GODOT_BIN` unset
+and the key matches no cached set while rendering is impossible: the command fails ("GODOT_BIN is not set") until
+it is set again. Everything else, the factor graph included, runs on the cached renders.
+
+The projection check is cached beside its render set, keyed by `projection.py`, `scene.py`,
+`../factorgraph/frontend.py` and `../factorgraph/se3.py`: a front-end change runs the check again (it is quick; the
+photos are not rendered again). The check needs at least 48 measured corners per set, not per photo: a C2 photo seen
+from far away can have none and the set still passes.
 
 ## A run
 
@@ -85,8 +98,17 @@ state. Its shape is described in [`tools/factorgraph/model.py`](../factorgraph/m
 2. initializes every camera and corner in one frame;
 3. adds a reprojection factor per corner and photo, a size factor per marker side, and either the control points
    (E5: an absolute solve in the project frame) or a prior on the first photo (E1: a local frame, scaled by the
-   printed size);
+   printed size). The size factors all share one measurement of the print, so its sigma is spread over them
+   (`sizeFactorSigma` in the run's settings): counted per side, the one measurement would be counted 36 times;
 4. solves the graph with GTSAM.
+
+### The resulting model
+
+A run ends in a model of what it found: one plate per marker, a rigid square of the printed size fitted to the
+marker's four solved corners ([`tools/factorgraph/plates.py`](../factorgraph/plates.py)). It is written as a
+Lite-STEP script and compiled to IFC (`model/model.py`, `model/output.ifc` in the run's folder, `resultingModel` in
+`run.json`). The harness compares the plates' corners with the truth (`plateCornerError*`), and the review lays the
+photos over it.
 
 ## Metrics and pass criteria
 
@@ -98,12 +120,16 @@ state. Its shape is described in [`tools/factorgraph/model.py`](../factorgraph/m
 | Point error | Median and 95th percentile over every marker corner | Baseline, then ratchet |
 | Checkpoint | E5: the error at the held-out control point | Baseline, then ratchet |
 | Completeness | Share of the true corners that were estimated | Baseline, then ratchet |
+| Cameras solved | Share of the photos given a solved camera | Baseline, then ratchet |
+| Plate corners | The resulting model's plate corners against the true ones: median and 95th percentile | Baseline, then ratchet |
+| Inlier share | Share of the reprojection factors inside the 99% gate | Reported |
 | NEES | E5 only (E1's covariances depend on the gauge). Each run's joint NEES uses the points' joint covariance and is one chi-squared draw with 3N degrees of freedom. Pooled over runs and divided by the degrees of freedom | Inside the two-sided 95% chi-squared bounds. The per-point mean (near 3 when honest) is reported |
 | Ellipsoid coverage | E5: share of the corners inside their 95% ellipsoid | Within 3 standard errors of 95%, counted over runs |
 
 **Ratchet.** `baselines/L0.json` holds each group's median over seeds (group = capture/evidence/noise). A suite
 fails a group whose median is worse than the baseline's by more than 10% (plus a small absolute slack). Write a new
-baseline only after a change that made things better, and say so in the commit.
+baseline only after a change that made things better, and say so in the commit. Write it from a clean tree
+(`run.json` records `dirty`), so the baseline names the commit that made it.
 
 **Uncertainty honesty is the headline.** A solve that is accurate but overconfident fails, and so does one that is
 underconfident.
@@ -114,7 +140,8 @@ underconfident.
 2. **Triage each failure to exactly one cause** before changing anything:
    - **Harness**: the projection check fails. Nothing else can be trusted until it passes.
    - **Front-end**: wrong or biased detections. Compare the detected corners with the truth: the harness's
-     `projection.py` measures the rendered corners independently of the front-end. A marker id seen in one
+     `projection.py` measures the rendered corners independently of the front-end. Corner refinement works in
+     linear light: on the sRGB picture an edge reads biased towards the dark side. A marker id seen in one
      photo only is left out of the graph (`markersSeenOnce` in the run's settings): on noisy photos it is
      usually a false detection in the ground texture.
    - **No covariance**: a `no covariance` failure means a node is unconstrained (the solve's
@@ -143,12 +170,18 @@ The review presents every piece of evidence and what it contributes to the facto
   inside the 99% gate and red when outside. A line runs from the detected corner to where the solved graph puts
   that point; it is the residual, drawn 20 times its length. The slide's text gives the photo's factors, its share
   of the graph's chi-squared and its largest whitened residual.
-- **One overview slide**: every solved point with its uncertainty, and the control points with their residuals.
+  In the photo itself, near its right edge, the residuals as a box plot (a 99% gate line across it): drawn in the
+  photo's pixels, it stands in 3D with the photo and moves with it. Its four largest residuals are
+  joined by a line to their corners in the photo.
+- **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
+  side. In the deck the overview frame circles the solved points (at most 150), its text gives their 1-sigma
+  uncertainty as a median and a maximum, and each control point is labelled with its whitened residual.
 
-It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository that Ginnung
-Datum plays as a presentation (`project/presentations/main.json`), with the test scene's model
-([`scenes/L0_model.py`](scenes/L0_model.py)) under the photos. The deck needs `lite_step` importable to compile the
-model.
+It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository (id `P9001`,
+committed, as Datum opens a repository only at a commit) that Ginnung Datum plays as a presentation
+(`project/presentations/main.json`). The photos are laid over the run's resulting model (the plates); only when that
+did not compile, over the test scene's true model ([`scenes/L0_model.py`](scenes/L0_model.py)). The deck needs
+`lite_step` importable to compile a model.
 
 **Take one last look at every slide's picture before you accept a run.** Check that:
 

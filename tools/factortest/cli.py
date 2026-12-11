@@ -1,7 +1,7 @@
 """The factor test harness's command line (README "Commands"). Run it by path, from the repository root:
 
     python tools/factortest/cli.py render --level L0
-    python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seed 0
+    python tools/factortest/cli.py run --level L0 --capture C1 --evidence E5 --noise T0 --seeds 0
     python tools/factortest/cli.py suite --level L0 [--write-baseline]
     python tools/factortest/cli.py review <run folder>
 """
@@ -104,8 +104,15 @@ def _review(run_dir: Path) -> int:
         print(f"{rec['runId']} failed, nothing to review: {rec['error']}")
         return 1
     model_ifc = None
+    # The deck shows the resulting model: the plates fitted to the solved markers (run.py), so what the graph made
+    # is what the photos are laid over. Only when it did not compile, the scene's own true model stands in.
+    made = (rec.get("resultingModel") or {}).get("ifc")
     script = S.SCENES / f"{rec['level']}_model.py"
-    if script.is_file():
+    if made and (run_dir / made).is_file():
+        model_ifc = run_dir / made
+        print(f"model: the resulting model, {rec['resultingModel']['plates']} plates ({made})")
+    elif script.is_file():
+        print(f"model: the resulting model did not compile; the deck shows the true {rec['level']} model instead")
         build = R.CACHE.parent / "models" / rec["level"]
         build.mkdir(parents=True, exist_ok=True)
         target = build / "output.ifc"

@@ -1,4 +1,4 @@
-"""Noise tiers on clean renders (README "Noise"; spec T0-T4). One render set serves every tier; each draw is
+"""Noise tiers on clean renders (README "A run"; spec T0-T4). One render set serves every tier; each draw is
 reproducible from its seed. Built so far: T0 (nothing) and T1 (Gaussian pixel noise, then JPEG)."""
 
 from __future__ import annotations

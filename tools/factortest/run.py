@@ -1,4 +1,4 @@
-"""Runs of the factor test harness (README "Runs").
+"""Runs of the factor test harness (README "A run").
 
 A run is one combination of test scene, capture, evidence mix, noise tier and seed. The harness hands the factor
 graph an evidence file (what a person would have: photos, intrinsics, the marker print spec, surveyed control

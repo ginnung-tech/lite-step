@@ -1,4 +1,4 @@
-"""Metrics of one run against the harness's ground truth (README "Metrics").
+"""Metrics of one run against the harness's ground truth (README "Metrics and pass criteria").
 
 Uncertainty honesty is the headline: an accurate solve that is overconfident fails. NEES and ellipsoid coverage
 are computed only where the solve is absolute (control points, E5): without control the estimates and their

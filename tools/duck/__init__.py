@@ -85,9 +85,9 @@ def note(text: str, *, px=None, world=None, ref=None, point=None, screen=None, t
     return {"kind": "callout", "at": _anchor(px, world, ref, point, screen), "text": text, "tone": tone}
 
 
-def circle(*, px=None, world=None, ref=None, point=None, tone: str = "neutral") -> dict:
-    """A ring around a pixel or a place: this is the thing meant."""
-    return {"kind": "circle", "at": _anchor(px, world, ref, point), "tone": tone}
+def circle(*, px=None, world=None, ref=None, point=None, screen=None, tone: str = "neutral") -> dict:
+    """A ring around a pixel, a place or a point of the screen: this is the thing meant."""
+    return {"kind": "circle", "at": _anchor(px, world, ref, point, screen), "tone": tone}
 
 
 def line(a: dict, b: dict, *, tone: str = "neutral") -> dict:

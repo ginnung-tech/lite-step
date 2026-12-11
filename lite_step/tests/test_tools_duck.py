@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from tools.duck import Deck, DuckError, Survey, at, circle, column_x, dimension, labels, look_at, note, view_camera
-from tools.duck.story import camera_ring, new_repo, survey_frames
+from tools.duck.story import camera_ring, commit, new_repo, survey_frames
 
 PERSPECTIVE = {"kind": "perspective", "viewPoint": [100.0, -200.0, 50.0], "direction": [-0.4, 0.9, 0.1],
                "upVector": [0, 0, 1], "fieldOfView": 40.0, "imageW": 300, "imageH": 400, "extra": "dropped"}
@@ -163,19 +163,39 @@ def test_a_survey_source_becomes_the_steps_taken_with_it_in_order(tmp_path):
 def test_a_new_repo_holds_the_model_as_given_and_leaves_other_folders_alone(tmp_path):
     ifc = tmp_path / "m.ifc"
     ifc.write_text("ISO-10303-21;\n", encoding="utf-8")
-    repo = new_repo(tmp_path / "repo", project_id="P1", name="Trial", ifc=ifc)
+    repo = new_repo(tmp_path / "repo", project_id="P0001", name="Trial", ifc=ifc)
     assert (repo / "project/models/main/model.ifc").read_text(encoding="utf-8") == "ISO-10303-21;\n"
     assert _read(repo / "project/scene.json")["items"][0]["source"] == {"kind": "ifc"}
-    assert _read(repo / "ginnung.json")["projectId"] == "P1" and (repo / ".git").is_dir()
-    assert new_repo(repo, project_id="P1", name="Trial", ifc=ifc) == repo, "again over its own repo"
+    assert _read(repo / "ginnung.json")["projectId"] == "P0001" and (repo / ".git").is_dir()
+    assert new_repo(repo, project_id="P0001", name="Trial", ifc=ifc) == repo, "again over its own repo"
     ifc.write_text("ISO-10303-21;\r", encoding="utf-8")       # another model of the same size
-    new_repo(repo, project_id="P1", name="Trial", ifc=ifc)
+    new_repo(repo, project_id="P0001", name="Trial", ifc=ifc)
     assert (repo / "project/models/main/model.ifc").read_bytes() == ifc.read_bytes(), "a changed IFC replaces the old one"
     other = tmp_path / "notes"
     other.mkdir()
     (other / "todo.txt").write_text("x", encoding="utf-8")
     with pytest.raises(DuckError, match="not a project"):
-        new_repo(other, project_id="P2", name="x", ifc=ifc)
+        new_repo(other, project_id="P0002", name="x", ifc=ifc)
+
+
+def test_a_repo_is_only_made_for_an_id_datum_reads_and_is_opened_at_its_commit(tmp_path):
+    ifc = tmp_path / "m.ifc"
+    ifc.write_text("ISO-10303-21;\n", encoding="utf-8")
+    for bad in ("P-FACTORGRAPH", "p0001", ""):
+        with pytest.raises(DuckError, match="project id"):
+            new_repo(tmp_path / f"r-{bad or 'empty'}", project_id=bad, name="x", ifc=ifc)
+    repo = new_repo(tmp_path / "repo", project_id="P9001", name="Trial", ifc=ifc)
+    sha = commit(repo, "the deck")
+    assert sha and len(sha) == 40
+    assert commit(repo, "again") is None, "nothing changed, nothing committed"
+    (repo / "project/scene.json").write_text("{}", encoding="utf-8")
+    assert commit(repo, "changed") not in (None, sha)
+
+
+def test_a_circle_can_stand_on_the_screen():
+    assert circle(screen=[0.8, 0.5])["at"] == {"screen": [0.8, 0.5]}
+    with pytest.raises(DuckError):
+        circle(screen=[0.8, 0.5], px=[1, 2])
 
 
 def test_sources_whose_ids_read_alike_or_run_long_keep_frames_of_their_own(tmp_path, monkeypatch):
