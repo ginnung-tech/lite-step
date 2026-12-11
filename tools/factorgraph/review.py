@@ -38,6 +38,13 @@ def _survey_camera(R, c, K, w, h) -> dict:
 
 
 TRACED = 4
+VIEW_NOTES = 200   # tools/duck: a view holds at most 200 notes
+
+
+def _corners_that_fit(items: list[dict], plot_notes: int) -> list[dict]:
+    """The corners a photo's view can annotate: a view holds at most VIEW_NOTES notes, the box plot's first, then
+    two per corner (its circle and its residual), the largest residuals first when they do not all fit."""
+    return sorted(items, key=lambda i: i["err"], reverse=True)[:max(0, (VIEW_NOTES - plot_notes) // 2)]
 
 
 def _box_plot_in_photo(items: list[dict], gate_px: float | None, w: int, h: int) -> list[dict]:
@@ -249,14 +256,16 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
         if deck is not None:
             cam = _survey_camera(R, c, K, w, h)
             ref = photos.frame(pid, picture, cam, source=str(picture.name))
+            plot = _box_plot_in_photo(items, gate_px, w, h)
+            shown = _corners_that_fit(items, len(plot))
             notes = []
-            for it in items[:90]:
+            for it in shown:
                 end = [it["px"][0] + MAGNIFY * (it["proj"][0] - it["px"][0]),
                        it["px"][1] + MAGNIFY * (it["proj"][1] - it["px"][1])]
                 end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
                 notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
                 notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
-            notes += _box_plot_in_photo(items, gate_px, w, h)
+            notes += plot
             import re
             deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
                        through=ref, opacity=0.5, notes=notes)

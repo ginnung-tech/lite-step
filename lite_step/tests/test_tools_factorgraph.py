@@ -281,6 +281,15 @@ class Plots(unittest.TestCase):
         self.assertEqual(sum(1 for n in three if n["kind"] == "circle"), 3)
         self.assertEqual([n["kind"] for n in review._box_plot_in_photo([], 0.2, 1280, 960)], ["callout"])
 
+    def test_a_crowded_photo_keeps_its_box_plot_and_its_largest_residuals_within_a_views_notes(self):
+        from tools.factorgraph import review
+        items = [{"point": f"m{i}c0", "px": [float(i), float(i)], "err": 0.001 * i} for i in range(120)]
+        plot = review._box_plot_in_photo(items, 0.2, 1280, 960)
+        shown = review._corners_that_fit(items, len(plot))
+        self.assertLessEqual(len(plot) + 2 * len(shown), review.VIEW_NOTES)
+        self.assertEqual(shown[0]["point"], "m119c0", "the largest residual is kept")
+        self.assertEqual(len(review._corners_that_fit(items[:10], len(plot))), 10, "a photo that fits keeps all")
+
 
 if __name__ == "__main__":
     unittest.main()

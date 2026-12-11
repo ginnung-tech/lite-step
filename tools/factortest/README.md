@@ -67,8 +67,9 @@ whether `tools/` had uncommitted changes), the render set, the evidence hash, th
 
 Renders are cached in `.cache/renders/`. A render set's key is the scene spec, the harness's rendering code
 (`render.gd`, `project.godot`, `render.py`, `scene.py`, `capture.py`, `../factorgraph/se3.py`) and the Godot build
-(the name and size of `GODOT_BIN`). Change any of these, or leave `GODOT_BIN` unset, and the photos are rendered
-again. Everything else, the factor graph included, runs on the cached renders.
+(the name and size of `GODOT_BIN`). Change any of these and the photos are rendered again. Leave `GODOT_BIN` unset
+and the key matches no cached set while rendering is impossible: the command fails ("GODOT_BIN is not set") until
+it is set again. Everything else, the factor graph included, runs on the cached renders.
 
 The projection check is cached beside its render set, keyed by `projection.py`, `scene.py`,
 `../factorgraph/frontend.py` and `../factorgraph/se3.py`: a front-end change runs the check again (it is quick; the
@@ -173,8 +174,8 @@ The review presents every piece of evidence and what it contributes to the facto
   photo's pixels, it stands in 3D with the photo and moves with it. Its four largest residuals are
   joined by a line to their corners in the photo.
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
-  side. In the deck the overview frame shows every solved point with its uncertainty, and the control points with
-  their residuals.
+  side. In the deck the overview frame circles the solved points (at most 150), its text gives their 1-sigma
+  uncertainty as a median and a maximum, and each control point is labelled with its whitened residual.
 
 It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository (id `P9001`,
 committed, as Datum opens a repository only at a commit) that Ginnung Datum plays as a presentation
