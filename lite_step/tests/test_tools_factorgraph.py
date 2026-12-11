@@ -304,7 +304,7 @@ class SceneL1(unittest.TestCase):
         for f in faces.values():
             u, v, n = f["axes"]
             np.testing.assert_allclose(np.cross(u, v), n, atol=1e-12)
-            box = next(b for b in spec["boxes"] if f["id"].startswith(b["id"] + "-"))
+            box = next(b for b in S.all_boxes(spec) if f["id"].startswith(b["id"] + "-"))
             middle = (np.asarray(box["min"]) + np.asarray(box["max"])) / 2
             self.assertGreater(float((np.asarray(f["centre"]) - middle) @ n), 0, f"{f['id']} faces out")
         np.testing.assert_allclose(faces["hall-y-"]["axes"][1], [0, 0, 1])
@@ -323,13 +323,14 @@ class SceneL1(unittest.TestCase):
         spec = S.load("L1")
         K = C.intrinsics(spec["image"])
         P = S.subject_outline(spec)
-        self.assertEqual(len(P), 16)
+        self.assertEqual(len(P), 16 + 24, "the blocks' corners and the figure's")
         cams = C.plan(spec, "C1", 0)
         self.assertLessEqual(len(cams), 10, "at most 10 photos of evidence")
         for cam in cams:
             uv, z = se3.project_points(K, cam["R"], cam["c"], P)
             self.assertTrue((z > 0).all() and (uv[:, 0] > 0).all() and (uv[:, 0] < 1279).all())
-        mid = P[:, :2].mean(0)
+        mid = S.subject_middle(spec)[:2]
+        np.testing.assert_allclose(mid, [7.0, 1.0], err_msg="the figure beside the building does not move the aim")
         az = sorted(np.degrees(np.arctan2(c["c"][1] - mid[1], c["c"][0] - mid[0])) % 360 for c in cams)
         self.assertLess(float(np.diff(az + [az[0] + 360]).max()), 90.0, "spread all round: no quarter left out")
         with self.assertRaises(ValueError):
@@ -348,6 +349,127 @@ class SceneL1(unittest.TestCase):
             self.assertGreater(np.abs(left - right[:, ::-1]).mean(), 10, "its halves are not mirror images")
             with self.assertRaises(ValueError):
                 S.pattern_image({**f, "size": [8.0, 3.0]}, Path(d) / "bad.png")
+
+
+class Sun(unittest.TestCase):
+    def test_at_solar_noon_on_the_june_solstice_the_sun_stands_due_south_at_the_textbook_height(self):
+        from tools.factorgraph import sun
+        el, az = max((sun.position(55.6761, 12.5683, "2026-06-21T13:00:00+02:00", s)[::-1]
+                      for s in range(0, 3600, 20)))
+        self.assertAlmostEqual(el, 90 - 55.6761 + 23.437, delta=0.02)
+        self.assertAlmostEqual(az, 180.0, delta=0.3)
+        with self.assertRaises(ValueError):
+            sun.position(55.0, 12.0, "2026-06-21T13:00:00")  # no offset: the hour alone says nothing
+
+    def test_the_light_godot_draws_travels_away_from_the_sun(self):
+        from tools.factorgraph import se3, sun
+        for az, el, h in ((222.9, 52.1, 20.0), (134.5, 28.8, -35.0), (10.0, 5.0, 300.0)):
+            L = sun.godot_light(az, el, h)
+            p, y = np.radians(L["pitch"]), np.radians(L["yaw"])
+            travel_godot = np.array([-np.sin(y) * np.cos(p), np.sin(p), -np.cos(y) * np.cos(p)])  # YXZ, along -Z
+            np.testing.assert_allclose(se3.R_PROJECT_GODOT @ -travel_godot, sun.toward_sun(az, el, h), atol=1e-12)
+        with self.assertRaises(ValueError):
+            sun.godot_light(10.0, -2.0)
+
+    def _shadow_graph(self, stated, clock_sigma=60.0, heading_prior=(0.0, 180.0)):
+        """A 2 m pole at the origin and its shadow, true heading 20 deg at 15:00; the points pinned by priors."""
+        from tools.factorgraph import graph as G, sun
+        az, el = sun.position(55.6761, 12.5683, "2026-06-21T15:00:00+02:00")
+        top = np.array([0.0, 0.0, 2.0])
+        s = sun.toward_sun(az, el, 20.0)
+        tip = top - s * (2.0 / s[2])
+        g = G.Graph()
+        g.add_node(G.Node("heading", "heading", [], {"v": [heading_prior[0]]}))
+        g.add_node(G.Node("clock", "clock", [], {"v": [0.0]}))
+        g.add_node(G.Node("geo", "geo", [], {"v": [55.6761, 12.5683]}))
+        g.add_node(G.Node("top", "tie_point", [], {"p": top}))
+        g.add_node(G.Node("tip", "tie_point", [], {"p": tip}))
+        g.add_factor(G.Factor("hp", "heading_prior", ["heading"], heading_prior[0], heading_prior[1], "none"))
+        g.add_factor(G.Factor("cp", "clock_prior", ["clock"], 0.0, clock_sigma, "phone clock"))
+        g.add_factor(G.Factor("gp", "geo_prior", ["geo"], [55.6761, 12.5683], 0.001, "phone"))
+        g.add_factor(G.Factor("t", "control_prior", ["top"], top, 0.001, "test"))
+        g.add_factor(G.Factor("s", "control_prior", ["tip"], tip, 0.001, "test"))
+        g.add_factor(G.Factor("sun", "sun_shadow", ["heading", "clock", "geo", "top", "tip"], {"when": stated},
+                              0.003, "the sun"))
+        return g
+
+    def test_a_shadow_at_a_known_place_and_time_gives_north(self):
+        from tools.factorgraph import graph as G
+        sol = G.solve(self._shadow_graph("2026-06-21T15:00:00+02:00"))
+        self.assertTrue(sol.converged)
+        self.assertAlmostEqual(float(sol.estimates["heading"]["v"][0]), 20.0, delta=0.05)
+        self.assertLess(float(np.sqrt(sol.covariance["heading"][0, 0])), 1.0, "a shadow pins north to a degree")
+
+    def test_a_clock_half_an_hour_wrong_shows_as_a_residual_not_a_silent_turn(self):
+        from tools.factorgraph import graph as G
+        # heading known to 0.2 deg (say, from a map): the wrong clock cannot hide in it
+        sol = G.solve(self._shadow_graph("2026-06-21T14:30:00+02:00", heading_prior=(20.0, 0.2)))
+        bad = [r for r in sol.residuals if r["enabled"] and not r["inlier"]]
+        self.assertTrue(bad, "a 30 minute error in the stated time is outside the gate somewhere")
+        self.assertTrue({r["type"] for r in bad} <= {"clock_prior", "sun_shadow", "heading_prior"})
+
+    def test_the_figure_gives_the_scale(self):
+        from tools.factorgraph import graph as G
+        g = G.Graph()
+        g.add_node(G.Node("a", "tie_point", [], {"p": [0.0, 0.0, 0.0]}))
+        g.add_node(G.Node("b", "tie_point", [], {"p": [0.0, 0.0, 0.7]}))
+        g.add_factor(G.Factor("fix", "control_prior", ["a"], [0.0, 0.0, 0.0], 1e-4, "gauge"))
+        g.add_factor(G.Factor("dir", "control_prior", ["b"], [0.0, 0.0, 0.7], 10.0, "direction only"))
+        g.add_factor(G.Factor("one", "length", ["a", "b"], 1.0, 0.002, "the figure 1"))
+        sol = G.solve(g)
+        self.assertAlmostEqual(float(np.linalg.norm(sol.estimates["b"]["p"])), 1.0, delta=1e-3)
+
+
+class SceneL3(unittest.TestCase):
+    def test_between_30_and_70_percent_of_the_sphere_stands_above_ground_and_seeds_differ(self):
+        from tools.factortest import scene as S
+        for v in ("textured", "uniform"):
+            spec = S.load("L3", v)
+            fs = [S.sphere_truth(spec, s)["visibleFraction"] for s in spec["seeds"]]
+            self.assertTrue(all(0.3 <= f <= 0.7 for f in fs))
+            self.assertGreater(max(fs) - min(fs), 0.15, "the seeds spread over the range")
+            t = S.sphere_truth(spec, 3)
+            top = S.sphere_points(spec, 3)["balltop"]
+            self.assertAlmostEqual(top[2], 2 * t["radius"] * t["visibleFraction"], places=12)
+            for k in range(8):  # the ring lies on the ground and on the sphere
+                p = S.sphere_points(spec, 3)[f"ballg{k}"]
+                self.assertAlmostEqual(p[2], 0.0)
+                self.assertAlmostEqual(float(np.linalg.norm(p - t["centre"])), t["radius"], places=12)
+
+    def test_every_planned_photo_holds_the_sphere_and_the_figure(self):
+        from tools.factorgraph import se3
+        from tools.factortest import capture as C, scene as S
+        spec = S.load("L3")
+        K = C.intrinsics(spec["image"])
+        P = S.subject_outline(spec)
+        for seed in (0, 1):
+            for cam in C.plan(spec, "C1", seed):
+                uv, z = se3.project_points(K, cam["R"], cam["c"], P)
+                self.assertTrue((z > 0).all() and (uv[:, 0] > 0).all() and (uv[:, 0] < 1279).all()
+                                and (uv[:, 1] > 0).all() and (uv[:, 1] < 959).all())
+
+    def test_the_sphere_picture_wraps_without_a_border_and_the_uniform_one_is_plain(self):
+        import tempfile
+        from pathlib import Path
+        import cv2
+        from tools.factortest import scene as S
+        with tempfile.TemporaryDirectory() as d:
+            img = cv2.imread(str(S.sphere_image(S.load("L3", "textured"), Path(d) / "t.png")), cv2.IMREAD_GRAYSCALE)
+            self.assertEqual(img.shape, (1024, 2048))
+            self.assertGreater(float(img[:, :4].mean()), 60, "no dark border down the seam")
+            flat = cv2.imread(str(S.sphere_image(S.load("L3", "uniform"), Path(d) / "u.png")), cv2.IMREAD_GRAYSCALE)
+            self.assertEqual(int(flat.min()), int(flat.max()))
+
+    def test_the_figure_is_one_metre_tall_and_its_drawing_matches_the_blocks(self):
+        from tools.factortest import scene as S
+        spec = S.load("L3")
+        fig = S.figure_boxes(spec)
+        self.assertEqual(max(b["max"][2] for b in fig), 1.0)
+        d = S.figure_drawing(spec)
+        self.assertEqual([b["name"] for b in d["blocks"]], ["stem", "foot", "flag"])
+        self.assertEqual(d["blocks"][0]["min"], [0.0, 0.0, 0.0])
+        light = S.sun_light(spec)
+        self.assertAlmostEqual(light["elevationDeg"], 28.8, delta=0.1)
 
 
 class Suite(unittest.TestCase):

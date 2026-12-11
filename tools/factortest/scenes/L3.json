@@ -1,0 +1,37 @@
+{
+  "level": "L3",
+  "name": "A sphere sunk in the ground",
+  "tests": "A curved surface without corners: its outline, where it meets the ground and its texture give its centre and radius; how much of it is above ground; the scale from a figure '1'; north from the sun",
+  "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  "captures": ["C1", "C2"],
+  "evidence": ["E1"],
+  "noise": ["T0", "T1"],
+  "image": {"width": 1280, "height": 960, "fovY": 50.0},
+  "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979", "headingDeg": -35.0,
+          "note": "the place the sun is computed for; headingDeg is the compass bearing of the project's +Y (truth only)"},
+  "ground": {"size": 120.0, "texturePx": 1024, "tiles": 24, "frequency": 0.02},
+  "sun": {"time": "2026-09-15T10:30:00+02:00", "energy": 1.0,
+          "note": "a low morning sun (azimuth 134.5, elevation 28.8 deg): long shadows"},
+  "scaleFigure": {"at": [5.0, -3.5], "height": 1.0, "sigma": 0.002},
+  "sphereNote": "a sphere of radius 3 m with 30 to 70% of its height above ground, the fraction drawn per seed (scene.sphere_truth); the truth is its centre, radius and that fraction",
+  "variants": {
+    "textured": {
+      "sphere": {"id": "ball", "radius": 3.0, "centreXY": [0.0, 0.0], "visible": [0.3, 0.7],
+                 "pattern": {"seed": 31, "background": 205, "shapesPerM2": 10}}
+    },
+    "uniform": {
+      "sphere": {"id": "ball", "radius": 3.0, "centreXY": [0.0, 0.0], "visible": [0.3, 0.7],
+                 "pattern": {"seed": 31, "background": 205, "uniform": true}}
+    }
+  },
+  "capture": {
+    "C1": {"photos": 8, "distance": [12.0, 18.0], "eyeHeight": [1.5, 1.8], "targetJitter": 0.4, "targetHeight": 1.0,
+           "rollDeg": 1.5, "azimuth": "around",
+           "note": "at most 10 photos of evidence, spread wide in azimuth"},
+    "C2": {"photos": 6, "distance": [12.0, 20.0], "eyeHeight": [1.5, 1.8], "targetJitter": 0.6, "targetHeight": 1.0,
+           "rollDeg": 2.0, "azimuth": "random"}
+  },
+  "handoff": {"about": "Photos of an object on the ground, taken walking round it.", "clockSigmaS": 60,
+              "geoSigmaDeg": 0.001},
+  "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}
+}

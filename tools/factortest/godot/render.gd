@@ -196,3 +196,30 @@ func _build(world: Node3D) -> void:
 			mi.basis = Basis(_v3(b[0]), _v3(b[1]), _v3(b[2]))
 		mi.position = _v3(q["centre"])
 		world.add_child(mi)
+
+	# Spheres (L3): a SphereMesh fine enough that its outline is within about a millimetre of the true sphere
+	# (256 segments: the chord sags r(1 - cos(pi/256)), 0.2 mm at r = 3 m), its picture wrapped equirectangular.
+	for sp in job.get("spheres", []):
+		var sm_mips: Dictionary = sp["mips"]
+		var sdata := FileAccess.get_file_as_bytes(sm_mips["file"])
+		if sdata.is_empty():
+			_fail("could not read %s" % sm_mips["file"])
+			return
+		var simg := Image.create_from_data(int(sm_mips["width"]), int(sm_mips["height"]), true, Image.FORMAT_RGB8, sdata)
+		if simg == null or simg.get_mipmap_count() + 1 != int(sm_mips["levels"]):
+			_fail("the mip chain of %s does not fit Godot's layout" % sp["image"])
+			return
+		var smat := StandardMaterial3D.new()
+		smat.albedo_texture = ImageTexture.create_from_image(simg)
+		smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		var smesh := SphereMesh.new()
+		smesh.radius = float(sp["radius"])
+		smesh.height = 2.0 * float(sp["radius"])
+		smesh.radial_segments = 256
+		smesh.rings = 128
+		smesh.material = smat
+		var smi := MeshInstance3D.new()
+		smi.name = sp["id"]
+		smi.mesh = smesh
+		smi.position = _v3(sp["centre"])
+		world.add_child(smi)

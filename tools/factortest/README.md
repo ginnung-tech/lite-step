@@ -128,8 +128,41 @@ python tools/factortest/cli.py handoff --level L1 --capture C1 --seed 0 --out <n
 
 `render` runs the projection check's conventions part (L1 has no markers for the rendered part) and checks every
 corner is inside every photo. `handoff` writes what a person would hand over, E1: `photos/photo-01.png`... with
-their K, the scene's own short words (`handoff.about`), and one tape measurement (drawn with its sigma per seed), in
+their K, the scene's own short words (`handoff.about`), one tape measurement (drawn with its sigma per seed), the
+figure's drawing and the place and time (below), in
 `evidence.json`. No poses and no truth: those stay in the render cache, for scoring.
+
+## The figure "1" and the sun: scale and north
+
+Any scene may stand a figure "1" beside its subject (`scaleFigure`: `at`, `height`, `sigma`): a stem 0.2 m square,
+a foot 0.6 x 0.3 x 0.12 m and a flag at the top toward -X, one dark grey with no pattern
+([`scene.py`](scene.py) `figure_boxes`). Its corners are in the truth (`onestemc0`..`oneflagc7`), and the handoff
+gives its drawing (`figure`: each block's corners in its own frame, with the maker's tolerance). It is the scale a
+person can read off a photo: in the graph, any two of its corners are a `length` factor.
+
+A scene whose `sun` has a `time` (ISO 8601 with its UTC offset) is lit by the sun of `geo` at that time
+([`../factorgraph/sun.py`](../factorgraph/sun.py): the Almanac's low-precision formula, about 0.01 deg, no
+refraction). The project's +Y is at compass bearing `geo.headingDeg`. The handoff gives the place (`where`, with
+`sigmaDeg`) and the time (`when`, with `sigmaS`), never the heading: the agent finds north from the shadows. In the
+graph the place and the time are nodes with priors (`geo`, `clock`), the heading is a node, and each shadow is a
+`sun_shadow` factor tying the point that casts it and the point it falls on to the sun's direction. The sun gives
+north and the vertical; it gives no scale (a shadow's length is in proportion to what casts it). A wrong clock or
+place shows as a residual, never as a silent turn of the model. A spec without a time (L0) keeps its `pitch` and
+`yaw`.
+
+## L3: a sphere sunk in the ground
+
+A sphere of radius 3 m with 30 to 70% of its height above ground, the fraction drawn per seed
+([`scenes/L3.json`](scenes/L3.json); variants `textured` and `uniform`), a figure "1" beside it and a low morning
+sun. Its picture is wrapped equirectangular (2048 x 1024, no border); the mesh has 256 segments, so its outline is
+within 0.2 mm of the true sphere. The truth (`scene.json` `sphere`) is its centre, radius and visible fraction; the
+projection check uses its top and eight points where it meets the ground (`balltop`, `ballg0`..`ballg7`). There
+are no corners: the outline, the ground line and the texture are the evidence.
+
+```bash
+python tools/factortest/cli.py render --level L3 --variant textured --capture C1 --seeds 0
+python tools/factortest/cli.py handoff --level L3 --variant uniform --capture C1 --seed 0 --out <new folder>
+```
 
 ## Metrics and pass criteria
 

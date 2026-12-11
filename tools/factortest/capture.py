@@ -27,7 +27,7 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
     K = intrinsics(spec["image"])
     w, h = spec["image"]["width"], spec["image"]["height"]
     outline = S.subject_outline(spec)
-    middle = np.array([*outline[:, :2].mean(0), 0.0])   # L0: the origin, as before
+    middle = S.subject_middle(spec)   # L0: the origin; L1: the blocks' middle (the figure beside them does not move it)
     n = cfg["photos"]
     cams = []
     for i in range(n):
