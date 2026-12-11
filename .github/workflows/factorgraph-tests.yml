@@ -2,7 +2,7 @@ name: factorgraph-tests
 
 # The factor graph (tools/factorgraph) and the factor test harness's own measures (tools/factortest), on
 # synthetic numbers and pictures: lite_step/tests/test_tools_factorgraph.py. GTSAM comes from its PyPI wheel
-# (Linux); Godot is not installed, so no test scene is rendered here (the harness's suite runs locally).
+# (Linux) only as the reference AgainstGtsam holds tools/factorgraph/lm.py to; Godot is not installed, so no test scene is rendered here (the harness's suite runs locally).
 
 on:
   pull_request:

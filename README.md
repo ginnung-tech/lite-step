@@ -73,6 +73,10 @@ python -m pip install --upgrade pip
 python -m pip install -e .
 ```
 
+The tools beside the DSL install the same way, as extras: `python -m pip install -e ".[factorgraph]"` for the
+factor graph and its test harness, `".[physics]"` for the physics solver. Everything installs from PyPI on
+Windows, macOS and Linux: no conda.
+
 The `-e` keeps the package as this folder, so `git pull` updates it with no
 reinstall.
 

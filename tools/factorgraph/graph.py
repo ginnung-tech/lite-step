@@ -1,8 +1,9 @@
 """The evidence factor graph: unknowns are nodes, evidence is factors (tools/factortest/README.md "A run").
 
-GTSAM holds the graph and solves it (batch Levenberg-Marquardt with robust kernels; marginal covariances from
-``gtsam.Marginals``). This module keeps the evidence as plain records, so a graph can be hashed, stored and
-compared, and builds the GTSAM graph from them at every solve. A solve yields, per factor, the whitened residual,
+``lm.py`` solves it (batch Levenberg-Marquardt with robust kernels, in NumPy and SciPy, as GTSAM does it: pip
+installs it everywhere; ``gtsam_reference.py`` is the same solve through GTSAM, which the tests compare against).
+This module keeps the evidence as plain records, so a graph can be hashed, stored and compared, and turns each
+factor into an error function at every solve. A solve yields, per factor, the whitened residual,
 its chi-squared value and an inlier flag (99%), and per node the marginal covariance.
 Every solve is a version: a hash of the evidence set and the settings, so a past state can be reproduced and
 compared.
@@ -114,35 +115,82 @@ def _plain(v):
     return v
 
 
-# -- the solve (GTSAM) ----------------------------------------------------------------------------------------
+# -- each factor's error and its Jacobians (shared by lm.py and the GTSAM reference) -----------------------------
+#
+# Values: a camera pose is (R, t) with R = R_project_cam and t its centre, perturbed as R Exp(w), t + R v with the
+# tangent [w, v] (GTSAM's Pose3 convention); a point is xyz; heading, clock and geo are vectors. ``fn(values,
+# with_jac)`` returns the unwhitened error and, when asked, one Jacobian per node in the factor's node order.
 
-def _marker_size_factor(gtsam, noise, ka, kb, length):
-    """|a - b| = length between two points: a custom factor (GTSAM has no point-to-point range factor in its
-    Python wrapper)."""
-    def error(this, values, jacobians):
-        a, b = values.atPoint3(this.keys()[0]), values.atPoint3(this.keys()[1])
-        d = np.asarray(a) - np.asarray(b)
+def project(K, R, t, p):
+    """Pixel of world point ``p`` in a camera (R_project_cam, centre t), OpenCV axes; its camera-frame point."""
+    q = R.T @ (np.asarray(p, float) - t)
+    return np.array([K[0][0] * q[0] / q[2] + K[0][2], K[1][1] * q[1] / q[2] + K[1][2]]), q
+
+
+def _reprojection_fn(K, uv):
+    uv = np.asarray(uv, float)
+
+    def fn(vals, with_jac):
+        (R, t), p = vals
+        pix, q = project(K, R, t, p)
+        if q[2] <= 0:  # behind the camera: GTSAM's GenericProjectionFactor returns 2 fx, no gradient
+            return np.full(2, 2.0 * K[0][0]), [np.zeros((2, 6)), np.zeros((2, 3))]
+        if not with_jac:
+            return pix - uv, None
+        fx, fy = K[0][0], K[1][1]
+        Dq = np.array([[fx / q[2], 0.0, -fx * q[0] / q[2] ** 2], [0.0, fy / q[2], -fy * q[1] / q[2] ** 2]])
+        from tools.factorgraph.lm import skew
+        return pix - uv, [Dq @ np.hstack([skew(q), -np.eye(3)]), Dq @ R.T]
+    return fn
+
+
+def _point_prior_fn(m):
+    m = np.asarray(m, float)
+    return lambda vals, with_jac: (vals[0] - m, [np.eye(3)] if with_jac else None)
+
+
+def _pose_prior_fn(m):
+    """GTSAM's PriorFactorPose3: Logmap(prior^-1 x); its Jacobian by central differences on the retraction."""
+    from tools.factorgraph import lm
+    Rp, tp = np.asarray(m["R"], float), np.asarray(m["c"], float)
+
+    def err(R, t):
+        return lm.pose_log(Rp.T @ R, Rp.T @ (t - tp))
+
+    def fn(vals, with_jac):
+        R, t = vals[0]
+        e = err(R, t)
+        if not with_jac:
+            return e, None
+        J = np.zeros((6, 6))
+        for k in range(6):
+            d = np.zeros(6)
+            d[k] = 1e-6
+            J[:, k] = (err(*lm.retract("pose", (R, t), d)) - err(*lm.retract("pose", (R, t), -d))) / 2e-6
+        return e, [J]
+    return fn
+
+
+def _length_fn(length):
+    """|a - b| = length between two points."""
+    def fn(vals, with_jac):
+        d = np.asarray(vals[0]) - np.asarray(vals[1])
         n = float(np.linalg.norm(d))
-        if jacobians is not None:
-            g = (d / max(n, 1e-12)).reshape(1, 3)
-            jacobians[0] = g
-            jacobians[1] = -g
-        return np.array([n - length])
-    return gtsam.CustomFactor(noise, [ka, kb], error)
+        g = (d / max(n, 1e-12)).reshape(1, 3)
+        return np.array([n - length]), ([g, -g] if with_jac else None)
+    return fn
 
 
-def _scalar_prior_factor(gtsam, noise, k, value, wrap=False):
+def _scalar_prior_fn(value, wrap=False):
     """A prior on a vector node (heading, clock, geo); ``wrap``: the difference is an angle in degrees."""
     m = np.atleast_1d(np.asarray(value, dtype=np.float64))
 
-    def error(this, values, jacobians):
-        d = values.atVector(this.keys()[0]) - m
+    def fn(vals, with_jac):
+        d = np.asarray(vals[0], float) - m
         if wrap:
             d = (d + 180.0) % 360.0 - 180.0
-        if jacobians is not None:
-            jacobians[0] = np.eye(len(m))
-        return d
-    return gtsam.CustomFactor(noise, [k], error)
+        return d, ([np.eye(len(m))] if with_jac else None)
+    return fn
 
 
 def sun_shadow_residual(heading: float, clock: float, geo, caster, shadow, when: str) -> np.ndarray:
@@ -154,98 +202,68 @@ def sun_shadow_residual(heading: float, clock: float, geo, caster, shadow, when:
     return d / max(float(np.linalg.norm(d)), 1e-12) - sun.toward_sun(az, el, float(heading))
 
 
-def _sun_shadow_factor(gtsam, noise, keys5, when):
+def _sun_shadow_fn(when):
     """unit(caster - shadow) = toward the sun at (geo, stated time + clock), in a frame at ``heading``.
     Analytic Jacobians for the points and the heading; the clock and geo ones by central differences (the solar
     formula is smooth: 1 s and 1e-5 deg steps)."""
     from tools.factorgraph import sun
 
-    def error(this, values, jacobians):
-        k = this.keys()
-        psi = float(values.atVector(k[0])[0])
-        clk = float(values.atVector(k[1])[0])
-        geo = values.atVector(k[2])
-        P, Q = np.asarray(values.atPoint3(k[3])), np.asarray(values.atPoint3(k[4]))
+    def fn(vals, with_jac):
+        psi, clk = float(vals[0][0]), float(vals[1][0])
+        geo = np.asarray(vals[2], float)
+        P, Q = np.asarray(vals[3], float), np.asarray(vals[4], float)
         r = sun_shadow_residual(psi, clk, geo, P, Q, when)
-        if jacobians is not None:
-            d = P - Q
-            n = max(float(np.linalg.norm(d)), 1e-12)
-            u = d / n
-            Ju = (np.eye(3) - np.outer(u, u)) / n
-            az, el = sun.position(float(geo[0]), float(geo[1]), when, clk)
-            a, e = np.radians(az - psi), np.radians(el)
-            # d(toward_sun)/d(heading in degrees)
-            ds_dpsi = -np.radians(1.0) * np.array([np.cos(a) * np.cos(e), -np.sin(a) * np.cos(e), 0.0])
-            jacobians[0] = (-ds_dpsi).reshape(3, 1)
-            jc = (sun_shadow_residual(psi, clk + 1.0, geo, P, Q, when)
-                  - sun_shadow_residual(psi, clk - 1.0, geo, P, Q, when)) / 2.0
-            jacobians[1] = jc.reshape(3, 1)
-            jg = np.zeros((3, 2))
-            for i in range(2):
-                dg = np.zeros(2)
-                dg[i] = 1e-5
-                jg[:, i] = (sun_shadow_residual(psi, clk, geo + dg, P, Q, when)
-                            - sun_shadow_residual(psi, clk, geo - dg, P, Q, when)) / 2e-5
-            jacobians[2] = jg
-            jacobians[3] = Ju
-            jacobians[4] = -Ju
-        return r
-    return gtsam.CustomFactor(noise, list(keys5), error)
+        if not with_jac:
+            return r, None
+        d = P - Q
+        n = max(float(np.linalg.norm(d)), 1e-12)
+        u = d / n
+        Ju = (np.eye(3) - np.outer(u, u)) / n
+        az, el = sun.position(float(geo[0]), float(geo[1]), when, clk)
+        a, e = np.radians(az - psi), np.radians(el)
+        ds_dpsi = -np.radians(1.0) * np.array([np.cos(a) * np.cos(e), -np.sin(a) * np.cos(e), 0.0])
+        jc = (sun_shadow_residual(psi, clk + 1.0, geo, P, Q, when)
+              - sun_shadow_residual(psi, clk - 1.0, geo, P, Q, when)) / 2.0
+        jg = np.zeros((3, 2))
+        for i in range(2):
+            dg = np.zeros(2)
+            dg[i] = 1e-5
+            jg[:, i] = (sun_shadow_residual(psi, clk, geo + dg, P, Q, when)
+                        - sun_shadow_residual(psi, clk, geo - dg, P, Q, when)) / 2e-5
+        return r, [(-ds_dpsi).reshape(3, 1), jc.reshape(3, 1), jg, Ju, -Ju]
+    return fn
 
 
-def _build(graph: Graph):
-    import gtsam
-
-    keys, initial = {}, gtsam.Values()
-    for i, (nid, node) in enumerate(graph.nodes.items()):
-        if node.type == "camera_pose":
-            k = gtsam.symbol("x", i)
-            initial.insert(k, gtsam.Pose3(gtsam.Rot3(np.asarray(node.value["R"], dtype=np.float64)),
-                                          np.asarray(node.value["c"], dtype=np.float64)))
-        elif node.type in SCALAR_NODES:
-            k = gtsam.symbol("s", i)
-            initial.insert(k, np.atleast_1d(np.asarray(node.value["v"], dtype=np.float64)))
-        else:
-            k = gtsam.symbol("p", i)
-            initial.insert(k, np.asarray(node.value["p"], dtype=np.float64))
-        keys[nid] = k
-    fg = gtsam.NonlinearFactorGraph()
-    built = []  # (Factor, the gtsam factor) for the enabled ones, in graph order
-    for f in graph.factors:
-        if not f.enabled:
-            continue
-        noise = gtsam.noiseModel.Isotropic.Sigma(_dim(f), f.sigma)
-        if f.kernel == "huber":
-            noise = gtsam.noiseModel.Robust.Create(gtsam.noiseModel.mEstimator.Huber.Create(HUBER_K), noise)
-        elif f.kernel != "none":
-            raise ValueError(f"factor {f.id}: unknown kernel {f.kernel!r}")
-        if f.type == "reprojection":
-            K = f.K
-            cal = gtsam.Cal3_S2(K[0][0], K[1][1], 0.0, K[0][2], K[1][2])
-            g = gtsam.GenericProjectionFactorCal3_S2(np.asarray(f.measurement, dtype=np.float64), noise,
-                                                     keys[f.nodes[0]], keys[f.nodes[1]], cal)
-        elif f.type == "control_prior":
-            g = gtsam.PriorFactorPoint3(keys[f.nodes[0]], np.asarray(f.measurement, dtype=np.float64), noise)
-        elif f.type == "gauge_prior":
-            m = f.measurement
-            g = gtsam.PriorFactorPose3(keys[f.nodes[0]], gtsam.Pose3(gtsam.Rot3(np.asarray(m["R"], dtype=float)),
-                                                                     np.asarray(m["c"], dtype=float)), noise)
-        elif f.type in ("marker_size", "length"):
-            g = _marker_size_factor(gtsam, noise, keys[f.nodes[0]], keys[f.nodes[1]], float(f.measurement))
-        elif f.type in ("heading_prior", "clock_prior", "geo_prior"):
-            g = _scalar_prior_factor(gtsam, noise, keys[f.nodes[0]], f.measurement, wrap=f.type == "heading_prior")
-        elif f.type == "sun_shadow":
-            g = _sun_shadow_factor(gtsam, noise, [keys[n] for n in f.nodes], f.measurement["when"])
-        else:
-            raise ValueError(f.type)
-        fg.add(g)
-        built.append((f, g))
-    return fg, initial, keys, built
+def factor_fn(f: Factor):
+    """The error function of an enabled factor (see the block comment above)."""
+    if f.kernel not in ("none", "huber"):
+        raise ValueError(f"factor {f.id}: unknown kernel {f.kernel!r}")
+    if f.type == "reprojection":
+        return _reprojection_fn(f.K, f.measurement)
+    if f.type == "control_prior":
+        return _point_prior_fn(f.measurement)
+    if f.type == "gauge_prior":
+        return _pose_prior_fn(f.measurement)
+    if f.type in ("marker_size", "length"):
+        return _length_fn(float(f.measurement))
+    if f.type in ("heading_prior", "clock_prior", "geo_prior"):
+        return _scalar_prior_fn(f.measurement, wrap=f.type == "heading_prior")
+    if f.type == "sun_shadow":
+        return _sun_shadow_fn(f.measurement["when"])
+    raise ValueError(f.type)
 
 
 def _dim(f: Factor) -> int:
     return {"reprojection": 2, "control_prior": 3, "gauge_prior": 6, "marker_size": 1, "length": 1,
             "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3}[f.type]
+
+
+def node_value(node: Node):
+    if node.type == "camera_pose":
+        return (np.asarray(node.value["R"], dtype=np.float64), np.asarray(node.value["c"], dtype=np.float64))
+    if node.type in SCALAR_NODES:
+        return np.atleast_1d(np.asarray(node.value["v"], dtype=np.float64))
+    return np.asarray(node.value["p"], dtype=np.float64)
 
 
 @dataclass
@@ -279,77 +297,91 @@ class Solution:
                 "iterations": self.iterations, "converged": self.converged, "message": self.message}
 
 
+def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, offs: dict) -> tuple:
+    """Per node its estimate, and (when ``C``, the joint covariance in the solve's tangent, is given) its marginal
+    covariance in the project frame and the points' joint covariance."""
+    estimates, covariance = {}, {}
+    for nid, node in graph.nodes.items():
+        v = values[nid]
+        if node.type == "camera_pose":
+            estimates[nid] = {"R": np.asarray(v[0]), "c": np.asarray(v[1])}
+        elif node.type in SCALAR_NODES:
+            estimates[nid] = {"v": np.asarray(v)}
+        else:
+            estimates[nid] = {"p": np.asarray(v)}
+    if C is None:
+        return estimates, covariance, [], None
+    for nid, node in graph.nodes.items():
+        a, b = offs[nid]
+        Cn = C[a:b, a:b]
+        if node.type == "camera_pose":
+            # the tangent is [rotation, translation] in the camera's frame; turn both into the project frame so a
+            # camera's covariance reads like a point's
+            R = estimates[nid]["R"]
+            J = np.zeros((6, 6))
+            J[:3, :3] = R
+            J[3:, 3:] = R
+            Cn = J @ Cn @ J.T
+        covariance[nid] = Cn
+    pids = [nid for nid, node in graph.nodes.items() if node.type not in ("camera_pose", *SCALAR_NODES)]
+    point_joint = None
+    if pids:
+        idx = np.concatenate([np.arange(*offs[n]) for n in pids])
+        point_joint = C[np.ix_(idx, idx)]
+    return estimates, covariance, pids, point_joint
+
+
+def residual_rows(graph: Graph, values: dict) -> list:
+    rows = []
+    for f in graph.factors:
+        if not f.enabled:
+            rows.append({"id": f.id, "type": f.type, "enabled": False})
+            continue
+        r = np.atleast_1d(factor_fn(f)([values[n] for n in f.nodes], False)[0]).astype(np.float64) / f.sigma
+        chi2 = float(r @ r)
+        dof = len(r)
+        rows.append({"id": f.id, "type": f.type, "enabled": True, "nodes": list(f.nodes),
+                     "measurement": _plain(f.measurement), "sigma": f.sigma, "source": f.source,
+                     "whitened": [float(v) for v in r], "chi2": chi2, "dof": dof, "inlier": chi2 <= CHI2_99[dof]})
+    return rows
+
+
+def _version(graph: Graph, settings: dict) -> tuple[str, str]:
+    ev = graph.evidence_hash()
+    return ev, hashlib.sha256((ev + json.dumps(settings, sort_keys=True)).encode()).hexdigest()[:16]
+
+
 def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
-    """Batch Levenberg-Marquardt over the whole graph, the authoritative solve (spec "Solving")."""
-    import gtsam
+    """Batch Levenberg-Marquardt over the whole graph, the authoritative solve (spec "Solving"): ``lm.py``, in
+    NumPy and SciPy; ``gtsam_reference.solve`` is the same solve through GTSAM, for the tests."""
+    from tools.factorgraph import lm
 
     if not any(f.enabled for f in graph.factors):
         raise ValueError("the graph has no enabled factor")
-    fg, initial, keys, built = _build(graph)
-    params = gtsam.LevenbergMarquardtParams()
-    params.setMaxIterations(max_iterations)
-    params.setRelativeErrorTol(1e-10)
-    params.setAbsoluteErrorTol(1e-12)
-    opt = gtsam.LevenbergMarquardtOptimizer(fg, initial, params)
-    result = opt.optimize()
-    iterations = int(opt.iterations())
-    settings = {"solver": f"gtsam {getattr(gtsam, '__version__', '?')} LevenbergMarquardt",
-                "kernel": "huber" if any(f.kernel == "huber" for f, _ in built) else "none", "huberK": HUBER_K,
+    ids = list(graph.nodes)
+    pos = {nid: i for i, nid in enumerate(ids)}
+    kinds = ["pose" if graph.nodes[n].type == "camera_pose" else "vec" for n in ids]
+    values = [node_value(graph.nodes[n]) for n in ids]
+    built = [f for f in graph.factors if f.enabled]
+    factors = [lm.Factor([pos[n] for n in f.nodes], factor_fn(f), f.sigma,
+                         HUBER_K if f.kernel == "huber" else None) for f in built]
+    res = lm.optimize(kinds, values, factors, max_iterations=max_iterations)
+    settings = {"solver": "lite-step lm (numpy/scipy) LevenbergMarquardt",
+                "kernel": "huber" if any(f.kernel == "huber" for f in built) else "none", "huberK": HUBER_K,
                 "maxIterations": max_iterations, "intrinsics": "fixed"}
-    estimates = {}
-    for nid, node in graph.nodes.items():
-        if node.type == "camera_pose":
-            P = result.atPose3(keys[nid])
-            estimates[nid] = {"R": np.asarray(P.rotation().matrix()), "c": np.asarray(P.translation())}
-        elif node.type in SCALAR_NODES:
-            estimates[nid] = {"v": np.asarray(result.atVector(keys[nid]))}
-        else:
-            estimates[nid] = {"p": np.asarray(result.atPoint3(keys[nid]))}
-    covariance = {}
-    pids, point_joint = [], None
+    vals = dict(zip(ids, res.values))
+    C, offs = None, {}
     try:
-        marg = gtsam.Marginals(fg, result)
-        for nid, node in graph.nodes.items():
-            C = np.asarray(marg.marginalCovariance(keys[nid]))
-            if node.type == "camera_pose":
-                # GTSAM's Pose3 tangent is [rotation, translation] in the body (camera) frame; turn both into
-                # the project frame so a camera's covariance reads like a point's.
-                R = estimates[nid]["R"]
-                J = np.zeros((6, 6))
-                J[:3, :3] = R
-                J[3:, 3:] = R
-                C = J @ C @ J.T
-            covariance[nid] = C
-        pids = [nid for nid, node in graph.nodes.items() if node.type not in ("camera_pose", *SCALAR_NODES)]
-        point_joint = None
-        if pids:
-            kv = gtsam.KeyVector()
-            for nid in pids:
-                kv.append(keys[nid])
-            point_joint = np.asarray(marg.jointMarginalCovariance(kv).fullMatrix())
+        H, o = lm.information(kinds, res.values, factors)
+        offs = {nid: (int(o[i]), int(o[i + 1])) for i, nid in enumerate(ids)}
+        C = lm.covariance(H)
         settings["gaugeFixed"] = True
-    except RuntimeError as e:  # gtsam's IndeterminantLinearSystemException: the gauge is free
+    except lm.Singular as e:
         settings["gaugeFixed"] = False
         settings["covarianceWhyNot"] = f"information matrix is singular (gauge not fixed): {e}"
-    residuals = []
-    by_id = {id(f): g for f, g in built}
-    for f in graph.factors:
-        if not f.enabled:
-            residuals.append({"id": f.id, "type": f.type, "enabled": False})
-            continue
-        r = np.atleast_1d(np.asarray(by_id[id(f)].unwhitenedError(result), dtype=np.float64)) / f.sigma
-        chi2 = float(r @ r)
-        dof = len(r)
-        residuals.append({"id": f.id, "type": f.type, "enabled": True, "nodes": list(f.nodes),
-                          "measurement": _plain(f.measurement), "sigma": f.sigma, "source": f.source,
-                          "whitened": [float(v) for v in r], "chi2": chi2, "dof": dof,
-                          "inlier": chi2 <= CHI2_99[dof]})
-    ev = graph.evidence_hash()
-    version = hashlib.sha256((ev + json.dumps(settings, sort_keys=True)).encode()).hexdigest()[:16]
-    err0, err1 = float(fg.error(initial)), float(fg.error(result))
+    estimates, covariance, pids, point_joint = estimates_and_covariance(graph, vals, C, offs)
+    ev, version = _version(graph, settings)
     return Solution(version=version, evidence_hash=ev, settings=settings, estimates=estimates,
-                    covariance=covariance, residuals=residuals, cost=err1, iterations=iterations,
-                    # LM also stops when lambda passes its upper bound: it gave up, it did not converge
-                    converged=iterations < max_iterations and float(opt.lambda_()) < params.getlambdaUpperBound(),
-                    message=f"error {err0:.6g} -> {err1:.6g} in {iterations} iterations",
+                    covariance=covariance, residuals=residual_rows(graph, vals), cost=res.cost,
+                    iterations=res.iterations, converged=res.converged, message=res.message,
                     point_ids=pids if point_joint is not None else [], point_joint=point_joint)

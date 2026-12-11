@@ -1,8 +1,9 @@
 """The factor graph (tools/factorgraph) and the factor test harness's own measures (tools/factortest).
 
 No Godot here: the solver, initialization, the projection check's corner measure and the evaluator run on
-synthetic numbers and pictures. They skip when GTSAM or OpenCV is not installed
-(tools/factorgraph/requirements.txt)."""
+synthetic numbers and pictures. They skip when OpenCV or SciPy is not installed
+(tools/factorgraph/requirements.txt). ``AgainstGtsam`` solves the same graphs with GTSAM as well and skips where
+GTSAM is not installed (it has no Windows wheel; CI installs it)."""
 from __future__ import annotations
 
 import importlib.util
@@ -10,7 +11,8 @@ import unittest
 
 import numpy as np
 
-HAVE = all(importlib.util.find_spec(m) for m in ("gtsam", "cv2", "scipy"))
+HAVE = all(importlib.util.find_spec(m) for m in ("cv2", "scipy"))
+HAVE_GTSAM = HAVE and importlib.util.find_spec("gtsam") is not None
 
 
 def _board(size=0.25, cols=4, rows=3, gap=0.0625):
@@ -27,7 +29,7 @@ def _board(size=0.25, cols=4, rows=3, gap=0.0625):
 K = np.array([[1029.0, 0, 639.5], [0, 1029.0, 479.5], [0, 0, 1]])
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class Frames(unittest.TestCase):
     def test_a_godot_camera_converts_to_opencv_and_back(self):
         from tools.factorgraph import se3
@@ -102,7 +104,7 @@ def _graph(rng, *, control: bool, gauge: bool = True, outlier: bool = False, pix
     return g, truth
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class Solve(unittest.TestCase):
     def test_control_points_give_an_absolute_honest_solve(self):
         from tools.factorgraph import graph as G
@@ -166,7 +168,61 @@ class Solve(unittest.TestCase):
         self.assertIn("gauge", m["neesWhyNot"])
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE_GTSAM, "needs gtsam (no Windows wheel; CI installs it)")
+class AgainstGtsam(unittest.TestCase):
+    """lm.py (NumPy and SciPy) gives what GTSAM gives on the same graphs: the optimum, the cost, every marginal
+    covariance, the points' joint covariance and every whitened residual."""
+
+    def _same(self, g):
+        from tools.factorgraph import graph as G, gtsam_reference as GR
+        ours, ref = G.solve(g), GR.solve(g)
+        self.assertEqual(ours.settings["gaugeFixed"], ref.settings["gaugeFixed"])
+        self.assertTrue(ours.converged)
+        self.assertTrue(ref.converged)
+        self.assertAlmostEqual(ours.cost, ref.cost, delta=1e-6 * max(1.0, ref.cost))
+        for nid, e in ref.estimates.items():
+            for k, v in e.items():
+                np.testing.assert_allclose(ours.estimates[nid][k], v, atol=1e-6, err_msg=f"{nid} {k}")
+        self.assertEqual(set(ours.covariance), set(ref.covariance))
+        for nid, C in ref.covariance.items():
+            np.testing.assert_allclose(ours.covariance[nid], C, rtol=1e-3, atol=1e-3 * float(np.abs(C).max()),
+                                       err_msg=f"covariance of {nid}")
+        if ref.point_joint is not None:
+            self.assertEqual(ours.point_ids, ref.point_ids)
+            np.testing.assert_allclose(ours.point_joint, ref.point_joint, rtol=1e-3,
+                                       atol=1e-3 * float(np.abs(ref.point_joint).max()))
+        for a, b in zip(ours.residuals, ref.residuals):
+            self.assertEqual(a["id"], b["id"])
+            if b.get("enabled"):
+                np.testing.assert_allclose(a["whitened"], b["whitened"], atol=1e-3, err_msg=a["id"])  # both stop at 1e-10
+        return ours, ref
+
+    def test_markers_with_control_points_and_a_huber_kernel(self):
+        for seed in range(3):
+            g, _ = _graph(np.random.default_rng(seed), control=True)
+            self._same(g)
+
+    def test_an_outlier_under_huber_with_a_gauge_prior(self):
+        g, _ = _graph(np.random.default_rng(1), control=False, outlier=True)
+        ours, _ = self._same(g)
+        self.assertFalse({r["id"]: r for r in ours.residuals}["r/cam3/m5c2"]["inlier"])
+
+    def test_the_sun_the_figure_the_place_and_the_time(self):
+        from tools.factorgraph import observed as O
+        doc, _ = Observed()._doc()
+        g, _ = O.build(doc, log=lambda *_: None)
+        ours, ref = self._same(g)
+        self.assertAlmostEqual(float(ours.estimates["heading"]["v"][0]), float(ref.estimates["heading"]["v"][0]),
+                               places=6)
+
+    def test_both_say_when_the_gauge_is_free(self):
+        g, _ = _graph(np.random.default_rng(0), control=False, gauge=False)
+        from tools.factorgraph import graph as G, gtsam_reference as GR
+        self.assertFalse(G.solve(g).settings["gaugeFixed"])
+        self.assertFalse(GR.solve(g).settings["gaugeFixed"])
+
+
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class Initialization(unittest.TestCase):
     def test_far_grazing_photos_are_placed_without_the_planar_flip(self):
         from tools.factorgraph import model as M, se3
@@ -191,7 +247,7 @@ class Initialization(unittest.TestCase):
         self.assertLess(np.max(np.abs(de - dt)), 0.25)
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class ProjectionCheck(unittest.TestCase):
     def test_a_blurred_square_is_measured_where_it_is_in_linear_light(self):
         """A dark square drawn at 8x, averaged down in linear light and stored as sRGB (as a renderer does):
@@ -246,7 +302,7 @@ class ProjectionCheck(unittest.TestCase):
                 scene.board_image({**b, "pxPerMetre": 1000}, Path(d) / "bad.png")
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class Plots(unittest.TestCase):
     def test_tukey_whiskers_stop_at_one_and_a_half_iqr_and_the_rest_are_outliers(self):
         from tools.factorgraph import plots
@@ -295,7 +351,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipUnless(HAVE, "needs gtsam, opencv and scipy")
+@unittest.skipUnless(HAVE, "needs opencv and scipy")
 class ReviewWithoutMarkers(unittest.TestCase):
     """A reconstruction from photos alone (no markers, no control) whose model was built from the solve: the
     review makes its deck, and a relative evidence path is not joined twice (Codex's L1 run hit both)."""
