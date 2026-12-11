@@ -10,6 +10,9 @@ that repeats nowhere. The truth is the blocks' corners.
 L3 is a sphere sunk in the ground (a spec with ``sphere``): 30 to 70% of its height above ground, drawn per seed.
 Its truth is its centre and radius, with points on it for the projection check.
 
+L4 is two such spheres that run into each other (a spec with ``spheres``), one as large as a stadium dome (157 m
+across), each with its own visible fraction.
+
 Any scene may stand a figure "1" of known height beside the subject (``scaleFigure``: three blocks, the scale a
 person can read off a photo) and light it with the sun of a place and a time (``sun.time`` with ``geo``; the
 project's +Y is at compass bearing ``geo.headingDeg``). Both are facts the factor graph takes (``length``,
@@ -48,7 +51,14 @@ def load(level: str, variant: str | None = None) -> dict:
 
 def has_boxes(spec: dict) -> bool:
     """A scene of solids (L1's blocks, L3's sphere), as against L0's marker board."""
-    return "boxes" in spec or "sphere" in spec
+    return "boxes" in spec or bool(spheres(spec))
+
+
+def spheres(spec: dict) -> list[dict]:
+    """The scene's spheres: L4's ``spheres``, or L3's one ``sphere``."""
+    if "spheres" in spec:
+        return list(spec["spheres"])
+    return [spec["sphere"]] if "sphere" in spec else []
 
 
 def figure_boxes(spec: dict) -> list[dict]:
@@ -61,10 +71,11 @@ def figure_boxes(spec: dict) -> list[dict]:
         return []
     x, y = f["at"]
     h = float(f["height"])
+    k = float(f.get("scale", 1.0))  # every other size times k: L4's figure is 8 m tall, readable at 300 m
     pat = {"seed": 0, "wall": f.get("grey", 45), "roof": f.get("grey", 45), "shapesPerM2": 0, "uniform": True}
-    rows = (("stem", [0.0, 0.0, 0.0], [0.2, 0.2, h], []),
-            ("foot", [-0.2, -0.05, 0.0], [0.4, 0.25, 0.12], []),
-            ("flag", [-0.2, 0.03, h - 0.15], [0.0, 0.17, h - 0.03], ["x+"]))
+    rows = (("stem", [0.0, 0.0, 0.0], [0.2 * k, 0.2 * k, h], []),
+            ("foot", [-0.2 * k, -0.05 * k, 0.0], [0.4 * k, 0.25 * k, 0.12 * k], []),
+            ("flag", [-0.2 * k, 0.03 * k, h - 0.15 * k], [0.0, 0.17 * k, h - 0.03 * k], ["x+"]))
     return [{"id": f"one{n}", "min": [x + lo[0], y + lo[1], lo[2]], "max": [x + hi[0], y + hi[1], hi[2]],
              "pxPerMetre": 1, "omit": omit, "figure": True, "pattern": pat} for n, lo, hi, omit in rows]
 
@@ -85,37 +96,45 @@ def figure_drawing(spec: dict) -> dict:
                        for b in figure_boxes(spec)]}
 
 
-def sphere_truth(spec: dict, seed: int) -> dict:
-    """The sphere for ``seed``: its centre, radius and the part of its height above ground (drawn from
-    ``sphere.visible``)."""
-    sp = spec["sphere"]
+def sphere_truth(spec: dict, seed: int, i: int = 0) -> dict:
+    """Sphere ``i`` for ``seed``: its id, centre, radius and the part of its height above ground (drawn from its
+    ``visible``; each sphere its own draw, the first as L3 always drew it)."""
+    sp = spheres(spec)[i]
     r = float(sp["radius"])
     lo, hi = sp["visible"]
-    f = float(np.random.default_rng([40_000, seed]).uniform(lo, hi))
+    f = float(np.random.default_rng([40_000, seed] if i == 0 else [40_000, seed, i]).uniform(lo, hi))
     cx, cy = sp.get("centreXY", [0.0, 0.0])
-    return {"centre": np.array([cx, cy, r * (2 * f - 1)]), "radius": r, "visibleFraction": f}
+    return {"id": sp["id"], "centre": np.array([cx, cy, r * (2 * f - 1)]), "radius": r, "visibleFraction": f}
+
+
+def spheres_truth(spec: dict, seed: int) -> list[dict]:
+    return [sphere_truth(spec, seed, i) for i in range(len(spheres(spec)))]
 
 
 def sphere_points(spec: dict, seed: int) -> dict[str, np.ndarray]:
-    """Points on the sphere for the projection check: its top and eight where it meets the ground."""
-    t = sphere_truth(spec, seed)
-    c, r = t["centre"], t["radius"]
-    ring = float(np.sqrt(max(r * r - c[2] ** 2, 0.0)))
-    sid = spec["sphere"]["id"]
-    out = {f"{sid}top": c + [0.0, 0.0, r]}
-    for k in range(8):
-        a = 2 * np.pi * k / 8
-        out[f"{sid}g{k}"] = np.array([c[0] + ring * np.cos(a), c[1] + ring * np.sin(a), 0.0])
+    """Points on each sphere for the projection check: its top and eight where it meets the ground (those inside
+    another sphere are left out: nothing there to see)."""
+    ts = spheres_truth(spec, seed)
+    out = {}
+    for t in ts:
+        c, r, sid = t["centre"], t["radius"], t["id"]
+        ring = float(np.sqrt(max(r * r - c[2] ** 2, 0.0)))
+        pts = {f"{sid}top": c + [0.0, 0.0, r]}
+        for k in range(8):
+            a = 2 * np.pi * k / 8
+            pts[f"{sid}g{k}"] = np.array([c[0] + ring * np.cos(a), c[1] + ring * np.sin(a), 0.0])
+        out.update({n: p for n, p in pts.items()
+                    if all(np.linalg.norm(p - o["centre"]) > o["radius"] for o in ts if o is not t)})
     return out
 
 
-def sphere_image(spec: dict, path: Path) -> Path:
-    """The sphere's picture, wrapped round it as an equirectangular map (2048 x 1024): the face pattern with no
-    border, shapes per square metre of the sphere; plain for the uniform variant."""
-    sp = spec["sphere"]
+def sphere_image(spec: dict, path: Path, i: int = 0) -> Path:
+    """Sphere ``i``'s picture, wrapped round it as an equirectangular map (``texturePx``, 2048 x 1024 unless
+    given): the face pattern with no border, shapes per square metre of the sphere; plain for the uniform variant."""
+    sp = spheres(spec)[i]
     area = 4 * np.pi * float(sp["radius"]) ** 2
     pat = sp["pattern"]
-    return pattern_image({"id": sp["id"], "size": [2048, 1024], "pxPerMetre": 1,
+    return pattern_image({"id": sp["id"], "size": list(sp.get("texturePx", [2048, 1024])), "pxPerMetre": 1,
                           "pattern": {"seed": pat["seed"], "background": pat["background"],
                                       "shapes": int(pat.get("shapesPerM2", 0) * area), "border": False,
                                       "uniform": bool(pat.get("uniform"))}}, path)
@@ -182,15 +201,16 @@ def scene_truth(spec: dict, scale: float = 1.0, seed: int = 0) -> dict[str, np.n
     if not has_boxes(spec):
         return truth_points(spec["board"], scale)
     out = {f"{b['id']}c{k}": p for b in all_boxes(spec) for k, p in enumerate(box_corners(b))}
-    if "sphere" in spec:
-        out.update(sphere_points(spec, seed))
+    out.update(sphere_points(spec, seed))
     return out
 
 
 def subject_middle(spec: dict) -> np.ndarray:
     """Where the photos look: the middle of the subject on the ground (the figure beside it does not move it)."""
-    if "sphere" in spec:
-        return np.array([*spec["sphere"].get("centreXY", [0.0, 0.0]), 0.0])
+    if spheres(spec):  # the middle of the spheres' footprint
+        lo = np.min([np.subtract(s.get("centreXY", [0.0, 0.0]), s["radius"]) for s in spheres(spec)], 0)
+        hi = np.max([np.add(s.get("centreXY", [0.0, 0.0]), s["radius"]) for s in spheres(spec)], 0)
+        return np.array([*(lo + hi) / 2, 0.0])
     if has_boxes(spec):
         return np.array([*np.concatenate([box_corners(b) for b in spec["boxes"]])[:, :2].mean(0), 0.0])
     return np.zeros(3)
@@ -203,8 +223,7 @@ def subject_outline(spec: dict) -> np.ndarray:
         W, H = board_size(spec["board"])
         return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
     parts = [box_corners(b) for b in all_boxes(spec)]
-    if "sphere" in spec:
-        sp = spec["sphere"]
+    for sp in spheres(spec):
         r = float(sp["radius"])
         cx, cy = sp.get("centreXY", [0.0, 0.0])
         a = np.linspace(0, 2 * np.pi, 12, endpoint=False)

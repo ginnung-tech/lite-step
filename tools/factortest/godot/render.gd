@@ -59,7 +59,7 @@ func _run() -> void:
 	cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	cam.fov = float(job["image"]["fovY"])
 	cam.near = 0.05
-	cam.far = 500.0
+	cam.far = float(job["image"].get("far", 500.0))  # L4 looks at a 157 m dome from 300 m
 	vp.add_child(cam)
 	cam.current = true
 
