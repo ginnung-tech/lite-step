@@ -167,7 +167,7 @@ func _build(world: Node3D) -> void:
 	ground.mesh = gp
 	world.add_child(ground)
 
-	# Flat textured quads (L0: the marker board). PlaneMesh lies in XZ facing +Y; its UV (0, 0) is the -X, -Z
+	# Textured quads (L0: the marker board; L1: its rectangles, a basis when turned). PlaneMesh lies in XZ facing +Y; its UV (0, 0) is the -X, -Z
 	# corner, so the picture's top row is at Godot -Z, the project's +Y.
 	for q in job.get("quads", []):
 		# The mip chain comes ready-made, averaged in linear light (scene.py mip_chain): Image.generate_mipmaps
@@ -190,5 +190,22 @@ func _build(world: Node3D) -> void:
 		var mi := MeshInstance3D.new()
 		mi.name = q["id"]
 		mi.mesh = pm
+		if q.has("basis"):
+			# Turned (L1's rectangles): columns X (the picture's right), Y (the side it faces), Z (down the picture).
+			var b: Array = q["basis"]
+			mi.basis = Basis(_v3(b[0]), _v3(b[1]), _v3(b[2]))
 		mi.position = _v3(q["centre"])
 		world.add_child(mi)
+		if q.has("back"):
+			# The back of an upright print: plain, so a photo from behind sees no picture through it.
+			var bm := StandardMaterial3D.new()
+			bm.albedo_color = Color(float(q["back"][0]), float(q["back"][1]), float(q["back"][2]))
+			var bp := PlaneMesh.new()
+			bp.size = pm.size
+			bp.flip_faces = true
+			bp.material = bm
+			var back := MeshInstance3D.new()
+			back.name = q["id"] + "-back"
+			back.mesh = bp
+			back.transform = mi.transform.translated_local(Vector3(0.0, -0.001, 0.0))
+			world.add_child(back)
