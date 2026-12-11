@@ -50,6 +50,10 @@ def _harness_hash() -> str:
         h.update((GODOT_PROJECT / name).read_bytes())
     for name in ("render.py", "scene.py", "capture.py"):
         h.update((HERE / name).read_bytes())
+    h.update((HERE.parent / "factorgraph" / "se3.py").read_bytes())  # the camera poses and frames
+    g = os.environ.get("GODOT_BIN")
+    if g and Path(g).is_file():  # the Godot build: its name and size
+        h.update(f"{Path(g).name}:{Path(g).stat().st_size}".encode())
     return h.hexdigest()[:12]
 
 
@@ -112,12 +116,15 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         cams.append({"id": r["id"], "image": f"{r['id']}.png", "size": [w, h], "K": K.tolist(),
                      "distortion": None, "R_project_cam": R.tolist(), "centre": c.tolist(),
                      "checkPixelsGodot": r["checkPixels"], "checkBehind": r["checkBehind"]})
-    (out / "cameras.json").write_text(json.dumps({"printScale": scale, "checkPoints": check_ids, "cameras": cams},
-                                                 indent=1), encoding="utf-8")
     (out / "scene.json").write_text(json.dumps({
         "spec": spec, "seed": seed, "capture": capture, "geo": spec["geo"], "printScale": scale,
         "T_project_godot": np.block([[se3.R_PROJECT_GODOT, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(),
         "godot": raw["godot"]}, indent=1), encoding="utf-8")
+    # cameras.json marks the set complete: written last, and whole (a rename), so an interrupted render is redone
+    tmp = out / "cameras.json.tmp"
+    tmp.write_text(json.dumps({"printScale": scale, "checkPoints": check_ids, "cameras": cams}, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, out / "cameras.json")
     return out
 
 

@@ -83,7 +83,8 @@ class Graph:
     def evidence_hash(self) -> str:
         """A hash of every factor as given (not of the estimates): the evidence set."""
         rows = sorted(json.dumps({"id": f.id, "type": f.type, "nodes": f.nodes, "m": _plain(f.measurement),
-                                  "sigma": f.sigma, "source": f.source, "enabled": f.enabled, "K": f.K},
+                                  "sigma": f.sigma, "source": f.source, "enabled": f.enabled, "K": f.K,
+                                  "kernel": f.kernel},
                                  sort_keys=True) for f in self.factors)
         return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
 
@@ -263,6 +264,7 @@ def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
     err0, err1 = float(fg.error(initial)), float(fg.error(result))
     return Solution(version=version, evidence_hash=ev, settings=settings, estimates=estimates,
                     covariance=covariance, residuals=residuals, cost=err1, iterations=iterations,
-                    converged=iterations < max_iterations,
+                    # LM also stops when lambda passes its upper bound: it gave up, it did not converge
+                    converged=iterations < max_iterations and float(opt.lambda_()) < params.getlambdaUpperBound(),
                     message=f"error {err0:.6g} -> {err1:.6g} in {iterations} iterations",
                     point_ids=pids if point_joint is not None else [], point_joint=point_joint)

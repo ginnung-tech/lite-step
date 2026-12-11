@@ -37,6 +37,9 @@ def _seeds(value: str | None, default: list) -> list[int]:
             out.extend(range(int(a), int(b) + 1))
         else:
             out.append(int(part))
+    dup = sorted({s for s in out if out.count(s) > 1})
+    if dup:
+        raise SystemExit(f"--seeds {value}: seed {dup} given twice; a run counted twice narrows the NEES bounds")
     return out
 
 
@@ -124,14 +127,15 @@ def _review(run_dir: Path) -> int:
     doc = RV.review(run_dir / "evidence.json", run_dir / "solution.json", run_dir / "review", model_ifc=model_ifc,
                     name=f"{rec['runId']}: the factor graph's evidence")
     for sl in doc["slides"]:
-        if sl["kind"] == "photo" and sl.get("picture"):
+        if sl["kind"] == "note":
+            print(sl["about"])
+        elif sl["kind"] == "photo" and sl.get("picture"):
             print(f"{sl['slide']}: {sl['factors']} factors, chi2 share {sl['chi2Share']:.1%}, worst "
                   f"{sl['worstWhitened']:.2f} sigma, {sl['outsideGate']} outside the gate -> {sl['picture']}")
         elif sl["kind"] == "photo":
             print(sl["about"])
     o = doc["slides"][-1]
-    print(f"overview: {o['points']} points, 1-sigma median {o['pointSigmaMm']['median']:.2f} mm, "
-          f"max {o['pointSigmaMm']['max']:.2f} mm; control {len(o['control'])}")
+    print(f"overview: {o['points']} points, 1-sigma {RV._sigma_text(o['pointSigmaMm'])}; control {len(o['control'])}")
     print(f"deck: {doc['deck']}" if doc["deck"] else "deck: skipped (no model)")
     print(f"review written to {run_dir / 'review'}")
     return 0

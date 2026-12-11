@@ -111,10 +111,18 @@ def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *
     cv2.imwrite(str(out), np.concatenate(parts, axis=0))
 
 
+def _sigma_text(s: dict) -> str:
+    """The points' 1-sigma, or why there is none (a solve without covariance)."""
+    if s["median"] is None:
+        return "n/a (the solve has no covariance)"
+    return f"median {s['median']:.2f} mm, max {s['max']:.2f} mm"
+
+
 def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc: Path | None = None,
            project_id: str = "P-FACTORGRAPH", name: str = "Factor graph review") -> dict:
     """Write the review into ``out_dir``: ``deck/`` (a project repository with the presentation, when a model
-    is given) and ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures."""
+    is given and the solve is absolute: without control points the solve sits in a local frame the model does
+    not share, and an overlay would show a misregistration that is not the graph's) and ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures."""
     evidence_path, solution_path, out_dir = Path(evidence_path), Path(solution_path), Path(out_dir)
     ev = json.loads(evidence_path.read_text(encoding="utf-8"))
     sol = json.loads(solution_path.read_text(encoding="utf-8"))
@@ -124,6 +132,11 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
     base = evidence_path.parent
     slides = []
     deck = photos = None
+    if model_ifc is not None and not ev.get("control"):
+        model_ifc = None
+        slides.append({"slide": "deck", "kind": "note",
+                       "about": "no deck: the evidence has no control points, so the solve is in a local frame "
+                                "and the model (project frame) would not register with the photos"})
     if model_ifc is not None:
         from tools.duck import Deck, circle, line, at
         from tools.duck.story import new_repo
@@ -226,9 +239,8 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
             notes.append(note(f"{r['point']}: control, whitened {np.linalg.norm(r['whitened']):.2f}",
                               world=list(map(float, pts[r["point"]])), tone="warning"))
         deck.frame("overview", "The solved points and the control points",
-                   about=(f"solution.json {sol['version']}: {len(pts)} points, 1-sigma median "
-                          f"{over['pointSigmaMm']['median']:.2f} mm, max {over['pointSigmaMm']['max']:.2f} mm; "
-                          f"gauge fixed: {over['gaugeFixed']}.")[:400],
+                   about=(f"solution.json {sol['version']}: {len(pts)} points, 1-sigma "
+                          f"{_sigma_text(over['pointSigmaMm'])}; gauge fixed: {over['gaugeFixed']}.")[:400],
                    camera=look_at((ctr[0] - 1.5, ctr[1] - 2.5, ctr[2] + 2.5), ctr.tolist()), notes=notes)
     written = deck.write() if deck is not None else None
     doc = {"magnify": MAGNIFY, "slides": slides, "deck": written}

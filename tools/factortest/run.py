@@ -47,8 +47,13 @@ def code_version() -> dict:
 
 
 def projection_check(spec: dict, set_dir: Path) -> dict:
-    """The set's projection check, cached beside the renders (keyed by the check's own code)."""
-    key = hashlib.sha256((HERE / "projection.py").read_bytes()).hexdigest()[:12]
+    """The set's projection check, cached beside the renders (keyed by the check's code and every file it uses:
+    the front-end it measures with, the frames, the scene)."""
+    h = hashlib.sha256()
+    for f in (HERE / "projection.py", HERE / "scene.py", HERE.parent / "factorgraph" / "frontend.py",
+              HERE.parent / "factorgraph" / "se3.py"):
+        h.update(f.read_bytes())
+    key = h.hexdigest()[:12]
     path = set_dir / f"projection-{key}.json"
     if path.is_file():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -61,7 +66,7 @@ def projection_check(spec: dict, set_dir: Path) -> dict:
 def evidence_for(spec: dict, set_dir: Path, rs: dict, mix: str, tier: str, seed: int, out: Path) -> tuple[dict, list]:
     """The evidence file of a run, and the control points held out as checkpoints."""
     photos = N.apply(tier, spec, set_dir, [c["image"] for c in rs["cameras"]], seed,
-                     set_dir / "noise" / f"{tier}-s{seed}")
+                     set_dir / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
     b = spec["board"]
     ev = {"photos": [{"id": c["id"], "image": str(photos[c["image"]]), "K": np.asarray(c["K"]).tolist(),
                       "distortion": None} for c in rs["cameras"]],
@@ -180,9 +185,11 @@ def summarize(spec: dict, runs: list[dict], baseline: dict | None) -> dict:
 def write_baseline(spec: dict, summary: dict) -> Path:
     BASELINES.mkdir(parents=True, exist_ok=True)
     path = BASELINES / f"{spec['level']}.json"
+    # A narrowed suite (one capture, some seeds) updates its own groups and keeps the others.
+    groups = load_baseline(spec["level"])["groups"] if path.is_file() else {}
+    groups.update({g: {"metrics": row["metrics"]} for g, row in summary["groups"].items()})
     data = {"level": spec["level"], "code": code_version(), "written": time.strftime("%Y-%m-%d"),
-            "tolerance": TOLERANCE,
-            "groups": {g: {"metrics": row["metrics"]} for g, row in summary["groups"].items()}}
+            "tolerance": TOLERANCE, "groups": dict(sorted(groups.items()))}
     path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8", newline="\n")
     return path
 

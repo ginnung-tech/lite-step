@@ -3,11 +3,20 @@ reproducible from its seed. Built so far: T0 (nothing) and T1 (Gaussian pixel no
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
 
 TIERS = ("T0", "T1")
+
+
+def version(spec: dict) -> str:
+    """The noisy photos' cache key: this file and the tier settings. A change to either makes new photos."""
+    h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update(json.dumps(spec.get("t1"), sort_keys=True).encode())
+    return h.hexdigest()[:10]
 
 
 def apply(tier: str, spec: dict, src_dir: Path, images: list[str], seed: int, out_dir: Path) -> dict[str, Path]:

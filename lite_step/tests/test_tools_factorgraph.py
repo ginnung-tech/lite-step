@@ -265,3 +265,23 @@ class Plots(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Suite(unittest.TestCase):
+    def test_a_seed_given_twice_is_refused(self):
+        from tools.factortest import cli
+        self.assertEqual(cli._seeds("0-2,5", []), [0, 1, 2, 5])
+        with self.assertRaises(SystemExit):
+            cli._seeds("0-3,2", [])
+
+    def test_a_narrowed_suite_keeps_the_other_groups_of_the_baseline(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from tools.factortest import run as R
+        spec = {"level": "LX"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(R, "BASELINES", Path(d)):
+            R.write_baseline(spec, {"groups": {"C1/E1/T0": {"metrics": {"a": 1}}, "C2/E1/T0": {"metrics": {"a": 2}}}})
+            R.write_baseline(spec, {"groups": {"C1/E1/T0": {"metrics": {"a": 3}}}})
+            groups = R.load_baseline("LX")["groups"]
+        self.assertEqual(groups, {"C1/E1/T0": {"metrics": {"a": 3}}, "C2/E1/T0": {"metrics": {"a": 2}}})
