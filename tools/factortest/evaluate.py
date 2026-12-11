@@ -71,7 +71,8 @@ def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None =
                                                        - np.asarray(checkpoint["p"])))
     else:
         out["checkpointErrorM"] = None
-    if absolute and len(pts):
+    have_cov = all(p in solution.covariance for p in pts)
+    if absolute and len(pts) and have_cov:
         nees = []
         for p, e in zip(pts, pt_err):
             cov = np.asarray(solution.covariance[p])
@@ -94,8 +95,9 @@ def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None =
         out["nees"] = None
         out["jointNees"] = None
         out["ellipsoidCoverage95"] = None
-        out["neesWhyNot"] = "no control points: estimates and covariances are defined up to the gauge" \
-            if not absolute else "no points"
+        out["neesWhyNot"] = ("no control points: estimates and covariances are defined up to the gauge"
+                             if not absolute else "no points" if not len(pts)
+                             else f"the solve has no covariance: {solution.settings.get('covarianceWhyNot', '')[:200]}")
     out["gaugeFixed"] = bool(solution.settings.get("gaugeFixed"))
     return out
 

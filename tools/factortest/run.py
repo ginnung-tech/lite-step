@@ -144,6 +144,9 @@ def summarize(spec: dict, runs: list[dict], baseline: dict | None) -> dict:
         for r in rs:
             if "error" in r:
                 out["failures"].append({"group": g, "what": "run failed", "run": r["runId"], "detail": r["error"]})
+            if "metrics" in r and r["evidence"] == "E5" and r["metrics"].get("nees") is None:
+                out["failures"].append({"group": g, "what": "no covariance", "run": r["runId"],
+                                        "detail": r["metrics"].get("neesWhyNot")})
             if not r["projectionCheck"]["pass"]:
                 out["failures"].append({"group": g, "what": "projection check", "run": r["runId"],
                                         "detail": r["projectionCheck"]})

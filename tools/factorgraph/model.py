@@ -11,7 +11,8 @@ The evidence is what a person on site would hand over, as one JSON file (``evide
 1-sigma: one measurement, shared by every marker of the print (they were printed together).
 
 Steps: the front-end detects the markers in every photo; initialization puts every camera and marker corner in
-one frame (a pose per marker and photo from IPPE, chained breadth-first from the most-seen marker, then the
+one frame (a marker seen in one photo only is left out: nothing confirms it; then a pose per marker and photo
+from IPPE, chained breadth-first from the most-seen marker, then the
 planar ambiguity resolved across markers and each camera re-solved from all its corners); the graph
 gets a reprojection factor per corner and photo, a size factor per marker side, and either the control points
 (an absolute solve, in the project frame) or a prior on the first photo's pose (a local frame: the first
@@ -169,9 +170,20 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
             raise ValueError(f"photo {ph['id']}: distortion is not modelled yet")
         detections[ph["id"]] = frontend.detect(base / ph["image"], mk["dictionary"], det)
         Ks[ph["id"]] = np.asarray(ph["K"], dtype=np.float64)
+    # A marker seen in one photo only is left out: no other photo can confirm it (a false detection in a
+    # textured surface looks like this), and one view cannot fix its four corners.
+    seen: dict[int, int] = {}
+    for d in detections.values():
+        for m in d:
+            seen[m] = seen.get(m, 0) + 1
+    once = sorted(m for m, n in seen.items() if n < 2)
+    for d in detections.values():
+        for m in once:
+            d.pop(m, None)
     cams, markers, init = initialize(detections, Ks, size)
     report = {"photos": len(evidence["photos"]), "photosPlaced": len(cams),
               "detections": sum(len(d) for d in detections.values()), "markersPlaced": len(markers),
+              "markersSeenOnce": once,
               "initialization": init, "settings": settings}
     control = evidence.get("control") or []
     # Points: every corner of every placed marker, in the initialization frame.

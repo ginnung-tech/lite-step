@@ -114,7 +114,11 @@ underconfident.
 2. **Triage each failure to exactly one cause** before changing anything:
    - **Harness**: the projection check fails. Nothing else can be trusted until it passes.
    - **Front-end**: wrong or biased detections. Compare the detected corners with the truth: the harness's
-     `projection.py` measures the rendered corners independently of the front-end.
+     `projection.py` measures the rendered corners independently of the front-end. A marker id seen in one
+     photo only is left out of the graph (`markersSeenOnce` in the run's settings): on noisy photos it is
+     usually a false detection in the ground texture.
+   - **No covariance**: a `no covariance` failure means a node is unconstrained (the solve's
+     `covarianceWhyNot` names it). Find which evidence left it free before touching the solver.
    - **Initialization**: a camera far off while its neighbours are fine; a solve that stops after a few
      iterations with a large error; many factors outside the gate.
    - **Graph or solver**: the wrong factor model or settings.

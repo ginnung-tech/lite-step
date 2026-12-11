@@ -128,6 +128,18 @@ class Solve(unittest.TestCase):
         self.assertIn("singular", sol.settings["covarianceWhyNot"])
         self.assertEqual(sol.covariance, {})
 
+    def test_an_absolute_run_without_covariance_is_reported_not_crashed(self):
+        from tools.factorgraph import graph as G
+        from tools.factortest import evaluate as EV
+        g, truth = _graph(np.random.default_rng(0), control=True)
+        sol = G.solve(g)
+        sol.covariance.clear()
+        sol.settings["covarianceWhyNot"] = "Indeterminate linear system near p55"
+        m = EV.evaluate(sol, truth, absolute=True)
+        self.assertIsNone(m["nees"])
+        self.assertIn("p55", m["neesWhyNot"])
+        self.assertLess(m["pointErrorMedianM"], 0.005)
+
     def test_an_outlier_lands_outside_the_gate_and_the_rest_inside(self):
         from tools.factorgraph import graph as G
         g, _ = _graph(np.random.default_rng(1), control=False, outlier=True)
