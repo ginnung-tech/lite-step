@@ -1,0 +1,248 @@
+"""The rubber-ducky review of a solved factor graph (README "Review"): every piece of evidence and what it
+contributes, as a Ginnung Datum presentation (tools/duck), and the same slides as pictures for an agent to look at.
+
+One slide per photo, looking through the photo's solved camera with the model half over it:
+
+- a circle at every detected corner (green: inside the 99% chi-squared gate; red: outside);
+- a line from the detected corner to where the solved graph projects that point: the residual, drawn
+  ``MAGNIFY`` times longer than it is (residuals of a good solve are a fraction of a pixel);
+- the about text: the photo's factors, its share of the total chi-squared, its largest whitened residual, all
+  read from solution.json.
+
+Then one slide standing back over the scene: every point with its 1-sigma size from the covariance, and the
+control points with their residuals.
+
+Every figure is read from the records (evidence.json, solution.json), never typed (tools/duck's rule). The
+reviewer (Heimdal, or the agent running the factor test harness) looks at every slide's picture and says
+whether the graph and the model are as good as they can be; if not, it changes one thing and runs again.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from tools.factorgraph import se3
+
+MAGNIFY = 20.0
+
+
+def _survey_camera(R, c, K, w, h) -> dict:
+    """A duck/survey perspective camera from an OpenCV pose (R_project_cam, centre) and K."""
+    fov_v = float(np.degrees(2 * np.arctan((h / 2.0) / K[1][1])))
+    return {"kind": "perspective", "viewPoint": [float(v) for v in c], "direction": [float(v) for v in R[:, 2]],
+            "upVector": [float(v) for v in -R[:, 1]], "fieldOfView": fov_v, "imageW": int(w), "imageH": int(h),
+            "principalPointPx": [float(K[0][2]), float(K[1][2])]}
+
+
+def _photo_rows(solution: dict) -> dict:
+    """Per photo: its reprojection residuals, from solution.json."""
+    rows: dict = {}
+    for r in solution["residuals"]:
+        if r["type"] != "reprojection" or not r.get("enabled"):
+            continue
+        photo, point = r["nodes"]
+        rows.setdefault(photo, []).append({**r, "point": point})
+    return rows
+
+
+def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *, worst: int = 3,
+          zoom: int = 16, half: int = 6, panel: np.ndarray | None = None, shapes: list | None = None) -> None:
+    """The slide's picture: a legend on top; the photo with every corner circled by its verdict and its residual
+    drawn ``MAGNIFY`` times longer; underneath, the ``worst`` corners zoomed ``zoom`` times (nearest neighbour)
+    with the detected pixel (blue x) and the solved graph's projection (green +)."""
+    import cv2
+
+    im = cv2.imread(str(picture), cv2.IMREAD_COLOR)
+    if im is None:
+        raise FileNotFoundError(picture)
+    photo = im.copy()
+    for poly, colour, closed in shapes or []:
+        pts = np.round(np.asarray(poly)).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(photo, [pts], closed, colour, 1, cv2.LINE_AA)
+    for it in items:
+        (u, v), (pu, pv) = it["px"], it["proj"]
+        col = (60, 200, 40) if it["inlier"] else (40, 40, 230)
+        end = (u + MAGNIFY * (pu - u), v + MAGNIFY * (pv - v))
+        cv2.line(photo, (round(u), round(v)), (round(end[0]), round(end[1])), (0, 170, 255), 2, cv2.LINE_AA)
+        cv2.circle(photo, (round(u), round(v)), 6, col, 2, cv2.LINE_AA)
+    if panel is not None:
+        import cv2 as _cv
+        p = _cv.resize(panel, (int(panel.shape[1] * photo.shape[0] / panel.shape[0]), photo.shape[0]))
+        photo = np.concatenate([photo, p], axis=1)
+    W = photo.shape[1]
+    text = [title, *lines,
+            f"Circles: detected corners (green inside the 99% gate, red outside); orange: residual x{MAGNIFY:.0f}. "
+            f"Zooms x{zoom}: blue x detected, green + solved projection."
+            + (" Teal: the resulting model's plates; magenta: a 0.25 m cube on each (a pose check, not evidence)."
+               if shapes else "")]
+    width = max(40, (W - 16) // 10)  # characters per line at this font
+    wrapped = []
+    for t in text:
+        import textwrap
+        wrapped.extend(textwrap.wrap(t, width) or [""])
+    legend = np.full((26 * len(wrapped) + 10, W, 3), 255, np.uint8)
+    for i, t in enumerate(wrapped):
+        cv2.putText(legend, t, (8, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+    parts = [legend, photo]
+    ranked = sorted(items, key=lambda i: -float(np.linalg.norm(i["whitened"])))[:worst]
+    crops = []
+    h, w = im.shape[:2]
+    for it in ranked:
+        cx, cy = (int(round(c)) for c in it["proj"])
+        cx, cy = min(max(cx, half), w - half - 1), min(max(cy, half), h - half - 1)
+        big = cv2.resize(im[cy - half:cy + half + 1, cx - half:cx + half + 1], None, fx=zoom, fy=zoom,
+                         interpolation=cv2.INTER_NEAREST)
+
+        def to(p):
+            return tuple(int(round(v)) for v in (np.asarray(p) - [cx - half - 0.5, cy - half - 0.5]) * zoom)
+        cv2.drawMarker(big, to(it["proj"]), (60, 200, 40), cv2.MARKER_CROSS, 40, 3)
+        cv2.drawMarker(big, to(it["px"]), (255, 120, 0), cv2.MARKER_TILTED_CROSS, 30, 3)
+        err = float(np.linalg.norm(np.asarray(it["proj"]) - np.asarray(it["px"])))
+        cv2.putText(big, f"{it['point']}: {err:.2f} px", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
+        crops.append(big)
+    if crops:
+        strip = np.concatenate(crops, axis=1)
+        strip = cv2.resize(strip, None, fx=W / strip.shape[1], fy=W / strip.shape[1], interpolation=cv2.INTER_NEAREST)
+        parts.append(strip)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out), np.concatenate(parts, axis=0))
+
+
+def _sigma_text(s: dict) -> str:
+    """The points' 1-sigma, or why there is none (a solve without covariance)."""
+    if s["median"] is None:
+        return "n/a (the solve has no covariance)"
+    return f"median {s['median']:.2f} mm, max {s['max']:.2f} mm"
+
+
+def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc: Path | None = None,
+           project_id: str = "P-FACTORGRAPH", name: str = "Factor graph review") -> dict:
+    """Write the review into ``out_dir``: ``deck/`` (a project repository with the presentation, when a model
+    is given and the solve is absolute: without control points the solve sits in a local frame the model does
+    not share, and an overlay would show a misregistration that is not the graph's) and ``slides/*.png`` with ``review.json`` listing every slide, its picture and its figures."""
+    evidence_path, solution_path, out_dir = Path(evidence_path), Path(solution_path), Path(out_dir)
+    ev = json.loads(evidence_path.read_text(encoding="utf-8"))
+    sol = json.loads(solution_path.read_text(encoding="utf-8"))
+    est = sol["estimates"]
+    rows = _photo_rows(sol)
+    total_chi2 = sum(r["chi2"] for r in sol["residuals"] if r.get("enabled"))
+    base = evidence_path.parent
+    slides = []
+    deck = photos = None
+    if model_ifc is not None and not ev.get("control"):
+        model_ifc = None
+        slides.append({"slide": "deck", "kind": "note",
+                       "about": "no deck: the evidence has no control points, so the solve is in a local frame "
+                                "and the model (project frame) would not register with the photos"})
+    if model_ifc is not None:
+        from tools.duck import Deck, circle, line, at
+        from tools.duck.story import new_repo
+        repo = new_repo(out_dir / "deck", project_id=project_id, name=name, ifc=model_ifc)
+        deck = Deck(repo, title=name, evidence_root=base, by="factorgraph review")
+        photos = deck.layer("evidence-photos", "The photos, through their solved cameras")
+    from tools.factorgraph import plots
+    from tools.factorgraph import plates as PL
+    from tools.factorgraph.graph import CHI2_99
+    size = float(ev["markers"]["size"])
+    plates = PL.fit_plates({k: {kk: np.asarray(vv) for kk, vv in v.items()} for k, v in est.items()}, size)
+    px_err = {p: [float(np.linalg.norm(r["whitened"])) * r["sigma"] for r in rs] for p, rs in rows.items()}
+    sigmas = [r["sigma"] for rs in rows.values() for r in rs]
+    gate_px = float(np.sqrt(CHI2_99[2]) * np.median(sigmas)) if sigmas else None
+    for ph in ev["photos"]:
+        pid = ph["id"]
+        if pid not in est:
+            slides.append({"slide": pid, "kind": "photo", "placed": False,
+                           "about": f"{pid}: not placed by initialization (solution.json has no estimate)"})
+            continue
+        K = np.asarray(ph["K"])
+        R, c = np.asarray(est[pid]["R"]), np.asarray(est[pid]["c"])
+        picture = Path(ph["image"]) if Path(ph["image"]).is_absolute() else base / ph["image"]
+        from PIL import Image
+        with Image.open(picture) as im:
+            w, h = im.size
+        items = []
+        for r in rows.get(pid, []):
+            uv, _ = se3.project_points(K, R, c, np.asarray(est[r["point"]]["p"])[None, :])
+            items.append({"point": r["point"], "px": [float(v) for v in r["measurement"]],
+                          "proj": uv[0].tolist(), "inlier": r["inlier"], "chi2": r["chi2"],
+                          "whitened": r["whitened"]})
+        chi2 = sum(i["chi2"] for i in items)
+        worst = max((float(np.linalg.norm(i["whitened"])) for i in items), default=0.0)
+        out_of_gate = sum(1 for i in items if not i["inlier"])
+        lines = [f"solution.json: {len(items)} reprojection factors; chi2 {chi2:.1f} = "
+                 f"{100 * chi2 / max(total_chi2, 1e-12):.1f}% of the graph's {total_chi2:.1f}",
+                 f"largest whitened residual {worst:.2f} sigma; {out_of_gate} outside the 99% gate; "
+                 f"lines drawn {MAGNIFY:.0f}x their length"]
+        png = out_dir / "slides" / f"{pid}.png"
+        shapes = []
+        for pl in plates.values():
+            top = pl["corners"] + size * pl["R"][:, 2]
+            P = np.concatenate([pl["corners"], top])
+            uvp, zp = se3.project_points(K, R, c, P)
+            if (zp <= 0).any():
+                continue
+            shapes.append((uvp[:4], (160, 160, 0), True))
+            shapes.append((uvp[4:], (200, 0, 200), True))
+            for k in range(4):
+                shapes.append((np.stack([uvp[k], uvp[4 + k]]), (200, 0, 200), False))
+        others = [v for p, vs in px_err.items() if p != pid for v in vs]
+        panel = plots.box_plot([(pid, px_err.get(pid, [])), ("other photos", others)],
+                               title="Residual per corner", unit="px", limit=gate_px,
+                               limit_label="99% gate", context={"other photos"}, size=(360, 480))
+        _draw(picture, items, png, f"{pid}: detected corners and the solved graph's residuals", lines, panel=panel,
+              shapes=shapes)
+        slide = {"slide": pid, "kind": "photo", "picture": str(png), "factors": len(items), "chi2": chi2,
+                 "chi2Share": chi2 / max(total_chi2, 1e-12), "worstWhitened": worst, "outsideGate": out_of_gate}
+        slides.append(slide)
+        if deck is not None:
+            cam = _survey_camera(R, c, K, w, h)
+            ref = photos.frame(pid, picture, cam, source=str(picture.name))
+            notes = []
+            for it in items[:90]:
+                end = [it["px"][0] + MAGNIFY * (it["proj"][0] - it["px"][0]),
+                       it["px"][1] + MAGNIFY * (it["proj"][1] - it["px"][1])]
+                end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
+                notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
+                notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
+            import re
+            deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],
+                       through=ref, opacity=0.5, notes=notes)
+    # The overview: points with their uncertainty, control points with their residuals.
+    cov = sol.get("covariance", {})
+    pts = {k: v["p"] for k, v in est.items() if "p" in v}
+    sig = {k: float(np.sqrt(max(np.max(np.linalg.eigvalsh(np.asarray(cov[k]))), 0.0))) for k in pts if k in cov}
+    control = [r for r in sol["residuals"] if r["type"] == "control_prior" and r.get("enabled")]
+    over = {"slide": "overview", "kind": "overview", "points": len(pts),
+            "pointSigmaMm": {"median": 1000 * float(np.median(list(sig.values()))) if sig else None,
+                             "max": 1000 * float(max(sig.values())) if sig else None},
+            "control": [{"point": r["id"].split("/", 1)[1], "whitened": r["whitened"], "inlier": r["inlier"]}
+                        for r in control],
+            "gaugeFixed": sol["settings"].get("gaugeFixed"), "solveVersion": sol["version"],
+            "evidenceHash": sol["evidenceHash"]}
+    import cv2
+    ov_png = out_dir / "slides" / "overview.png"
+    ov_png.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(ov_png), plots.box_plot([(p, px_err.get(p, [])) for p in [ph["id"] for ph in ev["photos"]]],
+                                            title="Reprojection residual per corner, by photo", unit="px",
+                                            limit=gate_px, limit_label="99% gate", size=(960, 420)))
+    over["picture"] = str(ov_png)
+    slides.append(over)
+    if deck is not None and pts:
+        from tools.duck import look_at, note, circle
+        P = np.array(list(pts.values()))
+        ctr = P.mean(0)
+        notes = [circle(world=list(map(float, p)), tone="load") for p in P[:150]]
+        for r in over["control"][:20]:
+            notes.append(note(f"{r['point']}: control, whitened {np.linalg.norm(r['whitened']):.2f}",
+                              world=list(map(float, pts[r["point"]])), tone="warning"))
+        deck.frame("overview", "The solved points and the control points",
+                   about=(f"solution.json {sol['version']}: {len(pts)} points, 1-sigma "
+                          f"{_sigma_text(over['pointSigmaMm'])}; gauge fixed: {over['gaugeFixed']}.")[:400],
+                   camera=look_at((ctr[0] - 1.5, ctr[1] - 2.5, ctr[2] + 2.5), ctr.tolist()), notes=notes)
+    written = deck.write() if deck is not None else None
+    doc = {"magnify": MAGNIFY, "slides": slides, "deck": written}
+    (out_dir / "review.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    return doc

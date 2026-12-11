@@ -1,0 +1,51 @@
+"""Where the photos are taken from (README "Capture"): sampled like a person, from a seed.
+
+Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A pose whose
+image would not hold the whole board is drawn again, so every planned photo sees the subject (L0 tests
+conventions, not coverage).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from tools.factorgraph import se3
+from tools.factortest import scene as S
+
+
+def intrinsics(image: dict) -> np.ndarray:
+    """K in OpenCV's pixel convention (the centre of the top-left pixel is (0, 0)): the principal point is
+    (w - 1) / 2, (h - 1) / 2. Godot's own pixel coordinates put that pixel's centre at (0.5, 0.5)."""
+    w, h = image["width"], image["height"]
+    fy = (h / 2.0) / np.tan(np.radians(image["fovY"]) / 2.0)
+    return np.array([[fy, 0.0, (w - 1) / 2.0], [0.0, fy, (h - 1) / 2.0], [0.0, 0.0, 1.0]])
+
+
+def plan(spec: dict, capture: str, seed: int) -> list[dict]:
+    cfg = spec["capture"][capture]
+    rng = np.random.default_rng(seed * 100 + int(capture[1:]))
+    K = intrinsics(spec["image"])
+    w, h = spec["image"]["width"], spec["image"]["height"]
+    W, H = S.board_size(spec["board"])
+    outline = np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
+    n = cfg["photos"]
+    cams = []
+    for i in range(n):
+        for _ in range(200):
+            if cfg["azimuth"] == "around":
+                az = 2 * np.pi * (i + rng.uniform(-0.3, 0.3)) / n
+            else:
+                az = rng.uniform(0, 2 * np.pi)
+            d = rng.uniform(*cfg["distance"])
+            eye = rng.uniform(*cfg["eyeHeight"])
+            c = np.array([d * np.cos(az), d * np.sin(az), eye])
+            target = np.array([*rng.normal(0.0, cfg["targetJitter"], 2), 0.0])
+            R = se3.look_at(c, target) @ se3.so3_exp([0.0, 0.0, np.radians(rng.normal(0.0, cfg["rollDeg"]))])
+            uv, z = se3.project_points(K, R, c, outline)
+            if (z > 0).all() and (uv[:, 0] > 5).all() and (uv[:, 0] < w - 6).all() \
+                    and (uv[:, 1] > 5).all() and (uv[:, 1] < h - 6).all():
+                cams.append({"id": f"{capture}-s{seed}-{i:02d}", "R": R, "c": c})
+                break
+        else:
+            raise RuntimeError(f"capture {capture} seed {seed}: no pose {i} sees the whole board")
+    return cams

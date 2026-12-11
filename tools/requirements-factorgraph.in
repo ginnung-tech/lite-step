@@ -1,0 +1,3 @@
+# The factor graph's CI install: tools/factorgraph/requirements.txt plus pytest.
+-r factorgraph/requirements.txt
+pytest

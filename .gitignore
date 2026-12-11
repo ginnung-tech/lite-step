@@ -36,3 +36,7 @@ tools/*.zip
 
 tools/vscode/out-test/
 tools/vscode/out-cli/
+
+# the factor test harness: cached renders and run records
+tools/factortest/.cache/
+tools/factortest/runs/

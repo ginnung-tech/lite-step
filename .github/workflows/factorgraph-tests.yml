@@ -1,0 +1,47 @@
+name: factorgraph-tests
+
+# The factor graph (tools/factorgraph) and the factor test harness's own measures (tools/factortest), on
+# synthetic numbers and pictures: lite_step/tests/test_tools_factorgraph.py. GTSAM comes from its PyPI wheel
+# (Linux); Godot is not installed, so no test scene is rendered here (the harness's suite runs locally).
+
+on:
+  pull_request:
+    paths: ["tools/factorgraph/**", "tools/factortest/**", "lite_step/tests/test_tools_factorgraph.py",
+            "tools/requirements-factorgraph.*", "requirements.txt",
+            ".github/workflows/factorgraph-tests.yml"]
+  push:
+    branches: [main]
+    paths: ["tools/factorgraph/**", "tools/factortest/**", "lite_step/tests/test_tools_factorgraph.py",
+            "tools/requirements-factorgraph.*", "requirements.txt"]
+  workflow_dispatch:
+
+concurrency:
+  group: factorgraph-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  factorgraph:
+    name: factor graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/requirements-factorgraph.txt
+
+      - name: Install
+        run: python -m pip install --only-binary ':all:' --require-hashes -r tools/requirements-factorgraph.txt
+
+      - name: Run
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest lite_step/tests/test_tools_factorgraph.py -q -p no:cacheprovider
