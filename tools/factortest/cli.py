@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc)
         text = json.dumps(r, indent=1)
         if ap_args.out:
-            ap_args.out.write_text(text, encoding="utf-8")
+            SC.out_file(ap_args.out).write_text(text, encoding="utf-8")
         print(text)
         return 0
     spec = S.load(ap_args.level, ap_args.variant)

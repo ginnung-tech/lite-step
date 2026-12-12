@@ -126,6 +126,9 @@ class Worm(unittest.TestCase):
             (d / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
             (d / "result.json").write_text(json.dumps({"estimates": est, "heading": {"bearingDeg": given}}),
                                            encoding="utf-8")
+            (d / "x.ifc").write_text("", encoding="utf-8")   # the model is the fake below; the file must exist
+            with self.assertRaises(SystemExit):
+                SC.score(d, d / "result.json", d / "missing.ifc")
             with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(0.0)):
                 good = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
             with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(1.0)):

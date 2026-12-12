@@ -38,6 +38,22 @@ def _sample(vertices: np.ndarray, triangles: np.ndarray, spacing: float, rng) ->
     return a[idx] + u[:, None] * (b[idx] - a[idx]) + v[:, None] * (c[idx] - a[idx])
 
 
+def _file(path: Path, suffix: str) -> Path:
+    """``path`` resolved, refused unless it is an existing file with ``suffix``."""
+    p = Path(path).resolve()
+    if p.suffix.lower() != suffix or not p.is_file():
+        raise SystemExit(f"not a {suffix} file: {p}")
+    return p
+
+
+def out_file(path: Path) -> Path:
+    """Where the score is written: a ``.json`` file whose folder exists, resolved."""
+    p = Path(path).resolve()
+    if p.suffix.lower() != ".json" or not p.parent.is_dir() or p.is_dir():
+        raise SystemExit(f"the score goes to a .json file in an existing folder: {p}")
+    return p
+
+
 def _stats(d: np.ndarray) -> dict:
     a = np.abs(d)
     return {"n": int(len(d)), "medianM": float(np.median(a)), "p95M": float(np.percentile(a, 95)),
@@ -45,8 +61,13 @@ def _stats(d: np.ndarray) -> dict:
 
 
 def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, figure_m: float = 6.0) -> dict:
-    scene = json.loads((truth_dir / "scene.json").read_text(encoding="utf-8"))
-    cams = json.loads((truth_dir / "cameras.json").read_text(encoding="utf-8"))["cameras"]
+    truth_dir = Path(truth_dir).resolve()
+    scene_file = _file(truth_dir / "scene.json", ".json")
+    cams_file = _file(truth_dir / "cameras.json", ".json")
+    result = _file(result, ".json")
+    ifc = _file(ifc, ".ifc")
+    scene = json.loads(scene_file.read_text(encoding="utf-8"))
+    cams = json.loads(cams_file.read_text(encoding="utf-8"))["cameras"]
     res = json.loads(result.read_text(encoding="utf-8"))
     est = res.get("estimates", res)
     truth = {k: np.asarray(v) for k, v in scene["worm"].items() if isinstance(v, list)}
