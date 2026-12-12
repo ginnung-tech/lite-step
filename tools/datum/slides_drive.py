@@ -14,11 +14,9 @@ The last line on stdout is a JSON object: ``{"ok": true, "files": [...], "projec
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 import stdio_engine  # this folder's; imports nothing from Lite-STEP
@@ -41,17 +39,12 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     w, h = (int(v) for v in a.size.lower().split("x"))
-    work = Path(tempfile.mkdtemp(prefix="lite-step-slides-"))
-    engine = None
-    try:
-        from tools import ginnung_native as gn  # the source's own client
-        from tools.ginnung_native import launch
 
-        stale = stdio_engine.stale_source(gn, src)
-        if stale:
-            raise RuntimeError(stale)
-        extra = [*launch.builder_flags(a.python)]
-        engine = c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work, extra=extra)
+    def body(work: Path, engines: list) -> dict:
+        gn, launch = stdio_engine.client(src)
+        c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work,
+                               extra=[*launch.builder_flags(a.python)])
+        engines.append(c)
         opened = c.call("project.open", repo=str(Path(a.project).resolve()), timeout=1800)
         files = []
         for i, view in enumerate(a.views):
@@ -61,18 +54,9 @@ def main(argv: list[str] | None = None) -> int:
             shutil.copy2(shot["files"]["rgb"], target)
             files.append(str(target))
             print(f"[slides] {target.name}", file=sys.stderr, flush=True)
-        print(json.dumps({"ok": True, "files": files,
-                          "project": {k: opened.get(k) for k in ("projectId", "name", "commit") if k in opened}}), flush=True)
-        return 0
-    except Exception as e:  # noqa: BLE001  (every failure is reported to the caller, by its message)
-        log = work / "engine.log"
-        tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.is_file() else ""
-        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "engineLog": tail}), flush=True)
-        return 3
-    finally:
-        if engine is not None:
-            stdio_engine.stop(engine)
-        shutil.rmtree(work, ignore_errors=True)
+        return {"files": files, "project": {k: opened.get(k) for k in ("projectId", "name", "commit") if k in opened}}
+
+    return stdio_engine.driven("lite-step-slides-", body)
 
 
 if __name__ == "__main__":

@@ -12,9 +12,12 @@ client (``ginnung_native``) and its ``launch`` module are passed in.
 """
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # The oldest Datum protocol Lite-STEP drives: 0.26 brought `sense` and survey cameras taken exactly.
 MIN_PROTOCOL = (0, 26)
@@ -52,6 +55,42 @@ def start(gn: Any, launch: Any, *, out_dir: Path, log_dir: Path, model: Optional
     except BaseException:
         _end(proc)
         raise
+
+
+def client(source: Path) -> tuple[Any, Any]:
+    """The Datum source's own client and its ``launch`` module, for a driver that runs with that source first
+    on ``sys.path``. Raises RuntimeError saying why when the source is too old for Lite-STEP."""
+    from tools import ginnung_native as gn  # the Datum source's `tools`, never Lite-STEP's
+    from tools.ginnung_native import launch
+
+    stale = stale_source(gn, source)
+    if stale:
+        raise RuntimeError(stale)
+    return gn, launch
+
+
+def driven(prefix: str, body: Callable[[Path, list], dict]) -> int:
+    """Run a driver's ``body(work, engines)`` in a work folder of its own and print its one JSON line.
+
+    ``body`` appends every engine it starts to ``engines`` and returns the fields of its reply. Printed last
+    on stdout: ``{"ok": true, ...reply}`` (exit 0), or ``{"ok": false, "error", "engineLog"}`` (exit 3) with
+    the end of the engine's log. Either way the engines are stopped and the work folder removed.
+    """
+    work = Path(tempfile.mkdtemp(prefix=prefix))
+    engines: list = []
+    try:
+        print(json.dumps({"ok": True, **body(work, engines)}), flush=True)
+        return 0
+    except Exception as e:  # noqa: BLE001
+        # Every failure is reported to the caller, by its message.
+        log = work / "engine.log"
+        tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.is_file() else ""
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "engineLog": tail}), flush=True)
+        return 3
+    finally:
+        for engine in engines:
+            stop(engine)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def stop(client: Any) -> None:

@@ -29,7 +29,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -77,9 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     ifc = Path(a.ifc).resolve()
 
-    work = Path(tempfile.mkdtemp(prefix="lite-step-render-"))
-    engine = None
-    try:
+    def body(work: Path, engines: list) -> dict:
         glb = work / (ifc.stem + ".glb")
         t0 = time.monotonic()
         bundled = subprocess.run([sys.executable, "-m", "tools.ifc_bundle", str(ifc), "-o", str(glb)],
@@ -93,14 +90,10 @@ def main(argv: list[str] | None = None) -> int:
         if not refs:
             raise RuntimeError(f"{ifc.name} has no element Datum draws")
 
-        from tools import ginnung_native as gn  # the source's own client
-        from tools.ginnung_native import launch
-
-        stale = stdio_engine.stale_source(gn, src)
-        if stale:
-            raise RuntimeError(stale)
+        gn, launch = stdio_engine.client(src)
         # Over the engine's standard input and output, not a port: sandboxes may refuse loopback sockets.
-        engine = c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work)
+        c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work)
+        engines.append(c)
         loaded = c.call("model.load", path=str(glb), timeout=600)
         say(f"Datum shows {loaded['elements']} elements, {loaded['triangles']} triangles")
         views = []
@@ -114,18 +107,9 @@ def main(argv: list[str] | None = None) -> int:
             views.append({"side": side, "file": str(target), "elementsFile": str(listed),
                           "elements": len(shot["elements"]), "elementsTotal": shot["elementsTotal"]})
             say(f"{side}: {target.name}, {len(shot['elements'])} of {shot['elementsTotal']} elements listed")
-        print(json.dumps({"ok": True, "views": views, "elements": loaded["elements"],
-                          "triangles": loaded["triangles"]}), flush=True)
-        return 0
-    except Exception as e:  # noqa: BLE001  (every failure is reported to the caller, by its message)
-        log = work / "engine.log"
-        tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.is_file() else ""
-        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "engineLog": tail}), flush=True)
-        return 3
-    finally:
-        if engine is not None:
-            stdio_engine.stop(engine)
-        shutil.rmtree(work, ignore_errors=True)
+        return {"views": views, "elements": loaded["elements"], "triangles": loaded["triangles"]}
+
+    return stdio_engine.driven("lite-step-render-", body)
 
 
 if __name__ == "__main__":

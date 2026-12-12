@@ -545,13 +545,19 @@ def test_slides_are_drawn_by_an_engine_of_their_own_unless_shared(tmp_path, monk
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
     code, out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
     assert code == cli.EXIT_OK, err
-    assert sent == [] and len(ran) == 1
+    assert sent == []
+    assert len(ran) == 1
     argv = ran[0]
-    assert Path(argv[1]).name == "slides_drive.py" and "--port" not in argv
-    assert argv[argv.index("--views") + 1:] == ["overview"] and argv[argv.index("--project") + 1] == str(proj)
-    assert "engine of this command's own" in out and (tmp_path / "out" / "01-overview.png").is_file()
+    assert Path(argv[1]).name == "slides_drive.py"
+    assert "--port" not in argv
+    assert argv[argv.index("--views") + 1:] == ["overview"]
+    assert argv[argv.index("--project") + 1] == str(proj)
+    assert "engine of this command's own" in out
+    assert (tmp_path / "out" / "01-overview.png").is_file()
 
     monkeypatch.setattr(cli.subprocess, "run", lambda argv, **kw: _Reply(3, json.dumps(
         {"ok": False, "error": "RuntimeError: no window", "engineLog": "the end of the log"})))
     code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
-    assert code == cli.EXIT_FAILED and "no window" in err and "the end of the log" in err
+    assert code == cli.EXIT_FAILED
+    assert "no window" in err
+    assert "the end of the log" in err
