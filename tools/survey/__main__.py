@@ -17,7 +17,8 @@ python -m tools.survey person --photo P --drawing P-outline.png --out DIR   (a p
 python -m tools.survey trace --image P --trace T.json --out DIR   (a traced outline snapped to the photo's edge, per kind)
 python -m tools.survey seed --cameras C.json --snapped DIR --order a,b,c --out seed.json   (visual hull -> a tube)
 python -m tools.survey wriggle --cameras C.json --snapped DIR --tube seed.json --out DIR   (fit the tube's outline)
-python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc --refs NAME --deck DIR"""
+python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc --refs NAME --deck DIR
+python -m tools.survey corrections [--workdir DIR] [--all] | --as-trace ID --owner PART --kind KIND --out FILE | --use ID --round N   (a person's input from Datum)"""
 
 from __future__ import annotations
 
@@ -188,6 +189,16 @@ def main(argv: list[str] | None = None) -> int:
     per.add_argument("--photo", required=True)
     per.add_argument("--drawing", required=True, help="the photo with the person's lines drawn on it (photo-NN-outline.png)")
     per.add_argument("--out", required=True)
+    cor = sub.add_parser("corrections", help="what a person marked in Datum's correction workspace and submitted "
+                                             "(survey/corrections/): list those not yet used")
+    cor.add_argument("--workdir", default=".")
+    cor.add_argument("--all", action="store_true", help="also those already used")
+    cor.add_argument("--as-trace", metavar="ID", help="write its points as a person's stretch of a trace")
+    cor.add_argument("--owner", help="with --as-trace: the part the points outline")
+    cor.add_argument("--kind", help="with --as-trace: what lies just outside the edge (sky, ground, shadow, body, contact)")
+    cor.add_argument("--out", help="with --as-trace: the file to write")
+    cor.add_argument("--use", metavar="ID", help="mark it answered by a round")
+    cor.add_argument("--round", type=int, help="with --use: the round")
     trc = sub.add_parser("trace", help="a traced outline (owner and kind per stretch) snapped to the photo's edge by the "
                                        "one calibrated method; writes snapped.json and trace-check.png")
     trc.add_argument("--image", required=True)
@@ -250,7 +261,7 @@ def _dispatch(args, ap: argparse.ArgumentParser) -> int:
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
-                "wriggle-deck": _curved}
+                "wriggle-deck": _curved, "corrections": _corrections}
     handler = handlers.get(args.cmd)
     return handler(args) if handler else _inspect(args, ap)
 
@@ -278,6 +289,31 @@ def _outline(args) -> int:
         print(json.dumps(run(args.ifc, cam, args.photo, refs, args.out, sensor=args.sensor, band=args.band, window=args.window)))
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e).strip("'\"")}))
+        return 2
+    return 0
+
+
+def _corrections(args) -> int:
+    """Prints one JSON document. Exit 0 done, 2 could not run, 3 listed with files refused."""
+    from . import corrections as C
+    try:
+        if args.as_trace:
+            if not (args.owner and args.kind and args.out):
+                raise ValueError("--as-trace needs --owner, --kind and --out")
+            out = C.as_trace(args.workdir, args.as_trace, args.owner, args.kind)
+            Path(args.out).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+            out = {"written": args.out, "photo": out["photo"], "points": len(out["part"]["stretches"][0]["points"])}
+        elif args.use:
+            if args.round is None:
+                raise ValueError("--use needs --round")
+            out = C.use(args.workdir, args.use, args.round)
+        else:
+            out = C.listing(args.workdir, every=args.all)
+            print(json.dumps(out, indent=2))
+            return 3 if out["refused"] else 0
+        print(json.dumps(out))
+    except (ValueError, OSError) as e:
+        print(json.dumps({"error": str(e)}))
         return 2
     return 0
 

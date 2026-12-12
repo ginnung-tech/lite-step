@@ -1,0 +1,74 @@
+{
+  "schema": "correction/1",
+  "id": "20261212T151500Z-photo-07",
+  "at": "2026-12-12T15:15:00Z",
+  "by": "person",
+  "model": {
+    "commit": "3d215397a1c0e4b8f6d2a9c5e7b1034f8d6a2c9e",
+    "dirty": false
+  },
+  "source": {
+    "kind": "view",
+    "presentation": "l6-review",
+    "slide": 8
+  },
+  "frame": {
+    "layer": "photos",
+    "frame": "photo-07",
+    "imageW": 1600,
+    "imageH": 1000
+  },
+  "camera": {
+    "kind": "perspective",
+    "viewPoint": [
+      12.4,
+      -8.2,
+      1.6
+    ],
+    "direction": [
+      -0.62,
+      0.74,
+      0.26
+    ],
+    "upVector": [
+      0,
+      0,
+      1
+    ],
+    "fieldOfView": 48.5,
+    "imageW": 1600,
+    "imageH": 1000
+  },
+  "imageOpacity": 0.55,
+  "points": [
+    {
+      "px": [
+        412.5,
+        96.0
+      ],
+      "hit": {
+        "globalId": "2O2Fr$t4X7Zf8NOew3FLOH",
+        "name": "roof:shell",
+        "pointMm": [
+          4210.0,
+          -1180.5,
+          9120.25
+        ]
+      }
+    },
+    {
+      "px": [
+        1011.0,
+        88.25
+      ],
+      "hit": null
+    }
+  ],
+  "comment": "the top outline needs to be raised",
+  "status": "new",
+  "screen": {
+    "file": "20261212T152000Z-screen-screen.png",
+    "imageW": 1920,
+    "imageH": 1080
+  }
+}
