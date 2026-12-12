@@ -40,7 +40,8 @@ A person's material is short and incomplete: a one-line request, a photo or thre
    start of any round), run `python -m tools.survey corrections`: it lists what they submitted from Datum's
    correction workspace and you have not yet answered (`survey/corrections/`): the photo or the captured screen
    they pointed on, each point's pixel and the element under it, their comment, and whether the model has
-   changed since. The file records no meaning. Start from "a point marks where the true edge is" and read the
+   changed since. Datum saves into the project it has open: when that is a deck inside your working folder, the
+   listing names it under `elsewhere` and you read it with `--workdir`. The file records no meaning. Start from "a point marks where the true edge is" and read the
    points, the comment, the picture and the model together: a point may instead mark something missing, or
    only show what the comment is about. Where you read points on a photo as its true edge, `--as-trace ID
    --owner PART --kind KIND --out FILE` writes them as a person's stretch for that photo's trace; points on a
