@@ -47,32 +47,33 @@ def _corners_that_fit(items: list[dict], plot_notes: int) -> list[dict]:
     return sorted(items, key=lambda i: i["err"], reverse=True)[:max(0, (VIEW_NOTES - plot_notes) // 2)]
 
 
-def _box_plot_in_photo(items: list[dict], gate_px: float | None, w: int, h: int) -> list[dict]:
-    """The photo's residual box plot, drawn in the photo itself (its pixels, near the right edge) so it stands in
-    3D on the photo's plane and moves with it; its (up to) ``TRACED`` largest residuals joined by a line to their
-    corners. Every value is read from ``items`` (solution.json)."""
+def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
+    """The photo's residual box plot, a figure on the screen right of the photo (screen fractions), its (up to)
+    ``TRACED`` largest residuals joined by a leader to their corners, which stand in the world (``it["world"]``:
+    the detected corner on its pixel's ray). Measured marks are places, figures stand on the screen.
+    Every value is read from ``items`` (solution.json)."""
     from tools.duck import circle, line, note, at
     from tools.factorgraph import plots
 
-    def P(fx: float, fy: float) -> list[float]:
-        return [min(max(fx, 0.0), 1.0) * w, min(max(fy, 0.0), 1.0) * h]
+    def P(fx: float, fy: float) -> dict:
+        return at(screen=(min(max(fx, 0.0), 1.0), min(max(fy, 0.0), 1.0)))
 
     errs = [i["err"] for i in items]
     t = plots.tukey(errs)
     if t is None:
-        return [note("no reprojection factors in this photo", px=P(0.7, 0.1))]
+        return [note("no reprojection factors in this photo", screen=(0.7, 0.1))]
     top = plots._nice_top(max(t["max"], gate_px or 0.0))
-    x, half, y0, y1 = 0.86, 0.015, 0.85, 0.25
+    x, half, y0, y1 = 0.92, 0.008, 0.85, 0.25
 
     def y(v: float) -> float:
         return y0 - (y0 - y1) * min(max(v / top, 0.0), 1.0)
 
     def seg(a, b, tone="neutral"):
-        return line(at(px=P(*a)), at(px=P(*b)), tone=tone)
+        return line(P(*a), P(*b), tone=tone)
 
-    out = [note(f"residual per corner, px (n={t['n']})", px=P(x - 0.1, y1 - 0.08)),
-           note(f"{top:g}", px=P(x - 0.06, y1)), note("0", px=P(x - 0.06, y0)),
-           seg((x - 0.035, y0), (x - 0.035, y1)),
+    out = [note(f"residual per corner, px (n={t['n']})", screen=(x - 0.07, y1 - 0.06)),
+           note(f"{top:g}", screen=(x - 0.04, y1)), note("0", screen=(x - 0.04, y0)),
+           seg((x - 0.02, y0), (x - 0.02, y1)),
            seg((x, y(t["low"])), (x, y(t["q1"]))), seg((x, y(t["q3"])), (x, y(t["high"]))),
            seg((x - half / 2, y(t["low"])), (x + half / 2, y(t["low"]))),
            seg((x - half / 2, y(t["high"])), (x + half / 2, y(t["high"]))),
@@ -80,16 +81,22 @@ def _box_plot_in_photo(items: list[dict], gate_px: float | None, w: int, h: int)
            seg((x - half, y(t["q1"])), (x - half, y(t["q3"]))), seg((x + half, y(t["q1"])), (x + half, y(t["q3"]))),
            seg((x - half, y(t["median"])), (x + half, y(t["median"])), tone="load")]
     if gate_px is not None:
-        out += [seg((x - 0.03, y(gate_px)), (x + 0.03, y(gate_px)), tone="warning"),
-                note(f"99% gate {gate_px:.2f}", px=P(x - 0.13, y(gate_px)), tone="warning")]
+        out += [seg((x - 0.018, y(gate_px)), (x + 0.018, y(gate_px)), tone="warning"),
+                note(f"99% gate {gate_px:.2f}", screen=(x - 0.09, y(gate_px)), tone="warning")]
     worst = sorted(items, key=lambda i: i["err"], reverse=True)[:TRACED]
     label_y = -1.0
     for it in worst:
-        p = P(x, y(it["err"]))
         label_y = max(y(it["err"]), label_y + 0.035)        # a column of labels, never on top of each other
-        out += [circle(px=p, tone="warning"), line(at(px=p), at(px=it["px"]), tone="warning"),
-                note(f"{it['point']} {it['err']:.2f}", px=P(x + 0.025, label_y), tone="warning")]
+        out += [circle(screen=(x, y(it["err"])), tone="warning"),
+                line(P(x, y(it["err"])), at(world=it["world"]), tone="warning"),
+                note(f"{it['point']} {it['err']:.2f}", screen=(x + 0.012, label_y), tone="warning")]
     return out
+
+
+def _lift(K, R, c, px, depth: float) -> list[float]:
+    """The place on the ray through ``px`` (OpenCV pixels) at ``depth`` along the camera's axis (project frame)."""
+    ray = np.linalg.solve(np.asarray(K, dtype=np.float64), np.array([px[0], px[1], 1.0]))
+    return (np.asarray(c, dtype=np.float64) + np.asarray(R, dtype=np.float64) @ (ray * depth)).tolist()
 
 
 def _photo_rows(solution: dict) -> dict:
@@ -228,9 +235,13 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
             w, h = im.size
         items = []
         for r in rows.get(pid, []):
-            uv, _ = se3.project_points(K, R, c, np.asarray(est[r["point"]]["p"])[None, :])
+            solved = np.asarray(est[r["point"]]["p"], dtype=np.float64)
+            uv, z = se3.project_points(K, R, c, solved[None, :])
+            # The detected corner as a place: on its pixel's ray, at the solved point's depth (measured marks are 3D).
+            world = _lift(K, R, c, r["measurement"], float(z[0]))
             items.append({"point": r["point"], "px": [float(v) for v in r["measurement"]],
-                          "proj": uv[0].tolist(), "inlier": r["inlier"], "chi2": r["chi2"],
+                          "proj": uv[0].tolist(), "world": world, "solved": solved.tolist(),
+                          "inlier": r["inlier"], "chi2": r["chi2"],
                           "whitened": r["whitened"],
                           "err": float(np.linalg.norm(r["whitened"])) * r["sigma"]})
         chi2 = sum(i["chi2"] for i in items)
@@ -264,15 +275,15 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
         if deck is not None:
             cam = _survey_camera(R, c, K, w, h)
             ref = photos.frame(pid, picture, cam, source=str(picture.name))
-            plot = _box_plot_in_photo(items, gate_px, w, h)
+            plot = _box_plot_on_screen(items, gate_px)
             shown = _corners_that_fit(items, len(plot))
             notes = []
             for it in shown:
-                end = [it["px"][0] + MAGNIFY * (it["proj"][0] - it["px"][0]),
-                       it["px"][1] + MAGNIFY * (it["proj"][1] - it["px"][1])]
-                end = [min(max(end[0], 0.0), w), min(max(end[1], 0.0), h)]
-                notes.append(circle(px=it["px"], tone="load" if it["inlier"] else "warning"))
-                notes.append(line(at(px=it["px"]), at(px=end), tone="warning"))
+                # In the world: the detected corner, and its residual towards the solved point, MAGNIFY times longer.
+                d, s_ = np.asarray(it["world"]), np.asarray(it["solved"])
+                end = (d + MAGNIFY * (s_ - d)).tolist()
+                notes.append(circle(world=it["world"], tone="load" if it["inlier"] else "warning"))
+                notes.append(line(at(world=it["world"]), at(world=end), tone="warning"))
             notes += plot
             import re
             deck.frame("photo-" + re.sub(r"[^a-z0-9-]+", "-", pid.lower())[:56], f"{pid}: its corners and residuals", about=" ".join(lines)[:400],

@@ -268,9 +268,22 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--seed", type=int, default=0)
     rv = sub.add_parser("review", help="the rubber-ducky review of one run")
     rv.add_argument("run_dir", type=Path)
+    so = sub.add_parser("score", help="an outside agent's L5 result against the truth (surface both ways, cameras)")
+    so.add_argument("--truth", type=Path, required=True, help="the render set (scene.json, cameras.json)")
+    so.add_argument("--result", type=Path, required=True, help="the agent's result.json")
+    so.add_argument("--ifc", type=Path, required=True, help="the agent's resulting model")
+    so.add_argument("--out", type=Path, help="write the score here (JSON)")
     ap_args = ap.parse_args(argv)
     if ap_args.cmd == "review":
         return _review(ap_args.run_dir)
+    if ap_args.cmd == "score":
+        from tools.factortest import score as SC
+        r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc)
+        text = json.dumps(r, indent=1)
+        if ap_args.out:
+            SC.out_file(ap_args.out).write_text(text, encoding="utf-8")
+        print(text)
+        return 0
     spec = S.load(ap_args.level, ap_args.variant)
     if ap_args.cmd == "shadow-check":
         from tools.factortest import shadow_check as SC

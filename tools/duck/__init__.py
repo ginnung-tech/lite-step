@@ -136,6 +136,62 @@ def column_x(camera: dict, frame_aspect: float = 16 / 9) -> float:
     return round(edge + 0.012, 4) if edge <= 0.74 else 0.76
 
 
+# --- measured evidence, drawn in 3D (native-control 0.47) -------------------------------------------------------
+#
+# A measured mark is a place of the world, never a pixel of a picture (after the L4 factor test, 2026-12-12:
+# marks on pixels the agent chose said "about 1 px" while the model sat 10 to 15 px inside the photo's outline).
+# Datum draws the model's outline itself (``outline``), a photo's outline lifted onto the model is a ``trace``, a
+# measured point is ``circle(world=…)``. Only words and figures stand on the screen, with leaders to the places
+# (``labels``).
+
+def outline(refs: Sequence[str], *, tone: str = "result", width_px: float = 2.0, text: Optional[str] = None) -> dict:
+    """The compiled model's own outline of these elements, drawn by Datum through the camera that looks: what the
+    photo's edge is judged against. ``refs`` name elements (their names or GlobalIds)."""
+    refs = [str(r) for r in refs]
+    if not refs or len(refs) > 200 or len(set(refs)) != len(refs):
+        raise DuckError("an outline names 1 to 200 different elements")
+    if not 0.5 <= float(width_px) <= 32:
+        raise DuckError("an outline is 0.5 to 32 px wide")
+    out: dict[str, Any] = {"kind": "outline", "refs": refs, "tone": tone}
+    if not math.isclose(float(width_px), 2.0):
+        out["widthPx"] = float(width_px)
+    if text:
+        out["text"] = text
+    return out
+
+
+def trace(points: Iterable[Sequence[float]], *, values: Optional[Sequence[float]] = None,
+          range: Sequence[float] = (1.0, 3.0), unit: str = "px", closed: bool = False, tone: str = "neutral",
+          width_px: float = 2.0, text: Optional[str] = None) -> dict:
+    """A measured outline as places of the world (IFC metres): a photo's edge lifted onto the model, each edge
+    pixel's ray where it meets the model or the fitted surface. ``values`` (one per point, in ``unit``: how far the
+    photo's edge lies from the model's) colour it: the tone at ``range[0]`` or below, ``warning`` from ``range[1]``.
+    Where the model stands in front of it Datum draws it dashed."""
+    pts = [[float(c) for c in p] for p in points]
+    if not 2 <= len(pts) <= 20000 or any(len(p) != 3 for p in pts):
+        raise DuckError(f"a trace is 2 to 20000 places [x, y, z]; got {len(pts)}")
+    if not 0.5 <= float(width_px) <= 32:
+        raise DuckError("a trace is 0.5 to 32 px wide")
+    out: dict[str, Any] = {"kind": "trace", "points": pts, "tone": tone}
+    if closed:
+        out["closed"] = True
+    if values is not None:
+        vals = [float(v) for v in values]
+        if len(vals) != len(pts):
+            raise DuckError(f"a trace's values are one per point: {len(vals)} for {len(pts)} points")
+        lo, hi = float(range[0]), float(range[1])
+        if not hi > lo:
+            raise DuckError("a trace's range is [lo, hi] with hi above lo")
+        if unit not in ("px", "m"):
+            raise DuckError("a trace's unit is px or m")
+        out.update({"values": [round(v, 4) for v in vals], "range": [lo, hi], "unit": unit})
+    if not math.isclose(float(width_px), 2.0):
+        out["widthPx"] = float(width_px)
+    if text:
+        out["text"] = text
+    return out
+
+
 def path(points: Iterable[Sequence[float]], *, tone: str = "neutral") -> list[dict]:
     """A route through places of the model (a flight, a walk), as lines between them."""
     pts = [list(p) for p in points]
@@ -344,6 +400,8 @@ class Deck:
                     ov[key] = {"layer": through.layer.id, "frame": through.id, "px": a["px"]}
                 elif "world" in a:
                     ov[key] = {"world": [round(a["world"][i] - self.origin_offset[i], 6) for i in range(3)]}
+            if ov.get("kind") == "trace":
+                ov["points"] = [[round(p[i] - self.origin_offset[i], 6) for i in range(3)] for p in ov["points"]]
             if ov.get("tone") == "neutral":
                 ov.pop("tone")
             overlays.append({"id": f"n{len(overlays) + 1}", **ov})

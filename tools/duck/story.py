@@ -110,7 +110,7 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
     if points:
         shown = sorted(points[:max_points], key=lambda p: p["px"][1])
         notes = labels([(_short(f"{p.get('note') or i + 1}: ({p['world'][0]:.1f}, {p['world'][1]:.1f}, {p['world'][2]:.1f}) m", 90),
-                         at(px=p["px"]), "load") for i, p in enumerate(shown)], x=column_x(cam))
+                         at(world=_on_ray(cam, p["px"], p["world"])), "load") for i, p in enumerate(shown)], x=column_x(cam))
         made.append(deck.frame(f"{fid}-points", f"{len(points)} points tie it to the model",
                                about=_short(f"From survey/cameras.json, camera version {best['version']}: each circle is a pixel named in the "
                                             f"picture; its label is the note and the model point recorded for it (east, north, up, in metres)."
@@ -134,8 +134,9 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
     notes = []
     if points and cam["kind"] == "perspective":
         for p in points[:max_points]:
-            notes.append(circle(px=p["px"], tone="load"))
-            notes.append(line(at(px=p["px"]), at(world=p["world"]), tone="warning"))
+            seen = _on_ray(cam, p["px"], p["world"])
+            notes.append(circle(world=seen, tone="load"))
+            notes.append(line(at(world=seen), at(world=p["world"]), tone="warning"))
     residual = best.get("residualMm")
     fit_words = f"residualMm {residual}. " if isinstance(residual, (int, float)) and residual else ""
     made.append(deck.frame(f"{fid}-camera", f"The camera that was frozen (version {best['version']}, {best.get('gate', 'no gate')})",
@@ -283,6 +284,20 @@ def finding_notes(doc: dict, cam: dict, *, most: int = 6) -> tuple[list[dict], i
             items.append((f"{head}: {f['areaM2']} m2 in the {key} only", at(px=((b[key][0] + b[key][1]) / 2, y)), "warning"))
     items.sort(key=lambda t: t[1]["px"][1])
     return bars + labels(items, x=column_x(cam), ring=False), len(items), len(findings)
+
+
+def _on_ray(cam: dict, px: Sequence[float], world: Sequence[float]) -> list[float]:
+    """A named pixel as a place: the point on its pixel's ray (the picture's camera) nearest the model point
+    recorded for it. Measured marks stand in 3D; the line from here to ``world`` is the miss."""
+    import numpy as np
+    from tools.survey.camera import OrthoCamera, camera_from_contract, basis
+    c = camera_from_contract(cam)
+    w = np.asarray(world, dtype=np.float64)
+    if isinstance(c, OrthoCamera):
+        _, _, fwd = basis(c.direction, c.up)
+        return c.to_world([px], float(w @ fwd))[0].tolist()
+    o, d = c.ray([px])
+    return (o + float((w - o) @ d[0]) * d[0]).tolist()
 
 
 def _inked(photo: Path, ink: Path):

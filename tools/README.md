@@ -273,6 +273,23 @@ L4's truth from a model 5 to 7 px off: against sky or ground 89-99 % within 1.5 
 same pattern 93 % (all within 3 px), a drone view with the body's shadow edge beside its outline 55 %. Tests:
 `test_tools_survey_edges.py`.
 
+### Outline: the model's own outline against a photo
+
+```bash
+python -m tools.survey outline --ifc M.ifc --camera CAM.json --photo P --refs A,B --out DIR [--sensor auto] [--band 20] [--window 8]
+```
+
+The compiled model is sensed through the photo's solved camera (`look`: Datum, or the ray caster), each named element's
+silhouette is taken as contours with outward normals, and the photo's edge is searched along every visible stretch with
+`edges` (one smooth path per stretch). A stretch where something nearer stands just outside is that thing's edge and is
+left out; one over the background or a farther element, a farther named one too, is kept. Writes `outline.json` (per
+element: points, share within 1.5 and 3 px, median and largest offset, mean signed offset and its `side`; per point the
+pixel, normal, offset + outward, found pixel and the found edge as a world place on its ray at the rim's depth; `trace`,
+those places with their offsets for a slide's `trace`) and `outline-check.png`. On L4 photo-01 with the agent's fitted
+model it read the ball at 54 % within 1.5 px, worst 8.5 px (the agent's own marks had said about 1 px); the dome 97 %.
+Known limit: a lit rim making two edges a few pixels apart can hold the path on the inner one; read the check picture.
+Tests: `test_tools_survey_outline.py`.
+
 ### Shape: a freeform mesh against a picture's outline
 
 ```bash
@@ -894,7 +911,7 @@ wrong is corrected where it is seen: a wrong label on a pixel, a camera that was
 import json
 from pathlib import Path
 
-from tools.duck import Deck, Survey, labels, at, note, circle, look_at
+from tools.duck import Deck, Survey, labels, at, note, circle, look_at, outline, trace
 from tools.duck.story import new_repo, survey_frames, camera_ring
 
 new_repo("trial-repo", project_id="P9003", name="Empire State", ifc="output.ifc")   # only for a model given as an IFC
@@ -916,6 +933,12 @@ deck.write()
   (clouds, meshes; `Deck.adopt(folder)` takes one a tool already wrote).
 - Notes: `note`, `circle`, `line`, `dimension`, `polyline`, `path`, each at a pixel of the picture (`px=`), a place
   (`world=`, `ref=`) or the screen. `labels([...])` sets notes that would overlap in a column with a line to each place.
+- **Measured evidence is drawn in 3D** (native-control 0.47, Datum 0.47 or later): `outline(refs, text=…)` is the
+  compiled elements' own outline, drawn by Datum through the slide's camera; `trace(points, values=…, range=(1.5, 3))`
+  is a measured outline as world places (IFC metres, written less the origin offset like every world note),
+  coloured by its values and dashed where the model stands in front. `python -m tools.survey outline` writes one
+  per photo (`outline.json` `trace`). A pixel anchor is for words that point at a picture, not for a measurement:
+  words and figures stand on the screen with leaders (`labels`) to the 3D places.
 - `survey_frames` tells one survey source in order: the picture, its named points, every camera tried with why it was
   refused, the frozen camera with each point's miss, the outline comparison in false colour with its largest findings,
   and the mask the outline was read from.

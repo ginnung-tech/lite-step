@@ -324,6 +324,35 @@ looks like from that camera, what stands in front of it, and whether something t
 element at all (it is in the picture and not in the list: missing, or hidden behind what is listed first).
 Hidden elements are not listed; a frame shows only what it sees.
 
+**How a shape is measured depends on its outline** (after the L4 factor test, 2026-12-12).
+
+- **Right angles and a simple outline** (a box, a slab, a flag on a pole): its corners are enough. Name the corners
+  in each photo, triangulate them through the solved cameras, and fit the shape to those 3D points.
+- **Curved or freeform** (a sphere, a dome, a vault, a tube): points are not enough, and points
+  you place on your own fitted curve measure nothing (L4: an agent's marks on its fitted circle all read about
+  1 px while the model as drawn sat 10 to 15 px inside the photo's ball). Model the body as **real Lite-STEP
+  geometry**: `Revolve` for a dome, `Pipe(path, radius)` for a tube of one radius, `Sweep` for a set profile, and
+  `Mesh(vertices, faces)` built in the script from a centreline and a radius along it for a tube that thickens
+  (rings of vertices, every figure from your parameters). Compile it, then judge **the model's own outline**, as
+  the compiled geometry draws through each solved camera, against each photo:
+
+```bash
+python -m tools.survey outline --ifc output.ifc --camera survey/cams/photo-03.json --photo photos/photo-03.png \
+    --refs tube:main,tube:end --out survey/outline/photo-03
+```
+
+It senses the model through the camera (Datum, or the ray caster), takes each named element's silhouette (a
+stretch where something nearer stands just outside is that thing's edge and is left out), searches the photo's
+edge along it as one smooth path (`edges`, below), and writes `outline.json`. Per element it gives the share of
+points within 1.5 and 3 px, the median and largest offset, the mean signed offset and its `side` ("the photo's
+edge lies outside the model": the model is too small or too far there). Per point it gives the pixel, the normal,
+the offset (+ outward), the found pixel and the found edge as a **place of the world** (on the found pixel's ray,
+at the rim's depth). `outline-check.png` draws both edges on the photo, for your own look. Change the model's
+parameters (a radius, a centre, a centreline point) to close the offsets, compile, and measure every photo again,
+until every element is within 1.5 px on the photos that see it, or you can say why a stretch is not (a shadow, a
+lit rim making two edges: read the check picture). The offsets are the residuals of the shape: fit them, report
+them, and never report a fit you measured on points of your own curve.
+
 **Seeing an outline in a photo: `python -m tools.survey edges`.** An outline is rarely one clean step in
 brightness: a body in front of another of the same grey ends where its pattern changes, a curved body darkens at
 its rim, a pale roof meets a pale sky in colour only. Before you trust an edge, look at the picture taken apart:
@@ -405,6 +434,15 @@ against the drawings before trusting it), align it, and measure it like any othe
 around it parametrically; only the freeform skin is mesh.
 
 ## Show the person
+
+**Measured marks stand in 3D; only words and figures stand on the screen.** On a slide (`tools/duck`), what you
+measured is drawn as places of the world: the model's outline is `outline(["tube:main"])`, which Datum draws itself
+from the compiled elements through the slide's camera; the photo's edge is `trace(points, values=…)` from
+`outline.json`'s `trace` (its points are world places, its values the offsets in px, coloured from the tone at
+1.5 px to `warning` at 3); a measured point is `circle(world=…)`. Never a ring or a line on a picture's pixels
+for a measurement (`circle(px=…)`, `polyline`): a mark on a pixel says only where you put it. Callouts and a box
+plot of the offsets stand on the screen, with a leader to each place they speak of (`labels`). Datum dashes a trace
+where the model stands in front of it.
 
 Numbers alone are hard to check. When you run on a person's own computer (an IDE, a terminal), end a round
 by putting what you measured in front of them in Ginnung Datum, the app that shows the project:

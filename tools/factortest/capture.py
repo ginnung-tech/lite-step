@@ -28,8 +28,8 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
     rng = np.random.default_rng(seed * 100 + int(capture[1:]))
     K = intrinsics(spec["image"])
     w, h = spec["image"]["width"], spec["image"]["height"]
-    outline = S.subject_outline(spec)
-    middle = S.subject_middle(spec)   # L0: the origin; L1: the blocks' middle (the figure beside them does not move it)
+    outline = S.subject_outline(spec, seed)
+    middle = S.subject_middle(spec, seed)   # L0: the origin; L1: the blocks' middle (the figure beside them does not move it)
     n = cfg["photos"]
     high = cfg.get("high")
     raised = {int((k + 0.5) * n / high["photos"]) for k in range(high["photos"])} if high else set()
