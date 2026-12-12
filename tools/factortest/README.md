@@ -192,7 +192,9 @@ from 60 to 140 m up, spread round the ring (`capture.C1.high`: as from a drone o
 ground circle). From eye height the ground shadows are thin slivers: north comes as much from the shading and from the dome's shadow on the ball. The truth (`scene.json`
 `spheres`) is each centre, radius and fraction; the projection check leaves out a sphere's points that lie inside
 the other. The spec sets the camera's far plane (`image.far`), the shadow's reach (`sun.shadowMaxDistance`) and
-the shadow check's band (`shadowCheck`: a ground pixel there is metres long).
+the shadow check's band (`shadowCheck`: a ground pixel there is metres long). For the drone the ground is 20 km
+across, with a faint coarse noise multiplied in (`ground.coarseTiles`: the 5 m tiles average to grey from 300 m
+up) and the sky's lower half in the ground's grey (`ground.skyBelow`), so its edge melts into the horizon.
 
 ```bash
 python tools/factortest/cli.py render --level L4 --variant textured --capture C1 --seeds 0
