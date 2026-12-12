@@ -171,6 +171,16 @@ class Part(unittest.TestCase):
         ranked = parts.assign(body, R0, c0, K, [blobs[0], left, right, blobs[2]])
         self.assertEqual(ranked[0]["owners"], [0, 1, 1, 2])
 
+    def test_a_part_is_a_closed_lite_step_mesh_on_the_ground(self):
+        V, F = parts.solid(NECK)
+        self.assertGreaterEqual(V[:, 2].min(), -1e-6, "nothing under the ground")
+        self.assertLess(np.abs(parts.surface_gap(NECK, V[V[:, 2] > 0.01])).max(), 0.04, "its skin is the balls'")
+        edges = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+        self.assertTrue(np.all(np.unique(edges, axis=0, return_counts=True)[1] == 2), "closed: two faces an edge")
+        m = parts.lite_step_mesh(NECK)
+        self.assertEqual(len(m.vertices), len(V))
+        self.assertTrue(m.is_watertight)
+
 
 if __name__ == "__main__":
     unittest.main()
