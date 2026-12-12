@@ -9,7 +9,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
-- **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph that GTSAM solves, with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Ginnung Datum, against their known truth, with a rubber-ducky review of every run.
+- **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph solved by its own Levenberg-Marquardt (GTSAM is the reference in the tests), with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Ginnung Datum, against their known truth, with a rubber-ducky review of every run.
 - **[Duck](duck/)**: the rubber ducky flow. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
 
 ---
@@ -310,9 +310,46 @@ depth (`scaleNote`). Through an orthographic camera it also renders the opposite
 angles, each centred on the picture's subject, and warns (`viewCheck.warning`) when the chosen view is clearly worse:
 a drawing's title names the site's face, not the model's. Tests: `test_tools_survey_shape.py`.
 
+### Visible parts: a smooth body, fitted in the factor graph
+
+Model what the photos show, one part per visible stretch, and leave what is buried or hidden unknown. A part
+(`tools/survey/parts.py`, node type `arc_part`) is the union of balls along a parabola through three centreline
+points, its radius running from one end's to the other's, cut at the ground: 11 numbers, rounded ends. It is a
+node of the factor graph like a camera, so the parts and the cameras are solved together with everything else
+the cameras are held by (markers, a scale figure's corners, shadows, stations, the horizon).
+
+| Factor type | Nodes | Measurement | For |
+| --- | --- | --- | --- |
+| `part_support` | part, camera | `{"dirs", "reach"}`: how far the part's blob reaches in each image direction (`parts.observed_support(pixels, parts.directions(16))`) | the first fit: needs no outline, only which blob is which part, and pulls from far away |
+| `part_outline` | part, camera | `{"points"}`: traced outline pixels (a snapped trace, a person's line) | the last fit: each row is the point's distance to the part's outline, px |
+| `horizon` | camera | `{"points", "earth"}`: pixels on the horizon | the camera's pitch and roll (`earth`: a real horizon, which dips with height) |
+| `part_prior` | part | `{"value"}`: 11 numbers | a regulariser for what no photo shows (a buried end). Never counted as evidence; what it alone holds is named in `notDetermined` |
+
+```python
+from tools.factorgraph import graph as G
+from tools.survey import parts            # registers the node and factor types
+
+g.add_node(G.Node("back", "arc_part", [], {"v": [x0, y0, z0, xm, ym, zm, x1, y1, z1, r0, r1]}))
+g.add_factor(G.Factor("back@photo-03", "part_support", ["back", "photo-03"],
+                      {"dirs": dirs.tolist(), "reach": reach.tolist()}, sigma, "mask photo-03", K=K,
+                      kernel="huber", kind="uncalibrated"))
+sol = G.solve(g, marquardt=True)          # the outline's error is not smooth: damp per variable
+```
+
+`parts.support`, `parts.clearance` (a pixel's distance to the outline) and `parts.surface_gap` (a 3D point's
+distance to the skin) are exact for the balls: no rendering, no mesh. The sigma is yours to state: from a
+calibration of the tracing (`snap_calibration.json` per edge kind), or `kind="uncalibrated"`. The solve names
+each family's chi-squared per row, so a wrong sigma shows.
+
+Which blob is which part decides more than any fit: a crest given to the wrong part cost 14 px on one photo of
+the test scene, and no solve recovers from it. Check the assignment on every photo before the fine fit.
+
+Tests: `test_tools_survey_parts.py`.
+
 ### Curved bodies: trace, seed, wriggle
 
-A curved or freeform body has no corner to point at: only its outline. Its model is a tube (a sphere swept along
+A curved or freeform body has no corner to point at: only its outline. One long body followed through the
+ground, where the parts above are not enough: its model is a tube (a sphere swept along
 a centreline, `tools/survey/tube.py`) fitted until the tube's own outline lies on the photos' edges.
 
 ```bash

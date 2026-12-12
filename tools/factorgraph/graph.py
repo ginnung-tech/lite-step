@@ -513,9 +513,10 @@ def _version(graph: Graph, settings: dict) -> tuple[str, str]:
     return ev, hashlib.sha256((ev + json.dumps(settings, sort_keys=True)).encode()).hexdigest()[:16]
 
 
-def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
+def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False) -> Solution:
     """Batch Levenberg-Marquardt over the whole graph, the authoritative solve (spec "Solving"): ``lm.py``, in
-    NumPy and SciPy; ``gtsam_reference.solve`` is the same solve through GTSAM, for the tests."""
+    NumPy and SciPy; ``gtsam_reference.solve`` is the same solve through GTSAM, for the tests. ``marquardt``:
+    damping scaled per variable (``lm.optimize``), for factors whose error is not smooth (an outline)."""
     from tools.factorgraph import lm
 
     if not any(f.enabled for f in graph.factors):
@@ -528,10 +529,12 @@ def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
     factors = [lm.Factor([pos[n] for n in f.nodes], factor_fn(f),
                          f.sigma if np.isscalar(f.sigma) else np.asarray(f.sigma, dtype=np.float64),
                          HUBER_K if f.kernel == "huber" else None, _groups(f)) for f in built]
-    res = lm.optimize(kinds, values, factors, max_iterations=max_iterations)
+    res = lm.optimize(kinds, values, factors, max_iterations=max_iterations, marquardt=marquardt)
     settings = {"solver": "lite-step lm (numpy/scipy) LevenbergMarquardt",
                 "kernel": "huber" if any(f.kernel == "huber" for f in built) else "none", "huberK": HUBER_K,
                 "maxIterations": max_iterations, "intrinsics": "fixed"}
+    if marquardt:
+        settings["damping"] = "marquardt"
     vals = dict(zip(ids, res.values))
     C, offs = None, {}
     # The covariance comes from the evidence and the gauge alone. A regulariser steers the solve, it is no
