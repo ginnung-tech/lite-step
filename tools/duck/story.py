@@ -90,7 +90,7 @@ def _short(text: str, limit: int) -> str:
 
 
 def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer, fits: Optional[Layer] = None,
-                  shapes: Optional[Layer] = None, inks: Optional[Layer] = None, rounds: Optional[Layer] = None,
+                  shapes: Optional[Layer] = None, inks: Optional[Layer] = None,
                   label: Optional[str] = None, history: bool = True, max_points: int = 14) -> list[str]:
     """The frames of one source. ``pictures`` takes the source's own picture; ``fits``, ``shapes`` and ``inks``
     take the overlays the survey wrote, when given and when the survey has them. Returns the frames' ids."""
@@ -170,61 +170,7 @@ def survey_frames(deck: Deck, survey: Survey, source_id: str, *, pictures: Layer
                                      "region a photo was cut into (building against sky). Every outline measurement starts from this edge, "
                                      "so a mask that leaks into a neighbour or the sky is the first thing to correct.",
                                through=ref, opacity=1.0, hide_model=True))
-    made.extend(_round_frames(deck, survey, source_id, cam, rounds, fid) if rounds is not None else [])
     return made
-
-
-def _round_frames(deck: Deck, survey: Survey, source_id: str, cam: dict, rounds: Layer, fid: str) -> list[str]:
-    """The latest minion round's overlay of this source (the whole picture, not its crops), in false colour, with
-    the elements the round found shifted, each noted where it stands."""
-    from PIL import Image
-
-    numbered = sorted((int(p.name), p) for p in (survey.dir / "rounds").glob("*") if p.name.isdigit()) \
-        if (survey.dir / "rounds").is_dir() else []
-    listed = survey.dir / "shots.json"
-    crops = {s["id"]: s["cropPx"] for s in json.loads(listed.read_text(encoding="utf-8")).get("shots", [])
-             if s.get("cropPx")} if listed.is_file() else {}
-    for n, folder in reversed(numbered):
-        for shot_file in sorted((folder / "shots").glob("*.json")) if (folder / "shots").is_dir() else ():
-            shot = json.loads(shot_file.read_text(encoding="utf-8"))
-            overlay = folder / "overlays" / f"{shot_file.stem}.webp"
-            if shot.get("source") != source_id or not overlay.is_file():
-                continue
-            # The round saw through the camera it names, which a later fit may have replaced.
-            cam = next((v["camera"] for v in survey.versions(source_id) if v["version"] == shot.get("cameraVersion")), cam)
-            # Only a shot of the whole picture: a crop's pixels are not the camera's. The survey's shot list says
-            # what was cropped; without it the overlay's shape is all there is to go by.
-            crop = crops.get(shot.get("shot") or shot_file.stem)
-            w, h = float(cam["imageW"]), float(cam["imageH"])
-            with Image.open(overlay) as im:
-                whole = abs(im.width / im.height - w / h) <= 0.01
-            if crop is not None:
-                whole = whole and crop[0] <= 1 and crop[1] <= 1 and crop[2] >= w - 1 and crop[3] >= h - 1
-            if not whole:
-                continue
-            ref = rounds.frame(source_id, overlay, cam, source=f"survey/rounds/{n}/overlays/{overlay.name}")
-            notes = []
-            groups = sorted((g for g in shot.get("groups") or [] if g.get("shiftWorldMm") and g.get("worldMin")),
-                            key=lambda g: -g.get("pixels", 0))[:5]
-            for g in groups:
-                mid = [(g["worldMin"][i] + g["worldMax"][i]) / 2 for i in range(3)]
-                east, north, up = g["shiftWorldMm"]
-                moves = ", ".join(f"{abs(v):g} mm {pos if v > 0 else neg}" for v, pos, neg in
-                                  ((east, "east", "west"), (north, "north", "south"), (up, "up", "down")) if v)
-                if not moves:
-                    continue
-                name = str(g.get("element", "")).split(":")[1] if ":" in str(g.get("element", "")) else str(g.get("element", ""))
-                notes.append((_short(f"{name}: lines land on ink if moved {moves}; support {g.get('support')} as built, "
-                                     f"{g.get('supportShifted')} moved", 110), at(world=mid), "warning", -mid[2]))
-            notes = labels([n[:3] for n in sorted(notes, key=lambda n: n[3])], x=column_x(cam))
-            made = deck.frame(f"{fid}-round", f"Minion round {n}: F1 {shot.get('f1')}",
-                              about=_short(f"From survey/rounds/{n}/shots/{shot_file.name}: precision {shot.get('precision')}, recall "
-                                           f"{shot.get('recall')}. Green: the model's lines on the picture's; red: the model's only; blue: the "
-                                           f"picture's only. Each note is one of the record's groups: its shiftWorldMm and support, standing at "
-                                           f"the middle of the element's box. The {len(groups)} with most pixels are shown.", 400),
-                              through=ref, opacity=1.0, hide_model=True, notes=notes)
-            return [made]
-    return []
 
 
 def _mm(v) -> str:

@@ -1,8 +1,9 @@
 """Taking a picture into a survey: store it, fit a camera to it, show the fit back, or ask.
 
-Heimdal's duty is to fit every picture a person gives and show it back (spec: minion visual inspection,
-3.0). These are the deterministic steps it calls; deciding what a picture is, and finding control points in a
-photo, stay Heimdal's own work (it writes scripts on this library for that).
+Heimdal's duty is to fit every picture a person gives and show it back (spec: minion visual inspection, 3.0;
+its round runner is retired, the duck method's duckies show the fits now). These are the deterministic steps
+it calls; deciding what a picture is, and finding control points in a photo, stay Heimdal's own work (it
+writes scripts on this library for that).
 
 - `add_source`: copy the picture into `survey/sources/`, hash it, list it in `sources.json`. The same bytes
   twice are one source.
@@ -1145,7 +1146,7 @@ def no_fit(workdir: str | Path, source_id: str) -> dict:
 
 
 def write_index(workdir: str | Path, *, now: str) -> dict:
-    """survey/index.json: every file of Heimdal's (not rounds/, which the minions write), with its size and
+    """survey/index.json: every file of Heimdal's (not an old rounds/ folder), with its size and
     hash. Write it last, after the files are kept."""
     s = survey_dir(workdir)
     files = []

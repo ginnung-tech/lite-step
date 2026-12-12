@@ -222,7 +222,7 @@ See [`tools/`](tools/) for editor and CAD tooling:
 - **Blender Add-on**: WebSocket bridge syncing IFC models into Blender 5.0+ with Bonsai and presentation PBR rendering.
 - **Lapin**: `lite-step lapin push model.py` links the compiled model into [Lapin](https://github.com/Ciuntuc-BIM-Studio/lapin), an open-source desktop BIM modeller, and reloads it on the next push. Parameters edited in Lapin come back into the script with `lite-step lapin pull model.py`, or by themselves under `push --watch`; a plain push does not pull, and replaces Lapin's values with the script's (it says which).
 
-## Checking a model against pictures: Heimdal and the minions
+## Checking a model against pictures: Heimdal and its duckies
 
 A model is only as good as its match to what it should be. Give it the material you have (site photos,
 screenshots, drawings, a few words) and two tools measure it, in numbers, never by eye:
@@ -231,8 +231,10 @@ screenshots, drawings, a few words) and two tools measure it, in numbers, never 
   each picture into the project's `survey/` folder, fits a camera to it and shows the fit back (or asks you to
   line it up), keeps a **plan** of what the building is and how sure it is of each part, and per round decides:
   done, one next instruction for whoever builds the model, or one question for you.
-- **The minions** (`python -m tools.survey inspect`) render the model through every fitted camera and measure
-  where it differs from each picture: per element, the shift that would line it up.
+- **Duckies** ([`tools/duck`](tools/README.md#3g-duck-an-agents-visual-work-as-frames-toolsduck)) are the slides of
+  Heimdal's rubber-duck method: every picture with the model's outline drawn over it through its solved camera,
+  the measured marks standing in 3D, played in Ginnung Datum. The person and the agent look at the same duckies;
+  the agent judges its own model on them and changes it where one shows a fault.
 
 Both run locally, on CPU, with no network. From this checkout, with your project in `../carport/` (its
 `output.py`, `output.ifc` and pictures):
@@ -243,9 +245,6 @@ pip install -r tools/survey/requirements.txt          # OpenCV and Embree
 # take a photo in: four or more control points (pixel -> model coordinate) fit its camera
 python -m tools.survey add --workdir ../carport --picture files/site.jpg --kind photo \
     --title "Site" --points pts.json --model output.ifc
-
-# a round of minions on model version 1
-python -m tools.survey inspect --workdir ../carport --n 1 --model output.ifc --model-version 1
 
 # Heimdal's plan, one round: begin, write survey/plan.json, check, record
 python -m tools.survey plan begin  --workdir ../carport --request add-top-beams
@@ -281,7 +280,7 @@ Every pull request and every push to `main` runs a leak guard
 personal names and handles, and secrets (API keys, tokens, JWTs, private
 keys, connection strings with a password), in the whole tree and in what a
 pull request adds, commit messages included. Product and agent names
-(Ginnung, Freja, Heimdal, Gróa, the minions) are fine. Run it before you push:
+(Ginnung, Freja, Heimdal, Gróa) are fine. Run it before you push:
 
 ```bash
 python3 .github/leak_guard/leak_guard.py tree

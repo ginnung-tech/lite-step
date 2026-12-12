@@ -3,7 +3,6 @@
 - a wrong pose of a frame-filling lattice scores near 1 on model pixels; its outline does not;
 - the failures were labels, not pixels: one mislabelled control point is found and asked about;
 - a perspective partial is a crop whose camera follows it (principal point), and lenses distort;
-- behind a lattice face a photo is near-solid structure: only the openings tell a lattice from solid bars.
 """
 
 from __future__ import annotations
@@ -19,10 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 cv2 = pytest.importorskip("cv2")
 # the ray caster needs no extra package: without embreex or Open3D it casts rays with NumPy
 
-from tools.survey import OrthoCamera, PerspectiveCamera, agreement  # noqa: E402
+from tools.survey import PerspectiveCamera, agreement  # noqa: E402
 from tools.survey.raycast import Raycaster  # noqa: E402
 from tools.survey.ink import INK_OPENING, INK_STRUCTURE, photo_ink  # noqa: E402
-from tools.survey.inspect import load_shots, run_round  # noqa: E402
 from tools.survey.intake import add_partials, add_source, check_points, fit_points  # noqa: E402
 from tools.survey.overlay import outline_agreement  # noqa: E402
 from tools.survey.scene import Scene  # noqa: E402
@@ -155,73 +153,10 @@ def test_partials_are_crops_of_the_picture_and_a_perspective_camera_follows_them
     add_partials(tmp_path, src["id"], [{"name": "lattice", "box": [100, 60, 350, 260], "purpose": "moved"}])
     shots = json.loads((s / "shots.json").read_text())["shots"]
     assert [x["id"] for x in shots] == ["photo-lattice"] and shots[0]["cropPx"] == [100, 60, 350, 260]
-    ctx = load_shots(s)[0]
-    assert ctx.camera["principalPointPx"] == [90.0, 100.0] and ctx.camera["imageW"] == 250
+    crop = PerspectiveCamera.from_contract(LENS.to_contract()).crop(*shots[0]["cropPx"]).to_contract()
+    assert crop["principalPointPx"] == [90.0, 100.0] and crop["imageW"] == 250
     with pytest.raises(ValueError, match="empty"):
         add_partials(tmp_path, src["id"], [{"name": "x", "box": [10, 10, 10, 20]}])
-
-
-# -- the openings score ----------------------------------------------------------------------------------------
-
-ORTHO = OrthoCamera((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), px_per_m=20.0, k=1.0, ax_px=200.0, c_px=350.0,
-                    image_w=400, image_h=400)
-
-
-def lattice_scene():
-    """Five posts 1 m wide with 1 m gaps, under a beam: a lattice face seen square on."""
-    parts = [(f"G-P{i}", f"member:post_{i}", "IfcMember", *box(-5 + 2 * i, -0.5, 0, -4 + 2 * i, 0.5, 10)) for i in range(5)]
-    parts.append(("G-B", "member:beam", "IfcBeam", *box(-5, -0.5, 10, 5, 0.5, 11)))
-    return Scene.from_meshes(parts)
-
-
-def solid_scene():
-    return Scene.from_meshes([("G-S", "member:solid", "IfcMember", *box(-5, -0.5, 0, 5, 0.5, 11))])
-
-
-def openings_survey(tmp: Path) -> Path:
-    s = tmp / "survey"
-    (s / "ink").mkdir(parents=True)
-    hit = Raycaster(lattice_scene()).render(ORTHO).hit
-    ink = photo_ink(np.zeros((400, 400, 3), np.uint8), ~hit, close_px=41)  # the truth is the lattice
-    cv2.imwrite(str(s / "ink" / "pl-a.png"), ink)
-    (s / "sources.json").write_text(json.dumps({"version": "1.2", "sources": [
-        {"id": "pl-a", "file": "sources/pl-a.png", "sha256": "0" * 64, "kind": "photo", "convention": "shaded",
-         "title": "a", "addedBy": "person", "addedAt": NOW}]}))
-    (s / "cameras.json").write_text(json.dumps({"version": "1.2", "cameras": [
-        {"source": "pl-a", "version": 1, "camera": ORTHO.to_contract(), "method": "labels", "residualMm": 10,
-         "gate": "passed", "frozenAt": NOW, "reason": "test"}]}))
-    (s / "shots.json").write_text(json.dumps({"version": "1.2", "shots": [
-        {"id": "a-all", "source": "pl-a", "cameraVersion": 1, "cropPx": [0, 0, 400, 400], "purpose": "all"}]}))
-    (tmp / "output.ifc").write_text("ISO-10303-21;\n")
-    return tmp
-
-
-def request(n):
-    return {"version": "1.2", "n": n, "modelFile": "output.ifc", "modelVersion": 3, "requestedBy": "surveyor",
-            "requestedAt": NOW}
-
-
-def test_only_the_openings_tell_a_lattice_from_solid_bars(tmp_path):
-    wd = openings_survey(tmp_path)
-    lat = run_round(wd, request(1), workers=1, scene=lattice_scene())
-    rep_l = json.loads((wd / "survey/rounds/1/shots/a-all.json").read_text())  # round 2 deletes round 1 (survey 1.7)
-    sol = run_round(wd, request(2), workers=1, scene=solid_scene())
-    assert lat["status"] == "done" and sol["status"] == "done", (lat.get("error"), sol.get("error"))
-    rep_s = json.loads((wd / "survey/rounds/2/shots/a-all.json").read_text())
-    # the structure score cannot tell them apart: every ink pixel lies on the solid block too
-    assert rep_s["recall"] == pytest.approx(1.0) and rep_l["recall"] == pytest.approx(1.0)
-    assert rep_l["openings"]["f1"] > 0.95 and rep_s["openings"]["recall"] == 0.0
-    assert lat["openingsWeightedF1"] > 0.95 > sol["openingsWeightedF1"]
-
-
-def test_a_source_without_openings_reports_none(tmp_path):
-    wd = openings_survey(tmp_path)
-    ink = cv2.imread(str(wd / "survey/ink/pl-a.png"), cv2.IMREAD_UNCHANGED)
-    ink[ink == INK_OPENING] = 0
-    cv2.imwrite(str(wd / "survey/ink/pl-a.png"), ink)
-    r = run_round(wd, request(1), workers=1, scene=lattice_scene())
-    rep = json.loads((wd / "survey/rounds/1/shots/a-all.json").read_text())
-    assert "openings" not in rep and "openingsWeightedF1" not in r
 
 
 def column_and_beam():

@@ -1,6 +1,6 @@
 """Shape: where the model's outline differs from a picture's, in millimetres, and which elements make that edge.
 
-The minions measure where an element IS (one rigid shift per element). A sculpture, a vault or any freeform mesh
+A fitted camera says where an element IS (one rigid shift per element). A sculpture, a vault or any freeform mesh
 is one element whose SHAPE is wrong, and a shift says nothing about it. This measures the outline instead,
 through a fitted camera:
 

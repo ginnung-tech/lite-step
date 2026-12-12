@@ -3,7 +3,7 @@
 A first build from a reference picture has the right parts and guessed sizes. Fitting a camera to that model
 cannot succeed: the control points sit where the GUESS put them, so even correctly labelled points disagree,
 and the fit is refused (staging 2026-11-26, a carport built from one photo: 150 mm posts on a 3 m grid against
-300 mm posts on a 4 m grid in the picture). The loop Heimdal -> Gróa -> minions never starts.
+300 mm posts on a 4 m grid in the picture). The loop Heimdal -> Gróa never starts.
 
 Here the picture measures the guess instead. The person's (or Heimdal's) control points name an
 element's box corner, e.g. ``post_0_0:xmin,ymax,zmin``. Each dimension of the script (an UPPER_CASE

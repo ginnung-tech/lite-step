@@ -4,7 +4,8 @@ Each step of a workflow (a camera aligned, a photo traced, a difference measured
 frame: the evidence the step used (a photo, a drawing, a point cloud) shown with the model through the camera
 the step used, and the agent's notes pinned to the pixels and places it reasoned about. The frames are a
 presentation of the project (``project/presentations/<name>.json``) that Ginnung Datum plays, so the person
-and the agent look at the same thing and the person can redirect a step where it went wrong.
+and the agent look at the same thing and the person can redirect a step where it went wrong. The frames shown
+as slides are called duckies.
 
     deck = Deck(repo, title="Empire State Building: how the model was fitted")
     photos = deck.layer("survey-photos", "The survey's photos")

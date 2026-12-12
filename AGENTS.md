@@ -156,7 +156,7 @@ LITESTEP_CARVE_REPORT=all python output.py   # every carve pair (=0 silences)
 LITESTEP_EMIT_DRAWINGS=0  python output.py   # skip the 2D stylesheet — faster
 ```
 
-## 7. Other skills: Heimdal, the minions, the validators
+## 7. Other skills: Heimdal, the validators
 
 Everything above is about writing the model. These skills check it, and none of them edits `output.py`.
 
@@ -170,7 +170,7 @@ Everything above is about writing the model. These skills check it, and none of 
 A `spec.md` follows [`agents/spec-template.md`](agents/spec-template.md).
 
 **Pictures come from Ginnung Datum.** Renders of the model (`lite-step render`), a presentation's slides
-(`lite-step datum slides <project> --out <folder>`, the rubber-ducky review's deck included) and test photos are all
+(`lite-step datum slides <project> --out <folder>`, the rubber-duck review's duckies included) and test photos are all
 drawn by this computer's Datum, so what you look at is what the person sees in the app. See
 [`tools/README.md`](tools/README.md#3f-ginnung-datum-toolsdatum).
 
@@ -180,7 +180,7 @@ Install its extras once: `pip install -r tools/survey/requirements.txt`. One rou
 
 1. `python -m tools.survey plan begin --workdir P --request R`: prints the round, `maxRounds` and the rules
    for this round, and keeps the plan and the survey as they were.
-2. Take pictures in (`add`), fit, measure (`measure`, `inspect`), as the skill says. Write `survey/plan.json`.
+2. Take pictures in (`add`), fit, measure (`measure`, `shape`), present the duckies, as the skill says. Write `survey/plan.json`.
 3. `python -m tools.survey plan check --workdir P`: the same checks a host runs. Exit 1 lists what breaks a
    rule; fix the plan and check again.
 4. `python -m tools.survey plan record --workdir P` appends the round to `iterations.jsonl` (refused while a

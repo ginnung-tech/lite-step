@@ -15,7 +15,7 @@ Structure (plates PL. II-VII, thesis Fig. 1-19):
 - 1st floor girder (L5..L6), the arc beam and the decorative arch under it;
   2nd floor bands (L10, L11..L12); 3rd floor platform; campanile.
 
-The tables are the drawings' dimensions; the minion diffs the model against
+The tables are the drawings' dimensions; an inspection round diffed the model against
 the camera-aligned drawings and the tables are corrected from its findings.
 
 Compile with::
@@ -64,7 +64,7 @@ PIER = {
     2: (35.7135, 50.7135),  # G 71.427
     3: (30.434, 45.434),    # G 60.868
     4: (24.4045, 39.4045),  # G 48.809
-    5: (19.125, 34.125),    # G 38.25, W 15.00 (read 16.00; the minion measured 0.98 m in, v2)
+    5: (19.125, 34.125),    # G 38.25, W 15.00 (read 16.00; a round measured 0.98 m in, v2)
     6: (16.3476, 32.0476),  # G 32.6952, W 15.70 (1st floor)
     7: (13.55, 27.65),      # G 27.10, W 14.10
     8: (11.325, 24.475),    # G 22.65, W 13.15
