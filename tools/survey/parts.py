@@ -19,6 +19,11 @@ Three kinds of evidence compare a part with a photo, each a factor type of the f
   the point's distance to the outline in pixels, positive outside.
 - ``horizon``: points on the horizon in a photo, for the camera's pitch and roll.
 
+A thing of known shape standing on the ground (a scale figure, a car, a container) holds the cameras and the
+scale: ``ground_pose`` (4 numbers: x, y, yaw in degrees, height in metres) places a template of its corners, and
+``object_support`` compares its reach in a photo, as ``part_support`` does for a part. ``linear`` is any linear
+statement about one vector node (``A v = b``): a known height, a gauge, a regulariser.
+
 What no photo shows, no photo fixes: an end that dives into the ground can slide along under it. ``part_prior``
 holds a part near given numbers. It is a regulariser: it steers the solve, is never counted as evidence, and the
 solve names what it alone holds (``notDetermined``).
@@ -186,6 +191,35 @@ def surface_gap(part, points) -> np.ndarray:
     return (np.linalg.norm(x[:, None, :] - P[None, :, :], axis=2) - r[None, :]).min(axis=1)
 
 
+def place(pose, template, height: float) -> np.ndarray:
+    """The template's points (N x 3, the object ``height`` tall, standing at the origin) at a ``ground_pose``."""
+    x, y, yaw, h = np.asarray(pose, dtype=np.float64)
+    a = np.radians(yaw)
+    c, s = np.cos(a), np.sin(a)
+    return np.asarray(template, dtype=np.float64) @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) * (h / height) + [x, y, 0]
+
+
+def _object_fn(f):
+    m = f.measurement
+    dirs = np.asarray(m["dirs"], dtype=np.float64)
+    reach = np.asarray(m["reach"], dtype=np.float64)
+    template, height = np.asarray(m["template"], dtype=np.float64), float(m["height"])
+    K = np.asarray(f.K, dtype=np.float64)
+
+    def err(vals):
+        pose, (R, c) = vals
+        q = (place(pose, template, height) - c) @ R
+        pix = q[:, :2] / np.maximum(q[:, 2:], 1e-6) * [K[0, 0], K[1, 1]] + K[:2, 2]
+        return (pix @ dirs.T).max(axis=0) - reach
+    return _factor(err, ("vec", "pose"))
+
+
+def _linear_fn(f):
+    A = np.atleast_2d(np.asarray(f.measurement["A"], dtype=np.float64))
+    b = np.atleast_1d(np.asarray(f.measurement["b"], dtype=np.float64))
+    return lambda vals, with_jac: (A @ vals[0] - b, [A] if with_jac else None)
+
+
 def _prior_fn(f):
     value = np.asarray(f.measurement["value"], dtype=np.float64)
     return lambda vals, with_jac: (vals[0] - value, [np.eye(len(value))] if with_jac else None)
@@ -205,6 +239,11 @@ def register() -> None:
     G.register_factor_type("horizon", _horizon_fn, rows("points"), groups=each("points"))
     #: {"value": [11 numbers]}; node: arc_part; sigma: one per number
     G.register_factor_type("part_prior", _prior_fn, 11, default_kind="regulariser")
+    G.register_node_type("ground_pose", 4)
+    #: {"template": [[x, y, z], ...], "height": m, "dirs", "reach"}; nodes: ground_pose, camera_pose; K on the factor
+    G.register_factor_type("object_support", _object_fn, rows("reach"), groups=each("reach"))
+    #: {"A": [[...]], "b": [...]}: A v - b over one vector node; say its kind (measurement, gauge, regulariser)
+    G.register_factor_type("linear", _linear_fn, rows("b"))
 
 
 register()
