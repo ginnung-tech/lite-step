@@ -1,0 +1,154 @@
+{
+ "level": "L5",
+ "name": "A giant worm: one smooth freeform tube about 215 m long, humped in and out of the ground, its head reared up",
+ "tests": "A freeform curved surface with no fixed points on it: its centreline and its radius along the length from what each photo shows of its outline and its rings; the scale from a figure '1'; north from the sun",
+ "seeds": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9
+ ],
+ "captures": [
+  "C1"
+ ],
+ "evidence": [
+  "E1"
+ ],
+ "noise": [
+  "T0",
+  "T1"
+ ],
+ "image": {
+  "width": 1280,
+  "height": 960,
+  "fovY": 50.0,
+  "far": 25000.0
+ },
+ "geo": {
+  "latitude": 56.1572,
+  "longitude": 10.2107,
+  "height": 40.0,
+  "crs": "EPSG:4979",
+  "headingDeg": 50.0,
+  "note": "the place the sun is computed for; headingDeg is the compass bearing of the project's +Y (truth only)"
+ },
+ "ground": {
+  "size": 20000.0,
+  "texturePx": 1024,
+  "tiles": 4000,
+  "coarseTiles": 50,
+  "frequency": 0.02,
+  "skyBelow": [
+   0.7,
+   0.7,
+   0.7
+  ],
+  "note": "20 km so a drone's horizon is ground: 5 m fine tiles, a coarse noise every 400 m multiplied in, the sky's lower half in the ground's grey"
+ },
+ "sun": {
+  "time": "2026-06-21T18:00:00+02:00",
+  "energy": 1.0,
+  "shadowMaxDistance": 800.0,
+  "note": "an early-evening summer sun: the worm's humps throw long shadows"
+ },
+ "shadowCheck": {
+  "bandM": 8.0,
+  "binM": 0.25,
+  "note": "a ground pixel at 300 m from eye height is metres long"
+ },
+ "scaleFigure": {
+  "at": [
+   0.0,
+   -120.0
+  ],
+  "height": 8.0,
+  "scale": 8.0,
+  "sigma": 0.01
+ },
+ "worm": {
+  "lengthM": 180.0,
+  "controlPoints": 17,
+  "centreXY": [
+   0.0,
+   0.0
+  ],
+  "meanderM": [
+   10.0,
+   22.0
+  ],
+  "humps": [
+   2,
+   3
+  ],
+  "humpHeightM": [
+   6.0,
+   14.0
+  ],
+  "headHeightM": 25.0,
+  "radius": {
+   "tail": 3.0,
+   "body": 7.0,
+   "head": 5.0
+  },
+  "band": {
+   "at": [
+    0.3,
+    0.45
+   ],
+   "widthM": 12.0,
+   "extraM": 1.5
+  },
+  "stepM": 0.5,
+  "texturePx": [
+   4096,
+   1024
+  ],
+  "pattern": {
+   "seed": 51,
+   "background": 175,
+   "ringEveryM": 1.5,
+   "ringWidthM": 0.25,
+   "ringGrey": 80,
+   "spots": 2500
+  },
+  "note": "the tail starts under the ground; 2 or 3 humps, between them the body dips into the ground; the radius runs 3 m (tail) to 7 m (body) to 5 m (head), with a band 1.5 m thicker over 12 m; rings every 1.5 m and spots between (worm.py)",
+  "minBendRadii": 1.3
+ },
+ "capture": {
+  "C1": {
+   "photos": 10,
+   "distance": [
+    180.0,
+    260.0
+   ],
+   "eyeHeight": [
+    1.5,
+    1.8
+   ],
+   "targetJitter": 8.0,
+   "targetHeight": 12.0,
+   "rollDeg": 1.5,
+   "azimuth": "around",
+   "high": {
+    "photos": 3,
+    "eyeHeight": [
+     80.0,
+     200.0
+    ],
+    "note": "three of the ten from a drone, 80 to 200 m up: they see down onto the humps and where they meet the ground"
+   },
+   "note": "at most 10 photos of evidence, spread wide in azimuth"
+  }
+ },
+ "handoff": {
+  "about": "Photos of one large object on the ground, some taken walking round it and some from a drone.",
+  "clockSigmaS": 60,
+  "geoSigmaDeg": 0.001
+ }
+}

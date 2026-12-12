@@ -13,6 +13,10 @@ Its truth is its centre and radius, with points on it for the projection check.
 L4 is two such spheres that run into each other (a spec with ``spheres``), one as large as a stadium dome (157 m
 across), each with its own visible fraction.
 
+L5 is a giant worm (a spec with ``worm``): one smooth freeform tube 210 to 225 m long (its chord ``lengthM`` 180 m) on a spline drawn per seed,
+humped in and out of the ground, its head reared up (``worm.py``). Its truth is its centreline and its radius
+along it.
+
 Any scene may stand a figure "1" of known height beside the subject (``scaleFigure``: three blocks, the scale a
 person can read off a photo) and light it with the sun of a place and a time (``sun.time`` with ``geo``; the
 project's +Y is at compass bearing ``geo.headingDeg``). Both are facts the factor graph takes (``length``,
@@ -51,7 +55,7 @@ def load(level: str, variant: str | None = None) -> dict:
 
 def has_boxes(spec: dict) -> bool:
     """A scene of solids (L1's blocks, L3's sphere), as against L0's marker board."""
-    return "boxes" in spec or bool(spheres(spec))
+    return "boxes" in spec or bool(spheres(spec)) or "worm" in spec
 
 
 def spheres(spec: dict) -> list[dict]:
@@ -202,11 +206,18 @@ def scene_truth(spec: dict, scale: float = 1.0, seed: int = 0) -> dict[str, np.n
         return truth_points(spec["board"], scale)
     out = {f"{b['id']}c{k}": p for b in all_boxes(spec) for k, p in enumerate(box_corners(b))}
     out.update(sphere_points(spec, seed))
+    if "worm" in spec:
+        from tools.factortest import worm as W
+        out.update(W.skin_points(spec["worm"], seed))
     return out
 
 
-def subject_middle(spec: dict) -> np.ndarray:
+def subject_middle(spec: dict, seed: int = 0) -> np.ndarray:
     """Where the photos look: the middle of the subject on the ground (the figure beside it does not move it)."""
+    if "worm" in spec:  # the middle of what stands above the ground (its shape is the seed's)
+        from tools.factortest import worm as W
+        o = W.outline(spec["worm"], seed)
+        return np.array([*(o[:, :2].min(0) + o[:, :2].max(0)) / 2, 0.0])
     if spheres(spec):  # the middle of the spheres' footprint
         lo = np.min([np.subtract(s.get("centreXY", [0.0, 0.0]), s["radius"]) for s in spheres(spec)], 0)
         hi = np.max([np.add(s.get("centreXY", [0.0, 0.0]), s["radius"]) for s in spheres(spec)], 0)
@@ -216,7 +227,7 @@ def subject_middle(spec: dict) -> np.ndarray:
     return np.zeros(3)
 
 
-def subject_outline(spec: dict) -> np.ndarray:
+def subject_outline(spec: dict, seed: int = 0) -> np.ndarray:
     """What every planned photo must hold whole: the board's outline (L0), every block's corners (L1; the figure's
     too), or the sphere at its highest (its top at the most visible fraction, its widest ring on the ground)."""
     if not has_boxes(spec):
@@ -229,6 +240,9 @@ def subject_outline(spec: dict) -> np.ndarray:
         a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
         parts.append(np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a), np.zeros(12)]))
         parts.append(np.array([[cx, cy, 2 * r * sp["visible"][1]]]))
+    if "worm" in spec:
+        from tools.factortest import worm as W
+        parts.append(W.outline(spec["worm"], seed))
     return np.concatenate(parts)
 
 

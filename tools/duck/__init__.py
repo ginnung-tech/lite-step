@@ -138,7 +138,7 @@ def column_x(camera: dict, frame_aspect: float = 16 / 9) -> float:
 
 # --- measured evidence, drawn in 3D (native-control 0.47) -------------------------------------------------------
 #
-# A measured mark is a place of the world, never a pixel of a picture (arbirk 2026-12-12, after the L4 factor test:
+# A measured mark is a place of the world, never a pixel of a picture (after the L4 factor test, 2026-12-12:
 # marks on pixels the agent chose said "about 1 px" while the model sat 10 to 15 px inside the photo's outline).
 # Datum draws the model's outline itself (``outline``), a photo's outline lifted onto the model is a ``trace``, a
 # measured point is ``circle(world=…)``. Only words and figures stand on the screen, with leaders to the places
@@ -153,7 +153,7 @@ def outline(refs: Sequence[str], *, tone: str = "result", width_px: float = 2.0,
     if not 0.5 <= float(width_px) <= 32:
         raise DuckError("an outline is 0.5 to 32 px wide")
     out: dict[str, Any] = {"kind": "outline", "refs": refs, "tone": tone}
-    if float(width_px) != 2.0:
+    if not math.isclose(float(width_px), 2.0):
         out["widthPx"] = float(width_px)
     if text:
         out["text"] = text
@@ -185,7 +185,7 @@ def trace(points: Iterable[Sequence[float]], *, values: Optional[Sequence[float]
         if unit not in ("px", "m"):
             raise DuckError("a trace's unit is px or m")
         out.update({"values": [round(v, 4) for v in vals], "range": [lo, hi], "unit": unit})
-    if float(width_px) != 2.0:
+    if not math.isclose(float(width_px), 2.0):
         out["widthPx"] = float(width_px)
     if text:
         out["text"] = text

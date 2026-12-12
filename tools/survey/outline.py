@@ -1,5 +1,5 @@
 """The model's outline against a photo: where the compiled geometry's silhouette lies, and where the photo's own
-edge lies along it (arbirk 2026-12-12, after the L4 factor test: an agent judged a ball's fit by points it chose
+edge lies along it (after the L4 factor test, 2026-12-12: an agent judged a ball's fit by points it chose
 on its own fitted curve, all "about 1 px", while the model as drawn sat 10 to 15 px inside the photo's outline).
 
     python -m tools.survey outline --ifc model.ifc --camera cam.json --photo photo-03.png --refs worm:body --out o/

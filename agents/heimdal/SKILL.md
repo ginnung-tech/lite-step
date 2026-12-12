@@ -324,7 +324,7 @@ looks like from that camera, what stands in front of it, and whether something t
 element at all (it is in the picture and not in the list: missing, or hidden behind what is listed first).
 Hidden elements are not listed; a frame shows only what it sees.
 
-**How a shape is measured depends on its outline** (arbirk 2026-12-12, after the L4 factor test).
+**How a shape is measured depends on its outline** (after the L4 factor test, 2026-12-12).
 
 - **Right angles and a simple outline** (a box, a slab, a flag on a pole): its corners are enough. Name the corners
   in each photo, triangulate them through the solved cameras, and fit the shape to those 3D points.

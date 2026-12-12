@@ -202,6 +202,36 @@ python tools/factortest/cli.py render --level L4 --variant textured --capture C1
 python tools/factortest/cli.py shadow-check --level L4 --variant textured
 ```
 
+## L5: a giant worm
+
+One smooth freeform tube ([`scenes/L5.json`](scenes/L5.json), `worm`; [`worm.py`](worm.py)), 210 to 225 m long. It
+has no corner, no plane and no fixed point on it: only its outline, its rings and its shadow.
+
+- **The centreline** is a centripetal Catmull-Rom spline through 17 points drawn per seed. It runs along a heading
+  and a sideways sine meander, also drawn per seed.
+  - The tail starts under the ground.
+  - The body rises in 2 or 3 `sin²` humps, and dips just under the ground between them.
+  - The head rears up over the last quarter, 25 m high.
+- **No folds.** Each hump is no higher than its width allows, so the tube never bends tighter than `minBendRadii`
+  (1.3) times its radius. A crest of height A and width W bends with radius W²/(2π²A). The resampled line is then
+  smoothed until it holds everywhere. Without this rule a 7 m tube folds through itself at the crests.
+- **The radius** runs from 3 m at the tail to 7 m on the body and 5 m at the head, with a band 1.5 m thicker over
+  12 m (as an earthworm's saddle). The head ends in a half sphere.
+- **The skin** is grey with a dark ring every 1.5 m and spots between them (`pattern`).
+- **The mesh** is a binary glTF in Godot's world, which Datum draws with `stage.render` `meshes` (native-control
+  0.47).
+- **The truth** (`scene.json` `worm`) is the control points, the centreline every 0.5 m, the radius there, the
+  length and the band's place. The projection check uses the head's tip and the top of each hump.
+- **Scoring** a submitted model uses `worm.surface_distance`: a point's signed distance to the true skin.
+
+C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The figure "1" is 8 m tall.
+
+```bash
+python tools/factortest/cli.py render --level L5 --capture C1 --seeds 0
+python tools/factortest/cli.py handoff --level L5 --capture C1 --seed 0 --out <folder>
+python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level L5   # the copy an outside agent works in
+```
+
 ## Metrics and pass criteria
 
 | Metric | How | Criterion |
@@ -308,6 +338,8 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `noise.py` | Noise tiers |
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
+| `scenes/L5.json`, `worm.py` | Test scene L5: the worm's spline, radius, skin, mesh (glb) and truth |
+| `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |
 | `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
 | `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |
 | `../factorgraph/gtsam_reference.py` | The same solve through GTSAM, for the tests only |

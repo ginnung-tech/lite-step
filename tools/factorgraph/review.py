@@ -50,8 +50,8 @@ def _corners_that_fit(items: list[dict], plot_notes: int) -> list[dict]:
 def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
     """The photo's residual box plot, a figure on the screen right of the photo (screen fractions), its (up to)
     ``TRACED`` largest residuals joined by a leader to their corners, which stand in the world (``it["world"]``:
-    the detected corner on its pixel's ray). Measured marks are places, figures stand on the screen (arbirk
-    2026-12-12). Every value is read from ``items`` (solution.json)."""
+    the detected corner on its pixel's ray). Measured marks are places, figures stand on the screen.
+    Every value is read from ``items`` (solution.json)."""
     from tools.duck import circle, line, note, at
     from tools.factorgraph import plots
 

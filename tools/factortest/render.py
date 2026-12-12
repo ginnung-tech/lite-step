@@ -61,7 +61,7 @@ def draw_job(job: Path, log=print) -> None:
 
 def _harness_hash() -> str:
     h = hashlib.sha256()
-    for name in ("render.py", "scene.py", "capture.py"):
+    for name in ("render.py", "scene.py", "capture.py", "worm.py"):
         h.update((HERE / name).read_bytes())
     h.update((HERE.parent / "factorgraph" / "se3.py").read_bytes())  # the camera poses and frames
     h.update((HERE.parent / "factorgraph" / "sun.py").read_bytes())  # where the sun stands
@@ -121,6 +121,14 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         spheres.append({"id": st["id"], "radius": st["radius"], "image": str(png),
                         "mips": S.mip_chain(png, out / f"{st['id']}.mips"),
                         "centre": se3.project_to_godot(st["centre"]).tolist()})
+    meshes, worm_truth = [], None
+    if "worm" in spec:  # L5: the worm as a glb mesh wearing its skin
+        from tools.factortest import worm as W
+        worm_truth = W.truth(spec["worm"], seed)
+        mesh = W.surface(worm_truth)
+        png = W.skin_image(spec["worm"], out / "worm.png", mesh["lengthWithCapM"])
+        glb = W.write_glb(mesh, lambda a: np.asarray(a) @ se3.R_PROJECT_GODOT, out / "worm.glb")
+        meshes.append({"id": "worm", "glb": str(glb), "image": str(png), "mips": S.mip_chain(png, out / "worm.mips")})
     light = S.sun_light(spec)
     truth = S.scene_truth(spec, scale, seed)
     check_ids = sorted(truth)
@@ -132,6 +140,7 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         "ground": {**spec["ground"], "seed": seed},
         "quads": quads,
         "spheres": spheres,
+        "meshes": meshes,
         "cameras": [dict(zip(("basis", "origin"), _godot_camera(p["R"], p["c"])), id=p["id"]) for p in planned],
         "checkPoints": [se3.project_to_godot(truth[k]).tolist() for k in check_ids],
     }
@@ -157,6 +166,8 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
                    if S.spheres(spec) else None),
         "spheres": [{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()}
                     for t in S.spheres_truth(spec, seed)],
+        "worm": ({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in worm_truth.items()}
+                 if worm_truth is not None else None),
         "T_project_godot": np.block([[se3.R_PROJECT_GODOT, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(),
         "godot": raw["godot"]}, indent=1), encoding="utf-8")
     # cameras.json marks the set complete: written last, and whole (a rename), so an interrupted render is redone
