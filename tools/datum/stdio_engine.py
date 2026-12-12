@@ -32,7 +32,7 @@ def stale_source(gn: Any, source: Path) -> Optional[str]:
 
 
 def start(gn: Any, launch: Any, *, out_dir: Path, log_dir: Path, model: Optional[Path] = None,
-          renderer: str = "forward_plus", timeout: float = 600.0) -> Any:
+          renderer: str = "forward_plus", timeout: float = 600.0, extra: Optional[list] = None) -> Any:
     """The engine started windowed with ``-- --control stdio``, its hello done; returns Datum's Client.
     Godot's log goes to ``log_dir/engine.log``, its stderr to ``log_dir/engine-stderr.log``. An engine
     that refuses the hello is stopped before the error is raised."""
@@ -42,6 +42,7 @@ def start(gn: Any, launch: Any, *, out_dir: Path, log_dir: Path, model: Optional
             "--log-file", str(log_dir / "engine.log"), "--", "--control", "stdio", "--out", str(out_dir)]
     if model is not None:
         argv += ["--model", str(model)]
+    argv += list(extra or [])                                # more engine flags (a project's builder)
     with open(log_dir / "engine-stderr.log", "wb") as err:  # the child keeps its own handle
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
     try:

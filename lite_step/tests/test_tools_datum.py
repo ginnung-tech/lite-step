@@ -446,7 +446,7 @@ def test_require_running_starts_nothing_and_says_so(tmp_path, monkeypatch):
     code, _out, err = run(["open", str(proj), "--require-running", "--port", "8799"])
     assert code == cli.EXIT_FAILED
     assert "No running Datum reachable on port 8799" in err and "none was started" in err
-    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--require-running"])
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--shared", "--require-running"])
     assert code == cli.EXIT_FAILED and "No running Datum reachable on port 8765" in err
     assert sent == []  # no `run`, and nothing sent to a Datum that is not there
     # Without the flag the same call does start one: the flag is what held it back.
@@ -458,7 +458,7 @@ def test_the_environment_asks_for_connect_only_too(tmp_path, monkeypatch):
     proj = _project(tmp_path)
     sent = _no_datum(monkeypatch)
     monkeypatch.setenv(cli.REQUIRE_RUNNING_ENV, "1")
-    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--shared"])
     assert code == cli.EXIT_FAILED and "none was started" in err and cli.REQUIRE_RUNNING_ENV in err
     with pytest.raises(RuntimeError, match="No running Datum reachable on port 8765"):
         cli.ensure_running(locate.read_config(), cli.DEFAULT_PORT)  # the factor test harness's way in
@@ -520,10 +520,38 @@ def test_slides_say_when_another_client_took_the_window(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "listening", lambda port: True)
     monkeypatch.setattr(cli, "datum_cli", datum)
-    code, out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    code, out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--shared"])
     assert code == cli.EXIT_OK, err
     assert (tmp_path / "out" / "01-overview.png").is_file() and "1 slide(s)" in out
     shown["repo"] = str(tmp_path / "P0002")  # another client's project.open came in between
-    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--shared"])
     assert code == cli.EXIT_FAILED
     assert "now shows" in err and "P0002" in err and "another client" in err
+
+
+def test_slides_are_drawn_by_an_engine_of_their_own_unless_shared(tmp_path, monkeypatch):
+    """The default asks nothing of the Datum on the port: no listening check, no `run`, no port in the call."""
+    proj = _project(tmp_path)
+    sent = _no_datum(monkeypatch)
+    monkeypatch.setenv(cli.REQUIRE_RUNNING_ENV, "1")        # connect-only is about the shared Datum, not this
+    ran = []
+
+    def fake_run(argv, **kw):
+        ran.append(argv)
+        out = Path(argv[argv.index("--out") + 1])
+        (out / "01-overview.png").write_bytes(b"png")
+        return _Reply(0, json.dumps({"ok": True, "files": [str(out / "01-overview.png")], "project": {}}))
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    code, out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_OK, err
+    assert sent == [] and len(ran) == 1
+    argv = ran[0]
+    assert Path(argv[1]).name == "slides_drive.py" and "--port" not in argv
+    assert argv[argv.index("--views") + 1:] == ["overview"] and argv[argv.index("--project") + 1] == str(proj)
+    assert "engine of this command's own" in out and (tmp_path / "out" / "01-overview.png").is_file()
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda argv, **kw: _Reply(3, json.dumps(
+        {"ok": False, "error": "RuntimeError: no window", "engineLog": "the end of the log"})))
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_FAILED and "no window" in err and "the end of the log" in err
