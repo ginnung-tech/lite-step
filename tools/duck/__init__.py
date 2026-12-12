@@ -303,6 +303,19 @@ def survey_camera(camera: dict) -> dict:
     return {k: camera[k] for k in keep if k in camera}
 
 
+def graph_camera(R, c, K, size: Sequence[int]) -> dict:
+    """A factor graph camera (``R`` camera to project with OpenCV axes, centre ``c``, intrinsics ``K``, picture
+    ``size = (w, h)``) as the survey camera a frame carries. A video frame's camera on the site is one of these."""
+    w, h = int(size[0]), int(size[1])
+    fx, fy = float(K[0][0]), float(K[1][1])
+    if abs(fx - fy) > 0.02 * fy:
+        raise DuckError(f"the camera's pixels are not square (fx {fx:.1f}, fy {fy:.1f}): resize the picture first")
+    return {"kind": "perspective", "viewPoint": [float(v) for v in c],
+            "direction": [float(R[i][2]) for i in range(3)], "upVector": [-float(R[i][1]) for i in range(3)],
+            "fieldOfView": math.degrees(2 * math.atan(h / 2 / fy)), "imageW": w, "imageH": h,
+            "principalPointPx": [float(K[0][2]), float(K[1][2])]}
+
+
 def view_camera(camera: dict, origin_offset: Sequence[float] = (0, 0, 0)) -> dict:
     """The view (a BCF camera, in Datum's view frame) that looks through a survey camera."""
     if camera["kind"] == "perspective":
@@ -352,6 +365,7 @@ class Deck:
         self.layers: dict[str, Layer] = {}
         self.slides: list[dict] = []
         self.views: dict[str, dict] = {}
+        self.subject_refs: list[str] = []
 
     def layer(self, layer_id: str, title: str, *, kind: str = "photos", tool: str = "lite-step duck") -> Layer:
         if layer_id in self.layers:
@@ -384,8 +398,13 @@ class Deck:
         view: dict[str, Any] = {"title": title, **({"about": about} if about else {}), **camera}
         g: dict[str, Any] = {"layers": dict(show or {}),
                              "lookThrough": {"layer": through.layer.id, "frame": through.id, "imageOpacity": float(opacity)} if through else None}
+        flat = _flat(notes)
+        if (self.subject_refs and through is not None and not hide_model and float(opacity) < 1.0
+                and not any(n.get("kind") == "outline" for n in flat)):
+            # the model over a picture: its own outline in a contrasting tone, so a pale model reads on a pale photo
+            flat = [outline(self.subject_refs, tone="result", width_px=3.0), *flat]
         overlays = []
-        for n in _flat(notes):
+        for n in flat:
             ov = json.loads(json.dumps(n))
             for key in ("at", "from", "to"):
                 a = ov.get(key)
@@ -422,6 +441,29 @@ class Deck:
         self.views[view_id] = view
         self.slides.append({"view": view_id, **({"transitionMs": int(fly_ms)} if fly_ms is not None else {})})
         return view_id
+
+    def subject(self, refs: Sequence[str]) -> None:
+        """Name the model's elements the deck is about (names or GlobalIds). From then on every step that shows
+        the model over a picture draws their outline in the result tone, unless the step brings an outline of its
+        own. A pale model over a pale photo is otherwise not to be seen."""
+        refs = [str(r) for r in refs]
+        outline(refs)                                   # the same limits
+        self.subject_refs = refs
+
+    def run_frames(self, layer: Layer, frames: Sequence[dict], *, title: str = "{id}", about: str = "",
+                   opacity: float = 0.55, notes: Sequence[dict | list] = ()) -> list[str]:
+        """One step per video frame, the model shown through that frame's camera on the site.
+
+        ``frames``: ``[{"id", "picture": file, "R", "c", "K", "size": (w, h)}]``, the cameras as the factor graph
+        solved them (``tools.factorgraph.runs``; choose the frames with ``runs.pick_frames``, by new direction).
+        ``title`` and ``about`` may hold ``{id}``. Returns the frames' ids."""
+        out = []
+        for fr in frames:
+            ref = layer.frame(str(fr["id"]), fr["picture"], graph_camera(fr["R"], fr["c"], fr["K"], fr["size"]),
+                              source=str(fr.get("source") or fr["picture"]))
+            out.append(self.frame(f"{layer.id}-{fr['id']}", title.format(id=fr["id"]), about=about.format(id=fr["id"]),
+                                  through=ref, opacity=opacity, notes=notes))
+        return out
 
     def adopt(self, layer_dir: str | Path) -> str:
         """Take a layer a tool already wrote (a folder with ``layer.json``: a point cloud, a mesh) into the

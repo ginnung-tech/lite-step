@@ -67,10 +67,27 @@ A person's material is short and incomplete: a one-line request, a photo or thre
    **Computed things the person hands over are sources with errors**: video frames with cameras from a SLAM
    run, a point cloud, a map footprint. Read how each was made before using it (what set its scale, its up and
    its heading; which checks it failed), and test it against its own pictures first: project the cloud through
-   a camera onto that camera's frame, with the intrinsics scaled to the frame's real size. Cameras come in as
-   nodes with a prior as wide as the run's own residuals; cloud points as measurements on the surface with a
-   sigma you state, never as the surface. A long film repeats itself: choose the frames that add a view, and
-   say which you used.
+   a camera onto that camera's frame, with the intrinsics scaled to the frame's real size, each axis by its
+   own factor. A long film repeats itself: choose the frames that add a view (`runs.pick_frames`, by new
+   direction), and say which you used.
+   **A video run is one thing in the graph** (`tools/factorgraph/runs.py`). Its frames know each other closely
+   and the site poorly, so:
+   1. One `run_tie` per run (`runs.add_run`): where its alignment put it, as wide as that alignment's own
+      residuals (`runs.tie_sigma`). A run that failed its gate comes in too, wider, and is named as doubtful.
+   2. Each chosen frame is a camera held to the tie by the run's own relative pose (`run_member`, tight). Hang
+      every photo factor on those cameras as on a still's: what all the frames see then moves the one tie.
+      Never give each frame a loose camera of its own (the graph forgets they belong together), and never a
+      tight prior on the site each (it believes the tie once per frame).
+   3. A cloud made from a run hangs on that run's tie (`run_point`) or is stated with the run's common error
+      once. Thin it first (`tools.survey.cloud.surface_samples`: one sample per plan cell, its sigma the
+      scatter, never the scatter over the square root of the count); a cell holding several heights, glass and
+      a thin tip are weak there.
+   4. Order, each a solve of the whole graph: the site frame, ground and scale (a published size is a prior
+      with a sigma, said as such); the other runs tied to the first; the cloud gives the first shape; the
+      model's visible outline in many frames refines the shape and the ties together; the map; stills last, as
+      loose cameras (a first camera for an unplaced photo: `tools.survey skyline --model`).
+   5. Before the deck: project the model into frames the solve did not use. If its outline misses there by
+      more than the solve's own residuals, the fit is not done; say so, do not present it as a result.
 2. **Relate the pictures.** Which show the same scene (shared objects, the same ladder by the same post), and
    roughly where each was taken from. Photos of one scene are measured together.
 3. **Read the structure across them**, with code where you can: counts per line, members and their layers and
@@ -576,6 +593,11 @@ against the drawings before trusting it), align it, and measure it like any othe
 around it parametrically; only the freeform skin is mesh.
 
 ## Show the person
+
+**A model over a picture must be seen.** Name the deck's subject once (`deck.subject([...])`): every step that
+shows the model over a photo then draws its outline in a contrasting tone. A pale model over a pale building,
+left as it is, hides every error. Video evidence gets a step per chosen frame, through that frame's solved
+camera (`deck.run_frames`), frames chosen by new direction.
 
 **Measured marks stand in 3D; only words and figures stand on the screen.** On a slide (`tools/duck`), what you
 measured is drawn as places of the world: the model's outline is `outline(["tube:main"])`, which Datum draws itself
