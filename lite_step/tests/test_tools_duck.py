@@ -352,7 +352,9 @@ def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(t
     assert ids == ["main-flight-000000", "main-flight-000040"]
     item = _read(tmp_path / "repo/project/layers/main-flight/frames.json")["items"][1]
     cam = item["camera"]
-    assert cam["viewPoint"] == [40.0, -50.0, 10.0] and cam["direction"] == [0.0, 1.0, 0.0] and cam["upVector"] == [0.0, 0.0, 1.0]
+    assert cam["viewPoint"] == [40.0, -50.0, 10.0]
+    assert cam["direction"] == [0.0, 1.0, 0.0]
+    assert cam["upVector"] == [0.0, 0.0, 1.0]
     assert cam["principalPointPx"] == [150.0, 190.0]
     assert cam["fieldOfView"] == pytest.approx(np.degrees(2 * np.arctan(200 / 500.0)))
     view = _read(tmp_path / "repo/project/views/main-flight-000040.json")

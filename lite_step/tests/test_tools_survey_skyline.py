@@ -48,7 +48,8 @@ def test_a_sky_that_fades_into_pale_ground_is_reported_as_leaked():
     img = np.concatenate([ramp, np.full((100, w, 3), 215.0)]).astype(np.uint8)
     img[250:300, 300:340] = 30                                       # a small dark thing on the horizon
     sk = S.skyline(img)
-    assert sk["leaked"] and not sk["separable"]
+    assert sk["leaked"]
+    assert not sk["separable"]
 
 
 def test_a_sky_gradient_does_not_stop_the_sky():
@@ -58,7 +59,8 @@ def test_a_sky_gradient_does_not_stop_the_sky():
     img = np.where(sky[..., None], np.clip(img.astype(float) - grad, 0, 255), img).astype(np.uint8)
     sk = S.skyline(img)
     ok = np.isfinite(sk["v"])
-    assert sk["separable"] and ok.mean() > 0.95
+    assert sk["separable"]
+    assert ok.mean() > 0.95
     assert np.median(np.abs(sk["v"][ok] - top[np.linspace(0, 639, len(sk["v"])).round().astype(int)][ok])) < 2.0
 
 
@@ -98,7 +100,9 @@ def test_run_writes_the_skyline_and_its_check_picture(tmp_path):
     img, _ = _photo()
     cv2.imwrite(str(tmp_path / "p.png"), img)
     res = S.run(tmp_path / "p.png", tmp_path / "out")
-    assert res["separable"] and res["kind"] == "uncalibrated"
+    assert res["separable"]
+    assert res["kind"] == "uncalibrated"
     assert (tmp_path / "out" / "skyline-check.png").is_file()
     saved = json.loads((tmp_path / "out" / "skyline.json").read_text(encoding="utf-8"))
-    assert len(saved["points"]) > 500 and saved["points"][0][2] in ("clear", "soft", "camouflaged")
+    assert len(saved["points"]) > 500
+    assert saved["points"][0][2] in ("clear", "soft", "camouflaged")

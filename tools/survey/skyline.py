@@ -77,6 +77,12 @@ def sky_mask(img, *, step: float = 3.0):
     return ~np.isin(comp, grounded), s
 
 
+def _word(step: float) -> str:
+    if step >= STEP_CLEAR:
+        return "clear"
+    return "soft" if step >= STEP_SOFT else "camouflaged"
+
+
 def skyline(img) -> dict:
     """``{"v": per column of the working picture, in the photo's pixels (NaN where none), "scale", "sky",
     "separable", "topSkyShare", "definition": per column, "shares": {clear, soft, camouflaged}}``."""
@@ -100,7 +106,7 @@ def skyline(img) -> dict:
             first[x] = r + 0.5
         above, below = lab[max(0, r - 4): max(1, r), x], lab[min(hh - 1, r + 1): min(hh, r + 5), x]
         d = float(np.linalg.norm(above.mean(0) - below.mean(0)))
-        definition[x] = "clear" if d >= STEP_CLEAR else "soft" if d >= STEP_SOFT else "camouflaged"
+        definition[x] = _word(d)
     have = definition != ""
     shares = {k: (float((definition[have] == k).mean()) if have.any() else 0.0) for k in ("clear", "soft", "camouflaged")}
     top = float(sky[: max(2, hh // 10)].mean())
@@ -164,6 +170,42 @@ def _cost(p, P, centre, size, photo, eye):
     return float(d[have].mean() / CAP)
 
 
+def _apart(s, t) -> bool:
+    """Two poses that are not neighbours: another bearing or another distance."""
+    return abs((s[0] - t[0] + 180) % 360 - 180) > 10 or abs(np.log(s[2] / t[2])) > 0.3
+
+
+def _scan(P, centre, span, size, photo_v, eye) -> list:
+    """``[(cost, pose)]`` of every camera on the grid that sees the model where the photo has a skyline, best
+    first; each one's vertical shift is the median gap to the photo's skyline."""
+    have = np.isfinite(photo_v)
+    e0 = float(np.clip(1.7, *eye))
+    grid = []
+    for az in range(0, 360, 5):
+        for k in (0.5, 0.8, 1.2, 1.8, 2.7):
+            for pan in (-16, -8, 0, 8, 16):
+                for f in (0.6, 0.9, 1.3, 1.9):
+                    p = [az, e0, span * k, pan, 0.0, f]
+                    top = point_skyline(P, p, centre, size)
+                    gap = (photo_v - top)[have & np.isfinite(top)]
+                    if len(gap) >= 0.3 * have.sum():
+                        p[4] = float(np.clip(np.median(gap) / size[1], -0.55, 0.55))
+                        grid.append((_cost(p, P, centre, size, photo_v, eye), tuple(p)))
+    grid.sort(key=lambda t: t[0])
+    return grid
+
+
+def _spread(grid: list, most: int = 12) -> list:
+    """The best poses of a scan that are not neighbours of one another."""
+    starts: list = []
+    for _, s in grid:
+        if all(_apart(s, t) for t in starts):
+            starts.append(s)
+        if len(starts) == most:
+            break
+    return starts
+
+
 def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> dict:
     """The level camera whose skyline of ``points`` (the model's skin, m, z up) best matches ``photo_v`` (the
     photo's skyline, one row per column of a ``size = (w, h)`` picture, NaN where none).
@@ -175,36 +217,13 @@ def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> d
     centre = (P.min(0) + P.max(0)) / 2
     span = float(np.linalg.norm(P.max(0) - P.min(0)))
     P = P[P[:, 2] > ground_m]
-    coarse, scan = P[:: max(1, len(P) // 60000)], P[:: max(1, len(P) // 20000)]
-    have = np.isfinite(photo_v)
-    e0 = float(np.clip(1.7, *eye))
-    grid = []
-    for az in range(0, 360, 5):
-        for k in (0.5, 0.8, 1.2, 1.8, 2.7):
-            for pan in (-16, -8, 0, 8, 16):
-                for f in (0.6, 0.9, 1.3, 1.9):
-                    p = [az, e0, span * k, pan, 0.0, f]
-                    top = point_skyline(scan, p, centre, size)
-                    gap = (photo_v - top)[have & np.isfinite(top)]
-                    if len(gap) < 0.3 * have.sum():
-                        continue
-                    p[4] = float(np.clip(np.median(gap) / size[1], -0.55, 0.55))
-                    grid.append((_cost(p, scan, centre, size, photo_v, eye), tuple(p)))
+    coarse = P[:: max(1, len(P) // 60000)]
+    grid = _scan(P[:: max(1, len(P) // 20000)], centre, span, size, photo_v, eye)
     if not grid:
         raise ValueError("no camera on the grid sees the model where the photo has a skyline")
-    grid.sort(key=lambda t: t[0])
-
-    def apart(s, t):
-        return abs((s[0] - t[0] + 180) % 360 - 180) > 10 or abs(np.log(s[2] / t[2])) > 0.3
-    starts = []
-    for _, s in grid:
-        if all(apart(s, t) for t in starts):
-            starts.append(s)
-        if len(starts) == 12:
-            break
     step = np.diag([4, 0.3, span * 0.1, 3, 0.05, 0.12])
     first = []
-    for s in starts:
+    for s in _spread(grid):
         r = minimize(_cost, s, args=(coarse, centre, size, photo_v, eye), method="Nelder-Mead",
                      options={"maxiter": 300, "xatol": 0.05, "fatol": 1e-4,
                               "initial_simplex": np.array(s) + np.vstack([np.zeros(6), step])})
@@ -217,14 +236,13 @@ def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> d
         done.append((float(r.fun), r.x))
     done.sort(key=lambda t: t[0])
     cost, x = done[0]
-    others = [c for c, y in done[1:] + first[4:] if apart(y, x)]
-    top = point_skyline(P, x, centre, size)
-    d = np.abs(top - photo_v)
+    others = [c for c, y in done[1:] + first[4:] if _apart(y, x)]
+    d = np.abs(point_skyline(P, x, centre, size) - photo_v)
     ok = np.isfinite(d) & (d <= CAP * size[1])
     return {"pose": [float(v) for v in x], "cost": cost, "centre": centre.tolist(),
             "medianPx": float(np.median(d[ok])) if ok.any() else None,
             "p90Px": float(np.percentile(d[ok], 90)) if ok.any() else None,
-            "matchedShare": float(ok.sum() / max(1, have.sum())),
+            "matchedShare": float(ok.sum() / max(1, np.isfinite(photo_v).sum())),
             "runnerUp": float(min(others) / max(cost, 1e-9)) if others else None}
 
 

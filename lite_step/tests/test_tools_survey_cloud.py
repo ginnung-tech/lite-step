@@ -41,8 +41,10 @@ def test_the_upper_skin_is_sampled_once_per_cell_with_its_scatter():
     assert len(rows) == 50
     for r in rows:
         assert abs(r["z"] - (10 + 0.2 * r["xy"][0])) < 0.9, r           # the upper skin: above the mean, within it
-        assert 0.2 < r["sigma"] < 0.6 and r["layers"] == 1
-        assert r["n"] > 400 and r["sigma"] > 0.3 / np.sqrt(r["n"]) * 5, "the scatter, not the error of a mean"
+        assert 0.2 < r["sigma"] < 0.6
+        assert r["layers"] == 1
+        assert r["n"] > 400
+        assert r["sigma"] > 0.3 / np.sqrt(r["n"]) * 5, "the scatter, not the error of a mean"
 
 
 def test_a_cell_holding_two_heights_says_so():
@@ -50,7 +52,8 @@ def test_a_cell_holding_two_heights_says_so():
     roof = np.column_stack([rng.random((3000, 2)) * 4, 20 + rng.normal(0, 0.1, 3000)])
     floor = np.column_stack([rng.random((3000, 2)) * 4, rng.normal(0, 0.1, 3000)])
     (row,) = cloud.surface_samples(np.concatenate([roof, floor]), cell_m=4.0, top=0.95)
-    assert row["layers"] == 2 and abs(row["z"] - 20) < 0.5
+    assert row["layers"] == 2
+    assert abs(row["z"] - 20) < 0.5
     assert cloud.surface_samples(roof[:5], cell_m=4.0) == [], "too few points to say anything"
 
 

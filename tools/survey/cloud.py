@@ -32,18 +32,11 @@ _TYPES = {"float": "f4", "float32": "f4", "double": "f8", "float64": "f8", "ucha
           "int": "i4", "int32": "i4", "uint": "u4", "uint32": "u4"}
 
 
-def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
-    """``(points N x 3 float64, colours N x 3 uint8 or None)`` of a PLY's vertices (binary little endian or ascii)."""
-    raw = Path(path).read_bytes()
-    end = raw.find(b"end_header")
-    if not raw.startswith(b"ply") or end < 0:
-        raise ValueError(f"not a PLY file: {path}")
-    head = raw[:end].decode("ascii", "replace").splitlines()
-    body = raw[raw.index(b"\n", end) + 1:]
+def _header(head: list[str]) -> tuple[str, int, list[tuple[str, str]]]:
+    """``(format, vertex count, [(property, numpy type)])`` of a PLY header's lines."""
     fmt = next((ln.split()[1] for ln in head if ln.startswith("format ")), "")
     n, props, in_vertex = 0, [], False
-    for ln in head:
-        t = ln.split()
+    for t in (ln.split() for ln in head):
         if t[:1] == ["element"]:
             in_vertex = t[1] == "vertex"
             n = int(t[2]) if in_vertex else n
@@ -51,7 +44,18 @@ def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
             if t[1] == "list":
                 raise ValueError("a vertex with a list property is not read")
             props.append((t[2], _TYPES[t[1]]))
-    names = [p[0] for p in props]
+    return fmt, n, props
+
+
+def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
+    """``(points N x 3 float64, colours N x 3 uint8 or None)`` of a PLY's vertices (binary little endian or ascii)."""
+    raw = Path(path).read_bytes()
+    end = raw.find(b"end_header")
+    if not raw.startswith(b"ply") or end < 0:
+        raise ValueError(f"not a PLY file: {path}")
+    fmt, n, props = _header(raw[:end].decode("ascii", "replace").splitlines())
+    body = raw[raw.index(b"\n", end) + 1:]
+    names = [k for k, _ in props]
     if not {"x", "y", "z"} <= set(names):
         raise ValueError(f"{path}: its vertices have no x, y, z")
     if fmt == "ascii":
@@ -61,10 +65,10 @@ def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
         col = np.frombuffer(body, dtype=np.dtype([(k, "<" + t) for k, t in props]), count=n)
     else:
         raise ValueError(f"{path}: PLY format {fmt!r} is not read")
-    P = np.stack([np.asarray(col[k], np.float64) for k in "xyz"], axis=1)
-    rgb = np.stack([np.asarray(col[k], np.uint8) for k in ("red", "green", "blue")], axis=1) \
-        if {"red", "green", "blue"} <= set(names) else None
-    return P, rgb
+    pts = np.stack([np.asarray(col[k], np.float64) for k in "xyz"], axis=1)
+    if not {"red", "green", "blue"} <= set(names):
+        return pts, None
+    return pts, np.stack([np.asarray(col[k], np.uint8) for k in ("red", "green", "blue")], axis=1)
 
 
 def surface_samples(points, *, cell_m: float, min_points: int = 12, top: float = 0.9, floor_m: float = 0.15,
