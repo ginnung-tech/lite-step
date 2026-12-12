@@ -256,6 +256,23 @@ A viewer (the Ginnung native app) draws these; it prepares nothing itself. So th
 
 Shapes: the `layers` contract, 1.0. Tests: `test_tools_survey_layers.py` (the contract's own fixtures, which the native
 engine reads too).
+### Edges: an outline in a photo, every way of seeing it
+
+```bash
+python -m tools.survey edges --image P [--out DIR] [--predict OUTLINE.json] [--band 20] [--window 8]
+```
+
+False colours and edge maps of one picture, and with `--predict` the model's outline searched (`tools/survey/edges.py`;
+OpenCV, NumPy and SciPy only). Writes `false-colours.png` and `edges.png` (contact sheets), `edge-<map>.png` for
+`colour` (Di Zenzo over Lab), `canny-1|2|4`, `log`, `texture` (a Gabor energy bank and the local spread, its gradient),
+`shading` and `combined`; with `--predict` (`{"points", "normals", "closed"?}`, normals outward) `found.json`: per
+point the offset along its normal where the picture's outline lies, chosen as one smooth path through every point's
+evidence (`evidence_profiles` then `smooth_outline`: the colour gradient plus the texture's change of region, at most
+0.5 px between neighbours, each pixel of change costing as much as the strongest evidence is worth). Measured against
+L4's truth from a model 5 to 7 px off: against sky or ground 89-99 % within 1.5 px, a sphere in front of one of the
+same pattern 93 % (all within 3 px), a drone view with the body's shadow edge beside its outline 55 %. Tests:
+`test_tools_survey_edges.py`.
+
 ### Shape: a freeform mesh against a picture's outline
 
 ```bash
