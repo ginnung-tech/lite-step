@@ -413,6 +413,10 @@ python -m tools.survey corrections --as-trace ID --owner PART --kind sky --out s
 python -m tools.survey corrections --use ID --round N
 ```
 
+Datum saves a correction in the project it has open. When that is a deck repository inside the working folder
+(`handoff/L7/deck`), the listing from the working folder is empty and says so under `elsewhere`: each such
+project's folder with its count of new and used corrections, to be read with `--workdir`.
+
 The file records no meaning: what a point says is the agent's to infer from the points, the comment, the picture
 and the model. `--as-trace` is for points read as a photo's true edge (a person's stretch of a trace); a captured
 screen is a picture of the model and is never a trace. A file that breaks its contract is listed under `refused`

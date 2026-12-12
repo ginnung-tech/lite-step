@@ -191,6 +191,36 @@ def listing(workdir: str | Path = ".", *, every: bool = False) -> dict:
     return {"folder": FOLDER, "corrections": rows, "refused": refused}
 
 
+_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+
+
+def elsewhere(workdir: str | Path = ".", *, depth: int = 5) -> list[dict]:
+    """Corrections kept in other projects under ``workdir``. Datum writes a correction into the project it has
+    open, and that can be a deck repository inside the working folder (``handoff/L7/deck``), not the folder the
+    agent stands in. Per such project: its folder (relative, posix), how many corrections are new and used, and
+    the ``--workdir`` to read them with. Folders deeper than ``depth`` are not looked at."""
+    root = Path(workdir)
+    found = []
+
+    def walk(folder: Path, left: int) -> None:
+        try:
+            subs = sorted(d for d in folder.iterdir() if d.is_dir() and d.name not in _SKIP)
+        except OSError:
+            return
+        for d in subs:
+            files = sorted((d / FOLDER).glob("*.json")) if (d / FOLDER).is_dir() else []
+            if files:
+                rows = listing(d, every=True)
+                new = sum(1 for r in rows["corrections"] if r["status"] == "new")
+                found.append({"workdir": d.relative_to(root).as_posix(), "new": new,
+                              "used": len(rows["corrections"]) - new, "refused": len(rows["refused"])})
+            if left > 1:
+                walk(d, left - 1)
+
+    walk(root, depth)
+    return found
+
+
 def _find(workdir: Path, cid: str) -> Path:
     if not _ID.match(cid):
         raise ValueError(f"not a correction's id: {cid}")

@@ -309,6 +309,11 @@ def _corrections(args) -> int:
             out = C.use(args.workdir, args.use, args.round)
         else:
             out = C.listing(args.workdir, every=args.all)
+            other = C.elsewhere(args.workdir)
+            if other:
+                out["elsewhere"] = other
+                out["note"] = ("Datum saves a correction in the project it has open. Other projects under this "
+                               "folder hold corrections: read each with --workdir <its workdir>.")
             print(json.dumps(out, indent=2))
             return 3 if out["refused"] else 0
         print(json.dumps(out))

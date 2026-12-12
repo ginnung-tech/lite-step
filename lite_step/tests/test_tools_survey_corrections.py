@@ -66,6 +66,24 @@ class Corrections(unittest.TestCase):
             self.assertNotIn(photo["id"], [r["id"] for r in C.listing(tmp)["corrections"]])
             self.assertEqual(C.read(folder / f"{photo['id']}.json")["status"], "used")
 
+    def test_corrections_in_a_deck_under_the_working_folder_are_pointed_to(self):
+        """Datum saves into the project it has open: a deck inside the working folder. From the working folder
+        the listing is empty, and must say where the corrections are."""
+        with tempfile.TemporaryDirectory() as tmp:
+            deck = Path(tmp) / "handoff" / "L7" / "deck"
+            (deck / C.FOLDER).mkdir(parents=True)
+            docs = [json.loads(f.read_text(encoding="utf-8")) for f in sorted((FIX / "valid").glob("*.json"))]
+            new = [d for d in docs if d["status"] == "new"]
+            for d in new:
+                (deck / C.FOLDER / f"{d['id']}.json").write_text(json.dumps(d), encoding="utf-8")
+            self.assertEqual(C.listing(tmp)["corrections"], [])
+            self.assertEqual(C.elsewhere(tmp), [{"workdir": "handoff/L7/deck", "new": len(new), "used": 0, "refused": 0}])
+            self.assertEqual(len(C.listing(deck)["corrections"]), len(new))
+            self.assertEqual(C.elsewhere(deck), [])
+            (Path(tmp) / ".git" / "x" / C.FOLDER).mkdir(parents=True)
+            (Path(tmp) / ".git" / "x" / C.FOLDER / "a.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(len(C.elsewhere(tmp)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
