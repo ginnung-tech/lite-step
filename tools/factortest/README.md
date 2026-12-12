@@ -323,7 +323,7 @@ The review presents every piece of evidence and what it contributes to the facto
   red when outside. A 3D line runs from that place towards the solved point; it is the residual, drawn 20 times its
   length. The slide's text gives the photo's factors, its share of the graph's chi-squared and its largest
   whitened residual.
-  Right of the photo, on the screen, the residuals as a box plot (a 99% gate line across it). It is a figure, so it
+  Right of the photo, on the screen, the residuals as a one-sided needle (residuals are distances: 0 to the largest ordinary value, ticks at the median and 75 %, a 99% gate line across it; `review.residual_figure`, which also rings each traced place, so a leader always ends at its ring). It is a figure, so it
   stands on the screen; its four largest residuals are joined by leaders to their corners in 3D. No mark is drawn
   in the photo's pixels.
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by

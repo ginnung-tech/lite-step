@@ -152,7 +152,7 @@ def wriggle_deck(wriggle_dir: str | Path, evidence: str | Path, ifc: str | Path,
     to the worst places."""
     from tools.duck import Deck, look_at, note, outline, trace as trace_mark
     from tools.duck.story import commit, new_repo
-    from tools.factorgraph.review import _box_plot_on_screen, _survey_camera
+    from tools.factorgraph.review import residual_figure, _survey_camera
 
     wd = Path(wriggle_dir)
     doc = json.loads((wd / "wriggle.json").read_text(encoding="utf-8"))
@@ -196,10 +196,7 @@ def wriggle_deck(wriggle_dir: str | Path, evidence: str | Path, ifc: str | Path,
                               world=world[len(world) // 2], tone="neutral"))
         items = [{"err": abs(p["residualPx"]), "world": p["world"], "point": f"{p['owner']}:{p['kind']}"}
                  for p in r["points"] if p["inGraph"]]
-        plot = _box_plot_on_screen(items, None) if items else []
-        for it in plot:
-            if "text" in it:
-                it["text"] = it["text"].replace("corner", "edge point")
+        plot = residual_figure(items, None, what="edge point")[0] if items else []
         res = np.asarray([p["residualPx"] for p in r["points"] if p["inGraph"]])
         about = (f"{len(res)} fitted edge points | RMS {np.sqrt(np.mean(res ** 2)):.2f} px | median |r| "
                  f"{np.median(np.abs(res)):.2f} px | {r['unmatched']} unmatched") if len(res) else "no fitted edge points"

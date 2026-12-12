@@ -413,8 +413,16 @@ python -m tools.survey wriggle-deck --wriggle survey/wriggle --evidence evidence
 
    Each photo slide shows the model's own outline (Datum draws it) and every traced edge in 3D (the found pixels
    on the model, coloured by their residual from the kind's sigma to three sigmas; stretches outside the fit drawn
-   plain), each stretch labelled with its owner and kind, and the box plot on the screen with leaders to the
+   plain), each stretch labelled with its owner and kind, and the residual needle on the screen with leaders to the
    worst places. Look at every slide and ask the duck's question again.
+
+   Never write a residual figure, its rings or its leaders by hand. In a deck of your own, use
+   `tools.factorgraph.review.residual_figure(items, gate_px, what=...)`, where each item has `err`, `world` and
+   `point`. It draws the needle, a leader to each of the largest residuals, and a ring at the leader's end, all
+   from one list. A leader then always ends at the ring of the place it names, in the same colour. Do not draw your
+   own ring for a traced place (the function returns their names). The L5 deck was written by hand: its rings
+   used one rule and its leaders another, so the orange rings were not the traced ones, and one leader ended
+   at no ring.
 
 **The model's own outline against a photo** (a check of the compiled geometry, for any curved model):
 

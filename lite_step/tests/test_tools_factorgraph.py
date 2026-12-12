@@ -337,8 +337,27 @@ class Plots(unittest.TestCase):
         self.assertTrue(all(b - a >= 0.035 - 1e-6 for a, b in zip(ys, ys[1:])), ys)
         self.assertTrue(any(n["kind"] == "callout" and n["text"] == "99% gate 0.20" for n in notes))
         three = review._box_plot_on_screen(items[:3], None)
-        self.assertEqual(sum(1 for n in three if n["kind"] == "circle"), 3)
+        self.assertEqual(sum(1 for n in three if n["kind"] == "circle" and "screen" in n["at"]), 3)
         self.assertEqual([n["kind"] for n in review._box_plot_on_screen([], 0.2)], ["callout"])
+
+    def test_every_leader_ends_at_a_ring_of_its_own_colour_and_the_figure_is_one_sided(self):
+        from tools.factorgraph import review
+        errs = [0.05, 0.4, 0.1, 0.38, 0.12, 0.39, 0.37, 0.08, 2.5]
+        items = [{"point": f"m{i}c0", "world": [float(i), 1.0, 2.0], "err": e} for i, e in enumerate(errs)]
+        notes, traced = review.residual_figure(items, None, what="edge point")
+        self.assertEqual(traced, {"m8c0", "m1c0", "m5c0", "m3c0"})
+        rings = {tuple(n["at"]["world"]): n["tone"] for n in notes if n["kind"] == "circle" and "world" in n["at"]}
+        leaders = [n for n in notes if n["kind"] == "line" and "world" in n["to"]]
+        self.assertEqual(len(leaders), 4)
+        for ld in leaders:
+            self.assertEqual(rings.get(tuple(ld["to"]["world"])), ld["tone"], "a leader ends at its own ring")
+        self.assertEqual(len(rings), 4, "only the traced places are ringed by the figure")
+        # one-sided: nothing of the figure lies below its 0
+        zero = max(n["at"]["screen"][1] for n in notes if n["kind"] == "callout" and n["text"] == "0")
+        ys = [a["screen"][1] for n in notes for k in ("at", "from", "to") if k in n
+              for a in [n[k]] if "screen" in a]
+        self.assertLessEqual(max(ys), zero + 1e-9)
+        self.assertTrue(any(n["kind"] == "callout" and n["text"].startswith("residual per edge point") for n in notes))
 
     def test_a_detected_corner_is_lifted_onto_its_pixels_ray_at_the_asked_depth(self):
         import numpy as np

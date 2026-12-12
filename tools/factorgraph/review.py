@@ -47,21 +47,28 @@ def _corners_that_fit(items: list[dict], plot_notes: int) -> list[dict]:
     return sorted(items, key=lambda i: i["err"], reverse=True)[:max(0, (VIEW_NOTES - plot_notes) // 2)]
 
 
-def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
-    """The photo's residual box plot, a figure on the screen right of the photo (screen fractions), its (up to)
-    ``TRACED`` largest residuals joined by a leader to their corners, which stand in the world (``it["world"]``:
-    the detected corner on its pixel's ray). Measured marks are places, figures stand on the screen.
-    Every value is read from ``items`` (solution.json)."""
+def residual_figure(items: list[dict], gate_px: float | None, *, what: str = "corner",
+                    traced: int = TRACED) -> tuple[list[dict], set]:
+    """A photo's residuals as a one-sided needle on the screen right of the photo, and its ``traced`` largest
+    joined by a leader to a ring around their place in the world. Returns (notes, the traced items' ``point``s).
+
+    Residuals here are distances (never negative), so the figure is one-sided: a needle from 0 up to the
+    largest ordinary value (Tukey's upper whisker), a tick at the median (orange-brown) and at the 75th
+    percentile, a short tick per outlier above. The figure, the leaders and the rings at their ends come from
+    the one list, so a leader always ends at a ring of its own colour: a deck written by hand coloured its
+    rings by one rule and traced its leaders by another (L5, photo-07), and one leader ended at no ring.
+    Each item: ``err`` (>= 0), ``world`` (the measured place), ``point`` (its name). Callers draw no ring of
+    their own for a traced item. Measured marks are places, figures stand on the screen."""
     from tools.duck import circle, line, note, at
     from tools.factorgraph import plots
 
     def P(fx: float, fy: float) -> dict:
         return at(screen=(min(max(fx, 0.0), 1.0), min(max(fy, 0.0), 1.0)))
 
-    errs = [i["err"] for i in items]
+    errs = [abs(float(i["err"])) for i in items]
     t = plots.tukey(errs)
     if t is None:
-        return [note("no reprojection factors in this photo", screen=(0.7, 0.1))]
+        return [note(f"no residuals of a {what} in this photo", screen=(0.7, 0.1))], set()
     top = plots._nice_top(max(t["max"], gate_px or 0.0))
     x, half, y0, y1 = 0.92, 0.008, 0.85, 0.25
 
@@ -71,26 +78,32 @@ def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
     def seg(a, b, tone="neutral"):
         return line(P(*a), P(*b), tone=tone)
 
-    out = [note(f"residual per corner, px (n={t['n']})", screen=(x - 0.07, y1 - 0.06)),
+    out = [note(f"residual per {what}, px (n={t['n']})", screen=(x - 0.07, y1 - 0.06)),
+           note("needle 0 to the largest ordinary value; ticks: median, 75 %", screen=(x - 0.07, y1 - 0.035)),
            note(f"{top:g}", screen=(x - 0.04, y1)), note("0", screen=(x - 0.04, y0)),
-           seg((x - 0.02, y0), (x - 0.02, y1)),
-           seg((x, y(t["low"])), (x, y(t["q1"]))), seg((x, y(t["q3"])), (x, y(t["high"]))),
-           seg((x - half / 2, y(t["low"])), (x + half / 2, y(t["low"]))),
-           seg((x - half / 2, y(t["high"])), (x + half / 2, y(t["high"]))),
-           seg((x - half, y(t["q1"])), (x + half, y(t["q1"]))), seg((x - half, y(t["q3"])), (x + half, y(t["q3"]))),
-           seg((x - half, y(t["q1"])), (x - half, y(t["q3"]))), seg((x + half, y(t["q1"])), (x + half, y(t["q3"]))),
-           seg((x - half, y(t["median"])), (x + half, y(t["median"])), tone="load")]
+           seg((x - half, y0), (x + half, y0)),
+           seg((x, y0), (x, y(t["high"]))),
+           seg((x - half, y(t["q3"])), (x + half, y(t["q3"]))),
+           seg((x - 1.5 * half, y(t["median"])), (x + 1.5 * half, y(t["median"])), tone="load")]
+    out += [seg((x - half / 2, y(v)), (x + half / 2, y(v))) for v in t["outliers"][:40]]
     if gate_px is not None:
         out += [seg((x - 0.018, y(gate_px)), (x + 0.018, y(gate_px)), tone="warning"),
                 note(f"99% gate {gate_px:.2f}", screen=(x - 0.09, y(gate_px)), tone="warning")]
-    worst = sorted(items, key=lambda i: i["err"], reverse=True)[:TRACED]
+    worst = sorted(items, key=lambda i: abs(float(i["err"])), reverse=True)[:traced]
     label_y = -1.0
     for it in worst:
-        label_y = max(y(it["err"]), label_y + 0.035)        # a column of labels, never on top of each other
-        out += [circle(screen=(x, y(it["err"])), tone="warning"),
-                line(P(x, y(it["err"])), at(world=it["world"]), tone="warning"),
-                note(f"{it['point']} {it['err']:.2f}", screen=(x + 0.012, label_y), tone="warning")]
-    return out
+        e = abs(float(it["err"]))
+        label_y = max(y(e), label_y + 0.035)        # a column of labels, never on top of each other
+        out += [circle(screen=(x, y(e)), tone="warning"),
+                line(P(x, y(e)), at(world=it["world"]), tone="warning"),
+                circle(world=it["world"], tone="warning"),
+                note(f"{it['point']} {e:.2f}", screen=(x + 0.012, label_y), tone="warning")]
+    return out, {it["point"] for it in worst}
+
+
+def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
+    """The figure of ``residual_figure`` alone (its notes)."""
+    return residual_figure(items, gate_px)[0]
 
 
 def _lift(K, R, c, px, depth: float) -> list[float]:
@@ -275,14 +288,15 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
         if deck is not None:
             cam = _survey_camera(R, c, K, w, h)
             ref = photos.frame(pid, picture, cam, source=str(picture.name))
-            plot = _box_plot_on_screen(items, gate_px)
+            plot, traced = residual_figure(items, gate_px)
             shown = _corners_that_fit(items, len(plot))
             notes = []
             for it in shown:
                 # In the world: the detected corner, and its residual towards the solved point, MAGNIFY times longer.
                 d, s_ = np.asarray(it["world"]), np.asarray(it["solved"])
                 end = (d + MAGNIFY * (s_ - d)).tolist()
-                notes.append(circle(world=it["world"], tone="load" if it["inlier"] else "warning"))
+                if it["point"] not in traced:       # the figure rings its traced corners itself
+                    notes.append(circle(world=it["world"], tone="load" if it["inlier"] else "warning"))
                 notes.append(line(at(world=it["world"]), at(world=end), tone="warning"))
             notes += plot
             import re
