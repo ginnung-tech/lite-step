@@ -362,8 +362,8 @@ python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/ph
    factortest renders: sky about 1.3 px, contact 0.9 px, ground 2 px; `shadow` and `body` edges the snap cannot
    measure, so they stay out of the fit, drawn and looked at). Never choose a sigma to make a fit look consistent:
    a shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape).
-4. **A person's drawn outlines are evidence too.** When the person has drawn on a photo (`photo-NN-outline.png`
-   beside it, `-2` for a second drawing), read the drawing back and put each line into your trace as a stretch with
+4. **A person's drawn outlines are evidence too.** When the person has drawn on a photo (in `drawings/`, named
+   after the photo: `photo-NN-outline.png`, `-2` for a second drawing of the same photo), read the drawing back and put each line into your trace as a stretch with
    `"source": "person"`, with its owner and kind:
 
 ```bash
