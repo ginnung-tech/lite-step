@@ -11,6 +11,7 @@ python -m tools.survey shape --workdir DIR --source ID [--elements A,B] [--windo
 python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)
 python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 python -m tools.survey edges --image P [--out DIR] [--predict OUTLINE.json] [--band PX]   (false colours, edge maps, an outline searched)
+python -m tools.survey outline --ifc M.ifc --camera CAM.json --photo P --refs A,B --out DIR   (the model's own outline against a photo)
 python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
 
 from __future__ import annotations
@@ -168,6 +169,16 @@ def main(argv: list[str] | None = None) -> int:
     edg.add_argument("--predict", help='a predicted outline: {"points": [[x, y]...], "normals": [[nx, ny]...]} (normals outward)')
     edg.add_argument("--band", type=float, default=20.0, help="how far either side of the prediction to look, px")
     edg.add_argument("--window", type=float, default=8.0, help="the region-change window either side of a candidate, px")
+    oul = sub.add_parser("outline", help="the named elements' outline, drawn by the model through the photo's camera, "
+                                         "against the photo's own edge: per element how far apart, and the photo's edge as places of the world")
+    oul.add_argument("--ifc", required=True, help="the compiled model")
+    oul.add_argument("--camera", required=True, help="a survey camera (JSON file: the camera object, or {camera: …})")
+    oul.add_argument("--photo", required=True, help="the photo, the camera's size")
+    oul.add_argument("--refs", required=True, help="the elements: names, GlobalIds or IFC classes, comma-separated")
+    oul.add_argument("--out", required=True, help="the folder for outline.json and outline-check.png")
+    oul.add_argument("--sensor", default="auto", choices=("auto", "datum", "raycast"), help=SENSOR_HELP)
+    oul.add_argument("--band", type=float, default=20.0, help="how far either side of the model's outline to look, px")
+    oul.add_argument("--window", type=float, default=8.0, help="the region-change window either side of a candidate, px")
     par2 = sub.add_parser("parity", help="raycast vs Datum: render the same cameras with both and compare per pixel")
     par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
@@ -196,7 +207,8 @@ _SENSING = ("add", "answer", "camera", "cameras", "inspect")
 def _dispatch(args, ap: argparse.ArgumentParser) -> int:
     handlers = {"layer": _layer, "scene": _layer, "parity": _parity, "add": _add, "plan": _plan, "shape": _shape,
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
-                "partials": _partials, "ink": _partials, "index": _index, "edges": _edges}
+                "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
+                "outline": _outline}
     handler = handlers.get(args.cmd)
     return handler(args) if handler else _inspect(args, ap)
 
@@ -209,6 +221,21 @@ def _edges(args) -> int:
         print(json.dumps(run(args.image, args.out, args.predict, args.band, args.window)))
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e)}))
+        return 2
+    return 0
+
+
+def _outline(args) -> int:
+    """Prints the summary (outline.json and outline-check.png are in --out). Exit 0 written, 2 could not run."""
+    from .outline import run
+
+    try:
+        cam = json.loads(Path(args.camera).read_text(encoding="utf-8"))
+        cam = cam.get("camera", cam)
+        refs = [r.strip() for r in args.refs.split(",") if r.strip()]
+        print(json.dumps(run(args.ifc, cam, args.photo, refs, args.out, sensor=args.sensor, band=args.band, window=args.window)))
+    except (ValueError, OSError, KeyError) as e:
+        print(json.dumps({"error": str(e).strip("'\"")}))
         return 2
     return 0
 

@@ -258,13 +258,14 @@ python tools/factortest/cli.py review tools/factortest/runs/<suite>/<run id>
 
 The review presents every piece of evidence and what it contributes to the factor graph:
 
-- **One slide per photo**, looked at through its solved camera. Each detected corner is circled, green when
-  inside the 99% gate and red when outside. A line runs from the detected corner to where the solved graph puts
-  that point; it is the residual, drawn 20 times its length. The slide's text gives the photo's factors, its share
-  of the graph's chi-squared and its largest whitened residual.
-  In the photo itself, near its right edge, the residuals as a box plot (a 99% gate line across it): drawn in the
-  photo's pixels, it stands in 3D with the photo and moves with it. Its four largest residuals are
-  joined by a line to their corners in the photo.
+- **One slide per photo**, looked at through its solved camera. Measured marks stand in 3D: each detected corner
+  is lifted onto its pixel's ray at the solved point's depth and circled there, green when inside the 99% gate and
+  red when outside. A 3D line runs from that place towards the solved point; it is the residual, drawn 20 times its
+  length. The slide's text gives the photo's factors, its share of the graph's chi-squared and its largest
+  whitened residual.
+  Right of the photo, on the screen, the residuals as a box plot (a 99% gate line across it). It is a figure, so it
+  stands on the screen; its four largest residuals are joined by leaders to their corners in 3D. No mark is drawn
+  in the photo's pixels.
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
   side. In the deck the overview frame circles the solved points (at most 150), its text gives their 1-sigma
   uncertainty as a median and a maximum, and each control point is labelled with its whitened residual.

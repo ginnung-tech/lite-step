@@ -6,10 +6,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
-from tools.duck import Deck, DuckError, Survey, at, circle, column_x, dimension, labels, look_at, note, view_camera
+from tools.duck import Deck, DuckError, Survey, at, circle, column_x, dimension, labels, look_at, note, outline, trace, view_camera
 from tools.duck.story import camera_ring, commit, new_repo, survey_frames
 
 PERSPECTIVE = {"kind": "perspective", "viewPoint": [100.0, -200.0, 50.0], "direction": [-0.4, 0.9, 0.1],
@@ -152,7 +153,11 @@ def test_a_survey_source_becomes_the_steps_taken_with_it_in_order(tmp_path):
     frozen = _read(views / "v1-camera.json")
     assert "residualMm 420.0" in frozen["about"]
     misses = [o for o in frozen["ginnung"]["overlays"] if o["kind"] == "line"]
-    assert misses[0]["from"]["px"] == [150, 300] and misses[0]["to"] == {"world": [0, 0, 0]}, "from the named pixel to where the model has the point"
+    from tools.survey.camera import camera_from_contract
+    seen = misses[0]["from"]["world"]                       # the named pixel as a place on its ray: marks are 3D
+    cam = camera_from_contract(Survey(trial).best("v1")["camera"])
+    assert np.allclose(cam.project([seen])[0], [150, 300], atol=1e-6) and misses[0]["to"] == {"world": [0, 0, 0]}, \
+        "from the named pixel to where the model has the point"
     with Image.open(tmp_path / "repo/project/layers/edges/frames/v1.jpg") as inked:
         on, off = inked.getpixel((150, 100)), inked.getpixel((150, 300))
     assert on[2] > 200 and max(off) < 100, "the mask's edge is bright on the dimmed photo"
@@ -276,3 +281,40 @@ def test_a_shape_findings_note_says_what_the_record_says_and_stands_where_the_re
     view = _read(tmp_path / "repo/project/views/v1-shape.json")
     assert "v1-shape" in made and view["title"] == "Outline against outline: IoU 0.6541"
     assert view["about"].startswith("From survey/shape/v1-v2.json.") and "2 of 3 findings drawn" in view["about"]
+
+
+def test_measured_evidence_is_written_as_places_of_the_world_and_the_models_own_outline(tmp_path):
+    """native-control 0.47: a photo's edge lifted onto the model is a trace of world places (less the origin offset,
+    as every world note), coloured by how far it lies from the model; the model's outline is Datum's own, by ref."""
+    deck = Deck(tmp_path / "repo", title="The worm against photo 3", origin_offset=(100, 200, 10), now="2026-12-12T00:00:00Z")
+    edge = [(101.0, 202.0, 15.0), (102.0, 203.0, 16.0), (103.0, 203.5, 16.5)]
+    deck.frame("edge", "The photo's edge against the model", camera=look_at((150, 250, 40), (100, 200, 10), origin_offset=(100, 200, 10)),
+               notes=[outline(["worm:body"], text="the model"),
+                      trace(edge, values=[0.4, 2.0, 3.5], range=(1, 3), closed=True, tone="result", width_px=3)])
+    deck.write()
+    ov = _read(tmp_path / "repo/project/views/edge.json")["ginnung"]["overlays"]
+    assert ov[0] == {"id": "n1", "kind": "outline", "refs": ["worm:body"], "tone": "result", "text": "the model"}
+    assert ov[1] == {"id": "n2", "kind": "trace", "points": [[1.0, 2.0, 5.0], [2.0, 3.0, 6.0], [3.0, 3.5, 6.5]],
+                     "tone": "result", "closed": True, "values": [0.4, 2.0, 3.5], "range": [1.0, 3.0], "unit": "px",
+                     "widthPx": 3.0}
+
+
+def test_a_trace_without_values_is_drawn_in_its_tone_and_a_bad_one_is_refused_before_it_is_written():
+    plain = trace([(0, 0, 0), (1, 0, 0)])
+    assert plain == {"kind": "trace", "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "tone": "neutral"}
+    for bad, why in [(lambda: trace([(0, 0, 0)]), "2 to 20000"),
+                     (lambda: trace([(0, 0, 0), (1, 0)]), "2 to 20000"),
+                     (lambda: trace([(0, 0, 0), (1, 0, 0)], values=[1.0]), "one per point"),
+                     (lambda: trace([(0, 0, 0), (1, 0, 0)], values=[1, 2], range=(3, 1)), "hi above lo"),
+                     (lambda: trace([(0, 0, 0), (1, 0, 0)], values=[1, 2], unit="mm"), "px or m"),
+                     (lambda: trace([(0, 0, 0), (1, 0, 0)], width_px=0), "0.5 to 32")]:
+        with pytest.raises(DuckError, match=why):
+            bad()
+
+
+def test_an_outline_names_its_elements_once_each():
+    assert outline(["a", "b"]) == {"kind": "outline", "refs": ["a", "b"], "tone": "result"}
+    assert outline(["a"], width_px=4, tone="warning")["widthPx"] == 4.0
+    for refs in ([], ["a", "a"], [str(i) for i in range(201)]):
+        with pytest.raises(DuckError, match="1 to 200 different"):
+            outline(refs)

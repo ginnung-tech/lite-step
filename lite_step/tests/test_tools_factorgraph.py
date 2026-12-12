@@ -318,29 +318,42 @@ class Plots(unittest.TestCase):
                              limit_label="gate", size=(300, 200))
         self.assertEqual(img.shape, (200, 300, 3))
 
-    def test_the_largest_residuals_of_a_photo_are_traced_from_its_box_plot_to_their_corners(self):
+    def test_the_largest_residuals_of_a_photo_are_traced_from_its_box_plot_to_their_corners_in_3d(self):
         from tools.factorgraph import review
         errs = [0.05, 0.4, 0.1, 0.38, 0.12, 0.39, 0.37, 0.08]
-        items = [{"point": f"m{i}c0", "px": [10.0 * i, 20.0 * i], "err": e} for i, e in enumerate(errs)]
-        notes = review._box_plot_in_photo(items, 0.2, 1280, 960)
+        items = [{"point": f"m{i}c0", "px": [10.0 * i, 20.0 * i], "world": [float(i), 1.0, 2.0], "err": e}
+                 for i, e in enumerate(errs)]
+        notes = review._box_plot_on_screen(items, 0.2)
         anchors = [n[k] for n in notes for k in ("at", "from", "to") if k in n]
-        self.assertTrue(all(set(a) == {"px"} and 0 <= a["px"][0] <= 1280 and 0 <= a["px"][1] <= 960 for a in anchors),
-                        "everything stands in the photo, so it moves with it in 3D")
-        traced = [n for n in notes if n["kind"] == "line" and n["to"]["px"] in [it["px"] for it in items]]
-        self.assertEqual([n["to"]["px"] for n in traced], [[10.0, 20.0], [50.0, 100.0], [30.0, 60.0], [60.0, 120.0]])
+        self.assertFalse(any("px" in a for a in anchors), "no 2D photo points: figures on the screen, marks in 3D")
+        self.assertTrue(all(0 <= v <= 1 for a in anchors if "screen" in a for v in a["screen"]))
+        traced = [n for n in notes if n["kind"] == "line" and "world" in n["to"]]
+        self.assertEqual([n["to"]["world"] for n in traced], [[1.0, 1.0, 2.0], [5.0, 1.0, 2.0], [3.0, 1.0, 2.0],
+                                                             [6.0, 1.0, 2.0]])
+        self.assertTrue(all("screen" in n["from"] for n in traced), "each leader starts at the box plot")
         labels = [n for n in notes if n["kind"] == "callout" and n["text"].startswith("m")]
         self.assertEqual([n["text"] for n in labels], ["m1c0 0.40", "m5c0 0.39", "m3c0 0.38", "m6c0 0.37"])
-        ys = [n["at"]["px"][1] for n in labels]
-        self.assertTrue(all(b - a >= 0.035 * 960 - 1e-6 for a, b in zip(ys, ys[1:])), ys)
+        ys = [n["at"]["screen"][1] for n in labels]
+        self.assertTrue(all(b - a >= 0.035 - 1e-6 for a, b in zip(ys, ys[1:])), ys)
         self.assertTrue(any(n["kind"] == "callout" and n["text"] == "99% gate 0.20" for n in notes))
-        three = review._box_plot_in_photo(items[:3], None, 1280, 960)
+        three = review._box_plot_on_screen(items[:3], None)
         self.assertEqual(sum(1 for n in three if n["kind"] == "circle"), 3)
-        self.assertEqual([n["kind"] for n in review._box_plot_in_photo([], 0.2, 1280, 960)], ["callout"])
+        self.assertEqual([n["kind"] for n in review._box_plot_on_screen([], 0.2)], ["callout"])
+
+    def test_a_detected_corner_is_lifted_onto_its_pixels_ray_at_the_asked_depth(self):
+        import numpy as np
+        from tools.factorgraph import review, se3
+        K = np.array([[800.0, 0, 640], [0, 800.0, 480], [0, 0, 1]])
+        R, c = np.eye(3), np.array([1.0, 2.0, 3.0])
+        P = np.array([[4.0, -1.0, 13.0]])
+        uv, z = se3.project_points(K, R, c, P)
+        np.testing.assert_allclose(review._lift(K, R, c, uv[0], float(z[0])), P[0], atol=1e-9)
 
     def test_a_crowded_photo_keeps_its_box_plot_and_its_largest_residuals_within_a_views_notes(self):
         from tools.factorgraph import review
-        items = [{"point": f"m{i}c0", "px": [float(i), float(i)], "err": 0.001 * i} for i in range(120)]
-        plot = review._box_plot_in_photo(items, 0.2, 1280, 960)
+        items = [{"point": f"m{i}c0", "px": [float(i), float(i)], "world": [float(i), 0.0, 0.0], "err": 0.001 * i}
+                 for i in range(120)]
+        plot = review._box_plot_on_screen(items, 0.2)
         shown = review._corners_that_fit(items, len(plot))
         self.assertLessEqual(len(plot) + 2 * len(shown), review.VIEW_NOTES)
         self.assertEqual(shown[0]["point"], "m119c0", "the largest residual is kept")
