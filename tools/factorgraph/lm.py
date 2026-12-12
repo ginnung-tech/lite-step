@@ -146,16 +146,22 @@ def _solve_spd(H, g):
 
 
 def optimize(kinds: list[str], values: list, factors: list[Factor], *, max_iterations: int = 100,
-             rel_tol: float = 1e-10, abs_tol: float = 1e-12) -> Result:
+             rel_tol: float = 1e-10, abs_tol: float = 1e-12, marquardt: bool = False) -> Result:
+    """Levenberg-Marquardt. The damping is lambda times the identity, or with ``marquardt`` lambda times the
+    information's own diagonal: then it scales with each variable, so a variable measured by thousands of
+    pixels (a camera's rotation, ~1e10 per rad^2) is damped as much as a weakly measured one. Needed where the
+    error is not smooth (an outline matched to the nearest model segment): undamped steps there overshoot, and
+    lambda * identity never grows large enough to matter."""
     vals = list(values)
     c0 = c = cost(factors, vals)
     lam, it, gave_up = LAMBDA_INITIAL, 0, False
     while it < max_iterations:
         J, r, offs = linearize(kinds, vals, factors)
         H, g = (J.T @ J).tocsr(), J.T @ r
+        D = sp.diags(np.maximum(H.diagonal(), 1e-12), format="csr") if marquardt else sp.identity(H.shape[0], format="csr")
         while True:
             try:
-                dx = -_solve_spd(H + lam * sp.identity(H.shape[0], format="csr"), g)
+                dx = -_solve_spd(H + lam * D, g)
                 trial = [retract(k, v, dx[offs[i]:offs[i + 1]]) for i, (k, v) in enumerate(zip(kinds, vals))]
                 ct = cost(factors, trial)
             except (np.linalg.LinAlgError, RuntimeError, ValueError):

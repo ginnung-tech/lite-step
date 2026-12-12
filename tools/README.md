@@ -310,6 +310,44 @@ depth (`scaleNote`). Through an orthographic camera it also renders the opposite
 angles, each centred on the picture's subject, and warns (`viewCheck.warning`) when the chosen view is clearly worse:
 a drawing's title names the site's face, not the model's. Tests: `test_tools_survey_shape.py`.
 
+### Curved bodies: trace, seed, wriggle
+
+A curved or freeform body has no corner to point at: only its outline. Its model is a tube (a sphere swept along
+a centreline, `tools/survey/tube.py`) fitted until the tube's own outline lies on the photos' edges.
+
+```bash
+python -m tools.survey person --photo P --drawing photo-NN-outline.png --out DIR     # a person's drawing, as lines
+python -m tools.survey trace --image P --trace trace.json --out DIR                  # snapped.json, trace-check.png
+python -m tools.survey seed --cameras C.json --snapped DIR --order tail,body,head --out seed.json
+python -m tools.survey wriggle --cameras C.json --snapped DIR --tube seed.json --out DIR
+python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc --refs NAME --deck DIR
+```
+
+- **Trace** (`trace.py`): the outline is traced by eye on each photo, in stretches, each with its owner (a part of
+  the body) and its kind: what lies beyond the edge (`sky`, `ground`, `shadow`, `body`), the `contact` with the
+  ground, or `unsure`. One method snaps every stretch to the photo's edge (`snap-1`: edge evidence across the
+  trace's normal, a smooth path through it, twice). The method's error per kind is measured, not chosen:
+  `snap_calibration.json`, written by `tools/factortest/calibrate_snap.py` from scenes whose truth is known.
+  Only kinds with a measured sigma, enough points and few outliers enter the fit (`inGraph`); the others are
+  for looking.
+- **A person's drawing** (`person.py`): lines drawn on a copy of the photo (`photo-NN-outline.png`, same size)
+  are read back as ordered lines. A stretch with `"source": "person"` is snapped like any other where its kind
+  is calibrated (the person sets where to look, the snap measures); where the snap cannot see the kind, the
+  person's line is the measurement, with the person's own spread against the snap as its sigma
+  (`person_sigma`). A person can be wrong: lines far from the snapped edge are flagged `disagrees`.
+- **Seed** (`hull.py`): the visual hull of the traced outlines, carved coarse then fine inside the ground
+  contacts' box; a smooth centreline through each part in order, dipping under the ground between parts.
+- **Wriggle** (`wriggle.py`): one factor per snapped point (its kind's sigma and bias, Huber), the shape's
+  smoothness and spacing as priors, the cameras refined under their own priors. The stop rule adds a control
+  point where the outline is worst, or doubles the radius knots, and keeps a change only when it pays for its
+  parameters (chi2 down by more than 2 per parameter); a change that improves one part may run two rounds on
+  trial before the total must follow. It stops after two rounds without a kept change.
+- **The check** (`curved.py`, `wriggle-deck`): every photo with the model's outline and the traced edges, for the
+  rubber-ducky review. The outline gate (`overlay.outline_agreement`) counts only the photo's outline within
+  25 px of the model's: the horizon and a wide textured ground are not the model's to explain.
+
+Tests: `test_tools_survey_trace_wriggle.py`.
+
 ### Inspecting: a round of minions
 
 ```bash
