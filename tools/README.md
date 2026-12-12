@@ -401,6 +401,23 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
 
 Tests: `test_tools_survey_trace_wriggle.py`.
 
+### Corrections: a person's input from Datum
+
+In Datum's correction workspace a person clicks points on a photo over the model (or on the model alone) and may
+write a comment; Submit writes `survey/corrections/<id>.json` (contract `repo-files`, `correction.schema.json`)
+with a picture of what they saw. `tools/survey/corrections.py` reads them:
+
+```bash
+python -m tools.survey corrections [--workdir DIR] [--all]                      # those not yet used; exit 3 when a file is refused
+python -m tools.survey corrections --as-trace ID --owner PART --kind sky --out stretch.json
+python -m tools.survey corrections --use ID --round N
+```
+
+The file records no meaning: what a point says is the agent's to infer from the points, the comment, the picture
+and the model. `--as-trace` is for points read as a photo's true edge (a person's stretch of a trace); a captured
+screen is a picture of the model and is never a trace. A file that breaks its contract is listed under `refused`
+with the place and the reason. Tests: `test_tools_survey_corrections.py`, against the contract's own fixtures.
+
 ### Inspecting: a round of minions
 
 ```bash

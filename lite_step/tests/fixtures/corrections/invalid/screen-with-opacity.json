@@ -1,0 +1,58 @@
+{
+  "schema": "correction/1",
+  "id": "20261212T152000Z-screen",
+  "at": "2026-12-12T15:20:00Z",
+  "by": "person",
+  "model": {
+    "commit": "3d215397a1c0e4b8f6d2a9c5e7b1034f8d6a2c9e",
+    "dirty": true
+  },
+  "source": {
+    "kind": "screen"
+  },
+  "screen": {
+    "file": "20261212T152000Z-screen-screen.png",
+    "imageW": 1920,
+    "imageH": 1080
+  },
+  "camera": {
+    "kind": "perspective",
+    "viewPoint": [
+      12.4,
+      -8.2,
+      1.6
+    ],
+    "direction": [
+      -0.62,
+      0.74,
+      0.26
+    ],
+    "upVector": [
+      0,
+      0,
+      1
+    ],
+    "fieldOfView": 75,
+    "imageW": 1920,
+    "imageH": 1080
+  },
+  "points": [
+    {
+      "px": [
+        960.0,
+        412.0
+      ],
+      "hit": {
+        "globalId": "1kTvXnbbzCWw8lcMd1dR4o",
+        "name": "wall:south",
+        "pointMm": [
+          2500.0,
+          0.0,
+          1310.0
+        ]
+      }
+    }
+  ],
+  "status": "new",
+  "imageOpacity": 0.5
+}

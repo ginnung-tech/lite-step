@@ -1,0 +1,33 @@
+{
+  "about": "The paths each file of invalid/ is refused at (contract repo-files, 'Paths'). Reasons are human text and not compared. `reader`: files of reader/ that pass the schema and are refused by the reader's checks after it (README, 'A correction'), at these paths.",
+  "invalid": {
+    "neither-point-nor-comment.json": "",
+    "frame-and-screen.json": "screen",
+    "screen-with-a-frame.json": "frame",
+    "screen-with-opacity.json": "imageOpacity",
+    "view-without-frame.json": "frame",
+    "screen-without-picture.json": "screen",
+    "pixel-outside-the-picture.json": "points[0].px[0]",
+    "unknown-status.json": "status",
+    "used-without-round.json": "round",
+    "new-with-round.json": "round",
+    "point-without-hit.json": "points[1].hit",
+    "hit-without-point.json": "points[0].hit",
+    "ortho-camera.json": "camera.kind",
+    "comment-too-long.json": "comment",
+    "slide-without-presentation.json": "source.presentation",
+    "screen-from-a-slide.json": [
+      "source.presentation",
+      "source.slide"
+    ],
+    "bad-id.json": "id",
+    "unknown-key.json": "meaning",
+    "wrong-schema.json": "schema"
+  },
+  "reader": {
+    "pixel-beyond-the-picture.json": "points[0].px[0]",
+    "camera-of-another-size.json": "camera.imageW",
+    "id-of-another-frame.json": "id",
+    "screen-file-of-another-id.json": "screen.file"
+  }
+}

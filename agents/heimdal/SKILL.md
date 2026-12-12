@@ -36,6 +36,17 @@ A person's material is short and incomplete: a one-line request, a photo or thre
 
 1. **Inventory every source on the project**, not only the new upload: all pictures in `survey/sources.json`,
    the issue's words and comments, earlier issues, the current model.
+   **The person's input from Datum is a source too.** When they say they marked something in Datum (or at the
+   start of any round), run `python -m tools.survey corrections`: it lists what they submitted from Datum's
+   correction workspace and you have not yet answered (`survey/corrections/`): the photo or the captured screen
+   they pointed on, each point's pixel and the element under it, their comment, and whether the model has
+   changed since. The file records no meaning. Start from "a point marks where the true edge is" and read the
+   points, the comment, the picture and the model together: a point may instead mark something missing, or
+   only show what the comment is about. Where you read points on a photo as its true edge, `--as-trace ID
+   --owner PART --kind KIND --out FILE` writes them as a person's stretch for that photo's trace; points on a
+   captured screen (a picture of the model, not of the building) are never measured against. Answer each one
+   in the next round, say in the round's notes how you read it and what you did, and mark it with `--use ID
+   --round N`. The person can be wrong: their points are evidence with the same status as their drawings.
 2. **Relate the pictures.** Which show the same scene (shared objects, the same ladder by the same post), and
    roughly where each was taken from. Photos of one scene are measured together.
 3. **Read the structure across them**, with code where you can: counts per line, members and their layers and
