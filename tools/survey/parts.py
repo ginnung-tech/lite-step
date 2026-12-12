@@ -288,6 +288,29 @@ def _linear_fn(f):
     return lambda vals, with_jac: (A @ vals[0] - b, [A] if with_jac else None)
 
 
+def solid(part, *, n: int = 49, segments: int = 48):
+    """The part above the ground as one closed mesh: vertices (m) and triangles."""
+    from itertools import pairwise
+
+    from manifold3d import Manifold, OpType
+    P, r = balls(part, n)
+    spheres = [Manifold.sphere(float(rad), segments).translate([float(v) for v in p]) for p, rad in zip(P, r)]
+    body = Manifold.batch_boolean([Manifold.batch_hull([a, b]) for a, b in pairwise(spheres)], OpType.Add)
+    body = body.trim_by_plane((0.0, 0.0, 1.0), 0.0)
+    if body.volume() <= 0:
+        raise ValueError("no part of it is above the ground")
+    m = body.to_mesh()
+    return np.asarray(m.vert_properties, dtype=np.float64)[:, :3], np.asarray(m.tri_verts, dtype=np.int64)
+
+
+def lite_step_mesh(part, *, color: str = "#9b9fa5"):
+    """The part as a Lite-STEP ``Mesh`` (integer millimetres), for a model script's element."""
+    from lite_step.models import Mesh, Point
+    V, F = solid(part)
+    pts = [Point(x=int(round(x * 1000)), y=int(round(y * 1000)), z=int(round(z * 1000))) for x, y, z in V]
+    return Mesh(vertices=pts, faces=[tuple(map(int, f)) for f in F], is_watertight=True, color=color)
+
+
 def _prior_fn(f):
     value = np.asarray(f.measurement["value"], dtype=np.float64)
     return lambda vals, with_jac: (vals[0] - value, [np.eye(len(value))] if with_jac else None)

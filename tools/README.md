@@ -356,6 +356,9 @@ again for each, and returns them best first. Give it the parts as fitted from th
 put the right assignment first at 3.4 px, the next at 8.6 px and the one first made at 14.2 px. Where the best
 few are close (a poor mask: 14.6, 14.9, 15.2 px on another photo), it is not decided: fix the mask or ask.
 
+`parts.solid(values)` is a part above the ground as one closed mesh, and `parts.lite_step_mesh(values)` the same as
+a Lite-STEP `Mesh` for the model script.
+
 Tests: `test_tools_survey_parts.py`.
 
 ### Curved bodies: trace, seed, wriggle
