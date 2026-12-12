@@ -160,7 +160,11 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--rounds", type=int, default=3)
     a = ap.parse_args(argv)
-    r = run(a.render_set.resolve(), a.out, a.rounds)
+    from tools.factortest.calibrate_snap import render_set
+    out = Path(a.out).resolve()
+    if out.is_file() or not out.parent.is_dir():
+        raise SystemExit(f"the output is a folder whose parent exists: {out}")
+    r = run(render_set(a.render_set), out, a.rounds)
     print(json.dumps({k: r[k] for k in ("seed", "fit", "stopped", "seconds", "seedSeconds", "hullVoxels")}, indent=1))
     return 0
 

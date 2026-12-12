@@ -183,13 +183,24 @@ def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
             "from": [rs.name for rs in render_sets], "kinds": kinds_out, "perPhoto": per_photo}
 
 
+def render_set(path: Path) -> Path:
+    """``path`` resolved, refused unless it is a render set (a folder with scene.json and cameras.json)."""
+    p = Path(path).resolve()
+    if not (p.is_dir() and (p / "scene.json").is_file() and (p / "cameras.json").is_file()):
+        raise SystemExit(f"not a render set (a folder with scene.json and cameras.json): {p}")
+    return p
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("sets", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=trace.CALIBRATION)
     a = ap.parse_args(argv)
-    cal = calibrate([p.resolve() for p in a.sets])
-    a.out.write_text(json.dumps(cal, indent=1), encoding="utf-8")
+    cal = calibrate([render_set(p) for p in a.sets])
+    out = Path(a.out).resolve()
+    if out.suffix.lower() != ".json" or not out.parent.is_dir() or out.is_dir():
+        raise SystemExit(f"the calibration goes to a .json file in an existing folder: {out}")
+    out.write_text(json.dumps(cal, indent=1), encoding="utf-8")
     print(json.dumps(cal["kinds"], indent=1))
     return 0
 
