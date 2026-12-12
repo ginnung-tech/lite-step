@@ -324,6 +324,8 @@ the cameras are held by (markers, a scale figure's corners, shadows, stations, t
 | `part_outline` | part, camera | `{"points"}`: traced outline pixels (a snapped trace, a person's line) | the last fit: each row is the point's distance to the part's outline, px |
 | `horizon` | camera | `{"points", "earth"}`: pixels on the horizon | the camera's pitch and roll (`earth`: a real horizon, which dips with height) |
 | `part_prior` | part | `{"value"}`: 11 numbers | a regulariser for what no photo shows (a buried end). Never counted as evidence; what it alone holds is named in `notDetermined` |
+| `object_support` | `ground_pose`, camera | `{"template", "height", "dirs", "reach"}`: a thing of known shape standing on the ground (a scale figure, a car), its corners as a template and its blob's reach | the cameras and the scale. `ground_pose` is x, y, yaw (degrees) and height (m) |
+| `linear` | one vector node | `{"A", "b"}`: `A v = b` | a known height, a gauge (say `kind="gauge"`), a regulariser (say `kind="regulariser"`) |
 
 ```python
 from tools.factorgraph import graph as G
@@ -340,6 +342,11 @@ sol = G.solve(g, marquardt=True)          # the outline's error is not smooth: d
 distance to the skin) are exact for the balls: no rendering, no mesh. The sigma is yours to state: from a
 calibration of the tracing (`snap_calibration.json` per edge kind), or `kind="uncalibrated"`. The solve names
 each family's chi-squared per row, so a wrong sigma shows.
+
+A standing object seen only by its outline can settle turned the wrong way (a box looks alike from two sides),
+and the scale goes with it: on the test scene a figure 77 degrees off left the model 4% too long. Start it at a
+few yaws (every 45 or 90 degrees) and keep the solve whose `object_support` chi-squared per row is lowest (0.7
+against 2.3 and 6.8 there), or give its shadow.
 
 Which blob is which part decides more than any fit: a crest given to the wrong part cost 14 px on one photo of
 the test scene, and no solve recovers from it. Check the assignment on every photo before the fine fit.

@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover
 
 if HAVE:
     from tools.factorgraph import graph as G
+    from tools.factorgraph import lm
     from tools.factorgraph import se3
     from tools.survey import parts
 
@@ -125,6 +126,34 @@ class Part(unittest.TestCase):
         self.assertLess(np.abs(parts.surface_gap(got, x)).max(), 0.3)
         self.assertEqual(sol.families["part_prior"]["kind"], "regulariser")
         self.assertEqual(sol.families["part_outline"]["outsideGate"], 0)
+
+    def test_a_standing_object_of_known_shape_gives_the_camera_and_a_linear_statement_its_height(self):
+        box = np.array([[x, y, z] for x in (-1.0, 1.0) for y in (-0.5, 0.5) for z in (0.0, 8.0)])    # 8 m tall
+        pose = np.array([40.0, -20.0, 25.0, 6.0])                # x, y, yaw (degrees), height: three quarters size
+        self.assertAlmostEqual(parts.place(pose, box, 8.0)[:, 2].max(), 6.0)
+        dirs = parts.directions(16)
+        views = [_camera(az, dist, h, target=(40.0, -20.0, 3.0)) for az, dist, h in ((10, 40, 1.7), (100, 50, 20.0),
+                                                                                    (-120, 45, 1.7))]
+        g = G.Graph()
+        g.add_node(G.Node("box", "ground_pose", [], {"v": [39.4, -19.6, 22.0, 6.4]}))
+        g.add_factor(G.Factor("tall", "linear", ["box"], {"A": [[0, 0, 0, 1]], "b": [6.0]}, 0.05, "data sheet"))
+        for i, (R, c) in enumerate(views):
+            q = (parts.place(pose, box, 8.0) - c) @ R
+            pix = q[:, :2] / q[:, 2:] * [K[0][0], K[1][1]] + [K[0][2], K[1][2]]
+            R0, c0 = (R, c) if i == 0 else lm.retract("pose", (R, c), np.array([.004, -.003, .002, 1.5, -1.0, 0.5]))
+            g.add_node(G.Node(f"cam{i}", "camera_pose", [], {"R": R0.tolist(), "c": c0.tolist()}))
+            g.add_factor(G.Factor(f"box@{i}", "object_support", ["box", f"cam{i}"],
+                                  {"template": box.tolist(), "height": 8.0, "dirs": dirs.tolist(),
+                                   "reach": parts.observed_support(pix, dirs).tolist()}, 0.5, "test", K=K))
+        R, c = views[0]
+        g.add_factor(G.Factor("hold", "gauge_prior", ["cam0"], {"R": R.tolist(), "c": c.tolist()},
+                              [1e-5] * 3 + [1e-3] * 3, "test"))
+        sol = G.solve(g, marquardt=True)
+        np.testing.assert_allclose(sol.estimates["box"]["v"], pose, atol=0.05)
+        for i, (R, c) in enumerate(views):
+            # one small object holds a camera's direction well and its distance weakly
+            self.assertLess(np.linalg.norm(np.asarray(sol.estimates[f"cam{i}"]["c"]) - c), 1.0, f"camera {i}")
+        self.assertEqual(sol.families["linear"]["kind"], "measurement")
 
 
 if __name__ == "__main__":
