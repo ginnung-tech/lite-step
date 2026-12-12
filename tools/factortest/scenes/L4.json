@@ -195,7 +195,7 @@
     }
   },
   "handoff": {
-    "about": "Photos of two objects on the ground, taken walking round them.",
+    "about": "Photos of two objects on the ground, some taken walking round them and some from a drone.",
     "clockSigmaS": 60,
     "geoSigmaDeg": 0.001
   },
