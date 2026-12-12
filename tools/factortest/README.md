@@ -238,6 +238,30 @@ python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level 
 python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json --ifc <its model.ifc>
 ```
 
+## L6: the L5 worm again, traced and wriggled
+
+The same scene and photos as L5 (seed 3, C1), now through the curved-body flow of the survey tools: trace the
+outline on each photo, snap it with the calibrated method, seed a tube from the visual hull, wriggle it until its
+outline lies on the snapped edges (`tools/README.md`, *Curved bodies*). What changed from L5, and why:
+
+- **Errors are measured, not chosen.** L5's agent picked a 3.2 px sigma. The snap's sigma and bias per kind are
+  calibrated on seeds 0 to 2 ([`calibrate_snap.py`](calibrate_snap.py), against the true outline); seed 3 is
+  never used for it.
+- **The model's own outline is the measurement.** L5 measured a convex hull per part, which pulled the tail 8 px
+  at a junction. The tube's outline is exact (the canal surface's contour, its caps and its ground contact), and
+  every traced point is matched to it.
+- **A stop rule, not a feeling.** Detail is added only where the outline is worst and kept only when it pays.
+- **A person's drawings** (7 of the 10 photos, `photo-NN-outline.png`) go in as traced stretches with
+  `"source": "person"`: they guide the snap, and measure where it cannot see.
+
+[`simulate_trace.py`](simulate_trace.py) gives a rough trace of any render set from its true outline (displaced
+as a hand would), so the flow is checked end to end without an agent.
+
+```bash
+python tools/factortest/calibrate_snap.py <render set seed 0> <seed 1> <seed 2>   # writes tools/survey/snap_calibration.json
+python tools/factortest/simulate_trace.py <render set> --out <folder>
+```
+
 ## Metrics and pass criteria
 
 | Metric | How | Criterion |
@@ -299,7 +323,7 @@ The review presents every piece of evidence and what it contributes to the facto
   red when outside. A 3D line runs from that place towards the solved point; it is the residual, drawn 20 times its
   length. The slide's text gives the photo's factors, its share of the graph's chi-squared and its largest
   whitened residual.
-  Right of the photo, on the screen, the residuals as a box plot (a 99% gate line across it). It is a figure, so it
+  Right of the photo, on the screen, the residuals as a one-sided needle (residuals are distances: 0 to the largest ordinary value, ticks at the median and 75 %, a 99% gate line across it; `review.residual_figure`, which also rings each traced place, so a leader always ends at its ring). It is a figure, so it
   stands on the screen; its four largest residuals are joined by leaders to their corners in 3D. No mark is drawn
   in the photo's pixels.
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
@@ -346,6 +370,8 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
 | `scenes/L5.json`, `worm.py` | Test scene L5: the worm's spline, radius, skin, mesh (glb) and truth |
 | `score.py` | An outside agent's L5 result against the truth |
+| `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
+| `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |
 | `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
 | `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |

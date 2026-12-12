@@ -328,30 +328,122 @@ Hidden elements are not listed; a frame shows only what it sees.
 
 - **Right angles and a simple outline** (a box, a slab, a flag on a pole): its corners are enough. Name the corners
   in each photo, triangulate them through the solved cameras, and fit the shape to those 3D points.
-- **Curved or freeform** (a sphere, a dome, a vault, a tube): points are not enough, and points
-  you place on your own fitted curve measure nothing (L4: an agent's marks on its fitted circle all read about
-  1 px while the model as drawn sat 10 to 15 px inside the photo's ball). Model the body as **real Lite-STEP
-  geometry**: `Revolve` for a dome, `Pipe(path, radius)` for a tube of one radius, `Sweep` for a set profile, and
-  `Mesh(vertices, faces)` built in the script from a centreline and a radius along it for a tube that thickens
-  (rings of vertices, every figure from your parameters). Compile it, then judge **the model's own outline**, as
-  the compiled geometry draws through each solved camera, against each photo:
+- **Curved or freeform** (a sphere, a dome, a vault, a tube, a body that dives into the ground and out again):
+  points are not enough. An outline point is not a place on the body: each camera sees a different rim, so a 3D
+  "point" lifted from an outline means nothing in another photo, and points you place on your own fitted curve
+  measure nothing (L4: an agent's marks on its fitted circle all read about 1 px while the model sat 10 to 15 px
+  inside the photo's ball). Use **trace and wriggle** (after the L5 factor test, 2026-12-12):
+
+**Trace and wriggle: you see, the math lifts it into 3D.** Seeing where a body ends is easy for you (look at the
+photo, and at every 2D view of it: `edges`, below). Carrying that through the world is the math's job. In order:
+
+1. **Cameras first**, from what has corners: the figure, landmarks, shadows (as for any shape). They decide the
+   shape's accuracy, and nothing later corrects them (step 6). Spend effort here: every control point, the figure's
+   corners, ground features seen in several photos. Check the cameras against each other before you trace.
+2. **Judge the kind of shape.** Look at all photos together and say what the body is before you measure it: "four
+   humps and a raised head are ONE tube going in and out of the ground", not four domes. Name its visible parts
+   the same in every photo (`owner`), and their order along the body. This is the duck's question at every review
+   too: is this the right kind of shape at all? (L5: an agent fitted four separate domes; its residuals were fine
+   and its shape was wrong.)
+3. **Trace** each visible part in every photo, roughly (a polyline within a few pixels, a vertex every 20 to 40
+   px), in `trace.json`. Use every 2D tool to decide where the edge is (`edges`: false colours, edge maps, the
+   texture change). For each stretch say what lies just outside it (`kind`): `sky`, `ground` (the body against the
+   ground beyond), `shadow`, `body` (in front of another part: the `owner` is the part in front), `contact` (where
+   the body meets the ground: that edge lies ON the ground) or `unsure`. Mark tips and junctions (`features`).
+   Then snap it and look at the check picture; fix the trace where the found edge is not the body's edge, and snap
+   again:
+
+```bash
+python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/photo-03/trace.json --out survey/trace/photo-03
+```
+
+   One fixed method snaps every stretch (`snap-1`; never tune it during a run, so every fit measures alike), and
+   each kind has a **measured** sigma: `tools/survey/snap_calibration.json` (the snap against the truth on
+   factortest renders: sky about 1.3 px, contact 0.9 px, ground 2 px; `shadow` and `body` edges the snap cannot
+   measure, so they stay out of the fit, drawn and looked at). Never choose a sigma to make a fit look consistent:
+   a shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape).
+4. **A person's drawn outlines are evidence too.** When the person has drawn on a photo (in `drawings/`, named
+   after the photo: `photo-NN-outline.png`, `-2` for a second drawing of the same photo), read the drawing back and put each line into your trace as a stretch with
+   `"source": "person"`, with its owner and kind:
+
+```bash
+python -m tools.survey person --photo photos/photo-02.png --drawing drawings/photo-02-outline.png --out survey/person/photo-02
+```
+
+   `person-lines.png` numbers the lines on the photo. A person sees the hard edges code does not (a body over its
+   own shadow): on a kind the snap cannot measure, the person's line IS the measurement; on a calibrated kind the
+   snap measures and the person's line confirms. The person can be wrong: the snap keeps both pixels, measures the
+   person's sigma against itself where it can, and flags a line it contradicts (`disagrees`). A drawn line that
+   outlines nothing you can see is a note to ask about, never a measurement; say which lines you used, which you
+   did not, and why, and weigh them with everything else (the other photos, the cameras, the shadows).
+5. **Seed** the shape from the traces: the visual hull of every traced outline (the largest body every photo
+   allows), cut into your named parts, a centreline through them in your order, dipping under the ground between
+   parts. It writes a tube (control points, radii) and each part's span of its length:
+
+```bash
+python -m tools.survey seed --cameras survey/cameras.json --evidence evidence.json --snapped survey/trace \
+    --order tail,hump-1,hump-2,head --out survey/tube-seed.json
+```
+
+6. **Wriggle** the tube, with the cameras held, until its own outline lies on the traced edges in every photo.
+   The cameras come from step 1 and are not refined here: a smooth body's outline cannot place a camera (a camera
+   moved 2 m sideways at 200 m shifts the outline almost as one turned 0.6 deg does). The shape is only as good as
+   the cameras. In the L5 scene, true cameras gave a median 0.18 m, while cameras 0.3 deg and 1.5 m off left the
+   shape where it started. A photo flagged `suspectCamera` in `wriggle.json` has a chi-squared per point far above the
+   others'. Send it back to the camera step (more control points, the figure, ground features) and solve it again.
+   Do not bend the shape to it, and do not refine cameras from the outline. Each snapped point is one factor: how far, along the model's normal, the
+   photo's edge lies from the tube's own outline (computed exactly, without rendering), minus the kind's bias,
+   over the kind's sigma; a point is matched only to its own part:
+
+```bash
+python -m tools.survey wriggle --cameras survey/cameras.json --evidence evidence.json --snapped survey/trace \
+    --tube survey/tube-seed.json --out survey/wriggle
+```
+
+   **The stop rule is in the command, and it is the rule.** The measurements are frozen before the first fit, so
+   every cost compares. After each fit the model changes where the residual is worst (a control point inserted
+   there, or the radius knots doubled), and the change is kept when the chi-squared falls by more than twice the
+   parameters it adds. A change that helps one part but not yet the total is kept on trial for two rounds. It stops
+   after two rounds with no kept change, or at the round or time budget, and says which. "My shape cannot express
+   it" is never a reason to stop: it is what the next change is for. Only a cause in the photo (a shadow, a lit
+   rim, a hidden part) explains a leftover offset, and you name it. Each round is in `wriggle.json`.
+7. **Build the model from the fit**: the tube is `tools.survey.tube.Tube.from_dict(wriggle.json["tube"])`, and
+   `tools.survey.tube.lite_step_mesh(tube)` is its Lite-STEP `Mesh` (an element of its own, named, so the outline
+   tools and the deck can refer to it).
+8. **Check** the compiled model with `outline` (below: the model's own outline through each camera, rendered, the
+   photo's edge searched along it), and present it:
+
+```bash
+python -m tools.survey wriggle-deck --wriggle survey/wriggle --evidence evidence.json --ifc output.ifc \
+    --refs body --deck handoff/deck
+```
+
+   Each photo slide shows the model's own outline (Datum draws it) and every traced edge in 3D (the found pixels
+   on the model, coloured by their residual from the kind's sigma to three sigmas; stretches outside the fit drawn
+   plain), each stretch labelled with its owner and kind, and the residual needle on the screen with leaders to the
+   worst places. Look at every slide and ask the duck's question again.
+
+   Never write a residual figure, its rings or its leaders by hand. In a deck of your own, use
+   `tools.factorgraph.review.residual_figure(items, gate_px, what=...)`, where each item has `err`, `world` and
+   `point`. It draws the needle, a leader to each of the largest residuals, and a ring at the leader's end, all
+   from one list. A leader then always ends at the ring of the place it names, in the same colour. Do not draw your
+   own ring for a traced place (the function returns their names). The L5 deck was written by hand: its rings
+   used one rule and its leaders another, so the orange rings were not the traced ones, and one leader ended
+   at no ring.
+
+**The model's own outline against a photo** (a check of the compiled geometry, for any curved model):
 
 ```bash
 python -m tools.survey outline --ifc output.ifc --camera survey/cams/photo-03.json --photo photos/photo-03.png \
-    --refs tube:main,tube:end --out survey/outline/photo-03
+    --refs body --out survey/outline/photo-03
 ```
 
-It senses the model through the camera (Datum, or the ray caster), takes each named element's silhouette (a
-stretch where something nearer stands just outside is that thing's edge and is left out), searches the photo's
-edge along it as one smooth path (`edges`, below), and writes `outline.json`. Per element it gives the share of
-points within 1.5 and 3 px, the median and largest offset, the mean signed offset and its `side` ("the photo's
-edge lies outside the model": the model is too small or too far there). Per point it gives the pixel, the normal,
-the offset (+ outward), the found pixel and the found edge as a **place of the world** (on the found pixel's ray,
-at the rim's depth). `outline-check.png` draws both edges on the photo, for your own look. Change the model's
-parameters (a radius, a centre, a centreline point) to close the offsets, compile, and measure every photo again,
-until every element is within 1.5 px on the photos that see it, or you can say why a stretch is not (a shadow, a
-lit rim making two edges: read the check picture). The offsets are the residuals of the shape: fit them, report
-them, and never report a fit you measured on points of your own curve.
+It senses the model through the camera (Datum, or the ray caster), takes each named element's silhouette, searches
+the photo's edge along it as one smooth path (`edges`, below), and writes `outline.json` (per element the share
+within 1.5 and 3 px, the median, largest and mean signed offset, its `side`; per point the found edge as a place
+of the world) and `outline-check.png`. For a shape you build yourself (a `Revolve`, a `Sweep`) this is how its
+parameters are judged; for a tube the wriggle already measures the same thing, and this independent render checks
+it.
 
 **Seeing an outline in a photo: `python -m tools.survey edges`.** An outline is rarely one clean step in
 brightness: a body in front of another of the same grey ends where its pattern changes, a curved body darkens at

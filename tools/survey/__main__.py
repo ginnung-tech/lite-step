@@ -12,7 +12,12 @@ python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]
 python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 python -m tools.survey edges --image P [--out DIR] [--predict OUTLINE.json] [--band PX]   (false colours, edge maps, an outline searched)
 python -m tools.survey outline --ifc M.ifc --camera CAM.json --photo P --refs A,B --out DIR   (the model's own outline against a photo)
-python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
+python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)
+python -m tools.survey person --photo P --drawing P-outline.png --out DIR   (a person's drawn outline, read back as lines)
+python -m tools.survey trace --image P --trace T.json --out DIR   (a traced outline snapped to the photo's edge, per kind)
+python -m tools.survey seed --cameras C.json --snapped DIR --order a,b,c --out seed.json   (visual hull -> a tube)
+python -m tools.survey wriggle --cameras C.json --snapped DIR --tube seed.json --out DIR   (fit the tube's outline)
+python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc --refs NAME --deck DIR"""
 
 from __future__ import annotations
 
@@ -179,6 +184,42 @@ def main(argv: list[str] | None = None) -> int:
     oul.add_argument("--sensor", default="auto", choices=("auto", "datum", "raycast"), help=SENSOR_HELP)
     oul.add_argument("--band", type=float, default=20.0, help="how far either side of the model's outline to look, px")
     oul.add_argument("--window", type=float, default=8.0, help="the region-change window either side of a candidate, px")
+    per = sub.add_parser("person", help="a person's outline drawn over a photo, read back as numbered lines of pixels")
+    per.add_argument("--photo", required=True)
+    per.add_argument("--drawing", required=True, help="the photo with the person's lines drawn on it (photo-NN-outline.png)")
+    per.add_argument("--out", required=True)
+    trc = sub.add_parser("trace", help="a traced outline (owner and kind per stretch) snapped to the photo's edge by the "
+                                       "one calibrated method; writes snapped.json and trace-check.png")
+    trc.add_argument("--image", required=True)
+    trc.add_argument("--trace", required=True, help="trace.json (see tools/survey/trace.py)")
+    trc.add_argument("--out", required=True)
+    for name, hlp in (("seed", "the first tube: the traced outlines' visual hull, a centreline through its parts in order"),
+                      ("wriggle", "fit the tube (and the cameras) until its own outline lies on the traced edges, with the stop rule")):
+        q = sub.add_parser(name, help=hlp)
+        q.add_argument("--cameras", required=True, help="{photo: {R (world to camera), centre, K?, sigmaRotDeg?, sigmaPosM?}}")
+        q.add_argument("--evidence", help="evidence.json, for each photo's K")
+        q.add_argument("--snapped", required=True, help="a folder of <photo>/snapped.json, or a comma list of files")
+        q.add_argument("--out", required=True)
+        if name == "seed":
+            q.add_argument("--order", required=True, help="the parts (owners) from one end of the body to the other")
+            q.add_argument("--voxel", type=float, default=1.0)
+            q.add_argument("--height", type=float, default=50.0, help="the box's height above the ground, m")
+            q.add_argument("--control-every", type=float, default=12.0, help="a control point every this many m")
+            q.add_argument("--radius-every", type=float, default=20.0, help="a radius knot every this many m")
+        else:
+            q.add_argument("--tube", required=True, help="seed.json (or a wriggle.json to go on from)")
+            q.add_argument("--rounds", type=int, default=8)
+            q.add_argument("--budget", type=float, default=1800.0, help="seconds")
+            q.add_argument("--refine-cameras", action="store_true",
+                           help="refine the cameras with the shape (an experiment: an outline cannot place a camera)")
+    wdk = sub.add_parser("wriggle-deck", help="a duck presentation of a wriggle: the model's outline and the traced "
+                                              "edges in 3D, per photo")
+    wdk.add_argument("--wriggle", required=True, help="the wriggle's --out folder")
+    wdk.add_argument("--evidence", required=True)
+    wdk.add_argument("--ifc", required=True)
+    wdk.add_argument("--refs", required=True, help="the tube element's name(s), comma-separated")
+    wdk.add_argument("--deck", required=True)
+    wdk.add_argument("--project-id", default="P9006")
     par2 = sub.add_parser("parity", help="raycast vs Datum: render the same cameras with both and compare per pixel")
     par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
@@ -208,7 +249,8 @@ def _dispatch(args, ap: argparse.ArgumentParser) -> int:
     handlers = {"layer": _layer, "scene": _layer, "parity": _parity, "add": _add, "plan": _plan, "shape": _shape,
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
-                "outline": _outline}
+                "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
+                "wriggle-deck": _curved}
     handler = handlers.get(args.cmd)
     return handler(args) if handler else _inspect(args, ap)
 
@@ -234,6 +276,35 @@ def _outline(args) -> int:
         cam = cam.get("camera", cam)
         refs = [r.strip() for r in args.refs.split(",") if r.strip()]
         print(json.dumps(run(args.ifc, cam, args.photo, refs, args.out, sensor=args.sensor, band=args.band, window=args.window)))
+    except (ValueError, OSError, KeyError) as e:
+        print(json.dumps({"error": str(e).strip("'\"")}))
+        return 2
+    return 0
+
+
+def _curved(args) -> int:
+    """person, trace, seed, wriggle, wriggle-deck: prints one JSON line. Exit 0 done, 2 could not run."""
+    try:
+        if args.cmd == "person":
+            from .person import run
+            out = run(args.photo, args.drawing, args.out)
+        elif args.cmd == "trace":
+            from .trace import run
+            res = run(args.image, args.trace, args.out)
+            out = {"points": len(res["points"]), "summary": res["summary"],
+                   "inGraph": sum(1 for r in res["points"] if r["inGraph"]),
+                   "personDisagrees": sum(1 for r in res["points"] if r.get("disagrees"))}
+        elif args.cmd == "seed":
+            from .curved import run_seed
+            out = run_seed(args)
+        elif args.cmd == "wriggle":
+            from .curved import run_wriggle
+            out = run_wriggle(args)
+        else:
+            from .curved import wriggle_deck
+            out = {"commit": wriggle_deck(args.wriggle, args.evidence, args.ifc,
+                                          [r.strip() for r in args.refs.split(",") if r.strip()], args.deck, args.project_id)}
+        print(json.dumps(out))
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e).strip("'\"")}))
         return 2

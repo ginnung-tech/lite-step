@@ -1,0 +1,227 @@
+"""The trace-and-wriggle flow for curved bodies (tools/survey: tube, trace, person, hull, wriggle) and the photo
+gate's outline measure. Synthetic scenes only: each test builds what it measures, so a wrong formula fails."""
+import math
+import unittest
+
+import cv2
+import numpy as np
+
+from tools.survey import hull, person, trace, wriggle
+from tools.survey.overlay import outline_agreement
+from tools.survey.tube import Tube, project
+
+
+def look(eye, target, f=1000.0, size=(1280, 960)):
+    """(K, R world-to-camera OpenCV, C) for a camera at ``eye`` looking at ``target``, Z up."""
+    eye, target = np.asarray(eye, float), np.asarray(target, float)
+    fwd = target - eye
+    fwd /= np.linalg.norm(fwd)
+    right = np.cross(fwd, [0, 0, 1.0])
+    right /= np.linalg.norm(right)
+    down = np.cross(fwd, right)
+    K = np.array([[f, 0, size[0] / 2 - 0.5], [0, f, size[1] / 2 - 0.5], [0, 0, 1.0]])
+    return K, np.stack([right, down, fwd]), eye
+
+
+def arch(height=6.0, radius=3.0):
+    """A tube that rises out of the ground, arches and goes back in (along X)."""
+    x = np.linspace(-40, 40, 11)
+    z = -radius - 1 + (height + radius + 1) * np.sin(np.pi * (x + 40) / 80) ** 2
+    return Tube(np.c_[x, 0.3 * np.sin(x / 13), z], [radius, radius * 1.2, radius], ("round", "round"))
+
+
+class TubeOutline(unittest.TestCase):
+    def test_a_straight_tube_seen_square_on_has_its_outline_where_the_tangent_rays_graze_it(self):
+        r, D, f = 2.0, 50.0, 1000.0
+        t = Tube(np.c_[np.linspace(-20, 20, 5), np.zeros(5), np.full(5, 10.0)], [r, r], ("open", "open"))
+        K, R, C = look([0, -D, 10], [0, 0, 10], f)
+        sil = t.silhouette(K, R, C, ground=False)
+        mid = sil["visible"] & (np.abs(sil["world"][:, 0]) < 5) & (sil["branch"] < 2)
+        v = np.sort(np.abs(sil["px"][mid, 1] - K[1, 2]))
+        want = f * r / math.sqrt(D * D - r * r)       # the grazing ray's angle is asin(r / D)
+        self.assertGreater(len(v), 10)
+        self.assertLess(float(np.max(np.abs(v - want))), 0.05, "the outline lies where the line of sight grazes")
+        n = sil["normal"][mid]
+        self.assertTrue(np.all(np.abs(n[:, 1]) > 0.99), "normals point across the outline")
+
+    def test_what_is_under_the_ground_or_behind_the_body_is_hidden_and_the_ground_contact_lies_on_the_ground(self):
+        t = arch()
+        K, R, C = look([0, -120, 1.6], [0, 0, 2])
+        sil = t.silhouette(K, R, C)
+        self.assertTrue(np.all(sil["world"][sil["visible"], 2] >= -1e-6), "nothing below the ground is visible")
+        self.assertTrue((~sil["visible"] & (sil["world"][:, 2] < 0)).any(), "the buried ends are kept, hidden")
+        c = sil["contact"]
+        self.assertTrue(c.any())
+        self.assertLess(float(np.abs(sil["world"][c, 2]).max()), 1e-9)
+        near = c & sil["visible"]
+        far = c & ~sil["visible"]
+        self.assertTrue(near.any() and far.any(), "the contact's near side is seen, its far side is behind the body")
+        self.assertLess(float(sil["world"][near, 1].mean()), float(sil["world"][far, 1].mean()))
+        # a contact normal lies across the contact curve in the picture (not along it)
+        idx = np.nonzero(sil["branch"] == 4)[0]
+        idx = idx[np.argsort(sil["s"][idx])]
+        tg = np.gradient(sil["px"][idx], axis=0)
+        tg /= np.linalg.norm(tg, axis=1, keepdims=True)
+        self.assertLess(float(np.abs(np.einsum("ij,ij->i", tg, sil["normal"][idx])).max()), 0.05)
+
+    def test_its_mesh_is_closed_and_faces_out(self):
+        V, F = arch().mesh(step=1.0, ring=24)
+        a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        volume = float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6)
+        self.assertGreater(volume, 0, "outward faces give a positive volume")
+        edges = np.sort(np.r_[F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]], axis=1)
+        _, counts = np.unique(edges, axis=0, return_counts=True)
+        self.assertTrue(np.all(counts == 2), "every edge is shared by two faces: closed")
+
+
+class Snap(unittest.TestCase):
+    def test_a_rough_trace_snaps_onto_the_bodys_edge(self):
+        img = np.zeros((400, 400, 3), np.uint8)
+        img[:] = np.linspace(150, 210, 400, dtype=np.uint8)[:, None, None]            # a sky gradient
+        cv2.circle(img, (200, 220), 100, (70, 75, 80), -1, cv2.LINE_AA)
+        a = np.linspace(-2.6, -0.5, 14)
+        rng = np.random.default_rng(1)
+        rough = np.c_[200 + (100 + rng.normal(0, 3, 14) + 4) * np.cos(a), 220 + (100 + rng.normal(0, 3, 14) + 4) * np.sin(a)]
+        tr = {"photo": "p", "parts": [{"owner": "o", "stretches": [{"kind": "sky", "points": rough.tolist()}]}]}
+        res = trace.snap(img, tr, cal={"kinds": {"sky": {"sigmaPx": 1.0, "inGraph": True}}})
+        found = np.asarray([r["found"] for r in res["points"]])
+        dist = np.abs(np.linalg.norm(found - [200, 220], axis=1) - 100)
+        self.assertLess(float(np.median(dist)), 0.8, "the found edge is the circle's")
+        self.assertTrue(all(r["inGraph"] for r in res["points"]))
+
+    def test_an_unknown_kind_or_an_ownerless_part_is_refused(self):
+        img = np.zeros((50, 50, 3), np.uint8)
+        with self.assertRaises(ValueError):
+            trace.snap(img, {"parts": [{"owner": "o", "stretches": [{"kind": "edge", "points": [[1, 1], [9, 9]]}]}]}, cal={})
+        with self.assertRaises(ValueError):
+            trace.snap(img, {"parts": [{"owner": "", "stretches": [{"kind": "sky", "points": [[1, 1], [9, 9]]}]}]}, cal={})
+
+    def test_a_persons_line_measures_where_the_snap_cannot_and_only_confirms_where_it_can(self):
+        img = np.full((300, 300, 3), 180, np.uint8)
+        cv2.rectangle(img, (0, 150), (299, 299), (90, 90, 90), -1)
+        line = [[20.0, 150.0], [280.0, 150.0]]
+        tr = {"parts": [{"owner": "a", "stretches": [{"kind": "shadow", "source": "person", "points": line}]},
+                        {"owner": "b", "stretches": [{"kind": "sky", "source": "person", "points": line}]}]}
+        res = trace.snap(img, tr, cal={"kinds": {"sky": {"sigmaPx": 1.0, "inGraph": True}, "shadow": {"inGraph": False}}})
+        a = [r for r in res["points"] if r["owner"] == "a"]
+        b = [r for r in res["points"] if r["owner"] == "b"]
+        self.assertTrue(all(r["measuredBy"] == "person" and r["inGraph"] and r["found"] == r["person"] for r in a))
+        self.assertTrue(all(r["measuredBy"] == "snap" and r["source"] == "person" for r in b))
+
+
+class PersonLines(unittest.TestCase):
+    def test_a_drawn_stroke_reads_back_as_one_ordered_line_through_its_middle(self):
+        photo = np.full((400, 600, 3), 128, np.uint8)
+        drawing = photo.copy()
+        a = np.linspace(0.3, 2.8, 200)
+        arc = np.c_[300 + 150 * np.cos(a), 300 - 150 * np.sin(a)]
+        cv2.polylines(drawing, [np.round(arc).astype(np.int32)], False, (0, 255, 0), 4)
+        lines = person.lines(photo, drawing)
+        self.assertEqual(len(lines), 1)
+        l = lines[0]
+        r = np.linalg.norm(l - [300, 300], axis=1)
+        self.assertLess(float(np.abs(r - 150).max()), 1.6, "on the stroke's middle")
+        ang = np.unwrap(np.arctan2(300 - l[:, 1], l[:, 0] - 300))
+        d = np.diff(ang)
+        self.assertTrue(np.all(d > 0) or np.all(d < 0), "in order along the stroke")
+
+    def test_a_drawing_that_is_not_the_photo_is_refused(self):
+        with self.assertRaises(ValueError):
+            person.lines(np.zeros((10, 10, 3), np.uint8), np.zeros((10, 12, 3), np.uint8))
+
+
+def _snapped_from_truth(t, cams, kind="sky", sigma=1.0, noise=0.0, seed=0):
+    """What the snap would give for a perfectly traced tube: its visible rim, owner 'all', plus its body mask."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for pid, (K, R, C) in cams.items():
+        sil = t.silhouette(K, R, C, image_size=(1280, 960))
+        m = sil["visible"] & ~sil["contact"]
+        px = sil["px"][m][::2] + rng.normal(0, noise, (int(m[::1].sum() + 1) // 2 + 1, 2))[: len(sil["px"][m][::2])]
+        V, F = t.mesh(step=1.0, ring=24)
+        uv, z = project(K, R, C, V)
+        mask = np.zeros((960, 1280), np.uint8)
+        for f in F:
+            if (z[f] > 0).all() and (V[f, 2] > -0.5).any():
+                cv2.fillConvexPoly(mask, np.round(uv[f]).astype(np.int32), 1)
+        cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        out.append({"photo": pid, "size": [1280, 960],
+                    "points": [{"owner": "all", "kind": kind, "found": p.tolist(), "inGraph": True, "sigmaPx": sigma}
+                               for p in px],
+                    "parts": [{"owner": "all", "closed": True, "outline": c[:, 0, :].astype(float).tolist()} for c in cs if len(c) > 8],
+                    "calibration": {kind: {"sigmaPx": sigma, "biasPx": 0.0, "inGraph": True}}})
+    return out
+
+
+def _ring_of_cameras(n=6, dist=110.0):
+    cams = {}
+    for i in range(n):
+        a = 2 * np.pi * i / n + 0.3
+        h = 1.6 if i % 2 else 45.0
+        cams[f"c{i}"] = look([dist * np.cos(a), dist * np.sin(a), h], [0, 0, 3])
+    return cams
+
+
+class HullAndWriggle(unittest.TestCase):
+    def test_the_hull_of_the_traced_outlines_seeds_a_tube_near_the_body(self):
+        t = arch()
+        cams = _ring_of_cameras(10)              # a hull of few views is loose: 6 give 1.2 m, 10 give 0.7 m
+        sn = _snapped_from_truth(t, cams)
+        hl = hull.carve({k: v for k, v in cams.items()}, sn, (np.array([-60, -30, 0.0]), np.array([60, 30, 20.0])), voxel=0.75)
+        seed, spans = hull.seed_tube(hl, ["all"], control_every_m=8)
+        V, _ = seed.mesh()
+        V = V[V[:, 2] > 0.2]
+        self.assertLess(float(np.median(np.abs(t.surface_distance(V)))), 0.8, "the seed's skin is near the body's")
+        self.assertEqual(list(spans), ["all"])
+
+    def test_the_wriggle_recovers_the_tube_from_its_traced_outline_and_says_why_it_stopped(self):
+        t = arch()
+        cams = _ring_of_cameras()
+        sn = _snapped_from_truth(t, cams, noise=0.5)
+        start = Tube(t.control + np.c_[np.zeros(len(t.control)), np.full(len(t.control), 1.2), np.full(len(t.control), -0.8)],
+                     t.radii * 1.25, t.caps)
+        prob = wriggle.Problem(wriggle.photos_from(cams, sn), {"all": [0.0, 1e9]}, refine_cameras=False, step=1.0)
+        before = np.median(np.abs(t.surface_distance(start.mesh()[0])))
+        res = wriggle.wriggle(prob, start, max_rounds=1, max_iterations=15, log=lambda *_: None)
+        fit = res["solution"]["tube"]
+        after = np.median(np.abs(t.surface_distance(fit.mesh()[0])))
+        self.assertGreater(before, 0.8)
+        self.assertLess(after, 0.15, f"the fit lies on the body (median {after:.3f} m)")
+        self.assertTrue(res["stopped"])
+        self.assertTrue(res["rounds"][0]["kept"])
+
+
+class SuspectCamera(unittest.TestCase):
+    def test_a_photo_whose_camera_is_off_is_flagged_and_the_others_are_not(self):
+        from tools.factorgraph import lm
+        t = arch()
+        cams = _ring_of_cameras()
+        sn = _snapped_from_truth(t, cams, noise=0.5)
+        K, R, C = cams["c2"]
+        Rwc, C2 = lm.retract("pose", (R.T, C), np.r_[0.0, np.radians(1.0), 0.0, 0.0, 0.0, 0.0])
+        off = dict(cams, c2=(K, Rwc.T, C2))           # the photo's camera as a bad camera step gave it
+        prob = wriggle.Problem(wriggle.photos_from(off, sn), {"all": [0.0, 1e9]})
+        self.assertFalse(prob.refine_cameras, "the cameras are held by default")
+        per = []
+        for p in prob.photos:
+            r, hit = wriggle.residuals(t, p, prob.spans)
+            per.append({"photo": p.id, "residualPx": r, "matched": hit})
+        flags = {k: v["suspectCamera"] for k, v in wriggle.part_costs(prob, {"perPhoto": per})["photos"].items()}
+        self.assertEqual([k for k, v in flags.items() if v], ["c2"])
+
+
+class PhotoGate(unittest.TestCase):
+    def test_only_the_outline_near_the_model_is_the_models_to_explain(self):
+        m = np.zeros((300, 400), np.uint8)
+        cv2.circle(m, (200, 150), 60, 1, -1)
+        model = m.astype(bool)
+        src = model.copy()
+        src[250:, :] = True                        # a wide ground the model does not explain, its edge far away
+        self.assertGreater(outline_agreement(src, model, 2.0), 0.9)
+        self.assertLess(outline_agreement(src, model, 2.0, near_px=None), 0.6, "the whole picture's measure")
+        shifted = np.roll(model, 8, axis=1)
+        self.assertLess(outline_agreement(src, shifted, 2.0), 0.4, "a pose 8 px off still fails")
+
+
+if __name__ == "__main__":
+    unittest.main()

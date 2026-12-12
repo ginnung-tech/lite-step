@@ -90,6 +90,11 @@ def background_mask(image_bgr: np.ndarray, background_bgr=None, tol: int = 24) -
     return ~background
 
 
+#: the source's outline within this many px of the model's is the model's to explain (outline_agreement)
+NEAR_PX = 25.0
+MIN_NEAR_PX = 50
+
+
 def outline(mask: np.ndarray, close_px: int = 31) -> np.ndarray:
     """The boundary of a mask against the background once its holes are closed (a lattice becomes its
     silhouette)."""
@@ -101,16 +106,25 @@ def outline(mask: np.ndarray, close_px: int = 31) -> np.ndarray:
 
 
 def outline_agreement(source_mask: np.ndarray, model_mask: np.ndarray, tol_px: float = 2.0,
-                      close_px: int = 31) -> float:
-    """Share of the SOURCE's outline within `tol_px` of the model's outline (both closed first).
+                      close_px: int = 31, near_px: float | None = NEAR_PX) -> float:
+    """Share of the SOURCE's outline within `tol_px` of the model's outline (both closed first), counting only the
+    source's outline within `near_px` of the model's (None: all of it).
 
     The gate for photos of frame-filling structures: there `agreement().model_within_px` stays near 1 for a
     wrong pose, because almost any model pixel lands on some structure (m13 photo, 2026-11-25: 0.97-0.99 for
-    wrong poses; this measure 0.53 and 0.61 wrong, 0.92 right)."""
+    wrong poses; this measure 0.53 and 0.61 wrong, 0.92 right). Only the outline near the model is the model's
+    to explain: a photo's horizon, its picture edges and everything else on a wide textured ground are not (L5
+    factor test, 2026-12-12: right cameras within 0.4 deg scored 8 to 52 % over the whole picture). A pose off by
+    more than ``tol_px`` still fails: the source's outline next to the model is then the real edge, displaced.
+    Less than ``MIN_NEAR_PX`` pixels of source outline near the model gives 0."""
     import cv2
 
     src, mod = outline(source_mask, close_px), outline(model_mask, close_px)
     if not src.any() or not mod.any():
         return 0.0
     dt = cv2.distanceTransform((~mod).astype(np.uint8), cv2.DIST_L2, 3)
+    if near_px is not None:
+        src = src & (dt <= near_px)
+        if int(src.sum()) < MIN_NEAR_PX:
+            return 0.0
     return float((dt[src] <= tol_px).mean())
