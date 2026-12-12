@@ -324,6 +324,32 @@ looks like from that camera, what stands in front of it, and whether something t
 element at all (it is in the picture and not in the list: missing, or hidden behind what is listed first).
 Hidden elements are not listed; a frame shows only what it sees.
 
+**Seeing an outline in a photo: `python -m tools.survey edges`.** An outline is rarely one clean step in
+brightness: a body in front of another of the same grey ends where its pattern changes, a curved body darkens at
+its rim, a pale roof meets a pale sky in colour only. Before you trust an edge, look at the picture taken apart:
+
+```bash
+python -m tools.survey edges --image survey/sources/ext-04.jpg --out survey/edges/ext-04
+python -m tools.survey edges --image ext-04.jpg --predict outline.json   # the model's outline searched
+```
+
+It writes `false-colours.png` (each RGB channel, Lab L/a/b, HSV saturation and value, the colour's three
+principal components, local contrast, a shadow lift), `edges.png` and one `edge-<map>.png` per kind of boundary
+(`colour` over Lab, Canny at three blurs, Laplacian zero crossings, `texture` where one pattern meets another,
+`shading` where a surface turns from the light). Open the contact sheets and say which panel shows the edge you
+are after; an edge no panel shows is not in the picture.
+
+To measure a model against the picture, give `--predict` the model's outline in the photo's pixels with outward
+normals (`{"points": [[x, y]...], "normals": [[nx, ny]...]}`; from the model through the camera you solved). For
+every point it finds where the picture's outline lies along the normal, as **one smooth path**: each point's
+evidence is the colour gradient plus where the texture stops looking like the inside, and the path through all
+points together is chosen, so a strong pattern edge inside the body does not pull one point off. `found.json`
+has each point's offset (px, + outward) and evidence; the offsets are what the model must close. Measured
+against the truth of the L4 test (two patterned spheres, one in front of the other) from a model 5 to 7 px off:
+an outline against the sky or ground 89 to 99 % within 1.5 px; a sphere in front of a sphere of the same
+pattern 93 % within 1.5 px and all within 3; worst, from a drone where the body's own shadow edge runs beside its
+outline, 55 % within 1.5 px. So weigh `found.json` with a robust loss and look at the stretches it disagrees on.
+
 Sensing goes through Datum when one is chosen (`lite-step datum setup`) and through the ray caster (a CPU ray caster)
 otherwise; `sensor` in each list says which. **Your scripts sense the same way:** open one sensor and render
 through `look`, never `Raycaster` directly: `s = open_sensor("output.ifc")` (`tools.survey.sensor`), then

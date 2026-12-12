@@ -10,6 +10,7 @@ python -m tools.survey depth --workdir DIR --source ID --depth-map FILE [--scale
 python -m tools.survey shape --workdir DIR --source ID [--elements A,B] [--window u0,u1,v0,v1]
 python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]   (then check, then record)
 python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
+python -m tools.survey edges --image P [--out DIR] [--predict OUTLINE.json] [--band PX]   (false colours, edge maps, an outline searched)
 python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)"""
 
 from __future__ import annotations
@@ -160,6 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     scn.add_argument("--frames", help="source ids (comma-separated), at most 4")
     scn.add_argument("--model-commit", help="the model commit the claim was measured on (default: the workdir's HEAD)")
     scn.add_argument("--out", help="default: <workdir>/model/evidence/<id>")
+    edg = sub.add_parser("edges", help="false colours and edge maps of a picture (colour, Canny at 3 blurs, LoG, "
+                                       "texture, shading); with --predict, the outline searched along its normals as one smooth path")
+    edg.add_argument("--image", required=True)
+    edg.add_argument("--out", help="the folder to write to (default: <image>-edges beside it)")
+    edg.add_argument("--predict", help='a predicted outline: {"points": [[x, y]...], "normals": [[nx, ny]...]} (normals outward)')
+    edg.add_argument("--band", type=float, default=20.0, help="how far either side of the prediction to look, px")
+    edg.add_argument("--window", type=float, default=8.0, help="the region-change window either side of a candidate, px")
     par2 = sub.add_parser("parity", help="raycast vs Datum: render the same cameras with both and compare per pixel")
     par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
@@ -188,9 +196,21 @@ _SENSING = ("add", "answer", "camera", "cameras", "inspect")
 def _dispatch(args, ap: argparse.ArgumentParser) -> int:
     handlers = {"layer": _layer, "scene": _layer, "parity": _parity, "add": _add, "plan": _plan, "shape": _shape,
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
-                "partials": _partials, "ink": _partials, "index": _index}
+                "partials": _partials, "ink": _partials, "index": _index, "edges": _edges}
     handler = handlers.get(args.cmd)
     return handler(args) if handler else _inspect(args, ap)
+
+
+def _edges(args) -> int:
+    """Prints the summary (the pictures and found.json are in --out). Exit 0 written, 2 could not run."""
+    from .edges import run
+
+    try:
+        print(json.dumps(run(args.image, args.out, args.predict, args.band, args.window)))
+    except (ValueError, OSError, KeyError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    return 0
 
 
 def _layer(args) -> int:
