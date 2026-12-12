@@ -168,6 +168,45 @@ placed photo fixes the frame, lengths give the scale, and with a place, a time a
 with its sigma (on L1's geometry one tower-corner shadow gives north to about 0.4 deg). The module's docstring has
 the file's shape.
 
+### Evidence of your own: registering a node or a factor
+
+The graph's types are open. A tool that brings a new kind of evidence (an outline, a map corner, a surveyed
+station) registers it, and its facts are then stored, hashed, solved, gated and reported like the built-in ones.
+Never patch the type lists, and never solve beside the graph with one large vector: the per-fact residual, the
+99% gate, the source and the evidence hash are then lost.
+
+```python
+from tools.factorgraph import graph as G
+
+G.register_node_type("offset_px", 1)                       # a vector node; point=True for a place (3 numbers)
+G.register_factor_type("line_samples", build, dim, groups=groups)
+```
+
+- `build(factor)` returns `fn(values, with_jac) -> (error, [Jacobian per node] or None)`, unwhitened, the nodes
+  in the factor's order. A camera pose is `(R, t)`, perturbed as `R Exp(w), t + R v`.
+- `dim` is the number of rows, or `dim(factor)`.
+- **A block factor** holds many rows (the samples of one contour in one photo). `groups(factor)` names each
+  row's group. Each group has its own Huber weight and its own 99% gate, so one bad sample is flagged alone and
+  the rest stand. Rows that share their error (neighbours along one snapped edge) belong in one group, or are
+  thinned to one per correlation length before they enter.
+- **A sigma** is one number or one per row. It is fixed before the solve, from a stated source (a calibration
+  against a known truth, a data sheet). It is part of the evidence hash. Never change it between solves to make
+  a fit look consistent: read the family's `chi2PerRow` and the solve's `varianceFactor` instead (near 1 when
+  the sigmas are honest and the model fits).
+- **Every factor has a `kind`:**
+  - `measurement` and `prior` are evidence.
+  - `gauge` fixes the frame.
+  - `regulariser` is the modeller's preference (smoothness, spacing). It steers the solve and is never counted
+    as evidence: the covariance comes from the evidence alone, and a node that only a regulariser holds is
+    listed in `settings.notDetermined` and gets no covariance.
+  - `uncalibrated` is a measurement whose sigma is assumed, because no calibration exists for its type. It is
+    solved and gated like a measurement, and marked in every output.
+- `derived_from` names what a factor was made from (a trace, a detection, a file), and `frame` the frame of its
+  measurement when that is not the project's.
+- **A surveyed camera station** is built in: `Factor(id, "station", [camera], [x, y, z], sigma, source)`, the
+  camera's centre minus the fix (project frame, metres; sigma one number or one per axis). Keep one station out
+  of the solve as a check point.
+
 ## L3: a sphere sunk in the ground
 
 A sphere of radius 3 m with 30 to 70% of its height above ground, the fraction drawn per seed
