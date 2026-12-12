@@ -28,7 +28,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 KEEP = ("Setting up", "A run", "The resulting model", 'The figure "1" and the sun', "A graph from named points",
         "Review: the rubber-ducky flow", "Frames and conventions")
-AUTHOR = "mrclaudeanderson <mrclaudeanderson@users.noreply.github.com>"
 
 
 def blind_readme(text: str) -> str:
@@ -57,14 +56,30 @@ def _imports_factortest(path: Path) -> bool:
     return "tools.factortest" in path.read_text(encoding="utf-8", errors="replace")
 
 
+def _commit(ref: str) -> str:
+    """The full commit a ref names in this repository. A ref is a name (letters, digits, ``._/-~^``), never an
+    option: anything else is refused before git sees it."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/~^-]{0,199}", ref):
+        raise SystemExit(f"not a git ref: {ref!r}")
+    sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise SystemExit(f"git gave no commit for {ref!r}")
+    return sha
+
+
 def make(dest: Path, ref: str = "HEAD") -> str:
-    """Writes the copy into ``dest`` (empty or absent) and commits it. Returns the commit."""
+    """Writes the copy into ``dest`` (empty or absent; outside this repository) and commits it. Returns the
+    commit."""
+    dest = Path(dest).resolve()
+    if dest == ROOT or ROOT in dest.parents:
+        raise SystemExit(f"{dest} is inside the repository: the copy goes beside it")
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"{dest} is not empty")
+    commit = _commit(ref)
+    sha = commit[:7]
     dest.mkdir(parents=True, exist_ok=True)
-    sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", ref], check=True, capture_output=True,
-                         text=True).stdout.strip()
-    tar = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", ref], check=True,
+    tar = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", commit], check=True,
                          capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         t.extractall(dest, filter="data")
@@ -84,7 +99,10 @@ def make(dest: Path, ref: str = "HEAD") -> str:
     subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
     subprocess.run(git + ["add", "-A"], check=True)
     msg = f"Lite-STEP at {sha}, without the test-scene generator"
-    subprocess.run(git + ["commit", "-q", "--author", AUTHOR, "-m", msg], check=True)
+    # git's own identity (the copy stays local); a neutral one where git has none (a CI runner)
+    who = subprocess.run(git + ["config", "user.email"], capture_output=True, text=True).stdout.strip()
+    ident = [] if who else ["-c", "user.name=lite-step", "-c", "user.email=lite-step@localhost"]
+    subprocess.run(["git", "-C", str(dest), *ident, "commit", "-q", "-m", msg], check=True)
     print(f"{dest}: {msg}; dropped {len(dropped)} test file(s): {', '.join(p.name for p in dropped)}")
     if left:
         print("files that still name the harness's insides (check they hold no answer):\n  " + "\n  ".join(left))
