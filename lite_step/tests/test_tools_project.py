@@ -200,3 +200,49 @@ def test_a_descriptor_is_never_written_through_a_link(tmp_path):
         cli._descriptor(folder, "P0001", DESCRIPTOR)
     assert not outside.exists(), "nothing was written through the link"
 
+
+
+def test_a_new_project_gets_the_attributes_line_and_its_first_push_commits_it(bare, tmp_path):
+    """A new repository starts with ``project/** -text`` (contract ginnung-folder): Git never rewrites the line
+    endings of the model's files, so their bytes and hashes are the same on every computer."""
+    api = FakeApi(bare)
+    here = tmp_path / "here"
+    cloned = cli.clone("P0001", here, token="client", api=API, opener=api)
+    assert cloned["empty"] is True and cloned["attributes"] == "written"
+    assert (here / ".gitattributes").read_bytes() == b"project/** -text\n", "the line alone, LF"
+    _project(here)
+    pushed = cli.push(here, "feat(model): a first model", token="client", api=API, opener=api)
+    shown = subprocess.run(["git", "--git-dir", str(bare), "show", f"{pushed['commit']}:.gitattributes"],
+                           capture_output=True, text=True).stdout
+    assert shown == "project/** -text\n", "the first push commits it"
+    there = tmp_path / "there"
+    assert cli.clone("P0001", there, token="client", api=API, opener=api)["attributes"] == "present"
+
+
+def test_a_repository_with_history_keeps_its_attributes_as_committed(bare, tmp_path):
+    api = FakeApi(bare)
+    here = tmp_path / "here"
+    cli.clone("P0001", here, token="client", api=API, opener=api)
+    (here / ".gitattributes").write_bytes(b"*.ifc binary\n")
+    _project(here)
+    _git = lambda *args: subprocess.run(["git", *args], cwd=here, check=True, capture_output=True)
+    _git("add", "--all")
+    _git("commit", "--quiet", "-m", "an older project")
+    _git("push", "--quiet", str(bare), "HEAD:refs/heads/main")
+    there = tmp_path / "there"
+    out = cli.clone("P0001", there, token="client", api=API, opener=api)
+    assert out["attributes"] == "absent", "a project with history is not changed by a clone"
+    assert (there / ".gitattributes").read_text(encoding="utf-8").splitlines() == ["*.ifc binary"], "as committed"
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=there, capture_output=True, text=True).stdout == ""
+
+
+def test_the_attributes_are_never_written_through_what_the_repository_put_in_their_place(tmp_path):
+    folder = tmp_path / "clone"
+    (folder / ".gitattributes").mkdir(parents=True)
+    with pytest.raises(cli.ProjectError, match="not a plain file"):
+        cli._attributes(folder, True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / ".gitattributes").write_bytes(b"*.png binary")
+    assert cli._attributes(plain, True) == "written"
+    assert (plain / ".gitattributes").read_bytes() == b"*.png binary\nproject/** -text\n", "kept, the line added after"
