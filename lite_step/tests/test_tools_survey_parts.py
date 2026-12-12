@@ -155,6 +155,22 @@ class Part(unittest.TestCase):
             self.assertLess(np.linalg.norm(np.asarray(sol.estimates[f"cam{i}"]["c"]) - c), 1.0, f"camera {i}")
         self.assertEqual(sol.families["linear"]["kind"], "measurement")
 
+    def test_which_blob_is_which_part_is_found_with_the_camera_refitted(self):
+        body = [BACK + np.r_[-45.0, 0, 0, -45.0, 0, 0, -45.0, 0, 0, -1.5, -2.5], BACK, NECK + np.r_[[38.0, 0, 0] * 3, 0, 0]]
+        R, c = _camera(-80, 260, 1.7, target=(15.0, 0.0, 4.0))
+        blobs = [_picture(p, R, c, n=4000, seed=k) for k, p in enumerate(body)]
+        self.assertEqual(len(list(parts._orderings(3, 3))), 17)
+        R0, c0 = lm.retract("pose", (R, c), np.array([.01, -.008, .004, 4.0, -3.0, 1.0]))     # a camera 5 m off
+        ranked = parts.assign(body, R0, c0, K, [blobs[2], blobs[0], blobs[1]])               # blobs in any order
+        self.assertEqual(ranked[0]["owners"], [2, 0, 1])
+        self.assertLess(ranked[0]["rmsPx"], 1.0)
+        self.assertGreater(ranked[1]["rmsPx"], 4 * ranked[0]["rmsPx"], "the right one stands clear of the rest")
+        # a part seen in two pieces: both pieces are the one part
+        left = blobs[1][blobs[1][:, 0] < np.median(blobs[1][:, 0]) - 3]
+        right = blobs[1][blobs[1][:, 0] > np.median(blobs[1][:, 0]) + 3]
+        ranked = parts.assign(body, R0, c0, K, [blobs[0], left, right, blobs[2]])
+        self.assertEqual(ranked[0]["owners"], [0, 1, 1, 2])
+
 
 if __name__ == "__main__":
     unittest.main()
