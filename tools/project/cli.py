@@ -29,6 +29,9 @@ PROJECT_RE = re.compile(r"^(?:default|P(?:000[1-9]|00[1-9]\d|0[1-9]\d{2}|[1-9]\d
 REMOTE = "ginnung"
 USER_AGENT = "lite-step-project/1 (+https://ginnung.tech)"
 SECRET_ENV = "GINNUNG_GIT_SECRET"
+#: A new repository's ``.gitattributes``: Git never rewrites the line endings under ``project/`` (contract
+#: ginnung-folder), so the model's files keep their bytes and their hashes on every computer.
+ATTRIBUTES = "project/** -text"
 
 
 class ProjectError(Exception):
@@ -158,8 +161,27 @@ def clone(project: str, folder: Path, *, token: str, api: str, opener=urllib.req
     grant = git_token(project, "read", token=token, api=api, opener=opener)
     _must(_git(["clone", "--quiet", "--origin", REMOTE, grant["remote"], str(folder)], secret=grant["token"]), "the clone")
     head = _git(["rev-parse", "--verify", "--quiet", "HEAD"], cwd=folder)
-    return {"project": project, "folder": str(folder), "commit": head.stdout.strip() or None, "empty": head.returncode != 0,
-            "descriptor": _descriptor(folder, project, grant.get("project"))}
+    empty = head.returncode != 0
+    return {"project": project, "folder": str(folder), "commit": head.stdout.strip() or None, "empty": empty,
+            "descriptor": _descriptor(folder, project, grant.get("project")), "attributes": _attributes(folder, empty)}
+
+
+def _attributes(folder: Path, empty: bool) -> str:
+    """Sees to the ``.gitattributes`` line of a new repository: ``written`` when the project is empty (this clone
+    starts its history, so the first push commits the line), ``present`` when the repository carries the line,
+    ``absent`` when a repository with history does not: its committed files are not changed here
+    (``lite-step project migrate`` adds the line to a layout-1 clone)."""
+    path = folder / ".gitattributes"
+    if path.is_symlink() or (os.path.lexists(path) and not path.is_file()):
+        raise ProjectError(f"{path} in the repository is not a plain file: nothing was written")
+    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    if text is not None and ATTRIBUTES in text.splitlines():
+        return "present"
+    if not empty:
+        return "absent"
+    out = (text or "") + ("" if not text or text.endswith("\n") else "\n") + ATTRIBUTES + "\n"
+    path.write_bytes(out.encode("utf-8"))
+    return "written"
 
 
 def _descriptor(folder: Path, project: str, given: object) -> str:
@@ -251,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "clone":
             out = clone(a.project, Path(a.folder or a.project).resolve(), token=token, api=api)
             said = f"cloned {out['project']} into {out['folder']}" + (" (the project is empty)" if out["empty"] else f" at {out['commit'][:7]}")
+            if out["attributes"] == "written":
+                said += "\nwrote .gitattributes (project/** -text: Git keeps the model's bytes); your next push commits it"
             if out["descriptor"] == "written":
                 said += "\nwrote ginnung.json (the project had none yet); your next push commits it"
             elif out["descriptor"] == "missing":
