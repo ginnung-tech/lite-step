@@ -1,6 +1,8 @@
 """Where the photos are taken from (README "A run"): sampled like a person, from a seed.
 
-Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A pose whose
+Eye height, a distance band around the subject, a look-at target with jitter and a little roll. A capture may
+raise some of its photos (``high``: how many, and their eye height, as from a drone or a roof); they are spread
+round the ring and the total stays ``photos``. A pose whose
 image would not hold the whole subject (L0's board, L1's building) is drawn again, so every planned photo
 sees all of it (L0 tests conventions, not coverage).
 """
@@ -29,6 +31,8 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
     outline = S.subject_outline(spec)
     middle = S.subject_middle(spec)   # L0: the origin; L1: the blocks' middle (the figure beside them does not move it)
     n = cfg["photos"]
+    high = cfg.get("high")
+    raised = {int((k + 0.5) * n / high["photos"]) for k in range(high["photos"])} if high else set()
     cams = []
     for i in range(n):
         for _ in range(200):
@@ -37,7 +41,7 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
             else:
                 az = rng.uniform(0, 2 * np.pi)
             d = rng.uniform(*cfg["distance"])
-            eye = rng.uniform(*cfg["eyeHeight"])
+            eye = rng.uniform(*(high["eyeHeight"] if i in raised else cfg["eyeHeight"]))
             c = middle + np.array([d * np.cos(az), d * np.sin(az), eye])
             target = middle + np.array([*rng.normal(0.0, cfg["targetJitter"], 2), cfg.get("targetHeight", 0.0)])
             R = se3.look_at(c, target) @ se3.so3_exp([0.0, 0.0, np.radians(rng.normal(0.0, cfg["rollDeg"]))])

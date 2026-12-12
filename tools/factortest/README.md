@@ -187,8 +187,9 @@ Two spheres that run into each other ([`scenes/L4.json`](scenes/L4.json), `spher
 `uniform`): a dome of radius 78.5 m (157 m across, the size of the largest spherical venue) and a ball of radius
 30 m, placed so their ground circles overlap at any drawn fraction. Each has 30 to 70% of its height above ground,
 drawn per seed (the first sphere draws as L3's did). The figure "1" is 8 m tall (`scaleFigure.scale`: every size
-times 8), so it still reads at 300 m. Photos are from eye height 280 to 420 m out, so the ground shadows are thin
-slivers: north comes as much from the shading and from the dome's shadow on the ball. The truth (`scene.json`
+times 8), so it still reads at 300 m. Photos are 280 to 420 m out. C1's ten are seven from eye height and three
+from 60 to 140 m up, spread round the ring (`capture.C1.high`: as from a drone or a roof, looking down onto each
+ground circle). From eye height the ground shadows are thin slivers: north comes as much from the shading and from the dome's shadow on the ball. The truth (`scene.json`
 `spheres`) is each centre, radius and fraction; the projection check leaves out a sphere's points that lie inside
 the other. The spec sets the camera's far plane (`image.far`), the shadow's reach (`sun.shadowMaxDistance`) and
 the shadow check's band (`shadowCheck`: a ground pixel there is metres long).

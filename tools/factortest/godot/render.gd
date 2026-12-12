@@ -118,6 +118,13 @@ func _build(world: Node3D) -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
+	# A drone sees past the ground's edge: the sky's lower half takes the ground's colour there (ground.skyBelow,
+	# sRGB 0..1), so the edge melts into the horizon. It lights the scene from below too, so it is opt-in.
+	var below: Variant = job["ground"].get("skyBelow")
+	if below != null:
+		var c := Color(float(below[0]), float(below[1]), float(below[2]))
+		sm.ground_bottom_color = c
+		sm.ground_horizon_color = c
 	sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -171,6 +178,31 @@ func _build(world: Node3D) -> void:
 	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var gp := PlaneMesh.new()
 	gp.size = Vector2(float(g["size"]), float(g["size"]))
+	# A ground seen from a drone: the fine tiles average to grey a few hundred metres off, so a second noise,
+	# tiled coarsely, is multiplied in (its own seed and UV2), and it still has features from 300 m up.
+	if g.has("coarseTiles"):
+		var coarse_noise := FastNoiseLite.new()
+		coarse_noise.seed = int(g["seed"]) + 7919
+		coarse_noise.frequency = float(g["frequency"])
+		coarse_noise.fractal_octaves = 5
+		var coarse := NoiseTexture2D.new()
+		coarse.width = int(g["texturePx"])
+		coarse.height = int(g["texturePx"])
+		coarse.seamless = true
+		coarse.generate_mipmaps = true
+		coarse.noise = coarse_noise
+		# Faint: it darkens by at most a quarter, so no patch of it reads as a shadow.
+		var ramp := Gradient.new()
+		ramp.set_color(0, Color(0.75, 0.75, 0.75))
+		ramp.set_color(1, Color(1.0, 1.0, 1.0))
+		coarse.color_ramp = ramp
+		await coarse.changed
+		gm.detail_enabled = true
+		gm.detail_albedo = coarse
+		gm.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+		gm.detail_uv_layer = BaseMaterial3D.DETAIL_UV_2
+		gm.uv2_scale = Vector3(float(g["coarseTiles"]), float(g["coarseTiles"]), 1.0)
+		gp.add_uv2 = true
 	gp.material = gm
 	var ground := MeshInstance3D.new()
 	ground.name = "ground"
