@@ -29,7 +29,7 @@
     "width": 1280,
     "height": 960,
     "fovY": 50.0,
-    "far": 3000.0
+    "far": 25000.0
   },
   "geo": {
     "latitude": 56.1572,
@@ -40,10 +40,13 @@
     "note": "the place the sun is computed for; headingDeg is the compass bearing of the project's +Y (truth only)"
   },
   "ground": {
-    "size": 1600.0,
+    "size": 20000.0,
     "texturePx": 1024,
-    "tiles": 320,
-    "frequency": 0.02
+    "tiles": 4000,
+    "coarseTiles": 50,
+    "frequency": 0.02,
+    "skyBelow": [0.7, 0.7, 0.7],
+    "note": "20 km so a drone's horizon is ground: 5 m fine tiles, a coarse noise every 400 m multiplied in, the sky's lower half in the ground's grey"
   },
   "sun": {
     "time": "2026-06-21T18:00:00+02:00",
@@ -165,6 +168,14 @@
       "targetHeight": 35.0,
       "rollDeg": 1.5,
       "azimuth": "around",
+      "high": {
+        "photos": 3,
+        "eyeHeight": [
+          80.0,
+          200.0
+        ],
+        "note": "three of the ten from a drone, 80 to 200 m up: they see down onto each sphere's ground circle"
+      },
       "note": "at most 10 photos of evidence, spread wide in azimuth"
     },
     "C2": {
@@ -184,7 +195,7 @@
     }
   },
   "handoff": {
-    "about": "Photos of two objects on the ground, taken walking round them.",
+    "about": "Photos of two objects on the ground, some taken walking round them and some from a drone.",
     "clockSigmaS": 60,
     "geoSigmaDeg": 0.001
   },

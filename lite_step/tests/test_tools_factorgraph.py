@@ -705,6 +705,27 @@ class SceneL4(unittest.TestCase):
         self.assertAlmostEqual(stem["max"][2], 8.0)
         self.assertEqual(S.figure_drawing(S.load("L4"))["heightM"], 8.0)
 
+    def test_three_of_ten_photos_are_from_a_drone_and_the_rest_are_drawn_as_before(self):
+        import copy
+
+        from tools.factortest import capture as C
+        from tools.factortest import scene as S
+        spec = S.load("L4")
+        for seed in range(3):
+            cams = C.plan(spec, "C1", seed)
+            self.assertEqual(len(cams), 10)
+            up = [i for i, c in enumerate(cams) if c["c"][2] > 2.0]
+            self.assertEqual(up, [1, 5, 8])   # spread round the ring
+            for i in up:
+                self.assertTrue(80.0 <= cams[i]["c"][2] <= 200.0)
+            flat = copy.deepcopy(spec)
+            del flat["capture"]["C1"]["high"]
+            ground = C.plan(flat, "C1", seed)
+            for i, (a, b) in enumerate(zip(cams, ground)):
+                np.testing.assert_allclose(a["c"][:2], b["c"][:2], atol=1e-9)   # same azimuth and distance
+                if i not in up:
+                    np.testing.assert_allclose(a["R"], b["R"], atol=1e-12)
+
 
 class Suite(unittest.TestCase):
     def test_a_seed_given_twice_is_refused(self):

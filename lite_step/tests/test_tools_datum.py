@@ -384,3 +384,24 @@ def test_a_stale_source_is_named_before_an_engine_starts():
     assert stdio_engine.stale_source(_FakeGn("0.27", None), Path("x")) is None
     said = stdio_engine.stale_source(_FakeGn("0.25", None), Path("datum-src"))
     assert "0.25" in said and "0.26" in said and "git -C datum-src pull" in said
+
+
+def test_slides_are_the_presentations_views_in_order(tmp_path):
+    root = tmp_path / "deck"
+    (root / "project" / "presentations").mkdir(parents=True)
+    (root / "project" / "presentations" / "main.json").write_text(json.dumps(
+        {"presentation": "1.0", "slides": [{"view": "photo-01"}, {"view": "overview"}]}), encoding="utf-8")
+    assert cli.presentation_views(root, "main") == ["photo-01", "overview"]
+    with pytest.raises(ValueError, match="no presentation 'other'"):
+        cli.presentation_views(root, "other")
+
+
+def test_factortest_renders_only_with_a_datum_that_has_stage_render(tmp_path):
+    from tools.factortest import render as R
+    src = fake_source(tmp_path / "datum")
+    locate.write_config(Datum(kind="source", path=src, godot=fake_godot(tmp_path)))
+    with pytest.raises(RuntimeError, match="has no stage.render"):
+        R.datum()
+    (src / "engine" / "control").mkdir(parents=True)
+    (src / "engine" / "control" / "stage_render.gd").write_text("", encoding="utf-8")
+    assert R.datum().path == src

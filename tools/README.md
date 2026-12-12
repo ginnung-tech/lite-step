@@ -9,7 +9,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Simulations](sim/)**: run a simulation on a compiled model (a built-in egress solver, or your own solver in any language), check the result and keep it in the project for the Ginnung native app to play.
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
-- **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph that GTSAM solves, with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Godot, against their known truth, with a rubber-ducky review of every run.
+- **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph that GTSAM solves, with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Ginnung Datum, against their known truth, with a rubber-ducky review of every run.
 - **[Duck](duck/)**: the rubber ducky flow. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
 
 ---
@@ -804,7 +804,20 @@ lite-step render output.ifc               # render_north.png ... render_iso.png 
 lite-step render output.ifc --sides iso top --size 1600 --out renders
 lite-step datum open                      # show the project around this folder in the Datum window
 lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
+lite-step datum slides review/deck --out review/datum   # every slide of a presentation as Datum draws it
 ```
+
+**Pictures come from Datum.** Every picture a workflow makes or looks at is drawn by this computer's Datum, so
+what an agent checks is what a person sees in the app:
+
+- a model's views: `lite-step render`;
+- a presentation's slides, the rubber-ducky flow's included: `lite-step datum slides <project> --out <folder>` opens
+  the project in Datum, shows each slide's view and captures it, with the model, the evidence layers and the slide's
+  marks (`01-<view>.png`, ...). Look at these rather than pictures drawn another way;
+- the factor test harness's photos: `tools/factortest` sends each job to Datum (`stage.render`, native-control 0.46);
+- measuring: `tools/survey` senses through Datum's `sense`.
+
+They reach the Datum on port 8765 (the one `lite-step datum open` and VS Code use) and start it when none runs.
 
 - **What is in each picture:** `render_<side>.elements.json` is the capture's own list (native-control `capture`):
   the elements in view, closest first, at most 100 (`elementsTotal`, `elementsTruncated`), each with `distanceMm`,

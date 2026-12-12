@@ -8,7 +8,7 @@ Two halves, kept apart:
   covariance. Every solve is a version: a hash of the evidence set and the settings. A **run** means "model this scene
   using the factor graph approach": evidence in, solved graph out. The factor graph never sees the true scene.
 - **The factor test harness** (this folder) checks the factor graph against scenes whose truth is known. For each **test
-  scene** `L<x>` it builds the scene in Godot, plans where photos are taken, renders them and adds noise. It hands the
+  scene** `L<x>` it builds the scene in Datum, plans where photos are taken, renders them and adds noise. It hands the
   factor graph an evidence file, then measures the resulting graph against the original model. Only the harness knows
   the truth.
 
@@ -18,7 +18,7 @@ graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches an
 
 ## Setting up
 
-You need Python 3.11 or later with the packages below, plus a Godot 4 build.
+You need Python 3.11 or later with the packages below, plus Ginnung Datum (below).
 
 **Python.** Everything installs with pip, on Windows, macOS and Linux:
 
@@ -35,9 +35,11 @@ workflows and the tests (`tools/factorgraph/gtsam_reference.py`, `pip install -e
 the test `AgainstGtsam` holds `lm.py` to GTSAM on the same graphs where GTSAM is installed (CI, Linux) and skips
 elsewhere.
 
-**Godot.** Set `GODOT_BIN` to a Godot 4 binary. On Windows use the `_console.exe` build, so its output is captured.
-Godot renders in a window: a headless Godot cannot render. Keep `GODOT_BIN` set even when every render is cached:
-the cache is keyed by it (below).
+**Datum.** The photos are rendered by Ginnung Datum, the engine that shows the model, its evidence and its
+presentations, so a test photo and a slide come from the same camera. `lite-step datum setup` chooses this
+computer's Datum (a local Datum source for now; the app comes with Datum's releases). The harness sends each job
+to that Datum on its control port (8765), with `stage.render`, and starts it the way `lite-step datum open` does when
+none runs.
 
 Run every command from the repository root, by path: `python tools/factortest/cli.py ...`.
 
@@ -63,10 +65,9 @@ whether `tools/` had uncommitted changes), the render set, the evidence hash, th
 ## Rendering and the cache
 
 Renders are cached in `.cache/renders/`. A render set's key is the scene spec, the harness's rendering code
-(`render.gd`, `project.godot`, `render.py`, `scene.py`, `capture.py`, `../factorgraph/se3.py`) and the Godot build
-(the name and size of `GODOT_BIN`). Change any of these and the photos are rendered again. Leave `GODOT_BIN` unset
-and the key matches no cached set while rendering is impossible: the command fails ("GODOT_BIN is not set") until
-it is set again. Everything else, the factor graph included, runs on the cached renders.
+(`render.py`, `scene.py`, `capture.py`, `../factorgraph/se3.py`, `../factorgraph/sun.py`), Datum's renderer of the
+stage (`engine/control/stage_render.gd` in the Datum source) and its Godot build (name and size). Change any of
+these and the photos are rendered again. Everything else, the factor graph included, runs on the cached renders.
 
 The projection check is cached beside its render set, keyed by `projection.py`, `scene.py`,
 `../factorgraph/frontend.py` and `../factorgraph/se3.py`: a front-end change runs the check again (it is quick; the
@@ -151,7 +152,7 @@ wrong clock. `python tools/factortest/cli.py shadow-check --level L3 --variant t
 time with the shadow off (their ratio is the rendered shadow, whatever the texture) and compares it with the
 sphere's shadow in closed form: it reports where the rendered edge sits against the true one (`edgeOffsetM`) and
 the clock offset that fits the rendered shadow best (`bestClockS`, at most 20 s to pass). With Godot's defaults
-the edge sat 2 cm in (89 s). `render.gd` now uses one orthogonal shadow map (16384, over `shadowMaxDistance`,
+the edge sat 2 cm in (89 s). Datum's `stage.render` uses one orthogonal shadow map (16384, over `shadowMaxDistance`,
 60 m), a hard filter and no normal bias (it moves the lookup along the receiver's normal: 0.6 still put the edge
 5 mm in). Acne needs no bias either: the ground casts no shadow and every other mesh casts from its back faces only,
 through a shadow-only twin with its front faces culled (L3: the edge within 1 mm, 6 s, 0.998 of ground pixels
@@ -187,11 +188,14 @@ Two spheres that run into each other ([`scenes/L4.json`](scenes/L4.json), `spher
 `uniform`): a dome of radius 78.5 m (157 m across, the size of the largest spherical venue) and a ball of radius
 30 m, placed so their ground circles overlap at any drawn fraction. Each has 30 to 70% of its height above ground,
 drawn per seed (the first sphere draws as L3's did). The figure "1" is 8 m tall (`scaleFigure.scale`: every size
-times 8), so it still reads at 300 m. Photos are from eye height 280 to 420 m out, so the ground shadows are thin
-slivers: north comes as much from the shading and from the dome's shadow on the ball. The truth (`scene.json`
+times 8), so it still reads at 300 m. Photos are 280 to 420 m out. C1's ten are seven from eye height and three
+from 60 to 140 m up, spread round the ring (`capture.C1.high`: as from a drone or a roof, looking down onto each
+ground circle). From eye height the ground shadows are thin slivers: north comes as much from the shading and from the dome's shadow on the ball. The truth (`scene.json`
 `spheres`) is each centre, radius and fraction; the projection check leaves out a sphere's points that lie inside
 the other. The spec sets the camera's far plane (`image.far`), the shadow's reach (`sun.shadowMaxDistance`) and
-the shadow check's band (`shadowCheck`: a ground pixel there is metres long).
+the shadow check's band (`shadowCheck`: a ground pixel there is metres long). For the drone the ground is 20 km
+across, with a faint coarse noise multiplied in (`ground.coarseTiles`: the 5 m tiles average to grey from 300 m
+up) and the sky's lower half in the ground's grey (`ground.skyBelow`), so its edge melts into the horizon.
 
 ```bash
 python tools/factortest/cli.py render --level L4 --variant textured --capture C1 --seeds 0
@@ -271,6 +275,10 @@ committed, as Datum opens a repository only at a commit) that Ginnung Datum play
 did not compile, over the test scene's true model ([`scenes/L0_model.py`](scenes/L0_model.py)). The deck needs
 `lite_step` importable to compile a model.
 
+Look at the slides as Datum draws them: `python -m lite_step datum slides <run>/review/deck --out <run>/review/datum`
+captures each slide in the Datum on port 8765 (the model, the photo and the slide's marks), as the person will see
+it. `review/slides/*.png` are the review's own drafts of the same pictures.
+
 **Take one last look at every slide's picture before you accept a run.** Check that:
 
 - the circles sit on the marker corners;
@@ -294,8 +302,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `scenes/L0.json`, `scenes/L0_model.py` | Test scene L0: its spec (board, ground, sun, captures, control points, noise) and its original model |
 | `scene.py` | The board picture, the true marker corners, the control points |
 | `capture.py` | Where the photos are taken from, and K (OpenCV pixels: the centre of the top-left pixel is (0, 0)) |
-| `godot/render.gd` | Builds the scene, renders every photo, and reports Godot's own camera transforms and `unproject_position` |
-| `render.py` | Runs Godot. Writes `cameras.json` (K, `T_project_cam` in OpenCV's camera frame) and `scene.json` (`T_project_godot`) |
+| `render.py` | Writes the job and has Datum draw it (`stage.render`: the scene built, every photo rendered, Datum's own camera transforms and `unproject_position` reported). Writes `cameras.json` (K, `T_project_cam` in OpenCV's camera frame) and `scene.json` (`T_project_godot`) |
 | `projection.py` | The projection check |
 | `noise.py` | Noise tiers |
 | `evaluate.py` | The metrics of one run, and the pooled NEES |

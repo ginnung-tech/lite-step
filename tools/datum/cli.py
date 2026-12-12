@@ -33,6 +33,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -399,6 +400,58 @@ def _open_cmd(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def presentation_views(root: Path, name: str) -> list[str]:
+    """The views of a project's presentation, slide by slide (``project/presentations/<name>.json``, layout 2;
+    ``model/presentations/<name>.json``, layout 1)."""
+    for folder in ("project", "model"):
+        f = root / folder / "presentations" / f"{name}.json"
+        if f.is_file():
+            doc = json.loads(f.read_text(encoding="utf-8"))
+            views = [s["view"] for s in doc.get("slides", []) if isinstance(s, dict) and isinstance(s.get("view"), str)]
+            if not views:
+                raise ValueError(f"{f} has no slides")
+            return views
+    raise ValueError(f"no presentation '{name}' in {root} (project/presentations/{name}.json)")
+
+
+def _slides_cmd(a: argparse.Namespace) -> int:
+    """Every slide of a presentation as Datum draws it: the project opened in this computer's Datum, each slide's
+    view shown by name and captured (the model, its layers and the slide's marks, all drawn by Datum)."""
+    d = _chosen(a)
+    if d is None:
+        return EXIT_UNAVAILABLE
+    root = project_root(Path(a.target).expanduser().resolve())
+    if root is None:
+        print(f"error: no project at or above {a.target}", file=sys.stderr)
+        return EXIT_UNAVAILABLE
+    try:
+        views = presentation_views(root, a.name)
+        ensure_running(d, a.port)
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_FAILED
+    out = Path(a.out).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    w, h = (int(v) for v in a.size.lower().split("x"))
+    steps = [["open", str(root)]]
+    for i, view in enumerate(views):
+        steps.append(["view", "set", "--name", view])
+        steps.append(["capture", "--w", str(w), "--h", str(h), "--passes", "rgb", "--out", str(out / f"{i + 1:02d}-{view}")])
+    for step in steps:
+        r = datum_cli(d, [*step, "--port", str(a.port), "--json"], timeout=600)
+        if r.returncode != 0:
+            print(f"error: Datum refused `{' '.join(step[:3])}`: {r.stderr.strip()[-2000:]}", file=sys.stderr)
+            return EXIT_FAILED
+        if step[0] == "capture":
+            shot = json.loads(r.stdout)
+            target = out / (Path(step[-1]).name + ".png")
+            shutil.move(shot["files"]["rgb"], target)
+            shutil.rmtree(step[-1], ignore_errors=True)
+            print(target)
+    print(f"{len(views)} slide(s) of '{a.name}' drawn by Datum in {out}")
+    return EXIT_OK
+
+
 def stale_layout_hint(step: list[str], stderr: str, d: Datum) -> Optional[str]:
     """When a Datum older than the ``project/`` layout refuses a project in it, say so: it answers "no
     model/output.py", which reads like a broken project when the Datum is what is old."""
@@ -440,7 +493,7 @@ def render_parser(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="lite-step datum", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True, metavar="setup|status|render|open")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="setup|status|render|open|slides")
     s = sub.add_parser("setup", help="choose the Datum to use")
     s.add_argument("--source", help="a local Datum source (a clone of ginnung-tech/datum-source)")
     s.add_argument("--godot", help="the Godot build the source runs on (default $GODOT_BIN)")
@@ -457,6 +510,13 @@ def main(argv: list[str]) -> int:
     o.add_argument("--play", metavar="RUN", help="then play this simulation result (its run id)")
     o.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
     o.set_defaults(fn=_open_cmd)
+    sl = sub.add_parser("slides", help="every slide of a presentation as Datum draws it, as PNGs")
+    sl.add_argument("target", nargs="?", default=".", help="the project folder (default: the one around here)")
+    sl.add_argument("--name", default="main", help="the presentation (default main)")
+    sl.add_argument("--out", required=True, help="the folder for the pictures (01-<view>.png, ...)")
+    sl.add_argument("--size", default="1600x1000", help="the pictures' size, WxH (default 1600x1000)")
+    sl.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
+    sl.set_defaults(fn=_slides_cmd)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
