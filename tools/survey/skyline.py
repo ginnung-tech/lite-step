@@ -1,0 +1,282 @@
+"""A photo's skyline, how clearly it stands, and a camera found from it.
+
+    python -m tools.survey skyline --image P [--model output.ifc] [--eye 1.2,3.0] --out DIR
+
+**The skyline** is, per column, the first pixel from the top that is not sky. Sky is what is connected to the
+top edge and changes slowly: grown from the top row, pixel to pixel, while the colour changes little.
+What is not sky must stand on the ground (reach the bottom edge); speckle in the sky is sky.
+
+**How clearly it stands** decides whether a detector may be believed there. Per column the colour step across
+the skyline (CIE Lab, 4 px above against 4 px below) gives ``definition``: ``clear`` (a dark body on a bright
+sky), ``soft`` or ``camouflaged`` (a white shell under a white sky). These are the same words a trace carries
+(``tools.survey.trace``), so a detected skyline takes the same sigma multipliers. A photo whose top tenth is not
+mostly sky has no skyline to trust, and neither has one whose sky ran through a faint horizon down to the
+picture's foot (``leaked``). ``separable`` is false for both: trace it by eye or ask the person.
+
+**What it cannot tell.** A body as pale as the sky behind it does not stop the growth: the skyline passes
+below it and still reads ``clear`` where it meets the ground. Nothing here detects that. Look at
+``skyline-check.png`` before any use: the line must run along the subject's own top.
+The thresholds (``STEP_CLEAR``, ``STEP_SOFT``) are not calibrated against a known scene: a factor made from a
+detected skyline is ``kind="uncalibrated"``.
+
+**A camera from the skyline** (``search``): for a photo nobody placed. The camera is taken to stand level and
+unrolled (a person, a tripod, a hovering drone with the horizon level): bearing round the model, eye height,
+distance, pan, the lens's vertical shift and the focal length. Every camera on a grid round the model is
+scored by its skyline against the photo's, the best twelve that are not neighbours are refined, the best four
+of those refined again on all the model's points. A self-test recovers known cameras' bearing within about 2
+degrees; distance and focal length trade against each other and are not found separately. The model's ground
+(below ``ground_m``) is left out: a plaza's edge fits any horizon. The result says how far the runner-up was
+(``runnerUp``): near 1 means another camera fits as well, and the photo does not place itself.
+
+It answers "where was this taken from, roughly, given the model", for a first camera before points or an
+outline refine it. It is never a measure of the model: a free camera hides the model's error.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+WORK_W = 640          # the sky mask's working width
+FIT_W = 320           # the camera search's working width
+MIN_TOP_SKY = 0.9     # a skyline is trusted only when this share of the picture's top tenth is sky
+LEAK_ROW = 0.9        # ... and its median row is above this share of the height (below: the sky leaked to the ground)
+STEP_CLEAR = 25.0     # Lab colour step across the skyline: at least this is "clear"
+STEP_SOFT = 10.0      # at least this is "soft"; less is "camouflaged"
+CAP = 0.06            # a column's cost is capped at this share of the picture's height
+
+
+def read(path):
+    import cv2
+    img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError(f"not a picture: {path}")
+    return img
+
+
+def sky_mask(img, *, step: float = 3.0):
+    """``(sky, scale)``: the sky at ``WORK_W`` px wide, and that picture's scale to the photo.
+
+    Grown from the top row, pixel to neighbouring pixel, while the colour (CIE Lab, blurred) changes by less than
+    ``step`` per pixel: a sky's gradient to the horizon passes, an edge stops it."""
+    import cv2
+    h, w = img.shape[:2]
+    s = WORK_W / w
+    small = cv2.resize(img, (WORK_W, max(8, round(h * s))), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(cv2.GaussianBlur(small, (0, 0), 1.5), cv2.COLOR_BGR2LAB)
+    hh, ww = lab.shape[:2]
+    m = np.zeros((hh + 2, ww + 2), np.uint8)
+    for x in range(0, ww, max(1, ww // 64)):
+        if not m[1, x + 1]:
+            cv2.floodFill(lab, m, (x, 0), 0, (step,) * 3, (step,) * 3, 4 | cv2.FLOODFILL_MASK_ONLY | (1 << 8))
+    solid = cv2.morphologyEx((m[1:-1, 1:-1] == 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, comp = cv2.connectedComponents(solid, connectivity=8)
+    grounded = np.unique(comp[-1][comp[-1] > 0])
+    return ~np.isin(comp, grounded), s
+
+
+def skyline(img) -> dict:
+    """``{"v": per column of the working picture, in the photo's pixels (NaN where none), "scale", "sky",
+    "separable", "topSkyShare", "definition": per column, "shares": {clear, soft, camouflaged}}``."""
+    import cv2
+    sky, s = sky_mask(img)
+    hh, ww = sky.shape
+    first = np.argmin(sky, axis=0).astype(float)
+    to_foot = sky.all(axis=0)
+    none = to_foot | ~sky[0]
+    first[none] = np.nan
+    small = cv2.resize(img, (ww, hh), interpolation=cv2.INTER_AREA)
+    grey = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    step = np.abs(np.diff(cv2.GaussianBlur(grey, (0, 0), 1.0), axis=0))
+    lab = cv2.cvtColor(cv2.GaussianBlur(small, (0, 0), 1.0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    definition = np.full(ww, "", dtype=object)
+    for x in np.flatnonzero(~none):
+        r = int(first[x])
+        seg = step[r: min(r + 8, hh - 1), x]      # the flood stops a few pixels before the edge: go to the step
+        if len(seg):
+            r = r + int(np.argmax(seg))
+            first[x] = r + 0.5
+        above, below = lab[max(0, r - 4): max(1, r), x], lab[min(hh - 1, r + 1): min(hh, r + 5), x]
+        d = float(np.linalg.norm(above.mean(0) - below.mean(0)))
+        definition[x] = "clear" if d >= STEP_CLEAR else "soft" if d >= STEP_SOFT else "camouflaged"
+    have = definition != ""
+    shares = {k: (float((definition[have] == k).mean()) if have.any() else 0.0) for k in ("clear", "soft", "camouflaged")}
+    top = float(sky[: max(2, hh // 10)].mean())
+    # sky that reaches the picture's foot came through a horizon too faint to stop it (haze over pale ground)
+    leaked = bool(to_foot.mean() > 0.5 or (have.any() and np.nanmedian(first) > LEAK_ROW * hh))
+    return {"v": first / s, "scale": s, "sky": sky, "separable": bool(top >= MIN_TOP_SKY and not leaked),
+            "leaked": leaked, "topSkyShare": top,
+            "definition": definition, "shares": shares}
+
+
+# -- a camera from the skyline ------------------------------------------------------------------------------------
+
+def level_camera(p, centre, size):
+    """``(R world to camera, c, f px, shift px)`` of a level, unrolled camera: bearing (deg round ``centre``), eye
+    height (m), distance (m), pan (deg), vertical shift (share of the height), focal length (share of the width)."""
+    az, height, dist, pan, shift, f = p
+    a = np.radians(az)
+    c = np.array([centre[0] + dist * np.cos(a), centre[1] + dist * np.sin(a), height])
+    z = np.array([centre[0] - c[0], centre[1] - c[1], 0.0])
+    z /= np.linalg.norm(z)
+    b = np.radians(pan)
+    z = np.array([z[0] * np.cos(b) - z[1] * np.sin(b), z[0] * np.sin(b) + z[1] * np.cos(b), 0.0])
+    x = np.cross(z, [0, 0, 1.0])
+    return np.stack([x, np.cross(z, x), z]), c, f * size[0], shift * size[1]
+
+
+def point_skyline(P, p, centre, size) -> np.ndarray:
+    """The skyline of points (N x 3) through a level camera: per column the highest point's row, NaN where none."""
+    w, h = size
+    R, c, f, sh = level_camera(p, centre, size)
+    q = (P - c) @ R.T
+    q = q[q[:, 2] > 0.5]
+    u = q[:, 0] / q[:, 2] * f + w / 2
+    v = q[:, 1] / q[:, 2] * f + h / 2 + sh
+    ok = (u >= 0) & (u < w)
+    top = np.full(w, np.inf)
+    np.minimum.at(top, u[ok].astype(int), v[ok])
+    top[~np.isfinite(top)] = np.nan
+    return np.clip(top, 0, None)
+
+
+def surface_points(V, T, n: int = 250000, seed: int = 0) -> np.ndarray:
+    """The vertices and points spread over the triangles by area, so every column has some of the skin in it."""
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    rng = np.random.default_rng(seed)
+    i = rng.choice(len(T), n, p=area / area.sum())
+    u, v = rng.random(n), rng.random(n)
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    return np.concatenate([V, a[i] + u[:, None] * (b[i] - a[i]) + v[:, None] * (c[i] - a[i])])
+
+
+def _cost(p, P, centre, size, photo, eye):
+    if not (20.0 < p[2] < 3000 and 0.4 < p[5] < 4 and eye[0] <= p[1] <= eye[1] and abs(p[4]) < 0.6 and abs(p[3]) < 40):
+        return 1.0
+    top = point_skyline(P, p, centre, size)
+    have = np.isfinite(photo)
+    d = np.abs(top - photo) / size[1]
+    d = np.where(np.isfinite(top), np.minimum(d, CAP), CAP)       # no model in a column the photo has: the cap
+    return float(d[have].mean() / CAP)
+
+
+def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> dict:
+    """The level camera whose skyline of ``points`` (the model's skin, m, z up) best matches ``photo_v`` (the
+    photo's skyline, one row per column of a ``size = (w, h)`` picture, NaN where none).
+
+    Returns ``{"pose": [bearing, eye, distance, pan, shift, focal], "cost", "medianPx", "p90Px", "matchedShare",
+    "runnerUp": the next best camera's cost over the best's (from another bearing or distance), "centre"}``."""
+    from scipy.optimize import minimize
+    P = np.asarray(points, float)
+    centre = (P.min(0) + P.max(0)) / 2
+    span = float(np.linalg.norm(P.max(0) - P.min(0)))
+    P = P[P[:, 2] > ground_m]
+    coarse, scan = P[:: max(1, len(P) // 60000)], P[:: max(1, len(P) // 20000)]
+    have = np.isfinite(photo_v)
+    e0 = float(np.clip(1.7, *eye))
+    grid = []
+    for az in range(0, 360, 5):
+        for k in (0.5, 0.8, 1.2, 1.8, 2.7):
+            for pan in (-16, -8, 0, 8, 16):
+                for f in (0.6, 0.9, 1.3, 1.9):
+                    p = [az, e0, span * k, pan, 0.0, f]
+                    top = point_skyline(scan, p, centre, size)
+                    gap = (photo_v - top)[have & np.isfinite(top)]
+                    if len(gap) < 0.3 * have.sum():
+                        continue
+                    p[4] = float(np.clip(np.median(gap) / size[1], -0.55, 0.55))
+                    grid.append((_cost(p, scan, centre, size, photo_v, eye), tuple(p)))
+    if not grid:
+        raise ValueError("no camera on the grid sees the model where the photo has a skyline")
+    grid.sort(key=lambda t: t[0])
+
+    def apart(s, t):
+        return abs((s[0] - t[0] + 180) % 360 - 180) > 10 or abs(np.log(s[2] / t[2])) > 0.3
+    starts = []
+    for _, s in grid:
+        if all(apart(s, t) for t in starts):
+            starts.append(s)
+        if len(starts) == 12:
+            break
+    step = np.diag([4, 0.3, span * 0.1, 3, 0.05, 0.12])
+    first = []
+    for s in starts:
+        r = minimize(_cost, s, args=(coarse, centre, size, photo_v, eye), method="Nelder-Mead",
+                     options={"maxiter": 300, "xatol": 0.05, "fatol": 1e-4,
+                              "initial_simplex": np.array(s) + np.vstack([np.zeros(6), step])})
+        first.append((float(r.fun), r.x))
+    first.sort(key=lambda t: t[0])
+    done = []
+    for _, x in first[:4]:
+        r = minimize(_cost, x, args=(P, centre, size, photo_v, eye), method="Nelder-Mead",
+                     options={"maxiter": 900, "xatol": 0.01, "fatol": 1e-6})
+        done.append((float(r.fun), r.x))
+    done.sort(key=lambda t: t[0])
+    cost, x = done[0]
+    others = [c for c, y in done[1:] + first[4:] if apart(y, x)]
+    top = point_skyline(P, x, centre, size)
+    d = np.abs(top - photo_v)
+    ok = np.isfinite(d) & (d <= CAP * size[1])
+    return {"pose": [float(v) for v in x], "cost": cost, "centre": centre.tolist(),
+            "medianPx": float(np.median(d[ok])) if ok.any() else None,
+            "p90Px": float(np.percentile(d[ok], 90)) if ok.any() else None,
+            "matchedShare": float(ok.sum() / max(1, have.sum())),
+            "runnerUp": float(min(others) / max(cost, 1e-9)) if others else None}
+
+
+def as_camera(pose, centre, size, photo_size) -> dict:
+    """A found pose as the graph's camera: ``{"R": camera to project (OpenCV axes), "c", "K"}`` at the photo's size."""
+    R, c, f, sh = level_camera(pose, centre, size)
+    k = photo_size[0] / size[0]
+    return {"R": R.T.tolist(), "c": c.tolist(),
+            "K": [[f * k, 0.0, photo_size[0] / 2], [0.0, f * k, photo_size[1] / 2 + sh * k], [0.0, 0.0, 1.0]]}
+
+
+def run(image, out, *, model=None, eye=(1.2, 3.0)) -> dict:
+    """Write ``skyline.json`` and ``skyline-check.png`` (the skyline coloured by definition) in ``out``; with a
+    model (an IFC) also the camera found from it and the model's skyline in the check picture."""
+    import cv2
+    img = read(image)
+    sk = skyline(img)
+    h, w = img.shape[:2]
+    cols = np.linspace(0, w - 1, len(sk["v"]))
+    res = {"image": str(image), "size": [w, h], "separable": sk["separable"], "leaked": sk["leaked"],
+           "topSkyShare": round(sk["topSkyShare"], 3),
+           "shares": {k: round(v, 3) for k, v in sk["shares"].items()},
+           "points": [[round(float(u), 1), round(float(v), 1), str(d)] for u, v, d in zip(cols, sk["v"], sk["definition"])
+                      if np.isfinite(v)],
+           "kind": "uncalibrated"}
+    pic = img.copy()
+    colour = {"clear": (60, 200, 60), "soft": (0, 200, 255), "camouflaged": (60, 60, 255)}
+    r = max(1, w // 640)
+    for u, v, d in res["points"]:
+        cv2.circle(pic, (int(u), int(v)), r, colour[d], -1)
+    if model is not None:
+        from .scene import Scene
+        sc = Scene.from_ifc(Path(model))
+        V, T = np.asarray(sc.vertices, float), np.asarray(sc.triangles)
+        V = V / 1000.0 if np.abs(V).max() > 5000 else V
+        size = (FIT_W, max(8, round(h * FIT_W / w)))
+        xs = np.linspace(0, len(sk["v"]) - 1, FIT_W).round().astype(int)
+        photo_v = sk["v"][xs] * FIT_W / w
+        if not sk["separable"]:
+            res["camera"] = None
+            res["why"] = "the sky does not stand apart from the subject in this photo: no camera from its skyline"
+        else:
+            P = surface_points(V, T)
+            found = search(P, photo_v, size, eye=eye)
+            found["camera"] = as_camera(found["pose"], found["centre"], size, (w, h))
+            res["camera"] = found
+            top = point_skyline(P[P[:, 2] > 0.5], found["pose"], np.asarray(found["centre"]), size) * w / FIT_W
+            for x, v in enumerate(top):
+                if np.isfinite(v):
+                    cv2.circle(pic, (int(x * w / FIT_W), int(v)), r, (255, 120, 0), -1)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "skyline.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    cv2.imencode(".png", pic)[1].tofile(str(out / "skyline-check.png"))
+    return res

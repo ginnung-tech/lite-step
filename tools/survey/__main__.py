@@ -199,6 +199,12 @@ def main(argv: list[str] | None = None) -> int:
     cor.add_argument("--out", help="with --as-trace: the file to write")
     cor.add_argument("--use", metavar="ID", help="mark it answered by a round")
     cor.add_argument("--round", type=int, help="with --use: the round")
+    sky = sub.add_parser("skyline", help="a photo's skyline, how clearly it stands (clear, soft, camouflaged) and, "
+                                         "with a model, a level camera found from it; writes skyline.json and a check picture")
+    sky.add_argument("--image", required=True)
+    sky.add_argument("--model", help="an IFC: also search the camera whose skyline of the model matches")
+    sky.add_argument("--eye", default="1.2,3.0", help="the camera's height range above the ground, m (a drone: 20,120)")
+    sky.add_argument("--out", required=True)
     trc = sub.add_parser("trace", help="a traced outline (owner and kind per stretch) snapped to the photo's edge by the "
                                        "one calibrated method; writes snapped.json and trace-check.png")
     trc.add_argument("--image", required=True)
@@ -261,9 +267,24 @@ def _dispatch(args, ap: argparse.ArgumentParser) -> int:
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
-                "wriggle-deck": _curved, "corrections": _corrections}
+                "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline}
     handler = handlers.get(args.cmd)
     return handler(args) if handler else _inspect(args, ap)
+
+
+def _skyline(args) -> int:
+    """Prints the summary (skyline.json and skyline-check.png are in --out). Exit 0 written, 2 could not run."""
+    from .skyline import run
+
+    try:
+        lo, hi = (float(v) for v in args.eye.split(","))
+        res = run(args.image, args.out, model=args.model, eye=(lo, hi))
+    except (ValueError, OSError, KeyError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    res.pop("points")
+    print(json.dumps(res))
+    return 0
 
 
 def _edges(args) -> int:

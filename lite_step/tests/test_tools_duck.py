@@ -318,3 +318,45 @@ def test_an_outline_names_its_elements_once_each():
     for refs in ([], ["a", "a"], [str(i) for i in range(201)]):
         with pytest.raises(DuckError, match="1 to 200 different"):
             outline(refs)
+
+
+def test_a_named_subject_is_outlined_wherever_the_model_shows_over_a_picture(tmp_path):
+    """A pale model over a pale photo is not to be seen: with the subject named, its outline is drawn by default."""
+    deck = Deck(tmp_path / "repo", title="Over the photos", now="2026-12-12T00:00:00Z")
+    photo = deck.layer("photos", "The photos").frame("v1", _picture(tmp_path / "v1.png"), PERSPECTIVE)
+    deck.frame("before", "Before the subject is named", through=photo, opacity=0.5)
+    deck.subject(["Shell", "Plinth"])
+    deck.frame("over", "The model over the photo", through=photo, opacity=0.5, notes=[note("the tip", px=(10, 20))])
+    deck.frame("own", "With an outline of its own", through=photo, opacity=0.5, notes=[outline(["Shell"], tone="load")])
+    deck.frame("alone", "The photo alone", through=photo, opacity=1.0, hide_model=True)
+    deck.write()
+    views = tmp_path / "repo/project/views"
+    kinds = lambda name: [(o["kind"], o.get("refs"), o.get("tone")) for o in _read(views / f"{name}.json")["ginnung"]["overlays"]]  # noqa: E731
+    assert kinds("before") == []
+    assert kinds("over") == [("outline", ["Shell", "Plinth"], "result"), ("callout", None, None)]
+    assert _read(views / "over.json")["ginnung"]["overlays"][0]["widthPx"] == 3.0
+    assert kinds("own") == [("outline", ["Shell"], "load")]
+    assert kinds("alone") == []
+
+
+def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(tmp_path):
+    deck = Deck(tmp_path / "repo", title="The flight", now="2026-12-12T00:00:00Z")
+    deck.subject(["Shell"])
+    layer = deck.layer("main-flight", "The main flight", kind="video")
+    R = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]            # looking +y, upright
+    K = [[500.0, 0.0, 150.0], [0.0, 500.0, 190.0], [0.0, 0.0, 1.0]]
+    frames = [{"id": f"{i:06d}", "picture": _picture(tmp_path / f"{i:06d}.png"), "R": R, "c": [float(i), -50.0, 10.0],
+               "K": K, "size": (300, 400)} for i in (0, 40)]
+    ids = deck.run_frames(layer, frames, title="Main flight, frame {id}")
+    deck.write()
+    assert ids == ["main-flight-000000", "main-flight-000040"]
+    item = _read(tmp_path / "repo/project/layers/main-flight/frames.json")["items"][1]
+    cam = item["camera"]
+    assert cam["viewPoint"] == [40.0, -50.0, 10.0] and cam["direction"] == [0.0, 1.0, 0.0] and cam["upVector"] == [0.0, 0.0, 1.0]
+    assert cam["principalPointPx"] == [150.0, 190.0]
+    assert cam["fieldOfView"] == pytest.approx(np.degrees(2 * np.arctan(200 / 500.0)))
+    view = _read(tmp_path / "repo/project/views/main-flight-000040.json")
+    assert view["title"] == "Main flight, frame 000040"
+    assert view["ginnung"]["overlays"][0]["kind"] == "outline"
+    with pytest.raises(DuckError, match="not square"):
+        deck.run_frames(layer, [{**frames[0], "id": "x", "K": [[500.0, 0, 150], [0, 460.0, 190], [0, 0, 1]]}])

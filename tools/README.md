@@ -448,6 +448,57 @@ and the model. `--as-trace` is for points read as a photo's true edge (a person'
 screen is a picture of the model and is never a trace. A file that breaks its contract is listed under `refused`
 with the place and the reason. Tests: `test_tools_survey_corrections.py`, against the contract's own fixtures.
 
+### A video run in the graph: one tie for all its frames
+
+A SLAM or multi-view pass gives a run's cameras in a frame and scale of its own: close to each other, loosely
+placed on the site. `tools/factorgraph/runs.py` puts that in the factor graph as it is:
+
+```python
+from tools.factorgraph import graph as G, runs
+keep = runs.pick_frames(centres, forwards, 12, target=subject_centre, min_deg=5)   # frames that add a direction
+cams = runs.add_run(graph, "main", {"R": R, "t": t, "scale": s}, [frames[i] for i in keep],
+                    tie_sigmas=runs.tie_sigma(pos_resid_m, rot_resid_deg, extent_m, shared_frames),
+                    member_sigma=(rot_rad, pos_m), source="cameras/alignment.json")
+```
+
+- `run_tie` (node, 7 numbers): site = scale x Exp(w) x run + t. `run_prior` holds it where the alignment put it,
+  with `tie_sigma` from that alignment's own residuals and extent (never divided by the frame count: neighbouring
+  frames share their error).
+- `run_member` (factor: tie, camera): a frame's camera sits where the tie puts the run's own camera, to within
+  the run's internal error. `add_run` returns the camera node ids (`<run>/<frame>`); every photo factor
+  (`reprojection`, `part_outline`, `horizon`) hangs on them as on a still's camera.
+- `run_point` (factor: tie, point): a point of the run's cloud is a named point of the graph.
+
+Twenty frames are twenty views of the shape and one statement about where the run is. Tests:
+`test_factorgraph_runs.py` (the frames move the one tie; they stay a run wherever it goes; one prior per run; a
+cloud's points follow the tie).
+
+### A cloud as few honest samples
+
+`tools/survey/cloud.py`: `read_ply`, then `surface_samples(points, cell_m=...)` gives one row per plan cell: the
+upper skin's height, its scatter as sigma (with a floor), the point count and `layers` (more than one: the cell
+holds the skin and something under or behind it). `to_run` takes site points back to their run's frame for
+`run_point` factors. A factor made from these rows is `kind="uncalibrated"`: the floor and the layering gap are
+not calibrated against a known scene. Tests: `test_tools_survey_cloud.py`.
+
+### Skyline: a photo's sky edge, how clear it is, and a camera from it
+
+```bash
+python -m tools.survey skyline --image P [--model output.ifc] [--eye 1.2,3.0] --out DIR
+```
+
+Writes `skyline.json` (the skyline's points, each `clear`, `soft` or `camouflaged` by the colour step across it:
+the words a trace's `definition` uses) and `skyline-check.png`. `separable` is false when the picture's top is
+not sky or the sky ran through a faint horizon to the picture's foot (`leaked`): then trace by eye or ask.
+It cannot tell a body as pale as its sky from the sky: look at the check picture before any use.
+
+With `--model`, a level camera is searched whose skyline of the model matches the photo's (bearing, eye
+height within `--eye`, distance, pan, vertical shift, focal length; a grid of 7,200 cameras, the best refined).
+For a photo nobody placed: a first camera, before points or an outline refine it. Known cameras come back
+within about 2 degrees of bearing; distance and focal length trade against each other. `runnerUp` near 1 means
+another camera fits as well. It is never a measure of the model: a free camera hides the model's error.
+Tests: `test_tools_survey_skyline.py`.
+
 ### Inspecting: a round of minions
 
 ```bash
@@ -1107,6 +1158,10 @@ deck.write()
   the picture's (`finding_notes`); a finding the record cannot place is counted and left off. A figure that exists only
   in prose is quoted with its file and said to be quoted. Never type a number, a point or a verdict into a story
   script, and never place a note by looking at the picture's colours.
+- `deck.subject(refs)` names the model's elements the deck is about: every later step that shows the model over a
+  picture (opacity below 1, the model not hidden) gets `outline(refs)` in the result tone, 3 px wide, unless the
+  step brings an outline of its own. `deck.run_frames(layer, frames)` adds one step per video frame through its
+  solved camera (`graph_camera(R, c, K, size)` turns a factor graph camera into a frame's survey camera).
 - What Datum would refuse (a pixel outside its picture, a second frame of one name, a camera of another kind) is
   refused when the frame is written. Needs Pillow and numpy; Datum 0.44 or later plays the result.
 
