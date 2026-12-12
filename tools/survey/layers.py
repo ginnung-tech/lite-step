@@ -826,17 +826,178 @@ def main_layer(args: Any, now: str) -> dict:
             "gate": record["gate"], "items": [i["id"] for i in done["layer"]["items"]]}
 
 
+#: what a scene from a finding shows around its elements, at least (metres): enough to see the element's
+#: neighbours and the measured surface beside it
+FINDING_MARGIN_M = 0.5
+#: a survey source's kind -> an evidence scene's `source.kind`; the rest (drawings, viewer screenshots, renders)
+#: are not evidence a scene can show (layers 1.0: video, lidar or photos)
+SCENE_KIND_OF_SOURCE = {"photo": "photos"}
+
+
+def _mm(v: float) -> str:
+    return f"{v:,.0f}".replace("-", "−")
+
+
+def _signed_mm(v: float) -> str:
+    return ("+" if v > 0 else "−" if v < 0 else "±") + f"{abs(v):,.0f}"
+
+
+def _box_of(scene: Any, refs: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """The model's bounds of the elements named (a finding names them by label: canonical name or GlobalId)."""
+    idx = [e.index for e in scene.elements if e.label in set(refs)]
+    missing = set(refs) - {scene.elements[i].label for i in idx}
+    if missing:
+        raise LayerError(f"the model has no element {', '.join(sorted(missing))}: was the finding measured on "
+                         "another model? Run it again on this one")
+    return scene.bounds_of(idx)
+
+
+def _on_plane(cam: Any, px: Sequence[float], point: np.ndarray) -> np.ndarray:
+    """The world point at pixel `px` on the plane through `point` square to the camera's view."""
+    from .camera import OrthoCamera, basis
+
+    _, _, fwd = basis(cam.direction, cam.up)
+    if isinstance(cam, OrthoCamera):
+        return cam.to_world([px], depth_m=float(point @ fwd))[0]
+    origin, d = cam.ray([px])
+    return origin + d[0] * (float((point - origin) @ fwd) / float(d[0] @ fwd))
+
+
+def spec_from_finding(workdir: Path, report_rel: str, index: int, source_kind: Optional[str] = None,
+                      scene: Any = None) -> tuple[dict, list[str], list[str]]:
+    """A scene's spec from one finding of a `depth` or `shape` report (``survey/depth/<src>-v<n>.json``,
+    ``survey/shape/<src>-v<n>.json``), the frame it was measured on and the GlobalIds of its elements. The numbers
+    are the report's: the claim is the finding's sentence and value, the measurement a line from the model's surface
+    to the measured one (a depth finding: along the camera's ray through the element's middle pixel; a shape
+    finding: across the side it names, at the middle of its height). Nothing is measured here.
+
+    `scene` is the model's `Scene` (tests); by default the report's model file is tessellated (cached)."""
+    from .camera import PerspectiveCamera, basis, camera_from_contract
+    from .intake import CAMERAS, DRAWING_KINDS, _read, _source, survey_dir
+
+    path = _inside(workdir, report_rel)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    tool = ("survey depth" if "depthMap" in report else "survey shape" if "iou" in report else None)
+    if tool is None:
+        raise LayerError(f"{report_rel} is neither a depth nor a shape report")
+    findings = report.get("findings") or []
+    if not 0 <= index < len(findings):
+        raise LayerError(f"{report_rel} has {len(findings)} findings; --index {index} is not one of them")
+    f = findings[index]
+    src = _source(workdir.resolve(), report["source"])
+    if src["kind"] in DRAWING_KINDS or (tool == "survey shape" and src["kind"] not in SCENE_KIND_OF_SOURCE):
+        raise LayerError(f"{report['source']} is a {src['kind']}: an evidence scene shows video, lidar or photos "
+                         "(layers 1.0), so this finding stays in its report")
+    kind = source_kind or ("video" if tool == "survey depth" else SCENE_KIND_OF_SOURCE[src["kind"]])
+    cams = [c for c in _read(survey_dir(workdir) / CAMERAS, "cameras")["cameras"]
+            if c["source"] == report["source"] and c["version"] == report["cameraVersion"]]
+    if not cams:
+        raise LayerError(f"{report['source']} has no camera v{report['cameraVersion']}, which the report was "
+                         "measured through")
+    cam = camera_from_contract(cams[0]["camera"])
+    if scene is None:
+        from .scene import Scene
+
+        scene = Scene.from_ifc(_inside(workdir, report["model"]), cache_dir=survey_dir(workdir) / ".cache")
+    _, _, fwd = basis(cam.direction, cam.up)
+    tol = float(report["toleranceMm"])
+    where = f"{report['source']}, camera v{report['cameraVersion']}"
+    if tool == "survey depth":
+        if "modelMm" not in f or "centrePx" not in f:
+            raise LayerError(f"{report_rel} predates scenes from findings (no modelMm/centrePx): run depth again")
+        refs = [f["element"]]
+        value = float(f["medianMm"])
+        origin, d = cam.ray([f["centrePx"]])
+        along = 1.0 if report.get("along") == "ray" else float(d[0] @ fwd)
+        model_d, measured_d = f["modelMm"] / 1000.0, (f["modelMm"] - value) / 1000.0
+        a, b = origin + d[0] * (model_d / along), origin + d[0] * (measured_d / along)
+        model_mm, evidence_mm = float(f["modelMm"]), float(f["modelMm"]) - value
+        what = "from the camera" + (" along its axis" if report.get("along") != "ray" else " along the ray")
+        method = (f"median depth error over {f['pixels']:,} px of the element, frame {where}; reconstruction scale "
+                  f"{report['scale']:g} m per unit")
+        label = f"reconstruction {_mm(evidence_mm)} mm · model {_mm(model_mm)} mm {what} · {_signed_mm(-value)} mm"
+        lo, hi = _box_of(scene, refs)
+        lo = np.minimum(lo, np.minimum(a, b))
+        hi = np.maximum(hi, np.maximum(a, b))
+    else:
+        refs = list(f.get("elements") or [])
+        if not refs:
+            raise LayerError(f"finding {index} of {report_rel} ({f['kind']}) names no element of the model: a scene "
+                             "is about elements; write its spec by hand (--spec) and say which")
+        value = float(f["meanMm"])
+        side = 0 if f["side"] == report["sides"]["left"] else 1
+        rows = f["rowsPx"]
+        mid = (rows[0] + rows[1]) / 2.0
+        band = min((bd for bd in report["bands"] if bd.get("outMm") and bd.get("model") and bd.get("picture")),
+                   key=lambda bd: abs((bd["rowsPx"][0] + bd["rowsPx"][1]) / 2.0 - mid), default=None)
+        if band is None:
+            raise LayerError(f"{report_rel} keeps no band with both outlines: run shape again")
+        lo, hi = _box_of(scene, refs)
+        centre = (lo + hi) / 2.0
+        y = (band["rowsPx"][0] + band["rowsPx"][1]) / 2.0
+        # the outer edge of the side's outermost pixel column: a left edge is its column, a right one the next
+        a = _on_plane(cam, (band["model"][side] + side, y), centre)
+        b = _on_plane(cam, (band["picture"][side] + side, y), centre)
+        # across the side: the model's outline from its far edge, and the picture's edge from the same place
+        model_mm = (band["model"][1] - band["model"][0] + 1) * float(report["mmPerPx"][0])
+        out_mm = float(band["outMm"][side])
+        evidence_mm = model_mm - out_mm
+        method = (f"outline edge error on the {f['side']} side over {f['heightM']:.2f} m of height, mean of "
+                  f"{max(1, round(f['heightM'] / float(report['bandM'])))} bands, source {where}"
+                  + ("; millimetres at the model's median depth" if isinstance(cam, PerspectiveCamera) else ""))
+        label = (f"picture {_mm(evidence_mm)} mm · model {_mm(model_mm)} mm wide here · {_signed_mm(-out_mm)} mm on "
+                 f"the {f['side']} side")
+        lo = np.minimum(lo, np.minimum(a, b))
+        hi = np.maximum(hi, np.maximum(a, b))
+    pad = max(FINDING_MARGIN_M, (abs(value) + tol) / 1000.0)
+    box = {"min": (lo - pad).round(3).tolist(), "max": (hi + pad).round(3).tolist()}
+    leaf = refs[0].split(":")[-1] if len(refs) == 1 else f"{len(refs)} elements"
+    spec = {
+        "title": f"{leaf}: " + ("depth against the reconstruction" if tool == "survey depth"
+                                 else "outline against the picture"),
+        "sourceKind": kind,
+        "claim": {"text": f["text"], "refs": refs, "valueMm": round(value, 0), "toleranceMm": tol, "method": method,
+                  "from": {"tool": tool, "round": None,
+                           "finding": f"{Path(report_rel).as_posix()}#{index}"}},
+        "box": box,
+        "measurements": [{"id": "m1", "from": [round(float(v), 4) for v in a], "to": [round(float(v), 4) for v in b],
+                          "evidenceMm": round(evidence_mm, 0), "modelMm": round(model_mm, 0),
+                          "differenceMm": round(evidence_mm, 0) - round(model_mm, 0), "label": label}],
+        "viewDirection": [float(v) for v in fwd],
+    }
+    frames = [report["source"]] if isinstance(cam, PerspectiveCamera) and cams[0].get("gate") == "passed" else []
+    guids = [e.guid for e in scene.elements if e.label in set(refs)]
+    return spec, frames, guids
+
+
 def main_scene(args: Any) -> dict:
     """``python -m tools.survey scene``: one claim with its small cloud, frames and measurements as
-    ``model/evidence/<id>/``. The spec file states the claim, the box and the measurements; this tool
-    crops, checks and writes. It measures nothing."""
+    ``model/evidence/<id>/``. The spec file states the claim, the box and the measurements, or ``--finding``
+    takes them from a `depth` or `shape` report's finding; this tool crops, checks and writes. It measures
+    nothing."""
     workdir = Path(args.workdir)
     if not _ID.fullmatch(args.id):
         raise LayerError("--id must match [a-z0-9][a-z0-9-]{0,62}")
-    spec = json.loads(_inside(workdir, args.spec).read_text(encoding="utf-8"))
+    finding = getattr(args, "finding", None)
+    if bool(args.spec) == bool(finding):
+        raise LayerError("give --spec (a claim written by hand) or --finding (a depth or shape report's finding)")
+    from_frames: list[str] = []
+    guids: list[str] = []
+    if finding:
+        spec, from_frames, guids = spec_from_finding(workdir, finding, args.index, getattr(args, "source_kind", None))
+        if getattr(args, "title", None):
+            spec["title"] = args.title
+        if getattr(args, "round", None) is not None:
+            spec["claim"]["from"]["round"] = int(args.round)
+        if getattr(args, "layer", None):
+            spec["layer"] = args.layer
+        name = Path(finding).name
+    else:
+        spec = json.loads(_inside(workdir, args.spec).read_text(encoding="utf-8"))
+        name = Path(args.spec).name
     bad = _keys(spec, ["title", "claim", "box", "measurements", "sourceKind"], ["view", "viewDirection", "section", "layer"], "")
-    refuse(bad, Path(args.spec).name)
-    refuse(_box(spec["box"], "box"), Path(args.spec).name)
+    refuse(bad, name)
+    refuse(_box(spec["box"], "box"), name)
     out_dir = _out_dir(workdir, args.out, workdir / "model" / "evidence" / args.id)
     commit = args.model_commit or _head_commit(workdir)
     if commit is None:
@@ -849,6 +1010,8 @@ def main_scene(args: Any) -> dict:
         transform = {"scale": 1.0, "rotation": np.eye(3).tolist(), "translation": [0.0, 0.0, 0.0], "to": "ifc", "units": "m"}
         record = {"method": "identity", "gate": {"passed": True, "rmsMm": 0.0, "limitMm": ALIGN_LIMIT_MM}, "points": []}
     want_frames, frame_ids = _frame_ids(args.frames)
+    if not want_frames and from_frames:  # a finding shows the frame it was measured on
+        want_frames, frame_ids = True, from_frames
     if want_frames:
         doc = frames_from_survey(workdir, out_dir, frame_ids, limit=None)
         if len(doc["items"]) > SCENE_MAX_FRAMES:
@@ -859,4 +1022,14 @@ def main_scene(args: Any) -> dict:
                        transform=transform, alignment=record, box=spec["box"], view=view,
                        measurements=spec["measurements"], cloud=cloud, frames=want_frames, section=spec.get("section"))
     return {"scene": str(out_dir / "scene.json"), "points": done["points"], "gate": record["gate"],
-            "measurements": len(done["scene"]["measurements"])}
+            "measurements": len(done["scene"]["measurements"]), "claim": done["scene"]["claim"]["text"],
+            "frames": frame_ids if want_frames else [], "viewpoint": bcf_viewpoint(view, guids)}
+
+
+def bcf_viewpoint(view: dict, guids: Sequence[str]) -> dict:
+    """The scene's view as a BCF viewpoint for the topic it answers: its camera, and its elements selected by
+    GlobalId (BCF's own fields; a topic carries no Ginnung record). Empty selection when the GlobalIds are not
+    known (a spec written by hand names canonical names)."""
+    out = {k: v for k, v in view.items() if k in ("perspective_camera", "orthogonal_camera")}
+    out["components"] = {"selection": [{"ifc_guid": g} for g in guids]}
+    return out

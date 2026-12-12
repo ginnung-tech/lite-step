@@ -154,7 +154,16 @@ def main(argv: list[str] | None = None) -> int:
                                        "as model/evidence/<id>/")
     scn.add_argument("--workdir", default=".")
     scn.add_argument("--id", required=True)
-    scn.add_argument("--spec", required=True, help="JSON: {title, claim, box, measurements, sourceKind, view?, viewDirection?, section?, layer?}")
+    scn.add_argument("--spec", help="JSON: {title, claim, box, measurements, sourceKind, view?, viewDirection?, section?, layer?}")
+    scn.add_argument("--finding", help="instead of --spec: a depth or shape report (survey/depth/<src>-v<n>.json, "
+                                       "survey/shape/...); the claim, box, measurement and frame come from its finding")
+    scn.add_argument("--index", type=int, default=0,
+                     help="with --finding: which of its findings (default 0, the largest)")
+    scn.add_argument("--title", help="with --finding: the scene's title (default: the element and the tool)")
+    scn.add_argument("--source-kind", choices=["video", "lidar", "photos"],
+                     help="with --finding: what the evidence is (default: video for depth, photos for a photo's shape)")
+    scn.add_argument("--round", type=int, help="with --finding: the survey round the finding belongs to")
+    scn.add_argument("--layer", help="with --finding: the layer the evidence comes from")
     scn.add_argument("--points", help="a PLY in the reconstruction's own frame; it is cropped to the spec's box")
     scn.add_argument("--align", help="align.json for the points")
     scn.add_argument("--frames", help="source ids (comma-separated), at most 4")
