@@ -50,9 +50,9 @@ def _photo(r: float, seed: int = 0) -> np.ndarray:
 
 def test_a_photo_edge_outside_the_model_is_measured_as_that_many_pixels_outward():
     element, depth = _sensed()
-    res = outline.measure(_photo(MODEL_R + 3.0), element, depth, _camera(), [0], labels={0: "worm:body"})
+    res = outline.measure(_photo(MODEL_R + 3.0), element, depth, _camera(), [0], labels={0: "tube:main"})
     (el,) = res["elements"]
-    assert el["label"] == "worm:body" and el["points"] > 100, "the whole rim is searched"
+    assert el["label"] == "tube:main" and el["points"] > 100, "the whole rim is searched"
     assert abs(el["meanOffsetPx"] - 3.0) < 0.6, f"the photo's edge is 3 px outside the model: {el}"
     assert el["side"] == "the photo's edge lies outside the model"
     assert el["within1_5px"] < 0.2, "and the model is not called a fit"
@@ -95,7 +95,7 @@ def test_the_command_refuses_a_photo_that_is_not_the_cameras_size(tmp_path, caps
     photo = tmp_path / "p.png"
     cv2.imwrite(str(photo), np.zeros((H // 2, W // 2, 3), np.uint8))
     code = survey_main(["outline", "--ifc", str(tmp_path / "m.ifc"), "--camera", str(cam), "--photo", str(photo),
-                        "--refs", "worm:body", "--out", str(tmp_path / "o")])
+                        "--refs", "tube:main", "--out", str(tmp_path / "o")])
     assert code == 2
     assert "the camera is 240 x 200" in json.loads(capsys.readouterr().out.strip().splitlines()[-1])["error"]
 
@@ -106,11 +106,11 @@ def test_a_ref_that_names_nothing_is_refused_by_name():
             self.index, self.name, self.guid, self.ifc_class, self.label = i, name, f"g{i}", "IfcBuildingElementProxy", name
 
     class _Scene:
-        elements = [_E(0, "worm:body"), _E(1, "worm:head")]
+        elements = [_E(0, "tube:main"), _E(1, "tube:end")]
 
-    assert outline.resolve(_Scene(), ["worm:head", "IfcBuildingElementProxy"]) == ([1, 0], {0: "worm:body", 1: "worm:head"})
-    with pytest.raises(KeyError, match="worm:tail"):
-        outline.resolve(_Scene(), ["worm:tail"])
+    assert outline.resolve(_Scene(), ["tube:end", "IfcBuildingElementProxy"]) == ([1, 0], {0: "tube:main", 1: "tube:end"})
+    with pytest.raises(KeyError, match="tube:other"):
+        outline.resolve(_Scene(), ["tube:other"])
 
 
 def test_where_two_named_elements_meet_the_nearer_ones_edge_is_measured():

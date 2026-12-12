@@ -2,7 +2,7 @@
 edge lies along it (after the L4 factor test, 2026-12-12: an agent judged a ball's fit by points it chose
 on its own fitted curve, all "about 1 px", while the model as drawn sat 10 to 15 px inside the photo's outline).
 
-    python -m tools.survey outline --ifc model.ifc --camera cam.json --photo photo-03.png --refs worm:body --out o/
+    python -m tools.survey outline --ifc model.ifc --camera cam.json --photo photo-03.png --refs tube:main --out o/
 
 1. Datum (or the ray caster) draws the model through the photo's solved camera: an element and a depth per pixel
    (``sensor.look``).

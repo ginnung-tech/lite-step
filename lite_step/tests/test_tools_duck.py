@@ -286,14 +286,14 @@ def test_a_shape_findings_note_says_what_the_record_says_and_stands_where_the_re
 def test_measured_evidence_is_written_as_places_of_the_world_and_the_models_own_outline(tmp_path):
     """native-control 0.47: a photo's edge lifted onto the model is a trace of world places (less the origin offset,
     as every world note), coloured by how far it lies from the model; the model's outline is Datum's own, by ref."""
-    deck = Deck(tmp_path / "repo", title="The worm against photo 3", origin_offset=(100, 200, 10), now="2026-12-12T00:00:00Z")
+    deck = Deck(tmp_path / "repo", title="The tube against photo 3", origin_offset=(100, 200, 10), now="2026-12-12T00:00:00Z")
     edge = [(101.0, 202.0, 15.0), (102.0, 203.0, 16.0), (103.0, 203.5, 16.5)]
     deck.frame("edge", "The photo's edge against the model", camera=look_at((150, 250, 40), (100, 200, 10), origin_offset=(100, 200, 10)),
-               notes=[outline(["worm:body"], text="the model"),
+               notes=[outline(["tube:main"], text="the model"),
                       trace(edge, values=[0.4, 2.0, 3.5], range=(1, 3), closed=True, tone="result", width_px=3)])
     deck.write()
     ov = _read(tmp_path / "repo/project/views/edge.json")["ginnung"]["overlays"]
-    assert ov[0] == {"id": "n1", "kind": "outline", "refs": ["worm:body"], "tone": "result", "text": "the model"}
+    assert ov[0] == {"id": "n1", "kind": "outline", "refs": ["tube:main"], "tone": "result", "text": "the model"}
     assert ov[1] == {"id": "n2", "kind": "trace", "points": [[1.0, 2.0, 5.0], [2.0, 3.0, 6.0], [3.0, 3.5, 6.5]],
                      "tone": "result", "closed": True, "values": [0.4, 2.0, 3.5], "range": [1.0, 3.0], "unit": "px",
                      "widthPx": 3.0}

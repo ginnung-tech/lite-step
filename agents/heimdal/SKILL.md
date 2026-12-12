@@ -328,7 +328,7 @@ Hidden elements are not listed; a frame shows only what it sees.
 
 - **Right angles and a simple outline** (a box, a slab, a flag on a pole): its corners are enough. Name the corners
   in each photo, triangulate them through the solved cameras, and fit the shape to those 3D points.
-- **Curved or freeform** (a sphere, a dome, a vault, a tube, a body like a worm): points are not enough, and points
+- **Curved or freeform** (a sphere, a dome, a vault, a tube): points are not enough, and points
   you place on your own fitted curve measure nothing (L4: an agent's marks on its fitted circle all read about
   1 px while the model as drawn sat 10 to 15 px inside the photo's ball). Model the body as **real Lite-STEP
   geometry**: `Revolve` for a dome, `Pipe(path, radius)` for a tube of one radius, `Sweep` for a set profile, and
@@ -338,7 +338,7 @@ Hidden elements are not listed; a frame shows only what it sees.
 
 ```bash
 python -m tools.survey outline --ifc output.ifc --camera survey/cams/photo-03.json --photo photos/photo-03.png \
-    --refs worm:body,worm:head --out survey/outline/photo-03
+    --refs tube:main,tube:end --out survey/outline/photo-03
 ```
 
 It senses the model through the camera (Datum, or the ray caster), takes each named element's silhouette (a
@@ -436,7 +436,7 @@ around it parametrically; only the freeform skin is mesh.
 ## Show the person
 
 **Measured marks stand in 3D; only words and figures stand on the screen.** On a slide (`tools/duck`), what you
-measured is drawn as places of the world: the model's outline is `outline(["worm:body"])`, which Datum draws itself
+measured is drawn as places of the world: the model's outline is `outline(["tube:main"])`, which Datum draws itself
 from the compiled elements through the slide's camera; the photo's edge is `trace(points, values=…)` from
 `outline.json`'s `trace` (its points are world places, its values the offsets in px, coloured from the tone at
 1.5 px to `warning` at 3); a measured point is `circle(world=…)`. Never a ring or a line on a picture's pixels
