@@ -181,7 +181,7 @@ def snap(image, trace: dict, cal: dict | None = None) -> dict:
                        "inGraph": calibrated, "measuredBy": "snap"}
                 if said:
                     row.update(said)
-                    if calibrated and widen != 1.0:
+                    if calibrated and widen > 1.0:
                         row.update({"heuristic": True, "sigmaBasis": f"calibration {c['sigmaPx']} px x {widen:g} ("
                                     + ", ".join(f"{k} {v}" for k, v in said.items()) + ")"})
                 if by_person:
