@@ -1,5 +1,4 @@
-"""python -m tools.survey inspect --workdir DIR (--request survey/rounds/N/request.json | --n N --model output.ifc --model-version V)
-python -m tools.survey add --workdir DIR --picture FILE --kind KIND --title T [--bcfv VIEWPOINT | --points PTS.json] [--model output.ifc]
+"""python -m tools.survey add --workdir DIR --picture FILE --kind KIND --title T [--bcfv VIEWPOINT | --points PTS.json] [--model output.ifc]
 python -m tools.survey index --workdir DIR
 python -m tools.survey partials --workdir DIR --source ID --parts PARTS.json
 python -m tools.survey ink --workdir DIR --source ID
@@ -37,14 +36,6 @@ SENSOR_HELP = "what senses the model: Datum when one is chosen (`lite-step datum
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tools.survey")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    ins = sub.add_parser("inspect", help="run a round of minions on the working directory")
-    ins.add_argument("--workdir", default=".")
-    ins.add_argument("--request", help="a roundRequest file (relative to the workdir)")
-    ins.add_argument("--n", type=int)
-    ins.add_argument("--model", default="output.ifc")
-    ins.add_argument("--model-version", type=int)
-    ins.add_argument("--shots", nargs="*")
-    ins.add_argument("--workers", type=int)
     add = sub.add_parser("add", help="take a picture into survey/: store it, fit a camera, show it back or ask")
     add.add_argument("--workdir", default=".")
     add.add_argument("--picture", required=True)
@@ -253,23 +244,23 @@ def main(argv: list[str] | None = None) -> int:
 
     view = live.start() if args.cmd in _SENSING else None
     try:
-        return _dispatch(args, ap)
+        return _dispatch(args)
     finally:
         live.stop(view)
 
 
 #: the commands that sense the model, so the open Datum app is shown where they look (`live.py`)
-_SENSING = ("add", "answer", "camera", "cameras", "inspect")
+_SENSING = ("add", "answer", "camera", "cameras")
 
 
-def _dispatch(args, ap: argparse.ArgumentParser) -> int:
+def _dispatch(args) -> int:
     handlers = {"layer": _layer, "scene": _layer, "parity": _parity, "add": _add, "plan": _plan, "shape": _shape,
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
                 "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline}
     handler = handlers.get(args.cmd)
-    return handler(args) if handler else _inspect(args, ap)
+    return handler(args)
 
 
 def _skyline(args) -> int:
@@ -449,25 +440,6 @@ def _index(args) -> int:
 
     print(json.dumps({"files": len(write_index(args.workdir, now=_now())["files"])}))
     return 0
-
-
-def _inspect(args, ap: argparse.ArgumentParser) -> int:
-
-    from .inspect import run_round
-
-    wd = Path(args.workdir)
-    if args.request:
-        req = json.loads((wd / args.request).read_text(encoding="utf-8"))
-    else:
-        if args.n is None or args.model_version is None:
-            ap.error("give --request, or --n and --model-version")
-        req = {"version": "1.1", "n": args.n, "modelFile": args.model, "modelVersion": args.model_version,
-               "requestedBy": "person", "requestedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-        if args.shots:
-            req["shots"] = args.shots
-    result = run_round(wd, req, workers=args.workers)
-    print(json.dumps({k: result.get(k) for k in ("n", "status", "error", "shotCount", "durationS", "inkWeightedF1")}))
-    return 0 if result["status"] == "done" else 1
 
 
 def _plan(args) -> int:

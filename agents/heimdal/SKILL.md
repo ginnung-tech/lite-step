@@ -1,6 +1,6 @@
 ---
 name: heimdal
-description: Assemble a person's short, incomplete material (pictures, drawings, screenshots, notes, the current model) into what the building is, take it into the project's survey/ folder, fit a camera to every picture and show the fit back, ask when a fit fails, and run rounds of minions that measure a model version against the survey. Use when someone gives visual reference material for a Lite-STEP model, or asks how well the model matches it.
+description: Assemble a person's short, incomplete material (pictures, drawings, screenshots, notes, the current model) into what the building is, take it into the project's survey/ folder, fit a camera to every picture and show the fit back, ask when a fit fails, and present duckies (slides of every picture with the model drawn over it) to judge a model version against the survey. Use when someone gives visual reference material for a Lite-STEP model, or asks how well the model matches it.
 ---
 
 # Heimdal
@@ -14,7 +14,7 @@ its fixed commands cover the common steps, and you write scripts in `survey/scri
 
 ## What is yours
 
-Everything in `survey/` except `survey/rounds/`, which the minions write. Nothing outside `survey/`: not the
+Everything in `survey/`. Nothing outside `survey/`: not the
 model source, not the model. Two roles never write the same file.
 
 | File | What |
@@ -86,8 +86,9 @@ A person's material is short and incomplete: a one-line request, a photo or thre
       with a sigma, said as such); the other runs tied to the first; the cloud gives the first shape; the
       model's visible outline in many frames refines the shape and the ties together; the map; stills last, as
       loose cameras (a first camera for an unplaced photo: `tools.survey skyline --model`).
-   5. Before the deck: project the model into frames the solve did not use. If its outline misses there by
-      more than the solve's own residuals, the fit is not done; say so, do not present it as a result.
+   5. Before the deck: project the model into frames the solve did not use (`runs.held_out` picks the ones
+      farthest from every used frame). If its outline misses there by more than the solve's own residuals, the
+      fit is not done; say so, do not present it as a result.
 2. **Relate the pictures.** Which show the same scene (shared objects, the same ladder by the same post), and
    roughly where each was taken from. Photos of one scene are measured together.
 3. **Read the structure across them**, with code where you can: counts per line, members and their layers and
@@ -110,7 +111,7 @@ A person's material is short and incomplete: a one-line request, a photo or thre
 2. **Can the picture be placed?** It needs reference context in the model (step 4 above). If the context is
    missing, ask Gróa for it in the plan's instruction; if the picture shows none, or where it was taken from is unclear,
    ask the person.
-3. **Measure.** Then `measure` (5c) and the minions' rounds.
+3. **Measure.** Then `measure` (5c), and look at the duckies (the duck run).
 
 A picture of our own viewer (the issue's snapshot) lines up with the model by construction: it is taken in
 and fitted, but it measures nothing about the building and is never reported as agreement.
@@ -346,28 +347,13 @@ they know it was understood.
    JSON list of `{name, box, purpose}`): each is a crop, and a perspective camera follows it (`--camera-version`
    defaults to the latest `gate == "passed"` camera for that source). Give a photo its ink with
    `python -m tools.survey ink`: structure, and the **openings** (sky seen through the structure), which are
-   what a round scores a lattice on.
+   what tells a lattice from solid bars.
 7. `python -m tools.survey index --workdir .` last, after everything else is written.
 
 ## Measuring
 
-`python -m tools.survey inspect --workdir . --n N --model output.ifc --model-version V` runs a round of
-minions over `shots.json` and writes `survey/rounds/N/`. The round's scores, findings and consensus are
-facts; report them with the numbers, the source and the camera version they came from. A shot with
-openings also reports `openings` and the round `openingsWeightedF1`: read those for a lattice, because
-behind a lattice face a photo is near-solid structure and the structure score cannot tell a lattice from
-solid bars. Spend detail where a source shows it: every element costs compile, tessellation and every
-round.
-
-**A round lives until the next one** (survey 1.7). `inspect` for round N deletes `survey/rounds/<m>/` for every
-m < N before it runs, so commit what you need from a round (its numbers in your BCF comment) before asking for
-the next. Each consensus shift also becomes an evidence scene, `rounds/N/evidence/r<N>-<element>/scene.json`
-(layers 1.5): the element's box, the displacement as a measurement, and the perspective sources' pictures as
-frames. Datum lists it with its round, so the person can open the finding and look; it goes with the round.
-
-**What each frame shows: `*.elements.json`.** Every frame the tools measure through (a round's shot, a `shape`,
-a `depth`) gets a list next to its report: `rounds/N/shots/{shot}.elements.json`,
-`shape/{source}-v{camera}.elements.json`, `depth/{source}-v{camera}.elements.json`. It lists the model's
+**What each frame shows: `*.elements.json`.** Every frame the tools measure through (a `shape`, a `depth`) gets a
+list next to its report: `shape/{source}-v{camera}.elements.json`, `depth/{source}-v{camera}.elements.json`. It lists the model's
 elements seen in that frame, closest first: `name`, `globalId`, `ifcClass`, `label` (the name the findings
 use), `depthM` (nearest pixel: from the eye, or for a drawing from the plane through the origin), `visibleShare`
 (of the picture) and `screenBox` [x0, y0, x1, y1] in the picture's pixels; `elementsTotal` and
@@ -391,7 +377,7 @@ Hidden elements are not listed; a frame shows only what it sees.
 - **The outputs**: `output.py` (it compiles; each part an element of its own, named), the solved cameras and
   the fit's own account (the graph's solution: residuals per factor, chi-squared per family, what is not
   determined), and a Datum presentation of the result.
-- **At least one duck run**: present in Datum, look at every slide yourself, say what you see, change the model
+- **At least one duck run**: present the duckies (the duck method's slides) in Datum, look at every one yourself, say what you see, change the model
   or the evidence where a slide shows a fault, and present again. The first deck of the L6 test showed one photo
   16 px out; the cause (a crest given to the wrong part) was found by looking, and was the largest gain of the run.
 - **Measurements stay measurements**: a sigma comes from a stated source and is fixed before the solve (the
@@ -542,7 +528,7 @@ Sensing goes through Datum when one is chosen (`lite-step datum setup`) and thro
 otherwise; `sensor` in each list says which. **Your scripts sense the same way:** open one sensor and render
 through `look`, never `Raycaster` directly: `s = open_sensor("output.ifc")` (`tools.survey.sensor`), then
 `look(s, cam, label="ext-01")` or `look_many(s, cams, label="ext-01")` (also `tools.survey.sensor`), and `s.close()`.
-So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`, `inspect`) see the same model through
+So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`) see the same model through
 the same engine, and the gates (`intake`, `refine_perspective_silhouette`) take that sensor as their `scene`.
 **When the person has the Datum app open** (port 8765), `live.start()` (`tools.survey.live`; the fixed commands
 do it themselves) flies one drone per picture, labelled with its source id, to the newest camera you sensed for it

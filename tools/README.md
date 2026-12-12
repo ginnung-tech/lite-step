@@ -10,7 +10,7 @@ This directory contains editor and CAD extensions for working with **Lite-STEP**
 - **[Textures](textures/)**: `lite-step textures add` fetches a Poly Haven texture set (colour, normal and `arm` maps, with its real size and a hash per file) into the project for the compile to use.
 - **[Datum](datum/)**: `lite-step datum setup` chooses the Ginnung Datum this computer uses (installed, a local source, a download, or none); `lite-step render` renders six views of a compiled `.ifc` with it.
 - **[Factor graph](factorgraph/)** and **[factor test harness](factortest/README.md)**: model a scene from its evidence (photos, printed markers, surveyed points) as a factor graph solved by its own Levenberg-Marquardt (GTSAM is the reference in the tests), with a residual per piece of evidence and an uncertainty per estimate; and test it on synthetic test scenes (L0: a marker board) rendered in Ginnung Datum, against their known truth, with a rubber-ducky review of every run.
-- **[Duck](duck/)**: the rubber ducky flow. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
+- **[Duck](duck/)**: the rubber ducky flow; its slides are the duckies. An agent's visual steps (a camera aligned, a mask cut, an outline compared, a site located) written as frames a person steps through in Ginnung Datum: the evidence, the camera and the agent's notes on its pixels.
 
 ---
 
@@ -152,8 +152,7 @@ rows = silhouette_profile(ink_mask(gray, min_stroke_px=120), fit.camera, (-38.6,
 ```
 
 Fit from control points first, then refine against the model: a silhouette-only search can settle in a
-wrong pose. CPU only, no network. Tests: `lite_step/tests/test_tools_survey.py`,
-`test_tools_survey_inspect.py`.
+wrong pose. CPU only, no network. Tests: `lite_step/tests/test_tools_survey.py`.
 
 ### Taking pictures in
 
@@ -177,7 +176,7 @@ that disagrees fails the fit and the question names it. A failed fit's `align` q
 survey-question 1.2: each a camera, its control points and an overlay, ranked by outline); `answer --question Q --choice
 pose-k` freezes the one the person picked as the next camera version. Without `--choice` it freezes the camera the person set in Datum (`lite-step datum open --align Q`, survey-question 1.6) as method `person`, through the picture's gate (survey 1.8): outline and sky for a photo, the model's pixels on the structure otherwise; a camera that fails is kept failed and the question is asked again with the reason. `camera --source S --camera solved.json --seed seed.json --model-version N --reason ...` freezes a pose Heimdal's own script solved, as method `registration`, through the same gate. `partials` writes one cropped shot per detail (a perspective
 camera follows the crop: principal point; lens distortion is in the camera too), `ink` a photo's structure and
-openings (class 5, sky seen through the structure; rounds score them as `openings`). `index` writes `survey/index.json` (every file but `rounds/`, with
+openings (class 5, sky seen through the structure). `index` writes `survey/index.json` (every file but an old `rounds/`, with
 size and sha256): last, after the files are kept. Heimdal's instructions: `agents/heimdal/SKILL.md`.
 Tests: `test_tools_survey_intake.py`.
 
@@ -250,7 +249,7 @@ A viewer (the Ginnung native app) draws these; it prepares nothing itself. So th
   box and the measurements: `{title, sourceKind, claim: {text, refs, valueMm, toleranceMm, method, from: {tool, round,
   finding}}, box: {min, max}, measurements: [{id, from, to, evidenceMm, modelMm, label}], view? | viewDirection?, section?,
   layer?}`. The tool crops the cloud to the box, checks the record and writes it. **It measures nothing**: the numbers are
-  the ones `depth`, `shape` or `inspect` reported, and the label is shown as written.
+  the ones `depth` or `shape` reported, and the label is shown as written.
   - Small by rule: at most 250,000 points and 4 frames. More points inside the box is refused with the count: tighten the box.
   - A scene names the model commit it was measured on (`--model-commit`, else the working directory's `HEAD`).
 
@@ -296,7 +295,7 @@ Tests: `test_tools_survey_outline.py`.
 python -m tools.survey shape --workdir . --source ID [--elements statue] [--window u0,u1,v0,v1] [--band-m 0.25] [--tol-mm 100]
 ```
 
-The minions measure where an element is; a sculpture is one element whose shape is wrong. `shape` compares
+A fitted camera says where an element is; a sculpture is one element whose shape is wrong. `shape` compares
 outlines through a source's passed camera: the picture's silhouette (a drawing's ink grown by `--close-m`,
 flooded from the border, shrunk back, so its edge stays where it is drawn; a photo's not-sky) against the
 ray caster's (only `--elements`, by canonical-name suffix, and their parts, when given). Per band of height it
@@ -456,6 +455,7 @@ placed on the site. `tools/factorgraph/runs.py` puts that in the factor graph as
 ```python
 from tools.factorgraph import graph as G, runs
 keep = runs.pick_frames(centres, forwards, 12, target=subject_centre, min_deg=5)   # frames that add a direction
+check = runs.held_out(centres, forwards, keep, 4, target=subject_centre)          # [(frame, degrees to the nearest used)]
 cams = runs.add_run(graph, "main", {"R": R, "t": t, "scale": s}, [frames[i] for i in keep],
                     tie_sigmas=runs.tie_sigma(pos_resid_m, rot_resid_deg, extent_m, shared_frames),
                     member_sigma=(rot_rad, pos_m), source="cameras/alignment.json")
@@ -499,27 +499,7 @@ within about 2 degrees of bearing; distance and focal length trade against each 
 another camera fits as well. It is never a measure of the model: a free camera hides the model's error.
 Tests: `test_tools_survey_skyline.py`.
 
-### Inspecting: a round of minions
-
-```bash
-python -m tools.survey inspect --workdir . --n 12 --model output.ifc --model-version 12 [--shots a b] [--workers 8]
-python -m tools.survey inspect --workdir . --request survey/rounds/12/request.json
-```
-
-Reads only the working directory (the model, and `survey/` with `sources.json`, `cameras.json`, `shots.json`
-and the ink masks `ink/{source}.png`, class 1 = structure) and writes only `survey/rounds/{n}/`: per shot a
-report (precision, recall, per element group its support, the axes it was measured along and the shift that
-would line it up, ink the model lacks as world boxes at the model's depth) and a WebP overlay, then
-`consensus.json`, one evidence scene per consensus shift in `rounds/{n}/evidence/r{n}-<element>/` (layers
-1.5, `round: n`, for Datum; none, with a warning, when the working directory has no git commit to name), and
-`round.json` last. Before it runs, a round deletes every earlier round's folder (survey 1.7: round assets are
-temporary; git history keeps them). Consensus solves each element's shifts from all views together in 3D
-(views at right angles share one axis), counts sources by their root plate, says `two_sources` only when two
-sources see the displacement's direction, and reports directions no view sees as unknown, never zero. The
-model is measured from a snapshot (its sha256 is in `round.json`); the pool starts processes fresh (never
-forked), one per core but one, at lower priority. A round that cannot run is written as `status: failed` with its error. One process per
-core; the scene is tessellated once per model file and cached by its hash. Shapes: the `survey` contract,
-1.1.
+### Sensing: the scene, the ray caster and Datum
 
 | Module | What it does |
 | --- | --- |
@@ -528,17 +508,16 @@ core; the scene is tessellated once per model file and cached by its hash. Shape
 | `live` | the survey's drones in the person's open Datum app (port 8765): one per picture, flown to the newest camera `look` sensed for it (at most every 0.1 s; `live.stop(view)` in a `finally` sends the last); only for showing, `LITE_STEP_LIVE_VIEW=0` turns it off |
 | `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "raycast")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first); `look(seeing, cam, label=)` / `look_many` / `bounds`: how every gate, fit and search renders (`seeing` is a sensor or a `Scene`; watchers hear each camera sensed) |
 | `parity` | the ray caster against Datum on the same cameras, per pixel by GlobalId |
-| `inspect` | `diff_shot`, `consensus`, `scores`, `run_round` |
 
-**Sensing: Datum or the ray caster.** `inspect`, `shape` and `depth` sense through `tools/survey/sensor.py`.
+**Sensing: Datum or the ray caster.** `shape` and `depth` sense through `tools/survey/sensor.py`.
 With a Datum chosen (`lite-step datum setup`, a local source) they use Datum's `sense` (native-control 0.26):
 the IFC is bundled by Datum's bundler (cached by its bytes), an engine of their own starts (a window: rendering
-needs one) and stops when the tool ends, and a round's shots are sensed in one call (64 cameras per batch);
+needs one) and stops when the tool ends, and many cameras are sensed in one call (64 per batch);
 there is no tessellation. Without one, or when Datum cannot start (said as a warning), the ray caster senses.
 `$LITE_STEP_SENSOR` (`datum` or `raycast`; `drone`, its old name, still works for one release) overrides the choice; tests run on the ray caster. Lens distortion is
 the survey's: a distorted camera is sensed as a pinhole picture twice its resolution, large enough to cover
 it, and remapped (element: nearest pixel; depth: interpolated inside an element). Every frame measured writes
-`*.elements.json` next to its report (`rounds/N/shots/{shot}.elements.json`, `shape/...`, `depth/...`):
+`*.elements.json` next to its report (`shape/...`, `depth/...`):
 the elements seen, closest first, with `depthM`, `visibleShare`, `screenBox` and `sensor`. `intake`, `fit`
 and `recon` keep the ray caster: they fit against the triangles anyway, so the scene is built regardless.
 
@@ -557,10 +536,6 @@ through the ray caster with Embree, so the gain is the tessellation, not the pix
 IFC origin (an import with UTM coordinates in its vertices) is resolved to half a metre; Datum subtracts the
 bundle's origin offset first. A face lying exactly on a section's cut plane is seen by the ray caster and clipped
 by Datum. Tests: `test_tools_survey_sensor.py` (a real Datum with `LITE_STEP_TEST_DATUM` and `GODOT_BIN`).
-
-On the Eiffel run (306 shots, v12) it reproduces the earlier minion's ink-weighted F (0.7995 against 0.7996,
-median shot within 0.002) in 36 s on 10 processes once the scene is cached; tessellating the 4.9 MB model is
-the larger cost (about 70 s).
 
 ### Heimdal's plan, by hand
 
@@ -1110,7 +1085,7 @@ and a second one cannot listen on a port that is held.
 ## 3g. Duck: an agent's visual work as frames (`tools/duck`)
 
 An agent that aligns a camera, traces a picture or compares an outline reasons with pictures. `tools/duck` writes each
-such step as a **frame**: the evidence the step used (a photo, a drawing, a point cloud), the camera it used, and the
+such step as a **frame**, and the frames shown as slides are the **duckies** (the duck method's slides and views): the evidence the step used (a photo, a drawing, a point cloud), the camera it used, and the
 agent's notes pinned to the pixels and places it reasoned about. The frames are an ordinary presentation of the project
 (`project/presentations/<name>.json`, one view per frame in `project/views/`, the pictures as `frames` layers in
 `project/layers/`), so Ginnung Datum plays them and the person and the agent look at the same thing. A step that went

@@ -126,6 +126,13 @@ def add_run(graph: G.Graph, run: str, tie: dict, frames: list[dict], *, tie_sigm
     return ids
 
 
+def _directions(centres, forwards, target) -> np.ndarray:
+    """Unit directions from the subject to each camera (or the reverse of each viewing direction)."""
+    C, F = np.atleast_2d(np.asarray(centres, float)), np.atleast_2d(np.asarray(forwards, float))
+    d = (C - np.asarray(target, float)) if target is not None else -F
+    return d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+
+
 def pick_frames(centres, forwards, k: int, *, target=None, min_deg: float = 0.0) -> list[int]:
     """Indices of up to ``k`` frames that see the subject from the most different directions.
 
@@ -134,9 +141,7 @@ def pick_frames(centres, forwards, k: int, *, target=None, min_deg: float = 0.0)
     viewing direction. Greedy: the first frame, then always the frame farthest (in angle) from every one
     chosen, until ``k`` or until the next is nearer than ``min_deg`` to one chosen (a new frame that shows
     nothing new is left out)."""
-    C, F = np.atleast_2d(np.asarray(centres, float)), np.atleast_2d(np.asarray(forwards, float))
-    d = (C - np.asarray(target, float)) if target is not None else -F
-    d = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+    d = _directions(centres, forwards, target)
     chosen = [0]
     near = np.degrees(np.arccos(np.clip(d @ d[0], -1, 1)))
     while len(chosen) < min(k, len(d)):
@@ -146,3 +151,32 @@ def pick_frames(centres, forwards, k: int, *, target=None, min_deg: float = 0.0)
         chosen.append(i)
         near = np.minimum(near, np.degrees(np.arccos(np.clip(d @ d[i], -1, 1))))
     return sorted(chosen)
+
+
+def held_out(centres, forwards, used, k: int, *, target=None) -> list[tuple[int, float]]:
+    """Up to ``k`` frames the solve did not use, to check the fit where it was least supported.
+
+    ``used`` are the indices the solve held. Greedy like ``pick_frames``, but starting from every used frame:
+    always the unused frame farthest (in angle) from every frame used or already picked. Returns
+    ``(index, degrees to the nearest used frame)``, farthest first. Project the model into these frames before
+    the deck: an outline that misses there by more than the solve's own residuals means the fit is not done."""
+    d = _directions(centres, forwards, target)
+    used = sorted({int(i) for i in used})
+    if not used:
+        raise ValueError("held_out needs the frames the solve used")
+    if min(used) < 0 or max(used) >= len(d):
+        raise ValueError(f"a used index is outside the {len(d)} frames")
+    cos = np.clip(d @ d[used].T, -1, 1)
+    to_used = np.degrees(np.arccos(cos.max(axis=1)))          # nearest used frame, per frame
+    near = to_used.copy()
+    near[used] = -1.0
+    out: list[tuple[int, float]] = []
+    while len(out) < k:
+        i = int(np.argmax(near))
+        if near[i] < 0:
+            break
+        out.append((i, float(to_used[i])))
+        near = np.minimum(near, np.degrees(np.arccos(np.clip(d @ d[i], -1, 1))))
+        near[i] = -1.0
+        near[used] = -1.0
+    return out

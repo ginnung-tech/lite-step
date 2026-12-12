@@ -41,7 +41,7 @@ UNKNOWN_DEVIATION = -32768
 #: The most one array file may unpack to.
 MAX_ARRAY_BYTES = 256 * 1024 * 1024
 ELEMENT_TYPES = ("|u1", "<u2", "<i2", "<u4", "<f2", "<f4")
-CLAIM_TOOLS = ("survey depth", "survey shape", "survey inspect", "manual")
+CLAIM_TOOLS = ("survey depth", "survey shape", "survey inspect", "manual")  # survey inspect: retired, kept so its old claims still read
 #: layers 1.2: bounds on a transform, for records of every version
 SCALE_MIN, SCALE_MAX = 0.0001, 10000.0
 TRANSLATION_MAX_M = 10_000_000.0

@@ -126,6 +126,27 @@ class Helpers(unittest.TestCase):
         self.assertEqual(quarters, [0, 1, 2, 3])
         self.assertEqual(len(runs.pick_frames(C[:4], F[:4], 4, target=[0, 0, 10.0], min_deg=5.0)), 1)
 
+    def test_held_out_frames_are_the_ones_farthest_from_the_solve(self):
+        ang = np.radians([0, 1, 2, 3, 90, 91, 180, 181, 182, 270])
+        C = np.stack([50 * np.cos(ang), 50 * np.sin(ang), np.full(len(ang), 10.0)], axis=1)
+        F = -C / np.linalg.norm(C, axis=1, keepdims=True)
+        got = runs.held_out(C, F, [0, 4], 2, target=[0, 0, 10.0])
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0][0], 8)                                 # the far side first: 92 degrees from 90
+        self.assertAlmostEqual(got[0][1], 92.0, delta=1e-6)
+        self.assertEqual(got[1][0], 9)                                 # then the quarter nobody used
+        self.assertNotIn(0, [i for i, _ in got])
+        self.assertNotIn(4, [i for i, _ in got])
+
+    def test_held_out_stops_when_every_frame_was_used_and_refuses_no_solve(self):
+        C = np.array([[50.0, 0, 10], [0, 50.0, 10]])
+        F = -C / np.linalg.norm(C, axis=1, keepdims=True)
+        self.assertEqual(runs.held_out(C, F, [0, 1], 3), [])
+        with self.assertRaises(ValueError):
+            runs.held_out(C, F, [], 1)
+        with self.assertRaises(ValueError):
+            runs.held_out(C, F, [5], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

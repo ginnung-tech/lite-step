@@ -221,28 +221,6 @@ def test_sources_whose_ids_read_alike_or_run_long_keep_frames_of_their_own(tmp_p
     deck.write()
 
 
-def test_a_round_is_shown_through_the_camera_it_used_and_never_as_a_crop(tmp_path):
-    trial = _survey(tmp_path)
-    s = trial / "survey"
-    for shot, crop in (("whole", [0, 0, 300, 400]), ("half", [0, 0, 150, 200])):     # the half has the whole's shape
-        (s / "rounds/3/shots").mkdir(parents=True, exist_ok=True)
-        (s / "rounds/3/overlays").mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (150, 200), (0, 160, 0)).save(s / f"rounds/3/overlays/{shot}.webp")
-        (s / f"rounds/3/shots/{shot}.json").write_text(json.dumps(
-            {"shot": shot, "source": "v1", "cameraVersion": 1, "f1": 0.8, "precision": 0.9, "recall": 0.7, "groups": []}), encoding="utf-8")
-    shots = [{"id": "half", "source": "v1", "cropPx": [0, 0, 150, 200]}, {"id": "whole", "source": "v1", "cropPx": [0, 0, 300, 400]}]
-    (s / "shots.json").write_text(json.dumps({"version": "1.0", "shots": shots}), encoding="utf-8")
-    survey = Survey(trial)
-    deck = Deck(tmp_path / "repo", title="t", evidence_root=trial)
-    made = survey_frames(deck, survey, "v1", pictures=deck.layer("pictures", "p"), rounds=deck.layer("rounds", "r"), history=False)
-    deck.write()
-    assert made[-1] == "v1-round"
-    frames = _read(tmp_path / "repo/project/layers/rounds/frames.json")["items"]
-    assert [f["source"] for f in frames] == ["survey/rounds/3/overlays/whole.webp"], "the crop is left out"
-    assert frames[0]["camera"]["fieldOfView"] == 55.0, "camera 1, which the round used, not the camera frozen later"
-    assert _read(tmp_path / "repo/project/views/v1-round.json")["perspective_camera"]["field_of_view"] == 55.0
-
-
 def test_a_shape_findings_note_says_what_the_record_says_and_stands_where_the_record_put_it(tmp_path):
     from tools.duck.story import finding_notes
 
