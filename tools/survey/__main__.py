@@ -210,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             q.add_argument("--tube", required=True, help="seed.json (or a wriggle.json to go on from)")
             q.add_argument("--rounds", type=int, default=8)
             q.add_argument("--budget", type=float, default=1800.0, help="seconds")
-            q.add_argument("--fixed-cameras", action="store_true", help="hold the cameras, fit the shape only")
+            q.add_argument("--refine-cameras", action="store_true",
+                           help="refine the cameras with the shape (an experiment: an outline cannot place a camera)")
     wdk = sub.add_parser("wriggle-deck", help="a duck presentation of a wriggle: the model's outline and the traced "
                                               "edges in 3D, per photo")
     wdk.add_argument("--wriggle", required=True, help="the wriggle's --out folder")

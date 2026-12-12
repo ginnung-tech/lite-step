@@ -191,6 +191,25 @@ class HullAndWriggle(unittest.TestCase):
         self.assertTrue(res["rounds"][0]["kept"])
 
 
+class SuspectCamera(unittest.TestCase):
+    def test_a_photo_whose_camera_is_off_is_flagged_and_the_others_are_not(self):
+        from tools.factorgraph import lm
+        t = arch()
+        cams = _ring_of_cameras()
+        sn = _snapped_from_truth(t, cams, noise=0.5)
+        K, R, C = cams["c2"]
+        Rwc, C2 = lm.retract("pose", (R.T, C), np.r_[0.0, np.radians(1.0), 0.0, 0.0, 0.0, 0.0])
+        off = dict(cams, c2=(K, Rwc.T, C2))           # the photo's camera as a bad camera step gave it
+        prob = wriggle.Problem(wriggle.photos_from(off, sn), {"all": [0.0, 1e9]})
+        self.assertFalse(prob.refine_cameras, "the cameras are held by default")
+        per = []
+        for p in prob.photos:
+            r, hit = wriggle.residuals(t, p, prob.spans)
+            per.append({"photo": p.id, "residualPx": r, "matched": hit})
+        flags = {k: v["suspectCamera"] for k, v in wriggle.part_costs(prob, {"perPhoto": per})["photos"].items()}
+        self.assertEqual([k for k, v in flags.items() if v], ["c2"])
+
+
 class PhotoGate(unittest.TestCase):
     def test_only_the_outline_near_the_model_is_the_models_to_explain(self):
         m = np.zeros((300, 400), np.uint8)

@@ -131,7 +131,7 @@ def run(render_set: Path, out: Path, rounds: int = 3, perturb_cams: bool = True)
     hl = hull.carve(cams, snapped, hull.box(gp), voxel=1.0)
     seed, spans = hull.seed_tube(hl, order)
     t_seed = time.time() - t0
-    prob = wriggle.Problem(wriggle.photos_from(cams, snapped), spans, refine_cameras=perturb_cams)
+    prob = wriggle.Problem(wriggle.photos_from(cams, snapped), spans)
     res = wriggle.wriggle(prob, seed, max_rounds=rounds)
     fit = res["solution"]["tube"]
 

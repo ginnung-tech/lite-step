@@ -338,7 +338,8 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
 - **Seed** (`hull.py`): the visual hull of the traced outlines, carved coarse then fine inside the ground
   contacts' box; a smooth centreline through each part in order, dipping under the ground between parts.
 - **Wriggle** (`wriggle.py`): one factor per snapped point (its kind's sigma and bias, Huber), the shape's
-  smoothness and spacing as priors, the cameras refined under their own priors. The stop rule adds a control
+  smoothness and spacing as priors. The cameras are held: an outline cannot place a camera, so they come from
+  the camera step, and a photo whose error per point stays far above the others' is flagged `suspectCamera`. The stop rule adds a control
   point where the outline is worst, or doubles the radius knots, and keeps a change only when it pays for its
   parameters (chi2 down by more than 2 per parameter); a change that improves one part may run two rounds on
   trial before the total must follow. It stops after two rounds without a kept change.

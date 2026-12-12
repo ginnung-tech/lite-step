@@ -19,6 +19,15 @@ a control point can slide along the curve without changing it, which would leave
 second differences (``RADIUS_SMOOTH_M``) and, with ``refine_cameras``, each camera's pose prior (its solved pose,
 its sigma). Jacobians are numerical over the shape (forward differences) and over each pose.
 
+**The cameras are held** by default (``refine_cameras`` False). A smooth body's outline cannot place a camera: at
+200 m a camera moved 2 m sideways shifts the outline almost as one turned 0.6 deg does, and fitting the cameras
+with the shape moved them further off (L5 factor test, 2026-12-12: with the true shape held, a camera fitted to
+the outline alone ended up to 3.4 m off). The cameras come from the camera step (markers, the figure, the ground).
+The shape fit is then as good as they are: with the true cameras L5 seed 0 came to a median 0.18 m, with cameras
+0.3 deg / 1.5 m off it could not move at all. A photo whose chi-squared per point stays far above the others' is
+flagged (``suspectCamera``, more than ``SUSPECT_RATIO`` times the photos' median): send its camera back to the
+camera step; do not bend the shape to it.
+
 **The stop rule** (``wriggle``): one LM solve per model; then the model is changed where the residual says it is
 worst (a control point inserted in the stretch of the length with the most cost per metre, or the radius knots
 doubled). A change is kept when the measurement chi-squared falls by more than ``2 x`` the parameters it added
@@ -47,6 +56,7 @@ MATCH_PX = 40.0
 FD_M = 1e-3
 TRIAL_ROUNDS = 2
 PATIENCE = 2
+SUSPECT_RATIO = 3.0       # a photo's chi-squared per point over the photos' median: its camera is suspect
 
 
 @dataclass
@@ -70,7 +80,7 @@ class Problem:
     photos: list[Photo]
     spans: dict[str, list[float]]
     caps: tuple[str, str] = ("round", "round")
-    refine_cameras: bool = True
+    refine_cameras: bool = False
     step: float = 1.0
     _cache: dict = field(default_factory=dict, repr=False)
 
@@ -312,7 +322,8 @@ def solve(prob: Problem, tube: Tube, *, max_iterations: int = 30, poses=None) ->
 
 
 def part_costs(prob: Problem, sol: dict) -> dict:
-    """Each owner's measurement cost (Huber), and each photo's RMS of matched residuals (px)."""
+    """Each owner's measurement cost (Huber); each photo's RMS of matched residuals (px), its chi-squared per
+    point and whether its camera is suspect (see the module's docstring)."""
     owners: dict[str, float] = {}
     photos = {}
     for p, pp in zip(prob.photos, sol["perPhoto"]):
@@ -324,7 +335,13 @@ def part_costs(prob: Problem, sol: dict) -> dict:
         m = pp["matched"]
         photos[p.id] = {"rmsPx": float(np.sqrt(np.mean(pp["residualPx"][m] ** 2))) if m.any() else None,
                         "medianAbsPx": float(np.median(np.abs(pp["residualPx"][m]))) if m.any() else None,
-                        "matched": float(m.mean()) if len(m) else 0.0}
+                        "matched": float(m.mean()) if len(m) else 0.0,
+                        "chi2PerPoint": float(2 * loss.sum() / len(loss)) if len(loss) else None}
+    per = [v["chi2PerPoint"] for v in photos.values() if v["chi2PerPoint"] is not None]
+    mid = float(np.median(per)) if per else 0.0
+    for v in photos.values():
+        v["suspectCamera"] = bool(v["chi2PerPoint"] is not None and len(per) >= 3
+                                  and v["chi2PerPoint"] > SUSPECT_RATIO * max(mid, 1.0))
     return {"owners": owners, "photos": photos}
 
 

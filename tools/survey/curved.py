@@ -8,7 +8,8 @@
 **Cameras** (``CAMS.json``) are the solved cameras: ``{"photo-01": {"R": world-to-camera 3 x 3 (OpenCV), "centre":
 [x, y, z], "K": 3 x 3 (or from --evidence), "sigmaRotDeg": .., "sigmaPosM": ..}, ...}``, at the top level or under
 ``cameras``; a factor graph's ``result.json`` has this shape. The sigmas are the pose's own (from its solve); the
-wriggle holds each camera to its pose by them and refines it with the shape (``--fixed-cameras`` keeps them).
+wriggle holds the cameras (an outline cannot place a camera; see ``tools.survey.wriggle``); ``--refine-cameras``
+refines them with the shape under those sigmas, for an experiment only.
 
 **Snapped traces**: ``--snapped`` is a folder holding ``<photo>/snapped.json`` (what ``trace`` wrote), or a comma
 list of files.
@@ -86,7 +87,7 @@ def run_wriggle(args) -> dict:
     photos = wriggle.photos_from(cams, snapped)
     for p in photos:
         p.sigma_rot_deg, p.sigma_pos_m = sig[p.id]
-    prob = wriggle.Problem(photos, seed["spans"], refine_cameras=not args.fixed_cameras)
+    prob = wriggle.Problem(photos, seed["spans"], refine_cameras=args.refine_cameras)
     res = wriggle.wriggle(prob, tube, max_rounds=args.rounds, budget_s=args.budget)
     sol = res["solution"]
     cov = wriggle.covariance(prob, sol)

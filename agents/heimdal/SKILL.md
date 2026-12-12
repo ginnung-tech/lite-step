@@ -337,7 +337,9 @@ Hidden elements are not listed; a frame shows only what it sees.
 **Trace and wriggle: you see, the math lifts it into 3D.** Seeing where a body ends is easy for you (look at the
 photo, and at every 2D view of it: `edges`, below). Carrying that through the world is the math's job. In order:
 
-1. **Cameras first**, from what has corners: the figure, landmarks, shadows (as for any shape).
+1. **Cameras first**, from what has corners: the figure, landmarks, shadows (as for any shape). They decide the
+   shape's accuracy, and nothing later corrects them (step 6). Spend effort here: every control point, the figure's
+   corners, ground features seen in several photos. Check the cameras against each other before you trace.
 2. **Judge the kind of shape.** Look at all photos together and say what the body is before you measure it: "four
    humps and a raised head are ONE tube going in and out of the ground", not four domes. Name its visible parts
    the same in every photo (`owner`), and their order along the body. This is the duck's question at every review
@@ -383,8 +385,13 @@ python -m tools.survey seed --cameras survey/cameras.json --evidence evidence.js
     --order tail,hump-1,hump-2,head --out survey/tube-seed.json
 ```
 
-6. **Wriggle** the tube (and the cameras, each held to its solved pose by its sigma) until its own outline lies on
-   the traced edges in every photo. Each snapped point is one factor: how far, along the model's normal, the
+6. **Wriggle** the tube, with the cameras held, until its own outline lies on the traced edges in every photo.
+   The cameras come from step 1 and are not refined here: a smooth body's outline cannot place a camera (a camera
+   moved 2 m sideways at 200 m shifts the outline almost as one turned 0.6 deg does). The shape is only as good as
+   the cameras. In the L5 scene, true cameras gave a median 0.18 m, while cameras 0.3 deg and 1.5 m off left the
+   shape where it started. A photo flagged `suspectCamera` in `wriggle.json` has a chi-squared per point far above the
+   others'. Send it back to the camera step (more control points, the figure, ground features) and solve it again.
+   Do not bend the shape to it, and do not refine cameras from the outline. Each snapped point is one factor: how far, along the model's normal, the
    photo's edge lies from the tube's own outline (computed exactly, without rendering), minus the kind's bias,
    over the kind's sigma; a point is matched only to its own part:
 
