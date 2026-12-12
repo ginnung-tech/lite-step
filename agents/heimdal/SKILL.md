@@ -570,7 +570,10 @@ lite-step datum open                          # the project around this folder: 
 lite-step datum open --evidence <scene id>    # and open the scene that shows how a finding was measured
 ```
 
-It uses the Datum already open, or starts the one chosen with `lite-step datum setup`. Exit code 2 means no
+It uses the Datum already open, or starts the one chosen with `lite-step datum setup`. When the Datum is not
+yours to start (the person's, another agent's, or you run in a sandbox), set `LITE_STEP_DATUM_REQUIRE_RUNNING=1` or
+pass `--require-running` (`datum open`, `datum slides`): the command then only connects, and fails at once with
+`No running Datum reachable on port N` when it cannot; report that instead of starting one. Exit code 2 means no
 Datum can be used here (the person chose none, or has not set one up): say so in your reply and go on; the
 files in `survey/` are the result either way. On Gróa nothing is opened: the person sees the project in
 Ginnung.

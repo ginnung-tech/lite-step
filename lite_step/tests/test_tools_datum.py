@@ -405,3 +405,125 @@ def test_factortest_renders_only_with_a_datum_that_has_stage_render(tmp_path):
     (src / "engine" / "control").mkdir(parents=True)
     (src / "engine" / "control" / "stage_render.gd").write_text("", encoding="utf-8")
     assert R.datum().path == src
+
+
+# ── a shared Datum: connect only, and never a second one on a held port ─────────────────────────────
+
+class _Reply:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def _project(tmp_path: Path, name: str = "P0001") -> Path:
+    proj = tmp_path / name
+    (proj / "project" / "presentations").mkdir(parents=True)
+    (proj / "project" / "scene.json").write_text("{}", encoding="utf-8")
+    (proj / "project" / "presentations" / "main.json").write_text(json.dumps(
+        {"presentation": "1.0", "slides": [{"view": "overview"}]}), encoding="utf-8")
+    locate.write_config(Datum(kind="source", path=fake_source(tmp_path / "src"), godot=fake_godot(tmp_path)))
+    return proj
+
+
+def _holder_file(home: Path, port: int, pid: int) -> Path:
+    f = home / "datum" / f"control-{port}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"port": port, "secret": "not-read", "pid": pid}), encoding="utf-8")
+    return f
+
+
+def _no_datum(monkeypatch) -> list[list[str]]:
+    """No Datum answers; what would be run in the Datum source is recorded instead."""
+    sent: list[list[str]] = []
+    monkeypatch.setattr(cli, "listening", lambda port: False)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: sent.append(args) or _Reply(1, "", "no"))
+    return sent
+
+
+def test_require_running_starts_nothing_and_says_so(tmp_path, monkeypatch):
+    proj = _project(tmp_path)
+    sent = _no_datum(monkeypatch)
+    code, _out, err = run(["open", str(proj), "--require-running", "--port", "8799"])
+    assert code == cli.EXIT_FAILED
+    assert "No running Datum reachable on port 8799" in err and "none was started" in err
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--require-running"])
+    assert code == cli.EXIT_FAILED and "No running Datum reachable on port 8765" in err
+    assert sent == []  # no `run`, and nothing sent to a Datum that is not there
+    # Without the flag the same call does start one: the flag is what held it back.
+    code, _out, err = run(["open", str(proj), "--port", "8799"])
+    assert sent == [["run", "--port", "8799", "--detach", "--json"]] and "Datum did not start" in err
+
+
+def test_the_environment_asks_for_connect_only_too(tmp_path, monkeypatch):
+    proj = _project(tmp_path)
+    sent = _no_datum(monkeypatch)
+    monkeypatch.setenv(cli.REQUIRE_RUNNING_ENV, "1")
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_FAILED and "none was started" in err and cli.REQUIRE_RUNNING_ENV in err
+    with pytest.raises(RuntimeError, match="No running Datum reachable on port 8765"):
+        cli.ensure_running(locate.read_config(), cli.DEFAULT_PORT)  # the factor test harness's way in
+    assert sent == []
+    monkeypatch.setenv(cli.REQUIRE_RUNNING_ENV, "0")
+    with pytest.raises(RuntimeError, match="Datum did not start"):
+        cli.ensure_running(locate.read_config(), cli.DEFAULT_PORT, out=lambda s: None)
+    assert sent == [["run", "--port", "8765", "--detach", "--json"]]
+
+
+def test_no_second_datum_on_a_port_a_running_one_holds(tmp_path, monkeypatch, ginnung_home):
+    proj = _project(tmp_path)
+    sent = _no_datum(monkeypatch)
+    f = _holder_file(ginnung_home, 8765, os.getpid())  # a process that runs: this one
+    code, _out, err = run(["open", str(proj)])
+    assert code == cli.EXIT_FAILED
+    assert f"a Datum with pid {os.getpid()} holds that port" in err and "Nothing was started" in err
+    assert "not-read" not in err  # the secret stays in its file
+    assert sent == []
+    # A file left by a Datum that is gone holds nothing: one is started.
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    _holder_file(ginnung_home, 8765, gone.pid)
+    assert cli.port_holder(8765) is None
+    run(["open", str(proj)])
+    assert sent == [["run", "--port", "8765", "--detach", "--json"]]
+    # A file that is not one is no holder either.
+    f.write_text("{not json", encoding="utf-8")
+    assert cli.port_holder(8765) is None
+    f.write_text(json.dumps({"pid": True}), encoding="utf-8")
+    assert cli.port_holder(8765) is None
+
+
+def test_one_refused_connection_is_not_no_datum(tmp_path, monkeypatch):
+    proj = _project(tmp_path)
+    sent: list[list[str]] = []
+    asked: list[int] = []
+    monkeypatch.setattr(cli, "listening", lambda port: asked.append(port) is None and len(asked) >= 2)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli, "datum_cli", lambda d, args, timeout=None: sent.append(args) or _Reply())
+    code, out, _err = run(["open", str(proj), "--require-running"])
+    assert code == cli.EXIT_OK, out
+    assert len(asked) == 2 and sent == [["open", str(proj), "--port", "8765"]]
+
+
+def test_slides_say_when_another_client_took_the_window(tmp_path, monkeypatch):
+    proj = _project(tmp_path)
+    shown = {"repo": str(proj)}
+
+    def datum(d, args, timeout=None):
+        if args[0] == "capture":
+            folder = Path(args[args.index("--out") + 1])
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "rgb.png").write_bytes(b"png")
+            return _Reply(0, json.dumps({"files": {"rgb": str(folder / "rgb.png")}}))
+        if args[0] == "hello":
+            return _Reply(0, json.dumps({"protocol": "0.49", "project": dict(shown)}))
+        return _Reply(0, "{}")
+
+    monkeypatch.setattr(cli, "listening", lambda port: True)
+    monkeypatch.setattr(cli, "datum_cli", datum)
+    code, out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_OK, err
+    assert (tmp_path / "out" / "01-overview.png").is_file() and "1 slide(s)" in out
+    shown["repo"] = str(tmp_path / "P0002")  # another client's project.open came in between
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_FAILED
+    assert "now shows" in err and "P0002" in err and "another client" in err

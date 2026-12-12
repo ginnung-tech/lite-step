@@ -37,6 +37,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -277,12 +278,73 @@ def _render_cmd(a: argparse.Namespace) -> int:
 DEFAULT_PORT = 8765  # the VS Code extension's litestep.nativePort default: both reach the same Datum
 
 
+REQUIRE_RUNNING_ENV = "LITE_STEP_DATUM_REQUIRE_RUNNING"  # 1: connect to the Datum that runs, never start one
+
+
 def listening(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
             return True
     except OSError:
         return False
+
+
+def reachable(port: int, tries: int = 3, pause: float = 0.4) -> bool:
+    """Whether a Datum answers on ``port``, asked a few times: one refused connection is not "none runs"."""
+    for i in range(tries):
+        if listening(port):
+            return True
+        if i + 1 < tries:
+            time.sleep(pause)
+    return False
+
+
+def require_running() -> bool:
+    """Whether this process may only connect to a Datum (``LITE_STEP_DATUM_REQUIRE_RUNNING=1``)."""
+    return os.environ.get(REQUIRE_RUNNING_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this pid runs now. Asks the OS about the pid only; stops nothing."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it runs, as someone else
+        try:
+            code = wintypes.DWORD()
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def port_holder(port: int) -> Optional[int]:
+    """The pid of the Datum that says it holds ``port`` and still runs, or None. A listening Datum writes
+    ``~/.ginnung/datum/control-<port>.json`` (``$GINNUNG_CONFIG_DIR`` moves the folder) and removes it when it
+    closes; only the pid is read."""
+    f = locate.home() / "datum" / f"control-{port}.json"
+    try:
+        pid = json.loads(f.read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid_alive(pid) else None
 
 
 def project_root(start: Path) -> Optional[Path]:
@@ -309,10 +371,26 @@ def datum_cli(d: Datum, args: list[str], timeout: Optional[float] = None) -> sub
                           errors="replace", timeout=timeout)
 
 
-def ensure_running(d: Datum, port: int, out=print) -> None:
-    """The Datum on ``port``, started (with a window, so the person can look) when none listens there."""
-    if listening(port):
+def ensure_running(d: Datum, port: int, out=print, launch: bool = True) -> None:
+    """The Datum on ``port``, started (with a window, so the person can look) when none runs there.
+
+    Nothing is started when ``launch`` is False (``--require-running``) or ``LITE_STEP_DATUM_REQUIRE_RUNNING=1``,
+    nor when a running Datum says it holds the port though this process cannot reach it (a sandbox that blocks
+    127.0.0.1 sees exactly that): a second Datum cannot listen there. Both raise a RuntimeError that says so."""
+    if reachable(port):
         return
+    holder = port_holder(port)
+    if holder is not None:
+        raise RuntimeError(
+            f"No running Datum reachable on port {port} from this process, though a Datum with pid {holder} holds "
+            f"that port ({locate.home() / 'datum' / f'control-{port}.json'}). Nothing was started: a second Datum "
+            "cannot listen there. This process cannot reach 127.0.0.1 (a sandbox?): run the command where "
+            "loopback is allowed.")
+    if not launch or require_running():
+        raise RuntimeError(
+            f"No running Datum reachable on port {port}; none was started (--require-running or "
+            f"{REQUIRE_RUNNING_ENV}=1). Start it once where that is allowed (`lite-step datum open`), or run "
+            "this command where 127.0.0.1 is reachable.")
     out(f"Starting Datum on port {port} ...")
     started = datum_cli(d, ["run", "--port", str(port), "--detach", "--json"], timeout=300)
     if started.returncode != 0 or not listening(port):
@@ -345,12 +423,12 @@ def compile_model(py: Path) -> Path:
     return ifc
 
 
-def _what_to_open(d: Datum, target: Path, port: int) -> list[str]:
+def _what_to_open(d: Datum, target: Path, port: int, launch: bool = True) -> list[str]:
     """The Datum command that shows ``target``; a ValueError says why there is none."""
     if target.is_file() and target.suffix.lower() in (".py", ".ifc"):
         ifc = compile_model(target) if target.suffix.lower() == ".py" else target
         glb = bundle_for(d, ifc)
-        ensure_running(d, port)
+        ensure_running(d, port, launch=launch)
         return ["model", "load", str(glb)]
     if target.is_file():
         raise ValueError(f"{target} is not a project folder, a .py model or a .ifc")
@@ -359,7 +437,7 @@ def _what_to_open(d: Datum, target: Path, port: int) -> list[str]:
         raise ValueError(f"no project at or above {target} (a project holds model/output.py or "
                          "project/scene.json); "
                          "name a model file instead: lite-step datum open model.py")
-    ensure_running(d, port)
+    ensure_running(d, port, launch=launch)
     return ["open", str(root)]
 
 
@@ -369,7 +447,7 @@ def _open_cmd(a: argparse.Namespace) -> int:
         return EXIT_UNAVAILABLE
     target = Path(a.target).expanduser().resolve() if a.target else Path.cwd()
     try:
-        steps = [_what_to_open(d, target, a.port)]
+        steps = [_what_to_open(d, target, a.port, launch=not a.require_running)]
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_UNAVAILABLE
@@ -426,7 +504,7 @@ def _slides_cmd(a: argparse.Namespace) -> int:
         return EXIT_UNAVAILABLE
     try:
         views = presentation_views(root, a.name)
-        ensure_running(d, a.port)
+        ensure_running(d, a.port, launch=not a.require_running)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED
@@ -448,8 +526,34 @@ def _slides_cmd(a: argparse.Namespace) -> int:
             shutil.move(shot["files"]["rgb"], target)
             shutil.rmtree(step[-1], ignore_errors=True)
             print(target)
+    other = _other_project_shown(d, a.port, root)
+    if other is not None:
+        print(f"error: the Datum on port {a.port} now shows {other}, not {root}: another client opened it while "
+              f"the slides were drawn, so the pictures in {out} may be of the wrong project. One Datum shows one "
+              "project at a time: draw them again when the other client is done, or on a Datum of your own "
+              "(--port).", file=sys.stderr)
+        return EXIT_FAILED
     print(f"{len(views)} slide(s) of '{a.name}' drawn by Datum in {out}")
     return EXIT_OK
+
+
+def _other_project_shown(d: Datum, port: int, root: Path) -> Optional[str]:
+    """The project the Datum on ``port`` shows when it is not ``root`` (its ``hello``), else None. A Datum that
+    does not say which project it shows is taken at its word: None."""
+    r = datum_cli(d, ["hello", "--port", str(port)], timeout=60)
+    if r.returncode != 0:
+        return None
+    try:
+        repo = (json.loads(r.stdout).get("project") or {}).get("repo")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(repo, str) or not repo:
+        return None
+    try:
+        same = Path(repo).resolve() == root.resolve()
+    except OSError:
+        return None
+    return None if same else repo
 
 
 def stale_layout_hint(step: list[str], stderr: str, d: Datum) -> Optional[str]:
@@ -490,6 +594,10 @@ def render_parser(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return ap
 
 
+_REQUIRE_RUNNING_HELP = ("connect to the Datum that runs on the port and never start one: fail at once when none "
+                         f"is reachable (also {REQUIRE_RUNNING_ENV}=1; for a sandboxed agent on a shared Datum)")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="lite-step datum", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -509,6 +617,7 @@ def main(argv: list[str]) -> int:
                    "person to fly the camera onto it (survey/questions/<QUESTION>.json; Datum native-control 0.28)")
     o.add_argument("--play", metavar="RUN", help="then play this simulation result (its run id)")
     o.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
+    o.add_argument("--require-running", action="store_true", help=_REQUIRE_RUNNING_HELP)
     o.set_defaults(fn=_open_cmd)
     sl = sub.add_parser("slides", help="every slide of a presentation as Datum draws it, as PNGs")
     sl.add_argument("target", nargs="?", default=".", help="the project folder (default: the one around here)")
@@ -516,6 +625,7 @@ def main(argv: list[str]) -> int:
     sl.add_argument("--out", required=True, help="the folder for the pictures (01-<view>.png, ...)")
     sl.add_argument("--size", default="1600x1000", help="the pictures' size, WxH (default 1600x1000)")
     sl.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
+    sl.add_argument("--require-running", action="store_true", help=_REQUIRE_RUNNING_HELP)
     sl.set_defaults(fn=_slides_cmd)
     a = ap.parse_args(argv)
     try:
