@@ -39,7 +39,8 @@ elsewhere.
 presentations, so a test photo and a slide come from the same camera. `lite-step datum setup` chooses this
 computer's Datum (a local Datum source for now; the app comes with Datum's releases). The harness sends each job
 to that Datum on its control port (8765), with `stage.render`, and starts it the way `lite-step datum open` does when
-none runs.
+none runs (never with `LITE_STEP_DATUM_REQUIRE_RUNNING=1`, and never on a port a running Datum holds: see
+[`tools/README.md`](../README.md#3f-ginnung-datum-toolsdatum)).
 
 Run every command from the repository root, by path: `python tools/factortest/cli.py ...`.
 

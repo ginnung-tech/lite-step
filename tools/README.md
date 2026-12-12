@@ -947,6 +947,7 @@ lite-step render output.ifc --sides iso top --size 1600 --out renders
 lite-step datum open                      # show the project around this folder in the Datum window
 lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
 lite-step datum slides review/deck --out review/datum   # every slide of a presentation as Datum draws it
+lite-step datum slides review/deck --out review/datum --require-running   # connect only: never start a Datum
 ```
 
 **Pictures come from Datum.** Every picture a workflow makes or looks at is drawn by this computer's Datum, so
@@ -960,6 +961,22 @@ what an agent checks is what a person sees in the app:
 - measuring: `tools/survey` senses through Datum's `sense`.
 
 They reach the Datum on port 8765 (the one `lite-step datum open` and VS Code use) and start it when none runs.
+
+**One Datum, several clients.** A running Datum serves every client on its port; nothing is gained by a second one,
+and a second one cannot listen on a port that is held.
+
+- **Connect only:** `--require-running` (`datum open`, `datum slides`) or `LITE_STEP_DATUM_REQUIRE_RUNNING=1`
+  (those two, the factor test harness and anything else that goes through `ensure_running`) never starts a Datum:
+  with none reachable the command fails at once with `No running Datum reachable on port N`. An agent that works
+  on a Datum someone else started, or in a sandbox, sets the variable.
+- **A held port is never started on:** when the port does not answer from this process but
+  `~/.ginnung/datum/control-<port>.json` names a Datum that runs, the command stops and says so. That is what a
+  sandbox which blocks `127.0.0.1` sees: run the command where loopback is allowed. A port is asked three times
+  before it counts as silent.
+- **One window, one project:** two clients that open different projects on one Datum take the window from each
+  other. `datum slides` checks which project the Datum shows when the pictures are done and fails, naming the other
+  project, when it is no longer its own; a client that needs its own model for a while takes another port
+  (`--port`).
 
 - **What is in each picture:** `render_<side>.elements.json` is the capture's own list (native-control `capture`):
   the elements in view, closest first, at most 100 (`elementsTotal`, `elementsTruncated`), each with `distanceMm`,
