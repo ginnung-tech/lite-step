@@ -1,0 +1,210 @@
+"""A visible part: one smooth body of which the photos show a stretch above the ground.
+
+A back that rises out of the sand, a dome, a hill, a trunk: model what is seen, one part per visible stretch, and
+leave what is buried or hidden unknown. A part has few numbers (``arc_part``, 11 of them, metres):
+
+- three points on its centreline, at the start, the middle and the end (a parabola passes through them);
+- the radius at the start and at the end (linear between them).
+
+The body is the union of the balls along that centreline, cut at the ground (``z = 0``). It has rounded ends, so
+a free tip is modelled and an end that dives into the ground simply ends below it.
+
+Three kinds of evidence compare a part with a photo, each a factor type of the factor graph
+(``tools.factorgraph.graph``), the part and the photo's camera its two nodes:
+
+- ``part_support``: how far the part's blob reaches in a set of image directions (``observed_support`` of a mask
+  or a rough contour). Coarse, with a wide reach: it needs no outline, only which blob is which part. For the
+  first fit.
+- ``part_outline``: traced outline points (pixels) lie on the part's outline. Fine, for the last fit. Each row is
+  the point's distance to the outline in pixels, positive outside.
+- ``horizon``: points on the horizon in a photo, for the camera's pitch and roll.
+
+What no photo shows, no photo fixes: an end that dives into the ground can slide along under it. ``part_prior``
+holds a part near given numbers. It is a regulariser: it steers the solve, is never counted as evidence, and the
+solve names what it alone holds (``notDetermined``).
+
+No sigma is built in: say where yours comes from (a calibration of the tracing against a known scene, or
+``kind="uncalibrated"``). All three are exact for the union of balls: no rendering and no mesh.
+
+A camera is the graph's ``camera_pose``: ``(R, c)``, ``R`` camera to project (OpenCV axes: x right, y down, z
+forward) and ``c`` its centre. ``K`` is the 3 x 3 intrinsic matrix, on the factor.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+#: The balls a part is sampled as. Their scallops are below a centimetre for a body tens of metres long.
+BALLS = 65
+EARTH_RADIUS_M = 6_371_000.0
+
+
+def balls(part, n: int = BALLS) -> tuple[np.ndarray, np.ndarray]:
+    """The part's balls: centres (n x 3) and radii (n)."""
+    p = np.asarray(part, dtype=np.float64)
+    a, b, c = p[:9].reshape(3, 3)
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return (1 - t) * (1 - 2 * t) * a + 4 * t * (1 - t) * b + t * (2 * t - 1) * c, p[9] + t[:, 0] * (p[10] - p[9])
+
+
+def directions(n: int = 16) -> np.ndarray:
+    """``n`` unit directions in the image, evenly round the circle."""
+    a = np.arange(n) * 2 * np.pi / n
+    return np.stack([np.cos(a), np.sin(a)], axis=1)
+
+
+def observed_support(points, dirs) -> np.ndarray:
+    """How far a blob's pixels (N x 2, pixel centres) reach in each direction: ``max(p . d)``."""
+    return (np.asarray(points, dtype=np.float64) @ np.asarray(dirs, dtype=np.float64).T).max(axis=0)
+
+
+def support(part, R, c, K, dirs, *, every: bool = False) -> np.ndarray:
+    """How far the part's picture reaches in each image direction ``dirs`` (D x 2, unit): ``max(pixel . d)`` over
+    the part above the ground. Minus infinity where nothing of the part is above the ground or in front of the
+    camera. ``every``: the reach of each ball (balls x D)."""
+    P, r = balls(part)
+    K = np.asarray(K, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    dirs = np.atleast_2d(np.asarray(dirs, dtype=np.float64))
+    scaled = dirs * [K[0, 0], K[1, 1]]
+    s = np.linalg.norm(scaled, axis=1)
+    dn = scaled / s[:, None]
+    up = R[2]                                                    # the world's up, in the camera's axes
+    r = r[:, None]
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        # a whole ball: the plane through the camera that grazes it, normal (d, -h)
+        X = (P - c) @ R
+        u, z = X[:, :2] @ dn.T, X[:, 2:]
+        h = (u * z + r * np.sqrt(u * u + z * z - r * r)) / (z * z - r * r)
+        grazes_at = P[:, 2:] + r * (dn @ up[:2] - h * up[2]) / np.sqrt(1 + h * h)     # height of the grazed point
+        # a ball cut by the ground: the plane grazes the circle the ground cuts from it
+        Q = P * [1.0, 1.0, 0.0]
+        Xq = (Q - c) @ R
+        uq, zq = Xq[:, :2] @ dn.T, Xq[:, 2:]
+        rr = np.maximum(r * r - P[:, 2:] ** 2, 0.0)
+        a, e = dn @ up[:2], up[2]
+        A = zq * zq - rr * (1 - e * e)
+        B = uq * zq + rr * a * e
+        h0 = (B + np.sqrt(np.maximum(B * B - A * (uq * uq - rr * (1 - a * a)), 0.0))) / A
+        reach = np.where(grazes_at >= 0, h, np.where(rr > 0, h0, -np.inf))
+        reach = np.where((z > r) & (P[:, 2:] > -r), reach, -np.inf)
+    H = s * reach + dirs @ K[:2, 2]
+    return H if every else H.max(axis=0)
+
+
+#: The image directions a pixel's distance to the outline is measured over (the error is the ball's radius in
+#: pixels times 1 - cos(half a step): 0.03 px for a ball 100 px across).
+_ROUND = directions(120)
+
+
+def clearance(part, R, c, K, pixels) -> np.ndarray:
+    """Each pixel's distance (px) to the part's outline: positive outside the part's picture, negative inside,
+    zero on the outline (the outline against the sky and the line where the part meets the ground alike).
+
+    Each ball's picture is convex, so a pixel's distance to it is its largest overshoot of the ball's reach over
+    all directions; the part's is the nearest ball's."""
+    H = support(part, R, c, K, _ROUND, every=True)               # balls x directions
+    if not np.isfinite(H).any():
+        raise ValueError("no part of it is above the ground and in front of the camera")
+    pix = np.atleast_2d(np.asarray(pixels, dtype=np.float64))
+    out = np.full(len(pix), np.inf)
+    along = pix @ _ROUND.T                                       # pixels x directions
+    for h in H[np.isfinite(H).all(axis=1)]:
+        out = np.minimum(out, (along - h).max(axis=1))
+    return out
+
+
+def horizon_error(R, c, K, points, *, earth: bool = False) -> np.ndarray:
+    """Each horizon point's distance (px, along the image's vertical through the principal point) from where the
+    camera puts the horizon. ``earth``: the horizon of a round Earth, which dips below the level by
+    ``acos(Re / (Re + height))`` (0.32 degrees from 100 m); without it, the edge of a flat endless ground."""
+    K = np.asarray(K, dtype=np.float64)
+    pix = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    v = np.c_[pix, np.ones(len(pix))] @ np.linalg.inv(K).T
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    rise = np.arcsin(np.clip(v @ np.asarray(R, dtype=np.float64)[2], -1.0, 1.0))      # above the level, rad
+    dip = np.arccos(EARTH_RADIUS_M / (EARTH_RADIUS_M + max(float(c[2]), 0.0))) if earth else 0.0
+    return (rise + dip) * K[1, 1] / v[:, 2] ** 2
+
+
+def _numeric(err, vals, kinds, steps=(1e-6, 1e-5)) -> list:
+    """Central-difference Jacobians of ``err(vals)``: a pose moves on its tangent (rad, m), a vector by entry."""
+    from tools.factorgraph import lm
+    out = []
+    for i, (v, kind) in enumerate(zip(vals, kinds)):
+        n = lm.dim(kind, v)
+        J = np.zeros((len(err(vals)), n))
+        for k in range(n):
+            d = np.zeros(n)
+            d[k] = steps[0] if kind == "pose" and k < 3 else steps[1]
+            hi = [*vals[:i], lm.retract(kind, v, d), *vals[i + 1:]]
+            lo = [*vals[:i], lm.retract(kind, v, -d), *vals[i + 1:]]
+            J[:, k] = (err(hi) - err(lo)) / (2 * d[k])
+        out.append(J)
+    return out
+
+
+def _factor(err, kinds):
+    def fn(vals, with_jac):
+        e = err(vals)
+        return e, (_numeric(err, vals, kinds) if with_jac else None)
+    return fn
+
+
+def _support_fn(f):
+    dirs = np.asarray(f.measurement["dirs"], dtype=np.float64)
+    reach = np.asarray(f.measurement["reach"], dtype=np.float64)
+    far = 2.0 * max(f.K[0][0], f.K[1][1])                        # nothing of the part shows: far off, no slope
+
+    def err(vals):
+        part, (R, c) = vals
+        e = support(part, R, c, f.K, dirs) - reach
+        return np.where(np.isfinite(e), e, far)
+    return _factor(err, ("vec", "pose"))
+
+
+def _outline_fn(f):
+    pts = np.asarray(f.measurement["points"], dtype=np.float64)
+
+    def err(vals):
+        part, (R, c) = vals
+        return clearance(part, R, c, f.K, pts)
+    return _factor(err, ("vec", "pose"))
+
+
+def _horizon_fn(f):
+    pts = np.asarray(f.measurement["points"], dtype=np.float64)
+    earth = bool(f.measurement.get("earth", False))
+    return _factor(lambda vals: horizon_error(vals[0][0], vals[0][1], f.K, pts, earth=earth), ("pose",))
+
+
+def surface_gap(part, points) -> np.ndarray:
+    """Each point's distance (m) to the part's skin: positive outside the body, negative inside."""
+    P, r = balls(part)
+    x = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    return (np.linalg.norm(x[:, None, :] - P[None, :, :], axis=2) - r[None, :]).min(axis=1)
+
+
+def _prior_fn(f):
+    value = np.asarray(f.measurement["value"], dtype=np.float64)
+    return lambda vals, with_jac: (vals[0] - value, [np.eye(len(value))] if with_jac else None)
+
+
+def register() -> None:
+    """Add the part's node and factor types to the factor graph (safe to call again)."""
+    from tools.factorgraph import graph as G
+    G.register_node_type("arc_part", 11)
+    rows = lambda key: (lambda f: len(f.measurement[key]))       # noqa: E731
+    each = lambda key: (lambda f: np.arange(len(f.measurement[key])))   # noqa: E731
+    #: {"dirs": [[dx, dy], ...] unit, "reach": [px, ...]}; nodes: arc_part, camera_pose; K on the factor
+    G.register_factor_type("part_support", _support_fn, rows("reach"), groups=each("reach"))
+    #: {"points": [[u, v], ...]}; nodes: arc_part, camera_pose; K on the factor
+    G.register_factor_type("part_outline", _outline_fn, rows("points"), groups=each("points"))
+    #: {"points": [[u, v], ...], "earth": bool}; node: camera_pose; K on the factor
+    G.register_factor_type("horizon", _horizon_fn, rows("points"), groups=each("points"))
+    #: {"value": [11 numbers]}; node: arc_part; sigma: one per number
+    G.register_factor_type("part_prior", _prior_fn, 11, default_kind="regulariser")
+
+
+register()

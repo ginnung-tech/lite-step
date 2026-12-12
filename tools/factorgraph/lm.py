@@ -212,7 +212,9 @@ def optimize(kinds: list[str], values: list, factors: list[Factor], *, max_itera
             break
     return Result(values=vals, cost0=c0, cost=c, iterations=it,
                   converged=it < max_iterations and not gave_up,
-                  message=f"error {c0:.6g} -> {c:.6g} in {it} iterations")
+                  message=f"error {c0:.6g} -> {c:.6g} in {it} iterations"
+                          + ("; stopped: no step lowers the error, the damping is at its limit (at a kink of an "
+                             "error that is not smooth this is the minimum; look at the residuals)" if gave_up else ""))
 
 
 def information(kinds, vals, factors):
