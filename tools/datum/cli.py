@@ -60,6 +60,7 @@ SIDE_LABELS = {
 }
 EXIT_OK, EXIT_UNAVAILABLE, EXIT_FAILED = 0, 2, 3
 DRIVER = Path(__file__).resolve().parent / "drive.py"
+SLIDES_DRIVER = Path(__file__).resolve().parent / "slides_drive.py"
 
 Ask = Callable[[str], str]
 
@@ -504,12 +505,18 @@ def _slides_cmd(a: argparse.Namespace) -> int:
         return EXIT_UNAVAILABLE
     try:
         views = presentation_views(root, a.name)
-        ensure_running(d, a.port, launch=not a.require_running)
-    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+    except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED
     out = Path(a.out).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if not a.shared:
+        return _slides_own(d, root, views, out, a)
+    try:
+        ensure_running(d, a.port, launch=not a.require_running)
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_FAILED
     w, h = (int(v) for v in a.size.lower().split("x"))
     steps = [["open", str(root)]]
     for i, view in enumerate(views):
@@ -534,6 +541,30 @@ def _slides_cmd(a: argparse.Namespace) -> int:
               "(--port).", file=sys.stderr)
         return EXIT_FAILED
     print(f"{len(views)} slide(s) of '{a.name}' drawn by Datum in {out}")
+    return EXIT_OK
+
+
+def _slides_own(d: Datum, root: Path, views: list[str], out: Path, a: argparse.Namespace) -> int:
+    """The slides drawn by an engine this command starts and stops itself, over pipes (``slides_drive.py``)."""
+    argv = [sys.executable, str(SLIDES_DRIVER), "--datum", str(d.path), "--godot", str(d.godot), "--project", str(root),
+            "--out", str(out), "--size", a.size, "--python", sys.executable, "--views", *views]
+    proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True, env=datum_env(d))
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    try:
+        report = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        print(f"error: Datum's engine stopped without a report (exit {proc.returncode}):\n{proc.stdout[-3000:]}",
+              file=sys.stderr)
+        return EXIT_FAILED
+    if not report.get("ok"):
+        print(f"error: Datum failed: {report.get('error')}", file=sys.stderr)
+        if report.get("engineLog"):
+            print(f"--- end of Datum's log ---\n{report['engineLog']}", file=sys.stderr)
+        return EXIT_FAILED
+    for f in report["files"]:
+        print(f)
+    print(f"{len(views)} slide(s) of '{a.name}' drawn by an engine of this command's own in {out} (the Datum a "
+          "person has open was not used; show them the project with `lite-step datum open`)")
     return EXIT_OK
 
 
@@ -626,6 +657,8 @@ def main(argv: list[str]) -> int:
     sl.add_argument("--size", default="1600x1000", help="the pictures' size, WxH (default 1600x1000)")
     sl.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
     sl.add_argument("--require-running", action="store_true", help=_REQUIRE_RUNNING_HELP)
+    sl.add_argument("--shared", action="store_true", help="draw them in the Datum on the control port (the window a "
+                    "person sees) instead of an engine of this command's own; then --port and --require-running apply")
     sl.set_defaults(fn=_slides_cmd)
     a = ap.parse_args(argv)
     try:
