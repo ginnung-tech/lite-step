@@ -133,6 +133,74 @@ def horizon_error(R, c, K, points, *, earth: bool = False) -> np.ndarray:
     return (rise + dip) * K[1, 1] / v[:, 2] ** 2
 
 
+def _orderings(blobs: int, part_count: int):
+    """Every way to give ``blobs`` blobs, in their order along the picture, to parts in their order along the
+    body: neighbouring blobs may be one part (a part seen in two pieces), parts may be skipped (hidden), and the
+    body may run either way across the picture. Yields one part index per blob."""
+    from itertools import combinations
+    seen = set()
+    for cuts in range(2 ** (blobs - 1)):
+        group = [0]
+        for b in range(1, blobs):
+            group.append(group[-1] + ((cuts >> (b - 1)) & 1))
+        for chosen in combinations(range(part_count), group[-1] + 1):
+            for way in (chosen, chosen[::-1]):
+                owners = tuple(way[k] for k in group)
+                if owners not in seen:
+                    seen.add(owners)
+                    yield owners
+
+
+def assign(part_values, R, c, K, blobs, *, dirs=None, refit: bool = True) -> list:
+    """Which blob of a photo is which part: every ordering (``_orderings``) scored against the parts as they
+    stand, best first.
+
+    ``part_values``: the parts in their order along the body, fitted from the other photos (leave this photo's
+    own factors out, or its mistake is already in them). ``blobs``: each blob's pixels (N x 2), in any order;
+    they are ordered along the picture here. For each ordering the photo's camera is fitted again from
+    ``(R, c)`` (``refit``), so a camera pulled off by a wrong assignment does not hide the right one. Returns
+    ``[{"owners": [part index per blob, in the order given], "rmsPx", "R", "c"}, ...]``.
+
+    A best ordering far below the second (half its error or less) is safe to take; two close ones need a person
+    or another photo."""
+    from scipy.optimize import least_squares
+    from tools.factorgraph import lm
+    dirs = directions(16) if dirs is None else np.asarray(dirs, dtype=np.float64)
+    blobs = [np.asarray(b, dtype=np.float64) for b in blobs]
+    centres = np.array([b.mean(axis=0) for b in blobs])
+    axis = np.linalg.svd(centres - centres.mean(axis=0))[2][0] if len(blobs) > 1 else np.array([1.0, 0.0])
+    order = np.argsort(centres @ axis)
+    R, c = np.asarray(R, dtype=np.float64), np.asarray(c, dtype=np.float64)
+    far = 2.0 * max(K[0][0], K[1][1])
+
+    def score(owners, evals):
+        reach = {}
+        for b, j in zip(order, owners):                          # two blobs of one part reach as one
+            reach[j] = np.maximum(reach.get(j, -np.inf), observed_support(blobs[b], dirs))
+
+        def err(d):
+            Rd, cd = lm.retract("pose", (R, c), d)
+            e = np.concatenate([support(part_values[j], Rd, cd, K, dirs) - y for j, y in reach.items()])
+            return np.where(np.isfinite(e), e, far)
+        d = np.zeros(6)
+        if evals:
+            d = least_squares(err, d, loss="soft_l1", f_scale=4.0, x_scale=[1e-3] * 3 + [1.0] * 3, max_nfev=evals).x
+        Rd, cd = lm.retract("pose", (R, c), d)
+        given = [0] * len(blobs)
+        for b, j in zip(order, owners):
+            given[b] = int(j)
+        return {"owners": given, "rmsPx": float(np.sqrt(np.mean(err(d) ** 2))), "R": Rd.tolist(), "c": cd.tolist()}
+
+    # a short fit of every ordering, then a full one of the best few
+    out = sorted((score(o, 6 if refit else 0) | {"_o": o} for o in _orderings(len(blobs), len(part_values))),
+                 key=lambda r: r["rmsPx"])
+    if refit:
+        out = sorted([score(r["_o"], 60) | {"_o": r["_o"]} for r in out[:6]] + out[6:], key=lambda r: r["rmsPx"])
+    for r in out:
+        del r["_o"]
+    return out
+
+
 def _numeric(err, vals, kinds, steps=(1e-6, 1e-5)) -> list:
     """Central-difference Jacobians of ``err(vals)``: a pose moves on its tangent (rad, m), a vector by entry."""
     from tools.factorgraph import lm

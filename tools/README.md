@@ -349,7 +349,12 @@ few yaws (every 45 or 90 degrees) and keep the solve whose `object_support` chi-
 against 2.3 and 6.8 there), or give its shadow.
 
 Which blob is which part decides more than any fit: a crest given to the wrong part cost 14 px on one photo of
-the test scene, and no solve recovers from it. Check the assignment on every photo before the fine fit.
+the test scene, and no solve recovers from it. `parts.assign(part_values, R, c, K, blobs)` checks a photo: it
+scores every way of giving the blobs, in their order along the picture, to the parts in their order along the
+body (two blobs may be one part, parts may be hidden, the body may run either way), fitting the photo's camera
+again for each, and returns them best first. Give it the parts as fitted from the other photos. On that photo it
+put the right assignment first at 3.4 px, the next at 8.6 px and the one first made at 14.2 px. Where the best
+few are close (a poor mask: 14.6, 14.9, 15.2 px on another photo), it is not decided: fix the mask or ask.
 
 Tests: `test_tools_survey_parts.py`.
 
