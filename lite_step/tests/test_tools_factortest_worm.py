@@ -133,6 +133,16 @@ class Worm(unittest.TestCase):
                 good = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
             with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(1.0)):
                 fat = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
+            # the same result in the other layout agents write: cameras/centre and a flat headingDeg
+            flat = {k: {"R": v["R"], "centre": v["c"]} for k, v in est.items()}
+            (d / "flat.json").write_text(json.dumps({"cameras": flat, "headingDeg": given, "headingSigmaDeg": 0.5}),
+                                         encoding="utf-8")
+            with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(0.0)):
+                other = SC.score(d, d / "flat.json", d / "x.ifc", spacing=0.5)
+        self.assertEqual(other["alignment"]["cameras"], len(cams))
+        self.assertLess(other["cameras"]["positionMaxM"], 1e-6)
+        self.assertAlmostEqual(other["heading"]["errorDeg"], 0.0, places=6)
+        self.assertEqual(other["heading"]["sigmaDeg"], 0.5)
         self.assertAlmostEqual(good["alignment"]["scale"], 2.0, places=6)
         self.assertLess(good["cameras"]["positionMaxM"], 1e-6)
         self.assertLess(good["cameras"]["rotationMaxDeg"], 1e-6)
