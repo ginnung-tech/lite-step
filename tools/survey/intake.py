@@ -1,7 +1,7 @@
 """Taking a picture into a survey: store it, fit a camera to it, show the fit back, or ask.
 
-Heimdal's duty is to fit every picture a person gives and show it back (spec: minion visual inspection, 3.0;
-its round runner is retired, the duck method's duckies show the fits now). These are the deterministic steps
+Heimdal's duty is to fit every picture a person gives and show it back (the duck method:
+its duckies show the fits). These are the deterministic steps
 it calls; deciding what a picture is, and finding control points in a photo, stay Heimdal's own work (it
 writes scripts on this library for that).
 

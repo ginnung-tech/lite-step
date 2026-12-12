@@ -2,7 +2,7 @@
 
 The guard keeps the staging deployment's domain, the maintainer's and the
 bot's account handles, and a private package name out of this public tree.
-Product and agent names (Ginnung, Freja, Heimdal, minions, ...) are NOT
+Product and agent names (Ginnung, Freja, Heimdal, duckies, ...) are NOT
 leaks: the tools work against Ginnung out of the box. Getting either the
 word list or the word boundary wrong fails silently in whichever direction
 it is wrong: a false positive blocks a legitimate file, and a false negative
@@ -93,10 +93,10 @@ def test_guard_catches_real_leaks(template, key, why):
         "Freja answered",
         "Freya answered",
         "Heimdal surveyed the site",
-        "a minion flew the camera",
-        "two minions flew the camera",
+        "a duckie showed the camera",
+        "two duckies showed the camera",
         "Groa compiled it",
-        'choices=["person", "heimdal", "groa", "minion", "surveyor"]',
+        'choices=["person", "heimdal", "groa", "surveyor"]',
     ],
 )
 def test_guard_allows_product_and_agent_names(text):

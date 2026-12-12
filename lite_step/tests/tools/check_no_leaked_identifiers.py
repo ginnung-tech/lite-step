@@ -11,7 +11,7 @@ WHAT IS BANNED, AND WHAT IS NOT
 
 Product and agent names are not leaks: the tools work against Ginnung out of
 the box, so ``ginnung``, ``ginnung-tech``, ``ginnung.tech``, ``Freja`` /
-``Freya``, ``Heimdal``, ``Groa`` and ``minion(s)`` may appear anywhere. What
+``Freya``, ``Heimdal``, ``Groa`` and ``duckie(s)`` may appear anywhere. What
 this tree must not carry is
 
 * the staging deployment's domain -- a user adds it as an origin themselves;
