@@ -99,6 +99,17 @@ def calibration() -> dict:
     return cal
 
 
+def _check_stretch(st: dict, where: str) -> None:
+    if st.get("kind") not in KINDS:
+        raise ValueError(f"{where}: kind {st.get('kind')!r} is not one of {KINDS}")
+    for label, allowed in HEURISTIC_SIGMA.items():
+        if st.get(label) is not None and st[label] not in allowed:
+            raise ValueError(f"{where}: {label} {st[label]!r} is not one of {tuple(allowed)}")
+    pts = np.asarray(st.get("points", []), dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+        raise ValueError(f"{where}: points must be two or more [u, v]")
+
+
 def _check_trace(trace: dict) -> None:
     if not isinstance(trace.get("parts"), list) or not trace["parts"]:
         raise ValueError("a trace needs parts: [{owner, stretches: [{kind, points}]}]")
@@ -106,14 +117,7 @@ def _check_trace(trace: dict) -> None:
         if not str(p.get("owner", "")).strip():
             raise ValueError(f"part {i} has no owner")
         for j, st in enumerate(p.get("stretches", [])):
-            if st.get("kind") not in KINDS:
-                raise ValueError(f"part {p['owner']} stretch {j}: kind {st.get('kind')!r} is not one of {KINDS}")
-            for label, allowed in HEURISTIC_SIGMA.items():
-                if st.get(label) is not None and st[label] not in allowed:
-                    raise ValueError(f"part {p['owner']} stretch {j}: {label} {st[label]!r} is not one of {tuple(allowed)}")
-            pts = np.asarray(st.get("points", []), dtype=float)
-            if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
-                raise ValueError(f"part {p['owner']} stretch {j}: points must be two or more [u, v]")
+            _check_stretch(st, f"part {p['owner']} stretch {j}")
 
 
 def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> dict:
