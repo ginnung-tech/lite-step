@@ -41,13 +41,29 @@ A person's material is short and incomplete: a one-line request, a photo or thre
    correction workspace and you have not yet answered (`survey/corrections/`): the photo or the captured screen
    they pointed on, each point's pixel and the element under it, their comment, and whether the model has
    changed since. Datum saves into the project it has open: when that is a deck inside your working folder, the
-   listing names it under `elsewhere` and you read it with `--workdir`. The file records no meaning. Start from "a point marks where the true edge is" and read the
-   points, the comment, the picture and the model together: a point may instead mark something missing, or
-   only show what the comment is about. Where you read points on a photo as its true edge, `--as-trace ID
-   --owner PART --kind KIND --out FILE` writes them as a person's stretch for that photo's trace; points on a
-   captured screen (a picture of the model, not of the building) are never measured against. Answer each one
-   in the next round, say in the round's notes how you read it and what you did, and mark it with `--use ID
-   --round N`. The person can be wrong: their points are evidence with the same status as their drawings.
+   listing names it under `elsewhere` and you read it with `--workdir`. The file records no meaning. Start from
+   "a point marks where the true edge is, and the model (or its camera) is off there", and read the points, the
+   comment, the picture and the model together: a point may instead mark something missing, or only show what
+   the comment is about. Do not decide beforehand that the person meant the camera, or the model: a point on a
+   photo says where the edge is in that picture, and the graph says which of the two moves. Points on a captured
+   screen (a picture of the model, not of the building) are never measured against.
+   **A mark goes into the graph you already have, and the whole graph is solved again** (`tools.factorgraph.person`,
+   `tools/README.md` "A person's marks in the graph"):
+   1. `owner` says which part a clicked pixel belongs to and whether that is clear; where it is not, look.
+   2. `mark` adds the points as a factor on that part and that photo's camera, with a sigma and source you state.
+   3. `set_aside` takes out the detected rows the mark contradicts (a detector's edge beside the click but several
+      sigmas off it) and keeps them on record. Left in, they outvote the person and the model hardly moves: in
+      the L7 run a first hump 1.2 m too low rose 0.4 m for that reason. Then ask what the mark says about the
+      detector: the same part in the other photos, and the parts nobody marked, were found the same way. Look
+      at them again before you solve.
+   4. Solve with every camera, every part and every other photo still in. Never lock the cameras and reshape the
+      marked parts beside the graph: that drops the evidence that held the rest, and what nobody marked drifts
+      or stays wrong unseen.
+   5. `changes(before, after)` names every factor that got worse. A correction that mends one part and spoils
+      another is not done; a mark that stays outside its own gate while the rest agrees is doubtful: ask.
+   Answer each correction in the next round, say in the round's notes how you read it and what you did, show the
+   marks on the slide of their photo, and mark it with `--use ID --round N`. The person can be wrong: their
+   points are evidence with the same status as their drawings.
    **Computed things the person hands over are sources with errors**: video frames with cameras from a SLAM
    run, a point cloud, a map footprint. Read how each was made before using it (what set its scale, its up and
    its heading; which checks it failed), and test it against its own pictures first: project the cloud through
@@ -365,6 +381,14 @@ Hidden elements are not listed; a frame shows only what it sees.
   snap's calibration, a data sheet), or the factor says `kind="uncalibrated"`; a regulariser is `kind=
   "regulariser"` and is never reported as agreement; a residual figure comes from
   `tools.factorgraph.review.residual_figure`, never drawn by hand.
+
+**An edge a detector found is a measurement with an error that depends on the edge.** Before any solve, look at
+each stretch and say two things in its trace: `definition` (`clear`: dark body on bright sky; `soft`: haze, dusk,
+low contrast; `camouflaged`: body and background alike) and `form` (`angled` or `smooth`). `tools.survey trace`
+widens the snap's sigma by them (heuristics, marked so, `kind="uncalibrated"` in the graph). On a camouflaged or
+smooth body a detector tends to land inside, on a stripe or a shadow line: check its edge from the outside in
+(the first change from the background, not the strongest line), and where you cannot tell, ask the person for
+a few points on that photo (Datum's correction workspace) instead of trusting the detector.
 
 Model what the photos show: one part per visible stretch (a back out of the sand, a raised neck). What is buried
 or hidden is unknown; say so, and do not join parts through the ground on a guess. Give each part one name used in

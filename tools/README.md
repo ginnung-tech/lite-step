@@ -417,6 +417,32 @@ Datum saves a correction in the project it has open. When that is a deck reposit
 (`handoff/L7/deck`), the listing from the working folder is empty and says so under `elsewhere`: each such
 project's folder with its count of new and used corrections, to be read with `--workdir`.
 
+### A person's marks in the graph
+
+`tools/factorgraph/person.py` puts a person's points into the factor graph that already holds the cameras and the
+parts (`tools.survey.parts`), so one solve weighs them with everything else:
+
+```python
+from tools.factorgraph import graph as G, person
+who = person.owner(g, "cam-01", K, px)                      # parts by outline distance; who[0]["clear"]
+m = person.mark(g, id="mark-01", part=who[0]["part"], camera="cam-01", K=K, points=pts,
+                sigma=2.0, source="person: a click in Datum", correction=cid)
+gone = person.set_aside(g, m.id)                            # detected rows the mark contradicts, now off, on record
+after = G.solve(g, marquardt=True)
+ch = person.changes(before.residuals, after.residuals)      # ch["worse"], ch["better"], ch["ok"]
+```
+
+`set_aside` looks only at detected `part_outline` and `part_support` factors on the mark's own part and camera:
+an outline point beside the click (within 60 px along the outline) and more than 3 of its sigmas off it, and a
+reach that falls more than 3 sigmas short of the click in its own direction. They move to a factor
+`<id>~set-aside:<mark>` that is not enabled. Evidence from a person is never set aside by another person's
+mark. Test: `test_factorgraph_person.py` (a hump detected 0.9 m low in two of three photos; left in, the wrong
+rows hold it down; set aside, the crest is within 0.3 m and the part nobody marked does not move).
+
+A detected edge's sigma: say `definition` (`clear`, `soft`, `camouflaged`) and `form` (`angled`, `smooth`) on each
+stretch of a trace; `tools.survey trace` multiplies the calibrated sigma by `trace.HEURISTIC_SIGMA` and marks the
+row `heuristic`.
+
 The file records no meaning: what a point says is the agent's to infer from the points, the comment, the picture
 and the model. `--as-trace` is for points read as a photo's true edge (a person's stretch of a trace); a captured
 screen is a picture of the model and is never a trace. A file that breaks its contract is listed under `refused`
