@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -40,11 +39,7 @@ def _unshadowed(set_dir: Path) -> Path:
     job["out"] = str(out)
     job["sun"] = {**job["sun"], "shadow": False}
     (out / "job.json").write_text(json.dumps(job), encoding="utf-8")
-    proc = subprocess.run([str(R.godot_bin()), "--path", str(R.GODOT_PROJECT), "--position", "-4000,-4000",
-                           "-s", "render.gd", "--", str(out / "job.json")], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=600)
-    if proc.returncode != 0 or not (out / "cameras.godot.json").is_file():
-        raise RuntimeError(f"the unshadowed render failed (exit {proc.returncode}): {proc.stderr[-2000:]}")
+    R.draw_job(out / "job.json")
     return out
 
 

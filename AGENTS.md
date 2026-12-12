@@ -169,6 +169,11 @@ Everything above is about writing the model. These skills check it, and none of 
 
 A `spec.md` follows [`agents/spec-template.md`](agents/spec-template.md).
 
+**Pictures come from Ginnung Datum.** Renders of the model (`lite-step render`), a presentation's slides
+(`lite-step datum slides <project> --out <folder>`, the rubber-ducky review's deck included) and test photos are all
+drawn by this computer's Datum, so what you look at is what the person sees in the app. See
+[`tools/README.md`](tools/README.md#3f-ginnung-datum-toolsdatum).
+
 **Running as Heimdal.** Read the whole skill first. The library is `tools/survey`, run from this repo's root
 with `--workdir` at the project (`python -m tools.survey …`; `tools/` is not installed by `pip install -e .`).
 Install its extras once: `pip install -r tools/survey/requirements.txt`. One round on a request:
