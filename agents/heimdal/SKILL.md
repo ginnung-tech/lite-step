@@ -47,6 +47,13 @@ A person's material is short and incomplete: a one-line request, a photo or thre
    captured screen (a picture of the model, not of the building) are never measured against. Answer each one
    in the next round, say in the round's notes how you read it and what you did, and mark it with `--use ID
    --round N`. The person can be wrong: their points are evidence with the same status as their drawings.
+   **Computed things the person hands over are sources with errors**: video frames with cameras from a SLAM
+   run, a point cloud, a map footprint. Read how each was made before using it (what set its scale, its up and
+   its heading; which checks it failed), and test it against its own pictures first: project the cloud through
+   a camera onto that camera's frame, with the intrinsics scaled to the frame's real size. Cameras come in as
+   nodes with a prior as wide as the run's own residuals; cloud points as measurements on the surface with a
+   sigma you state, never as the surface. A long film repeats itself: choose the frames that add a view, and
+   say which you used.
 2. **Relate the pictures.** Which show the same scene (shared objects, the same ladder by the same post), and
    roughly where each was taken from. Photos of one scene are measured together.
 3. **Read the structure across them**, with code where you can: counts per line, members and their layers and
@@ -432,6 +439,22 @@ it with the cameras held (its stop rule adds a control point where the residual 
 the chi-squared falls by more than twice the parameters added), `tools.survey.tube.lite_step_mesh` builds it and
 `tools.survey wriggle-deck` presents it (`tools/README.md` "Curved bodies"). A photo it flags `suspectCamera`
 goes back to the camera evidence; do not bend the shape to it.
+
+**A freeform shell** (one skin that folds, peels off the ground and rises, where no row of balls will do):
+the model is a surface you write yourself, and its named numbers are the unknowns.
+
+- **Build it from raw geometry in `output.py`**: a function from a few named numbers to vertices and faces, as a
+  `Mesh`. `examples/12_stellarator.py` to `14_stellarator.py` build closed surfaces from a formula;
+  `examples/15_hoyt_facade_process.py` builds a sculpted block step by step from what a person described. Declare
+  each number with `lite_step.param(value, unit, label)`, so the fit, the person and the next round all name
+  the same thing.
+- **Put the numbers where the shape bends**: a crest line, a fold, the edge where the skin meets the ground, a
+  section at each place the profile changes. A regular grid of control points spends most of its numbers on
+  flat stretches and has too few at the folds. Start with few; add one where the residual is worst and keep it
+  only when chi-squared falls by more than twice what was added.
+- **Measure it in the picture**: the compiled model's outline against each photo's edge (`tools.survey outline`,
+  next), cameras and shape in one graph where you can (`register_factor_type` takes a factor of your own).
+- A part no picture shows stays plain, is named as not determined, and is not smoothed into a guess.
 
 **The model's own outline against a photo** (a check of the compiled geometry, for any curved model):
 
