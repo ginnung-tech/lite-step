@@ -88,8 +88,13 @@ class Factor:
     vars: list[int]
     #: values (one per var) -> (error, [Jacobian per var] or None when asked without)
     fn: Callable
-    sigma: float
+    #: one sigma for every row, or one per row
+    sigma: float | np.ndarray
     huber_k: float | None = None
+    #: a block factor: each row's group (ints, one per row). The Huber weight is then per group (the norm of the
+    #: group's whitened rows), not over the whole factor, so one bad row neither down-weights the block nor hides
+    #: in it. None: the whole factor is one group (a pixel's two rows, a point's three).
+    groups: np.ndarray | None = None
 
 
 @dataclass
@@ -105,13 +110,39 @@ class Result:
 def _whitened(f: Factor, vals, with_jac: bool):
     r, Js = f.fn([vals[i] for i in f.vars], with_jac)
     r = np.atleast_1d(np.asarray(r, float)) / f.sigma
+    if f.groups is not None:
+        return _whitened_groups(f, r, Js, with_jac)
     e = float(np.linalg.norm(r))
     if f.huber_k is not None and e > f.huber_k:
         loss, sw = f.huber_k * e - 0.5 * f.huber_k ** 2, np.sqrt(f.huber_k / e)
     else:
         loss, sw = 0.5 * e * e, 1.0
     if with_jac:
-        Js = [np.atleast_2d(np.asarray(J, float)) / f.sigma * sw for J in Js]
+        sig = f.sigma if np.isscalar(f.sigma) else np.asarray(f.sigma, float)[:, None]    # a sigma per row
+        Js = [np.atleast_2d(np.asarray(J, float)) / sig * sw for J in Js]
+    return r * sw, Js, loss
+
+
+def group_norms(groups: np.ndarray, r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(each group's norm of its whitened rows, each row's group as an index into those norms)."""
+    _, inv = np.unique(np.asarray(groups), return_inverse=True)
+    return np.sqrt(np.bincount(inv, weights=r * r)), inv
+
+
+def _whitened_groups(f: Factor, r: np.ndarray, Js, with_jac: bool):
+    """A block factor's rows, each group reweighted by its own Huber weight."""
+    e, inv = group_norms(f.groups, r)
+    if len(inv) != len(r):
+        raise ValueError(f"a block factor has {len(r)} rows and {len(inv)} group labels")
+    if f.huber_k is not None:
+        out = e > f.huber_k
+        loss = float(np.where(out, f.huber_k * e - 0.5 * f.huber_k ** 2, 0.5 * e * e).sum())
+        sw = np.where(out, np.sqrt(f.huber_k / np.maximum(e, 1e-300)), 1.0)[inv]
+    else:
+        loss, sw = float(0.5 * (e * e).sum()), np.ones(len(r))
+    if with_jac:
+        sig = np.broadcast_to(np.asarray(f.sigma, float), r.shape)
+        Js = [np.atleast_2d(np.asarray(J, float)) * (sw / sig)[:, None] for J in Js]
     return r * sw, Js, loss
 
 

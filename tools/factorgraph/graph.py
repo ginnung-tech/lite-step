@@ -19,6 +19,11 @@ Facts of the place and the day (L1 on): ``length`` (a tape, or a figure of known
 point that casts a shadow and the point its shadow falls on to the sun's direction at that place and time
 (``tools/factorgraph/sun.py``): the unit vector from the shadow to the caster minus the unit vector toward the sun
 in the project frame, in radians. It fixes the heading (north) and the vertical; it does not give scale.
+
+The types are open (``register_node_type``, ``register_factor_type``): a tool's own evidence is registered, never
+patched in. A factor has a ``kind`` (``KINDS``): the covariance comes from the evidence and the gauge alone, so a
+regulariser tightens nothing. A block factor's rows are weighted and gated per group. ``station`` is a surveyed
+camera centre. See tools/factortest/README.md, "Evidence of your own".
 """
 
 from __future__ import annotations
@@ -36,8 +41,61 @@ FACTOR_TYPES = ("reprojection", "control_prior", "gauge_prior", "marker_size", "
 DOF = {"camera_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3, "heading": 1, "clock": 1, "geo": 2}
 #: nodes held as plain vectors (degrees or seconds), not as points
 SCALAR_NODES = ("heading", "clock", "geo")
-CHI2_99 = {1: 6.635, 2: 9.210, 3: 11.345, 6: 16.812}
+
+
+class _Chi2(dict):
+    """The 99% point of chi-squared per degrees of freedom; any not listed is computed (SciPy) and kept."""
+
+    def __missing__(self, dof):
+        from scipy.stats import chi2
+        self[dof] = float(chi2.ppf(0.99, dof))
+        return self[dof]
+
+
+CHI2_99 = _Chi2({1: 6.635, 2: 9.210, 3: 11.345, 6: 16.812})
 HUBER_K = 1.345  # in sigmas: 95% efficiency on Gaussian residuals
+
+#: What a factor is. Only ``measurement`` and ``prior`` are evidence about the scene. A ``gauge`` fixes the frame
+#: (it holds no information about the scene). A ``regulariser`` is a preference of the modeller (smoothness,
+#: spacing): it steers the solve, it is never counted as evidence, and a parameter it alone holds is reported as
+#: not determined. ``uncalibrated``: a measurement whose sigma is assumed (no calibration against a known truth
+#: exists for its type); solved and gated like one, and marked in every output.
+KINDS = ("measurement", "prior", "gauge", "regulariser", "uncalibrated")
+_DEFAULT_KIND = {"gauge_prior": "gauge", "heading_prior": "prior", "clock_prior": "prior", "geo_prior": "prior"}
+
+# -- the registry: node and factor types added by tools (a contour, a station, a map) ---------------------------
+_FACTOR_REG: dict = {}
+
+
+def register_node_type(name: str, dof: int, *, point: bool = False) -> None:
+    """A new kind of unknown: ``dof`` numbers, held as a vector (``value["v"]``) or, with ``point``, as a place
+    (``value["p"]``, three numbers, counted among the points). Registering a name twice must agree."""
+    global NODE_TYPES, SCALAR_NODES
+    if point and dof != 3:
+        raise ValueError(f"node type {name}: a point has 3 numbers")
+    if name in DOF:
+        if DOF[name] != dof or (name in SCALAR_NODES) == point:
+            raise ValueError(f"node type {name} is registered already, differently")
+        return
+    DOF[name] = int(dof)
+    NODE_TYPES = (*NODE_TYPES, name)
+    if not point:
+        SCALAR_NODES = (*SCALAR_NODES, name)
+
+
+def register_factor_type(name: str, build, dim, *, groups=None, default_kind: str = "measurement") -> None:
+    """A new kind of evidence. ``build(factor)`` returns its error function ``fn(values, with_jac) -> (error,
+    [Jacobian per node] or None)`` (unwhitened; see the block comment below). ``dim`` is its number of rows, or
+    ``dim(factor)``. ``groups(factor)`` (optional) names each row's group for a block factor: rows of one group
+    share a Huber weight and a 99% gate (a sample of a contour is one group; correlated rows are one group)."""
+    global FACTOR_TYPES
+    if default_kind not in KINDS:
+        raise ValueError(f"factor type {name}: unknown kind {default_kind!r}")
+    if name in FACTOR_TYPES and name not in _FACTOR_REG:
+        raise ValueError(f"factor type {name} is built in")
+    _FACTOR_REG[name] = {"build": build, "dim": dim, "groups": groups, "kind": default_kind}
+    if name not in FACTOR_TYPES:
+        FACTOR_TYPES = (*FACTOR_TYPES, name)
 
 
 @dataclass
@@ -62,7 +120,10 @@ class Factor:
     #: heading_prior: degrees; clock_prior: seconds; geo_prior: [lat, lon] degrees; sun_shadow: {"when": ISO
     #: time with offset} (nodes: heading, clock, geo, caster, shadow)
     measurement: object
-    sigma: float
+    #: one sigma for every row, or a list with one per row. Fixed before the solve, from a stated source (a
+    #: calibration, a data sheet): it is part of the evidence hash, so a sigma changed between solves is a new
+    #: evidence set and shows as one.
+    sigma: float | list
     source: str
     timestamp: str | None = None
     kernel: str = "none"  # "huber" or "none"
@@ -70,12 +131,22 @@ class Factor:
     enabled: bool = True
     #: camera intrinsics for a reprojection factor (fixed at L0)
     K: list | None = None
+    #: see ``KINDS``; None: the type's default
+    kind: str | None = None
+    #: the evidence this factor was made from (ids of sources or of other factors): a trace, a detection, a file
+    derived_from: list = field(default_factory=list)
+    #: the frame its measurement is in, when not the project's ("geo", "source:<id>")
+    frame: str | None = None
 
     def __post_init__(self):
         if self.type not in FACTOR_TYPES:
             raise ValueError(f"factor {self.id}: unknown type {self.type!r}")
-        if not self.sigma > 0:
+        if not np.all(np.asarray(self.sigma, dtype=np.float64) > 0):
             raise ValueError(f"factor {self.id}: sigma must be positive")
+        if self.kind is None:
+            self.kind = _DEFAULT_KIND.get(self.type) or (_FACTOR_REG.get(self.type) or {}).get("kind") or "measurement"
+        if self.kind not in KINDS:
+            raise ValueError(f"factor {self.id}: unknown kind {self.kind!r}")
 
 
 @dataclass
@@ -96,10 +167,18 @@ class Graph:
 
     def evidence_hash(self) -> str:
         """A hash of every factor as given (not of the estimates): the evidence set."""
-        rows = sorted(json.dumps({"id": f.id, "type": f.type, "nodes": f.nodes, "m": _plain(f.measurement),
-                                  "sigma": f.sigma, "source": f.source, "enabled": f.enabled, "K": f.K,
-                                  "kernel": f.kernel},
-                                 sort_keys=True) for f in self.factors)
+        def row(f):
+            d = {"id": f.id, "type": f.type, "nodes": f.nodes, "m": _plain(f.measurement),
+                 "sigma": _plain(f.sigma), "source": f.source, "enabled": f.enabled, "K": f.K, "kernel": f.kernel}
+            # later fields enter only when set, so the hash of an older evidence set stays what it was
+            if f.kind != (_DEFAULT_KIND.get(f.type) or "measurement"):
+                d["kind"] = f.kind
+            if f.derived_from:
+                d["derivedFrom"] = list(f.derived_from)
+            if f.frame:
+                d["frame"] = f.frame
+            return json.dumps(d, sort_keys=True)
+        rows = sorted(row(f) for f in self.factors)
         return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
 
 
@@ -250,12 +329,36 @@ def factor_fn(f: Factor):
         return _scalar_prior_fn(f.measurement, wrap=f.type == "heading_prior")
     if f.type == "sun_shadow":
         return _sun_shadow_fn(f.measurement["when"])
+    if f.type in _FACTOR_REG:
+        return _FACTOR_REG[f.type]["build"](f)
     raise ValueError(f.type)
 
 
 def _dim(f: Factor) -> int:
+    if f.type in _FACTOR_REG:
+        d = _FACTOR_REG[f.type]["dim"]
+        return int(d(f) if callable(d) else d)
     return {"reprojection": 2, "control_prior": 3, "gauge_prior": 6, "marker_size": 1, "length": 1,
             "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3}[f.type]
+
+
+def _groups(f: Factor):
+    """A block factor's group per row (see ``register_factor_type``), or None."""
+    g = (_FACTOR_REG.get(f.type) or {}).get("groups")
+    return None if g is None else np.asarray(g(f))
+
+
+def _station_fn(m):
+    """A surveyed camera station: the camera's centre minus the fix (project frame, metres)."""
+    m = np.asarray(m, float)
+
+    def fn(vals, with_jac):
+        R, t = vals[0]
+        return t - m, ([np.hstack([np.zeros((3, 3)), R])] if with_jac else None)     # t + R v
+    return fn
+
+
+register_factor_type("station", lambda f: _station_fn(f.measurement), 3)
 
 
 def node_value(node: Node):
@@ -275,7 +378,8 @@ class Solution:
     #: node id -> marginal covariance in the project frame: points 3x3; cameras 6x6 as [rotation(3), centre(3)],
     #: both perturbations expressed in the project frame. Empty when the gauge is not fixed (see settings).
     covariance: dict
-    #: per factor: {"id","type","nodes","measurement","sigma","source","whitened","chi2","dof","inlier"}
+    #: per factor: {"id","type","kind","nodes","measurement","sigma","source","whitened","chi2","dof","inlier"};
+    #: a block factor adds "groups": per group its rows, chi2, dof and inlier flag, and "outsideGate" (a count)
     residuals: list
     cost: float
     iterations: int
@@ -285,6 +389,11 @@ class Solution:
     #: evidence (one frame, one scale) have correlated errors, which per-node covariances do not show
     point_ids: list = field(default_factory=list)
     point_joint: np.ndarray | None = None
+    #: per factor type: {"kind","factors","rows","chi2","chi2PerRow","outsideGate"} (unweighted whitened rows)
+    families: dict = field(default_factory=dict)
+    #: the evidence's chi-squared over its redundancy (rows of evidence minus unknowns): near 1 when the sigmas
+    #: are honest and the model fits; None without redundancy. Reported, never used to rescale a sigma.
+    variance_factor: float | None = None
 
     def to_json(self) -> dict:
         est = {}
@@ -294,7 +403,8 @@ class Solution:
         cov = {k: np.asarray(v).tolist() for k, v in self.covariance.items()}
         return {"version": self.version, "evidenceHash": self.evidence_hash, "settings": self.settings,
                 "estimates": est, "covariance": cov, "residuals": self.residuals, "cost": self.cost,
-                "iterations": self.iterations, "converged": self.converged, "message": self.message}
+                "iterations": self.iterations, "converged": self.converged, "message": self.message,
+                "families": self.families, "varianceFactor": self.variance_factor}
 
 
 def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, offs: dict) -> tuple:
@@ -337,13 +447,65 @@ def residual_rows(graph: Graph, values: dict) -> list:
         if not f.enabled:
             rows.append({"id": f.id, "type": f.type, "enabled": False})
             continue
-        r = np.atleast_1d(factor_fn(f)([values[n] for n in f.nodes], False)[0]).astype(np.float64) / f.sigma
+        r = np.atleast_1d(factor_fn(f)([values[n] for n in f.nodes], False)[0]).astype(np.float64) \
+            / np.asarray(f.sigma, dtype=np.float64)
         chi2 = float(r @ r)
         dof = len(r)
-        rows.append({"id": f.id, "type": f.type, "enabled": True, "nodes": list(f.nodes),
-                     "measurement": _plain(f.measurement), "sigma": f.sigma, "source": f.source,
-                     "whitened": [float(v) for v in r], "chi2": chi2, "dof": dof, "inlier": chi2 <= CHI2_99[dof]})
+        row = {"id": f.id, "type": f.type, "kind": f.kind, "enabled": True, "nodes": list(f.nodes),
+               "measurement": _plain(f.measurement), "sigma": _plain(f.sigma), "source": f.source,
+               "whitened": [float(v) for v in r], "chi2": chi2, "dof": dof}
+        g = _groups(f)
+        if g is None:
+            row["inlier"] = chi2 <= CHI2_99[dof]
+        else:   # a block: the gate is per group, so one bad sample shows and the rest stand
+            names, inv = np.unique(g, return_inverse=True)
+            c2 = np.bincount(inv, weights=r * r)
+            n = np.bincount(inv)
+            ok = [bool(c <= CHI2_99[int(k)]) for c, k in zip(c2, n)]
+            row["groups"] = [{"group": _plain(a.item() if hasattr(a, "item") else a), "rows": int(k),
+                              "chi2": float(c), "inlier": o} for a, k, c, o in zip(names, n, c2, ok)]
+            row["outsideGate"] = int(len(ok) - sum(ok))
+            row["inlier"] = row["outsideGate"] == 0
+        if f.derived_from:
+            row["derivedFrom"] = list(f.derived_from)
+        if f.frame:
+            row["frame"] = f.frame
+        rows.append(row)
     return rows
+
+
+def families(rows: list) -> dict:
+    """Per factor type: how many factors and rows, their chi-squared (unweighted), chi-squared per row and how
+    many gates failed. The per-family check of the sigmas: a family far from 1 per row has a wrong sigma or a
+    wrong model, and says which."""
+    out: dict = {}
+    for r in rows:
+        if not r.get("enabled"):
+            continue
+        f = out.setdefault(r["type"], {"kind": r["kind"], "factors": 0, "rows": 0, "chi2": 0.0, "outsideGate": 0})
+        f["factors"] += 1
+        f["rows"] += r["dof"]
+        f["chi2"] += r["chi2"]
+        f["outsideGate"] += r.get("outsideGate", 0 if r["inlier"] else 1)
+    for f in out.values():
+        f["chi2PerRow"] = f["chi2"] / max(f["rows"], 1)
+    return out
+
+
+def _not_determined(H, offs: dict, tol: float = 1e-9) -> list:
+    """The nodes that have a direction the information ``H`` does not hold (its null space, after scaling the
+    diagonal to one)."""
+    Hd = H.toarray() if hasattr(H, "toarray") else np.asarray(H)
+    d = np.diag(Hd).copy()
+    free = d <= 0
+    s = 1.0 / np.sqrt(np.where(free, 1.0, d))
+    w, V = np.linalg.eigh(Hd * s[:, None] * s[None, :])
+    null = V[:, w < tol]
+    out = []
+    for nid, (a, b) in offs.items():
+        if free[a:b].any() or (null.shape[1] and float(np.abs(null[a:b]).max()) > 1e-3):
+            out.append(nid)
+    return out
 
 
 def _version(graph: Graph, settings: dict) -> tuple[str, str]:
@@ -363,25 +525,41 @@ def solve(graph: Graph, *, max_iterations: int = 100) -> Solution:
     kinds = ["pose" if graph.nodes[n].type == "camera_pose" else "vec" for n in ids]
     values = [node_value(graph.nodes[n]) for n in ids]
     built = [f for f in graph.factors if f.enabled]
-    factors = [lm.Factor([pos[n] for n in f.nodes], factor_fn(f), f.sigma,
-                         HUBER_K if f.kernel == "huber" else None) for f in built]
+    factors = [lm.Factor([pos[n] for n in f.nodes], factor_fn(f),
+                         f.sigma if np.isscalar(f.sigma) else np.asarray(f.sigma, dtype=np.float64),
+                         HUBER_K if f.kernel == "huber" else None, _groups(f)) for f in built]
     res = lm.optimize(kinds, values, factors, max_iterations=max_iterations)
     settings = {"solver": "lite-step lm (numpy/scipy) LevenbergMarquardt",
                 "kernel": "huber" if any(f.kernel == "huber" for f in built) else "none", "huberK": HUBER_K,
                 "maxIterations": max_iterations, "intrinsics": "fixed"}
     vals = dict(zip(ids, res.values))
     C, offs = None, {}
+    # The covariance comes from the evidence and the gauge alone. A regulariser steers the solve, it is no
+    # evidence: where the evidence leaves a node free, the node is named (``notDetermined``) and no covariance is
+    # given, whatever a regulariser says about it.
+    evidence = [lf for lf, f in zip(factors, built) if f.kind != "regulariser"]
     try:
-        H, o = lm.information(kinds, res.values, factors)
+        H, o = lm.information(kinds, res.values, evidence)
         offs = {nid: (int(o[i]), int(o[i + 1])) for i, nid in enumerate(ids)}
         C = lm.covariance(H)
         settings["gaugeFixed"] = True
     except lm.Singular as e:
         settings["gaugeFixed"] = False
         settings["covarianceWhyNot"] = f"information matrix is singular (gauge not fixed): {e}"
+        if len(evidence) != len(factors):
+            settings["notDetermined"] = _not_determined(H, offs) if H.shape[0] <= 3000 else None
+            settings["covarianceWhyNot"] = ("the evidence does not determine every node (see notDetermined); "
+                                            f"the regularisers are not counted: {e}")
     estimates, covariance, pids, point_joint = estimates_and_covariance(graph, vals, C, offs)
     ev, version = _version(graph, settings)
+    rows = residual_rows(graph, vals)
+    n_ev = sum(r["dof"] for r in rows if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated"))
+    chi2_ev = sum(r["chi2"] for r in rows if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated"))
+    n_unknown = int(sum(lm.dim(k, v) for k, v in zip(kinds, res.values)))
+    n_gauge = sum(r["dof"] for r in rows if r.get("enabled") and r["kind"] == "gauge")
+    redundancy = n_ev - max(n_unknown - n_gauge, 0)
     return Solution(version=version, evidence_hash=ev, settings=settings, estimates=estimates,
-                    covariance=covariance, residuals=residual_rows(graph, vals), cost=res.cost,
+                    covariance=covariance, residuals=rows, cost=res.cost,
                     iterations=res.iterations, converged=res.converged, message=res.message,
-                    point_ids=pids if point_joint is not None else [], point_joint=point_joint)
+                    point_ids=pids if point_joint is not None else [], point_joint=point_joint,
+                    families=families(rows), variance_factor=chi2_ev / redundancy if redundancy > 0 else None)

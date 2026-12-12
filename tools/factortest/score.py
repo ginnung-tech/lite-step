@@ -95,7 +95,8 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
 
     from tools.survey.scene import Scene
     sc = Scene.from_ifc(ifc)
-    V = to_truth(np.asarray(sc.vertices, dtype=float))
+    V0 = np.asarray(sc.vertices, dtype=float)                       # the agent's own frame
+    V = to_truth(V0)
     T = np.asarray(sc.triangles)
     fig = np.asarray(scene["spec"]["scaleFigure"]["at"], float)
     keep = []
@@ -109,8 +110,10 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
     if not keep:
         raise SystemExit(f"{ifc}: no element apart from the figure")
     rng = np.random.default_rng(0)
-    model = _sample(V, np.concatenate(keep), spacing, rng)
-    model = model[model[:, 2] > 0.05]
+    # the model's flat cut at its own ground is not a surface it claims: drop it in the agent's frame, before
+    # the alignment (which can lift that cut a few centimetres above the true ground and into the true body)
+    model = _sample(V0, np.concatenate(keep), spacing, rng)
+    model = to_truth(model[model[:, 2] > 0.05])
     m2t = W.surface_distance(model, truth)
 
     mesh = W.surface({"centreline": truth["centreline"], "radius": truth["radius"], "arcM": truth["arcM"]})
