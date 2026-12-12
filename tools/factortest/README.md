@@ -222,7 +222,12 @@ has no corner, no plane and no fixed point on it: only its outline, its rings an
   0.47).
 - **The truth** (`scene.json` `worm`) is the control points, the centreline every 0.5 m, the radius there, the
   length and the band's place. The projection check uses the head's tip and the top of each hump.
-- **Scoring** a submitted model uses `worm.surface_distance`: a point's signed distance to the true skin.
+- **Scoring** a submitted model ([`score.py`](score.py), `cli.py score`):
+  - The agent's frame is aligned to the truth by its solved cameras (a similarity).
+  - Every modelled surface above the ground is scored by its signed distance to the true skin.
+  - The true skin is scored by its distance to the model; the share within 0.25, 0.5 and 1 m is how much of the
+    worm the model covers.
+  - Also reported: the cameras' errors, the alignment's scale, and the heading's error.
 
 C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The figure "1" is 8 m tall.
 
@@ -230,6 +235,7 @@ C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The fig
 python tools/factortest/cli.py render --level L5 --capture C1 --seeds 0
 python tools/factortest/cli.py handoff --level L5 --capture C1 --seed 0 --out <folder>
 python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level L5   # the copy an outside agent works in
+python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json --ifc <its model.ifc>
 ```
 
 ## Metrics and pass criteria
@@ -339,6 +345,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
 | `scenes/L5.json`, `worm.py` | Test scene L5: the worm's spline, radius, skin, mesh (glb) and truth |
+| `score.py` | An outside agent's L5 result against the truth |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |
 | `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
 | `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |

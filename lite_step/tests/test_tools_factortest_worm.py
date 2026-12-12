@@ -85,5 +85,60 @@ class Worm(unittest.TestCase):
         self.assertAlmostEqual(acc[0]["max"][1], float(top[2]), places=3, msg="project Z is Godot's Y")
 
 
+    def test_a_perfect_result_in_its_own_frame_scores_as_perfect_and_a_fat_one_does_not(self):
+        """The scorer, on the truth itself moved into an agent's frame (scale 0.5, turned, shifted)."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from tools.factorgraph import se3
+        from tools.factortest import score as SC
+        from tools.factortest import worm as W
+        t = W.truth(self.w, 3)
+        m = W.surface(t)
+        Rg = se3.so3_exp([0.0, 0.0, np.radians(30.0)])
+        sc, sh = 0.5, np.array([10.0, -4.0, 0.0])
+
+        def agent(p):            # true frame -> the agent's
+            return sc * (np.asarray(p) @ Rg) + sh
+        cams, est = [], {}
+        for i in range(5):
+            c = np.array([300 * np.cos(i), 300 * np.sin(i), 2.0 + 50 * (i % 2)])
+            R = se3.look_at(c, np.zeros(3))
+            cams.append({"R_project_cam": R.tolist(), "centre": c.tolist()})
+            est[f"photo-{i + 1:02d}"] = {"R": (R.T @ Rg).tolist(), "c": agent(c).tolist()}
+        heading = 50.0
+        scene = {"worm": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()},
+                 "spec": {"scaleFigure": {"at": [0.0, -120.0]}}, "geo": {"headingDeg": heading}}
+        y_true = Rg @ np.array([0.0, 1.0, 0.0])
+        given = (heading + np.degrees(np.arctan2(y_true[0], y_true[1]))) % 360
+
+        class Fake:
+            def __init__(self, grow):
+                n = m["normals"]
+                self.vertices = agent(m["positions"] + grow * n)
+                self.triangles = m["indices"].astype(int)
+                self.tri_element = np.zeros(len(m["indices"]), int)
+                self.elements = [object()]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
+            (d / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
+            (d / "result.json").write_text(json.dumps({"estimates": est, "heading": {"bearingDeg": given}}),
+                                           encoding="utf-8")
+            with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(0.0)):
+                good = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
+            with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(1.0)):
+                fat = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
+        self.assertAlmostEqual(good["alignment"]["scale"], 2.0, places=6)
+        self.assertLess(good["cameras"]["positionMaxM"], 1e-6)
+        self.assertLess(good["cameras"]["rotationMaxDeg"], 1e-6)
+        self.assertLess(good["modelToTruth"]["p95M"], 0.03)
+        self.assertGreater(good["truthToModel"]["within0.5m"], 0.99)
+        self.assertAlmostEqual(good["heading"]["errorDeg"], 0.0, places=6)
+        self.assertAlmostEqual(fat["modelToTruth"]["meanSignedM"], 1.0, delta=0.05, msg="1 m fatter, outside")
+        self.assertLess(fat["truthToModel"]["within0.5m"], 0.05)
+
+
 if __name__ == "__main__":
     unittest.main()
