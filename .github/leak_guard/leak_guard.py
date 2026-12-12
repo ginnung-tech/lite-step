@@ -11,7 +11,7 @@ Three kinds of text are refused:
   strings that carry a password.
 
 Product and agent names are NOT leaks: ginnung, ginnung-tech, ginnung.tech,
-Freja/Freya, Heimdal, Gróa (also spelled Groa), minions, lite-step. The
+Freja/Freya, Heimdal, Gróa (also spelled Groa), duckies, lite-step. The
 tools work with Ginnung out of the box.
 
 The one allow-list entry: the copyright line of the MIT licence, in the three
@@ -265,7 +265,7 @@ def report(mode: str, scanned: int, hits: list[Hit]) -> int:
     sys.stderr.write(
         f"Leak guard ({mode}): {len(hits)} hit(s). This repository is public: the staging\n"
         "domain, personal names and handles, and secrets must not be in it. Product\n"
-        "names (ginnung, Freja, Heimdal, Groa, minions, lite-step) are fine.\n"
+        "names (ginnung, Freja, Heimdal, Groa, duckies, lite-step) are fine.\n"
         "Matched text is not printed, so a real secret is not copied into this log.\n\n"
     )
     for h in hits[:100]:

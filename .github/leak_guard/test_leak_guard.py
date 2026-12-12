@@ -57,7 +57,7 @@ REFUSED = (
 ALLOWED = (
     "ginnung", "Ginnung", "GINNUNG", "ginnung-tech", "https://ginnung.tech/f/P0002",
     "https://api.ginnung.tech", "github.com/ginnung-tech/lite-step",
-    "Freja", "Freya", "Heimdal", "Gróa", "Groa", "minion", "minions", "lite-step", "Lite-STEP",
+    "Freja", "Freya", "Heimdal", "Gróa", "Groa", "duckie", "duckies", "lite-step", "Lite-STEP",
     "https://example.technology/", "grab the technology",           # near the domain
     "skip-this-step-and-continue-to-the-next",                      # sk- prefix, not a key
     "https://user:pass@api.ginnung.tech",                           # placeholder password
