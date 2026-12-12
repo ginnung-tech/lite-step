@@ -69,7 +69,8 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
     scene = json.loads(scene_file.read_text(encoding="utf-8"))
     cams = json.loads(cams_file.read_text(encoding="utf-8"))["cameras"]
     res = json.loads(result.read_text(encoding="utf-8"))
-    est = res.get("estimates", res)
+    # the solved cameras sit under "estimates" or "cameras"; the centre is "c" or "centre"
+    est = res.get("estimates") or res.get("cameras") or res
     truth = {k: np.asarray(v) for k, v in scene["worm"].items() if isinstance(v, list)}
     truth.update({k: v for k, v in scene["worm"].items() if not isinstance(v, list)})
 
@@ -77,11 +78,12 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
     pairs = []
     for i, c in enumerate(cams):
         e = est.get(f"photo-{i + 1:02d}")
-        if e is not None and "c" in e and "R" in e:
-            pairs.append((np.asarray(e["R"], float), np.asarray(e["c"], float),
+        centre = None if e is None else e.get("c", e.get("centre"))
+        if centre is not None and "R" in e:
+            pairs.append((np.asarray(e["R"], float), np.asarray(centre, float),
                           np.asarray(c["R_project_cam"], float).T, np.asarray(c["centre"], float)))
     if len(pairs) < 3:
-        raise SystemExit(f"{result}: {len(pairs)} cameras found under estimates.photo-NN; need 3 to align")
+        raise SystemExit(f"{result}: {len(pairs)} cameras found under estimates.photo-NN or cameras.photo-NN; need 3 to align")
     s, Ra, t = se3.umeyama([p[1] for p in pairs], [p[3] for p in pairs], with_scale=True)
 
     def to_truth(p):
@@ -118,6 +120,8 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
     t2m, _ = cKDTree(model).query(skin)
 
     heading = None
+    if "heading" not in res and "headingDeg" in res:         # flat form: headingDeg (+ headingSigmaDeg)
+        res = {**res, "heading": {"bearingDeg": res["headingDeg"], "sigmaDeg": res.get("headingSigmaDeg")}}
     if "heading" in res:
         h = res["heading"]
         given = float(h.get("bearingDeg", h.get("deg", h.get("value", np.nan))) if isinstance(h, dict) else h)
