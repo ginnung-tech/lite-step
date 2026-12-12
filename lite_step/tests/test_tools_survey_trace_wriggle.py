@@ -89,6 +89,26 @@ class Snap(unittest.TestCase):
         self.assertLess(float(np.median(dist)), 0.8, "the found edge is the circle's")
         self.assertTrue(all(r["inGraph"] for r in res["points"]))
 
+    def test_what_the_looker_says_of_an_edge_widens_its_sigma_and_is_marked_a_heuristic(self):
+        img = np.zeros((400, 400, 3), np.uint8)
+        img[:] = np.linspace(150, 210, 400, dtype=np.uint8)[:, None, None]
+        cv2.circle(img, (200, 220), 100, (70, 75, 80), -1, cv2.LINE_AA)
+        a = np.linspace(-2.6, -0.5, 14)
+        pts = np.c_[200 + 103 * np.cos(a), 220 + 103 * np.sin(a)].tolist()
+        cal = {"kinds": {"sky": {"sigmaPx": 1.0, "inGraph": True}}}
+
+        def rows(**said):
+            return trace.snap(img, {"parts": [{"owner": "o", "stretches": [{"kind": "sky", "points": pts, **said}]}]}, cal=cal)["points"]
+        plain, clear = rows(), rows(definition="clear", form="angled")
+        self.assertTrue(all(r["sigmaPx"] == 1.0 and "heuristic" not in r for r in plain + clear))
+        hard = rows(definition="camouflaged", form="smooth")
+        want = trace.HEURISTIC_SIGMA["definition"]["camouflaged"] * trace.HEURISTIC_SIGMA["form"]["smooth"]
+        self.assertTrue(all(r["sigmaPx"] == want and r["heuristic"] and "camouflaged" in r["sigmaBasis"] for r in hard))
+        self.assertGreater(want, trace.HEURISTIC_SIGMA["definition"]["soft"])
+        self.assertEqual([r["found"] for r in hard], [r["found"] for r in plain], "the label changes the sigma, never the edge")
+        with self.assertRaises(ValueError):
+            rows(definition="fuzzy")
+
     def test_an_unknown_kind_or_an_ownerless_part_is_refused(self):
         img = np.zeros((50, 50, 3), np.uint8)
         with self.assertRaises(ValueError):

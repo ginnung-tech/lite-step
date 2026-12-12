@@ -29,9 +29,15 @@ The trace (``trace.json``), one per photo::
 
     {"photo": "photo-03", "image": "photos/photo-03.png",
      "parts": [{"owner": "hump-2", "closed": true,
-                "stretches": [{"kind": "sky", "points": [[u, v], ...]}, {"kind": "contact", "points": [...]}]}],
+                "stretches": [{"kind": "sky", "definition": "soft", "form": "smooth", "points": [[u, v], ...]},
+                              {"kind": "contact", "points": [...]}]}],
      "features": [{"id": "head-tip", "kind": "tip", "px": [u, v]},
                   {"id": "j1", "kind": "junction", "px": [u, v], "owners": ["hump-1", "hump-2"]}]}
+
+Say of each stretch how the edge looks there, before any solve: ``definition`` (``clear``, ``soft``,
+``camouflaged``) and ``form`` (``angled``, ``smooth``). They widen the snap's sigma where the photo gives it less
+to hold (``HEURISTIC_SIGMA``); a row widened so says ``heuristic`` and its basis, and belongs in the graph as
+``kind="uncalibrated"``. A label is evidence: changing one after a solve is a new evidence set, not a tuning knob.
 
 A part's stretches, in order, go once round it (``closed``) or along its visible edge. A stretch may be a person's
 line (``"source": "person"``, its points from ``python -m tools.survey person``, see ``tools.survey.person``): it is
@@ -66,6 +72,15 @@ MAX_JUMP_PX = 1.0    # neighbouring points' offsets differ by at most this (the 
 PENALTY = 0.3        # what a pixel of change between neighbours costs, against the evidence (scaled 0..~2)
 PASSES = 2           # the second pass searches again along the first pass's edge (no longer the trace's bends)
 KINDS = ("sky", "ground", "shadow", "body", "contact", "unsure")
+#: What the looker says of a stretch before any solve, and what it does to the snap's sigma. The calibration was
+#: measured on clear edges; these widen it where the photo gives the snap less to hold. They are heuristics (a
+#: row that used one says so, and its factor is ``kind="uncalibrated"``) until a calibration per label replaces them.
+#: ``definition``: how the body stands against what is behind it there (``clear``: dark on bright sky;
+#: ``soft``: haze, dusk, a blurred or low-contrast edge; ``camouflaged``: body and background alike, the eye
+#: finds the edge by pattern or context). ``form``: ``angled`` (straight edges meeting in corners) or ``smooth``
+#: (a rounded rim: no corner pins a point along it, and a stripe on the body runs alongside the edge).
+HEURISTIC_SIGMA = {"definition": {"clear": 1.0, "soft": 2.0, "camouflaged": 4.0},
+                   "form": {"angled": 1.0, "smooth": 1.5}}
 PERSON_SIGMA_PX = 2.0  # a person's line before it is measured against the snap (person.person_sigma)
 CALIBRATION = Path(__file__).with_name("snap_calibration.json")
 #: Colours of the check picture (BGR) per kind.
@@ -93,6 +108,9 @@ def _check_trace(trace: dict) -> None:
         for j, st in enumerate(p.get("stretches", [])):
             if st.get("kind") not in KINDS:
                 raise ValueError(f"part {p['owner']} stretch {j}: kind {st.get('kind')!r} is not one of {KINDS}")
+            for label, allowed in HEURISTIC_SIGMA.items():
+                if st.get(label) is not None and st[label] not in allowed:
+                    raise ValueError(f"part {p['owner']} stretch {j}: {label} {st[label]!r} is not one of {tuple(allowed)}")
             pts = np.asarray(st.get("points", []), dtype=float)
             if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
                 raise ValueError(f"part {p['owner']} stretch {j}: points must be two or more [u, v]")
@@ -147,6 +165,8 @@ def snap(image, trace: dict, cal: dict | None = None) -> dict:
             c = cal.get("kinds", {}).get(st["kind"])
             calibrated = bool(c and c.get("inGraph"))
             by_person = st.get("source") == "person"
+            said = {label: st[label] for label in HEURISTIC_SIGMA if st.get(label) is not None}
+            widen = float(np.prod([HEURISTIC_SIGMA[label][v] for label, v in said.items()])) if said else 1.0
             for i in range(len(res["trace"])):
                 if not np.isfinite(res["offset"][i]):
                     continue
@@ -157,8 +177,13 @@ def snap(image, trace: dict, cal: dict | None = None) -> dict:
                        "offset": round(float(res["offset"][i]), 2),
                        "evidence": round(float(res["evidence"][i]), 3),
                        "atBand": bool(abs(res["offset"][i]) >= BAND_PX - 0.5),
-                       "sigmaPx": float(c["sigmaPx"]) if calibrated else None,
+                       "sigmaPx": float(c["sigmaPx"]) * widen if calibrated else None,
                        "inGraph": calibrated, "measuredBy": "snap"}
+                if said:
+                    row.update(said)
+                    if calibrated and widen != 1.0:
+                        row.update({"heuristic": True, "sigmaBasis": f"calibration {c['sigmaPx']} px x {widen:g} ("
+                                    + ", ".join(f"{k} {v}" for k, v in said.items()) + ")"})
                 if by_person:
                     row.update({"source": "person", "person": row["trace"], "snapped": row["found"],
                                 "disagrees": bool(abs(res["offset"][i]) > 3 * float(np.hypot(
