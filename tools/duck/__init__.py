@@ -210,7 +210,7 @@ class FrameRef:
 
 class Layer:
     """A layer of pictures (photos through their cameras, drawings at true size), written as
-    ``project/layers/<id>/`` with ``layer.json``, ``frames.json`` and the pictures."""
+    ``project/layers/<id>/`` with ``layer.json``, one ``frames-<n>.json`` per picture and the pictures."""
 
     def __init__(self, deck: "Deck", layer_id: str, title: str, kind: str, tool: str):
         self.deck, self.id, self.title, self.kind, self.tool = deck, _name(layer_id, "layer"), title, kind, tool
@@ -242,11 +242,7 @@ class Layer:
             buf = io.BytesIO()
             picture.save(buf, "PNG")
             return self._add(frame_id, buf.getvalue(), f"{frame_id}.png", camera, source)
-        path = Path(picture)
-        if not path.is_absolute():
-            path = self.deck.evidence_root / path
-        if not path.is_file():
-            raise DuckError(f"frame {frame_id!r}: no picture at {path}")
+        path = _picture_path(Path(picture), self.deck.evidence_root, frame_id)
         return self._add(frame_id, path.read_bytes(), path.name, camera, source)
 
     def _add(self, frame_id: str, raw: bytes, name: str, camera: dict, source: Optional[str]) -> FrameRef:
@@ -274,16 +270,27 @@ class Layer:
         return self._refs[frame_id]
 
     def write(self) -> None:
+        """``layer.json`` with one ``frames`` item per picture. Datum shows a whole item when a step looks through
+        one of its frames; with every picture in one item the other cameras' frusta were drawn across the photo
+        (L1, L3, 2026-12-13). Files a rewrite no longer names are removed."""
         if not self.items:
             raise DuckError(f"layer {self.id!r} has no frames")
-        drawings = any(i["camera"]["kind"] == "ortho" for i in self.items) or any(max(i["w"], i["h"]) > 1024 for i in self.items)
-        _write_json(self.dir / "frames.json", {"frames": "1.1" if drawings else "1.0", "items": self.items})
+        items, keep = [], {"layer.json"}
+        for n, frame in enumerate(self.items, 1):
+            drawing = frame["camera"]["kind"] == "ortho" or max(frame["w"], frame["h"]) > 1024
+            _write_json(self.dir / f"frames-{n}.json", {"frames": "1.1" if drawing else "1.0", "items": [frame]})
+            items.append({"id": f"f{n}", "kind": "frames", "file": f"frames-{n}.json"})
+            keep |= {f"frames-{n}.json", frame["image"]}
+        for old in sorted(self.dir.rglob("*")):
+            rel = old.relative_to(self.dir).as_posix()
+            if old.is_file() and rel not in keep and (rel.startswith("frames/") or re.fullmatch(r"frames(-\d+)?\.json", rel)):
+                old.unlink()
         _write_json(self.dir / "layer.json", {
             "layers": "1.5", "id": self.id, "title": self.title,
             "source": {"kind": self.kind, "tool": self.tool, "by": self.deck.by, "created": self.deck.now, "inputs": self.inputs},
             "transform": IDENTITY,
             "alignment": {"method": "identity", "gate": {"passed": True, "rmsMm": 0, "limitMm": 100}, "points": []},
-            "modelCommit": None, "items": [{"id": "frames", "kind": "frames", "file": "frames.json"}]})
+            "modelCommit": None, "items": items})
 
 
 def survey_camera(camera: dict) -> dict:
@@ -353,10 +360,10 @@ class Deck:
     def __init__(self, repo: str | Path, *, name: str = "main", title: str, evidence_root: str | Path | None = None,
                  origin_offset: Sequence[float] = (0, 0, 0), by: str = "heimdal", now: Optional[str] = None,
                  prefix: str = ""):
-        self.repo = Path(repo)
+        self.repo = Path(repo).resolve()
         self.folder = "project" if (self.repo / "project").is_dir() or not (self.repo / "model").is_dir() else "model"
         self.name, self.title = _name(name, "presentation"), title
-        self.evidence_root = Path(evidence_root) if evidence_root else self.repo
+        self.evidence_root = Path(evidence_root).resolve() if evidence_root else self.repo
         self.origin_offset = [float(c) for c in origin_offset]
         self.by, self.prefix = by, prefix
         if now is None:
@@ -367,6 +374,7 @@ class Deck:
         self.slides: list[dict] = []
         self.views: dict[str, dict] = {}
         self.subject_refs: list[str] = []
+        self.adopted: set[str] = set()
 
     def layer(self, layer_id: str, title: str, *, kind: str = "photos", tool: str = "lite-step duck") -> Layer:
         if layer_id in self.layers:
@@ -477,10 +485,17 @@ class Deck:
         dst = self.repo / self.folder / "layers" / layer_id
         if dst.resolve() != src.resolve():
             shutil.copytree(src, dst, dirs_exist_ok=True)
+        self.adopted.add(layer_id)
         return layer_id
 
     def write(self) -> dict:
-        """Write the layers, the views and the presentation. Returns what was written, by count."""
+        """Write the layers, the views and the presentation. Returns what was written, by count.
+
+        Every element a note or an outline names is checked against the project's models first (Datum resolves
+        a ref by its exact GlobalId or by a name only one element has; anything else draws nothing). What this
+        deck wrote last time and no longer writes (a layer or a view renamed) is removed: the deck keeps the list
+        in ``.duck/<name>.json`` beside the project folder."""
+        self.check_refs()
         used = [layer for layer in self.layers.values() if layer.items]   # one asked for and never given a picture is not written
         for layer in used:
             layer.write()
@@ -489,8 +504,98 @@ class Deck:
             _write_json(views_dir / f"{view_id}.json", view)
         _write_json(self.repo / self.folder / "presentations" / f"{self.name}.json",
                     {"presentation": "1.0", "title": self.title, "slides": self.slides})
+        self._forget_stale({layer.id for layer in used} | self.adopted, set(self.views))
         return {"layers": len(used), "pictures": sum(len(l.items) for l in used),
                 "frames": len(self.slides), "presentation": f"{self.folder}/presentations/{self.name}.json"}
+
+
+    def _forget_stale(self, layers: set[str], views: set[str]) -> None:
+        import shutil
+
+        record = self.repo / ".duck" / f"{self.name}.json"
+        before = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+        others = set()                      # what the project's other decks wrote stays
+        for other in record.parent.glob("*.json") if record.parent.is_dir() else ():
+            if other != record:
+                doc = json.loads(other.read_text(encoding="utf-8"))
+                others |= {("layers", x) for x in doc.get("layers", [])} | {("views", x) for x in doc.get("views", [])}
+        for layer_id in set(before.get("layers", [])) - layers:
+            gone = self.repo / self.folder / "layers" / _name(layer_id, "layer")
+            if ("layers", layer_id) not in others and gone.is_dir() and (gone / "layer.json").is_file():
+                shutil.rmtree(gone)
+        for view_id in set(before.get("views", [])) - views:
+            gone = self.repo / self.folder / "views" / f"{_name(view_id, 'frame')}.json"
+            if ("views", view_id) not in others and gone.is_file():
+                gone.unlink()
+        _write_json(record, {"presentation": f"{self.folder}/presentations/{self.name}.json",
+                             "layers": sorted(layers), "views": sorted(views)})
+
+    def check_refs(self) -> None:
+        """Refuse a note or an outline naming an element the project's models do not resolve, with the names
+        that come closest. Nothing is checked when the project holds no IFC yet."""
+        import difflib
+
+        index = _model_refs(self.repo / self.folder / "models")
+        if index is None:
+            return
+        gids, names = index
+        bad: list[str] = []
+        for view_id, view in self.views.items():
+            for ov in view["ginnung"]["overlays"]:
+                refs = list(ov.get("refs", []))
+                refs += [ov[k]["ref"] for k in ("at", "from", "to") if isinstance(ov.get(k), dict) and "ref" in ov[k]]
+                for ref in refs:
+                    if ref in gids or names.get(ref) == 1:
+                        continue
+                    if names.get(ref, 0) > 1:
+                        bad.append(f"{view_id}: {ref!r} names {names[ref]} elements; use a GlobalId")
+                        continue
+                    near = difflib.get_close_matches(ref, list(names), n=3, cutoff=0.5)
+                    near += sorted(n for n in names if ref.lower() in n.lower() and n not in near)[:3]
+                    bad.append(f"{view_id}: no element {ref!r}" + (f" (the model has {', '.join(map(repr, near))})" if near else ""))
+        if bad:
+            raise DuckError("Datum resolves a ref by its exact name or GlobalId: " + "; ".join(sorted(set(bad))[:12]))
+
+
+#: An IfcRoot instance in a STEP file: its class, GlobalId and Name.
+_IFC_ROOT = re.compile(r"^#\d+\s*=\s*(IFC\w+)\(\s*'([0-9A-Za-z_$]{22})'\s*,\s*(?:#\d+|\$|\*)\s*,\s*(?:'((?:[^']|'')*)'|\$)")
+
+
+def _model_refs(models: Path) -> Optional[tuple[set[str], dict[str, int]]]:
+    """Every GlobalId and every element name (with how many elements carry it) in the IFC files of a project's
+    models, or None when it has none. Relationships, types and property sets are not elements."""
+    files = sorted(models.glob("*/*.ifc")) if models.is_dir() else []
+    if not files:
+        return None
+    gids: set[str] = set()
+    names: dict[str, int] = {}
+    for f in files:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                m = _IFC_ROOT.match(raw)
+                if not m:
+                    continue
+                cls, gid, name = m.groups()
+                gids.add(gid)
+                if name is None or cls.startswith(("IFCREL", "IFCPROPERTY")) or cls.endswith("TYPE") or \
+                        cls in ("IFCPROJECT", "IFCOWNERHISTORY", "IFCELEMENTQUANTITY"):
+                    continue
+                name = name.replace("''", "'")
+                names[name] = names.get(name, 0) + 1
+    return gids, names
+
+
+def _picture_path(path: Path, evidence_root: Path, frame_id: str) -> Path:
+    """A frame's picture: a path as given when absolute; a relative one under the evidence root, else from the
+    working folder (a path already written from there, ``repo/survey/x.jpg``, is not joined to the repo again)."""
+    if path.is_absolute():
+        tried = [path]
+    else:
+        tried = [evidence_root / path, Path.cwd() / path]
+    for p in tried:
+        if p.is_file():
+            return p.resolve()
+    raise DuckError(f"frame {frame_id!r}: no picture at " + " nor at ".join(str(p) for p in dict.fromkeys(tried)))
 
 
 def _flat(notes: Iterable) -> list[dict]:

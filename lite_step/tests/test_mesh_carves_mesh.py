@@ -199,3 +199,40 @@ def test_a_mesh_part_added_with_carve_none_stands_in_the_hole():
     vol = _volumes_of(shell)
     assert vol["cut"] == pytest.approx(1.2 - 1.0 * 0.3 * 1.5, abs=1e-6)
     assert vol["kept"] == pytest.approx(1.2, abs=1e-6)
+
+
+def _wrapped(*adds):
+    """Each ``(mesh, carve)`` in an ``Element`` wrapper of its own, added to the storey in order (the L4 trial's
+    arrangement, 2026-12-13). Returns ``{name: volume in m3}``."""
+    proj = Project(name="meshes")
+    storey = Storey(name="ground", elevation=0)
+    for mesh, carve in adds:
+        wrapper = Element(ifc_class="IfcBuildingElementProxy", name=f"w_{mesh.name}").add(mesh)
+        storey.add(wrapper, **({} if carve is None else {"carve": carve}))
+    proj.add_storey(storey)
+    proj = normalize_project_to_meters(proj)
+    apply_displacement(proj)
+    return {m.name: _volume_m3(m) for w in proj.storeys[0].elements for m in w._elements}
+
+
+def test_meshes_in_wrappers_of_their_own_carve_by_tree_order():
+    """What agents/dsl-reference.md tells an agent to use to cut one mesh by another."""
+    lower, upper = _crossing()
+    vol = _wrapped((lower, None), (upper, None))
+    assert vol["lower"] == pytest.approx(WHOLE - SHARED, abs=1e-6) and vol["upper"] == pytest.approx(WHOLE, abs=1e-6)
+    lower, upper = _crossing()
+    vol = _wrapped((lower, None), (upper, "self"))
+    assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6) and vol["upper"] == pytest.approx(WHOLE - SHARED, abs=1e-6)
+
+
+def test_a_meshs_own_difference_does_not_cut_it_under_a_storey():
+    """agents/dsl-reference.md says so (the L4 trial was told to sculpt with it, and both meshes stayed whole). If
+    this fails, the compiler now cuts there: change that page, which tells agents to use tree order instead."""
+    lower, upper = _crossing()
+    lower.difference(_block("cutter", 800, 0, 200, 1200, 2000, 600))
+    vol = _wrapped((lower, "none"), (upper, "none"))
+    assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6)
+    from pathlib import Path
+    doc = (Path(__file__).resolve().parents[2] / "agents" / "dsl-reference.md").read_text(encoding="utf-8")
+    assert "sculpt a mesh with `.difference()`" not in doc
+    assert "`.difference()` on a mesh does not cut outside a `Site`" in doc

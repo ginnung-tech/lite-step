@@ -56,14 +56,14 @@ def test_a_step_is_a_view_that_looks_through_its_picture_with_notes_on_its_pixel
     assert apart["perspective_camera"]["camera_view_point"] == {"x": 100.0, "y": 0.0, "z": 0.0}
     assert apart["ginnung"]["layers"] == {"cloud": {"pointSizePx": 2}} and "components" not in apart
 
-    frames = _read(project / "layers/photos/frames.json")
+    frames = _read(project / "layers/photos/frames-1.json")
     assert frames["frames"] == "1.0"
     item = frames["items"][0]
     assert (item["id"], item["image"], item["w"], item["h"], item["source"]) == ("v1", "frames/v1.jpg", 300, 400, "survey/v1.png")
     assert "principalPointPx" not in item["camera"], "no calibration was given"
     assert "extra" not in item["camera"] and item["camera"]["viewPoint"] == [100.0, -200.0, 50.0], "the survey's own coordinates"
     assert (project / "layers/photos/frames/v1.jpg").is_file()
-    assert _read(project / "layers/photos/layer.json")["items"] == [{"id": "frames", "kind": "frames", "file": "frames.json"}]
+    assert _read(project / "layers/photos/layer.json")["items"] == [{"id": "f1", "kind": "frames", "file": "frames-1.json"}]
 
 
 def test_a_drawing_is_looked_at_square_on_with_its_middle_in_the_middle(tmp_path):
@@ -75,7 +75,7 @@ def test_a_drawing_is_looked_at_square_on_with_its_middle_in_the_middle(tmp_path
     deck.layer("geo", "The map").frame("plan", _picture(tmp_path / "plan.png", (1600, 1600)), PLAN)
     deck.frame("map", "The map", through=deck.layers["geo"]["plan"], opacity=1.0)
     deck.write()
-    assert _read(tmp_path / "repo/project/layers/geo/frames.json")["frames"] == "1.1", "a drawing needs frames 1.1"
+    assert _read(tmp_path / "repo/project/layers/geo/frames-1.json")["frames"] == "1.1", "a drawing needs frames 1.1"
 
 
 def test_what_datum_would_refuse_is_refused_when_the_frame_is_written(tmp_path):
@@ -328,7 +328,7 @@ def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(t
     ids = deck.run_frames(layer, frames, title="Main flight, frame {id}")
     deck.write()
     assert ids == ["main-flight-000000", "main-flight-000040"]
-    item = _read(tmp_path / "repo/project/layers/main-flight/frames.json")["items"][1]
+    item = _read(tmp_path / "repo/project/layers/main-flight/frames-2.json")["items"][0]
     cam = item["camera"]
     assert cam["viewPoint"] == [40.0, -50.0, 10.0]
     assert cam["direction"] == [0.0, 1.0, 0.0]
@@ -340,3 +340,93 @@ def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(t
     assert view["ginnung"]["overlays"][0]["kind"] == "outline"
     with pytest.raises(DuckError, match="not square"):
         deck.run_frames(layer, [{**frames[0], "id": "x", "K": [[500.0, 0, 150], [0, 460.0, 190], [0, 0, 1]]}])
+
+
+def _ifc(path: Path, names: dict[str, str]) -> Path:
+    """A STEP file with one IfcBuildingElementProxy per (GlobalId, name), as a project's model."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [f"#{i + 10}=IFCBUILDINGELEMENTPROXY('{gid}',#2,'{name}',$,$,#5,#6,$,$);"
+            for i, (gid, name) in enumerate(names.items())]
+    rows.append("#99=IFCRELAGGREGATES('3xRelAggregatesId0000a',#2,'Shell',$,#10,(#11));")
+    path.write_text("ISO-10303-21;\nDATA;\n" + "\n".join(rows) + "\nENDSEC;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    return path
+
+
+def test_an_element_datum_cannot_resolve_is_refused_with_the_names_that_come_closest(tmp_path):
+    """L1 (2026-12-13): an outline named 'Shell' where the model's element is 'Shell_body'; Datum drew nothing."""
+    gids = {"0ShellBodyGlobalId000a": "Shell_body", "0PlinthGlobalId000000a": "Plinth",
+            "0TwinOneGlobalId00000a": "Twin", "0TwinTwoGlobalId00000a": "Twin"}
+    _ifc(tmp_path / "repo/project/models/main/model.ifc", gids)
+
+    def deck_with(refs, anchor=None):
+        deck = Deck(tmp_path / "repo", title="Refs", now="2026-12-13T00:00:00Z")
+        notes = [outline(refs)] + ([note("here", ref=anchor)] if anchor else [])
+        deck.frame("v", "A view", camera=look_at((10, 0, 0), (0, 0, 0)), notes=notes)
+        return deck
+    with pytest.raises(DuckError, match=r"no element 'Shell'.*'Shell_body'"):
+        deck_with(["Shell"]).write()
+    with pytest.raises(DuckError, match=r"'Twin' names 2 elements; use a GlobalId"):
+        deck_with(["Plinth", "Twin"]).write()
+    with pytest.raises(DuckError, match=r"no element 'Plint'"):
+        deck_with(["Plinth"], anchor="Plint").write()
+    assert deck_with(["Shell_body", "0TwinOneGlobalId00000a"], anchor="Plinth").write()["frames"] == 1
+    (tmp_path / "bare").mkdir()
+    assert Deck(tmp_path / "bare", title="No model yet").frame("v", "A view", camera=look_at((1, 0, 0), (0, 0, 0)),
+                                                               notes=[outline(["Anything"])]) == "v"
+
+
+def test_a_relative_picture_is_found_once_whether_given_from_the_root_or_the_working_folder(tmp_path, monkeypatch):
+    """L1, L3: a picture given as `repo/survey/v1.png` from the working folder was looked for at
+    `repo/repo/survey/v1.png`."""
+    monkeypatch.chdir(tmp_path)
+    _picture(tmp_path / "repo/survey/v1.png")
+    deck = Deck("repo", title="Relative", now="2026-12-13T00:00:00Z")
+    photos = deck.layer("photos", "The photos")
+    photos.frame("a", "survey/v1.png", PERSPECTIVE)             # under the evidence root (the repo)
+    photos.frame("b", "repo/survey/v1.png", PERSPECTIVE)        # from the working folder
+    with pytest.raises(DuckError, match=r"no picture at .*nope\.png nor at .*nope\.png"):
+        photos.frame("c", "survey/nope.png", PERSPECTIVE)
+    monkeypatch.chdir(tmp_path / "repo")                        # the deck's own paths do not move with the cwd
+    deck.frame("v", "A view", through=photos["a"])
+    assert deck.write()["pictures"] == 2
+
+
+def test_a_rewritten_deck_leaves_no_layer_or_view_it_no_longer_has(tmp_path):
+    """L3: rewriting a deck with new layer names left the old layer on disk, and Datum still loaded it."""
+    def write(layer_id, frame_ids):
+        deck = Deck(tmp_path / "repo", title="Rewrite", now="2026-12-13T00:00:00Z")
+        layer = deck.layer(layer_id, "Photos")
+        for fid in frame_ids:
+            ref = layer.frame(fid, _picture(tmp_path / f"{fid}.png"), PERSPECTIVE)
+            deck.frame(f"{layer_id}-{fid}", fid, through=ref)
+        deck.write()
+    project = tmp_path / "repo/project"
+    other = Deck(tmp_path / "repo", name="other", title="Another deck", now="2026-12-13T00:00:00Z")
+    other.layer("kept", "Kept").frame("k", _picture(tmp_path / "k.png"), PERSPECTIVE)
+    other.frame("kept-k", "kept", through=other.layers["kept"]["k"])
+    other.write()
+    write("photos", ["v1", "v2"])
+    assert (project / "layers/photos/frames-2.json").is_file()
+    write("photos", ["v1"])                                     # a frame fewer: its picture and item go
+    assert not (project / "layers/photos/frames-2.json").exists() and not (project / "layers/photos/frames/v2.jpg").exists()
+    write("survey-photos", ["v1"])                              # renamed: the old layer and views go
+    assert not (project / "layers/photos").exists() and not (project / "views/photos-v1.json").exists()
+    assert (project / "layers/survey-photos/layer.json").is_file() and (project / "views/survey-photos-v1.json").is_file()
+    assert (project / "layers/kept/layer.json").is_file() and (project / "views/kept-k.json").is_file(), \
+        "another deck's layers and views stay"
+
+
+def test_each_picture_is_an_item_of_its_own_so_looking_through_one_shows_no_other_camera(tmp_path):
+    """L1, L3: Datum shows the whole frames item a step looks through; with every photo in one item the other
+    cameras' frusta were drawn across the photo."""
+    deck = Deck(tmp_path / "repo", title="Glyphs", now="2026-12-13T00:00:00Z")
+    layer = deck.layer("photos", "The photos")
+    for fid in ("v1", "v2", "v3"):
+        layer.frame(fid, _picture(tmp_path / f"{fid}.png"), PERSPECTIVE)
+    deck.frame("look", "Through v2", through=layer["v2"])
+    deck.write()
+    project = tmp_path / "repo/project"
+    items = _read(project / "layers/photos/layer.json")["items"]
+    assert [(i["id"], i["file"]) for i in items] == [("f1", "frames-1.json"), ("f2", "frames-2.json"), ("f3", "frames-3.json")]
+    assert [[f["id"] for f in _read(project / f"layers/photos/{i['file']}")["items"]] for i in items] == [["v1"], ["v2"], ["v3"]]
+    assert not (project / "layers/photos/frames.json").exists()
