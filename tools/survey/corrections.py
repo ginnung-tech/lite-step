@@ -243,7 +243,7 @@ def as_trace(workdir: str | Path, cid: str, owner: str, kind: str) -> dict:
         raise ValueError(f"kind is one of {', '.join(KINDS)}")
     return {"photo": c["frame"]["frame"],
             "part": {"owner": owner, "closed": False,
-                     "stretches": [{"kind": kind, "source": "person", "correction": c["id"],
+                     "stretches": [{"kind": kind, "source": "person", "drawing": f"{FOLDER}/{c['id']}.json",
                                     "points": [p["px"] for p in c["points"]]}]}}
 
 

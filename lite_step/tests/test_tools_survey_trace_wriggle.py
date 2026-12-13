@@ -98,7 +98,7 @@ class Snap(unittest.TestCase):
         cal = {"kinds": {"sky": {"sigmaPx": 1.0, "inGraph": True}}}
 
         def rows(**said):
-            return trace.snap(img, {"parts": [{"owner": "o", "stretches": [{"kind": "sky", "points": pts, **said}]}]}, cal=cal)["points"]
+            return trace.snap(img, {"photo": "p", "parts": [{"owner": "o", "stretches": [{"kind": "sky", "points": pts, **said}]}]}, cal=cal)["points"]
         plain, clear = rows(), rows(definition="clear", form="angled")
         self.assertTrue(all(r["sigmaPx"] == 1.0 and "heuristic" not in r for r in plain + clear))
         hard = rows(definition="camouflaged", form="smooth")
@@ -112,15 +112,15 @@ class Snap(unittest.TestCase):
     def test_an_unknown_kind_or_an_ownerless_part_is_refused(self):
         img = np.zeros((50, 50, 3), np.uint8)
         with self.assertRaises(ValueError):
-            trace.snap(img, {"parts": [{"owner": "o", "stretches": [{"kind": "edge", "points": [[1, 1], [9, 9]]}]}]}, cal={})
+            trace.snap(img, {"photo": "p", "parts": [{"owner": "o", "stretches": [{"kind": "edge", "points": [[1, 1], [9, 9]]}]}]}, cal={})
         with self.assertRaises(ValueError):
-            trace.snap(img, {"parts": [{"owner": "", "stretches": [{"kind": "sky", "points": [[1, 1], [9, 9]]}]}]}, cal={})
+            trace.snap(img, {"photo": "p", "parts": [{"owner": "", "stretches": [{"kind": "sky", "points": [[1, 1], [9, 9]]}]}]}, cal={})
 
     def test_a_persons_line_measures_where_the_snap_cannot_and_only_confirms_where_it_can(self):
         img = np.full((300, 300, 3), 180, np.uint8)
         cv2.rectangle(img, (0, 150), (299, 299), (90, 90, 90), -1)
         line = [[20.0, 150.0], [280.0, 150.0]]
-        tr = {"parts": [{"owner": "a", "stretches": [{"kind": "shadow", "source": "person", "points": line}]},
+        tr = {"photo": "p", "parts": [{"owner": "a", "stretches": [{"kind": "shadow", "source": "person", "points": line}]},
                         {"owner": "b", "stretches": [{"kind": "sky", "source": "person", "points": line}]}]}
         res = trace.snap(img, tr, cal={"kinds": {"sky": {"sigmaPx": 1.0, "inGraph": True}, "shadow": {"inGraph": False}}})
         a = [r for r in res["points"] if r["owner"] == "a"]

@@ -346,7 +346,10 @@ def _curved(args) -> int:
             res = run(args.image, args.trace, args.out)
             out = {"points": len(res["points"]), "summary": res["summary"],
                    "inGraph": sum(1 for r in res["points"] if r["inGraph"]),
-                   "personDisagrees": sum(1 for r in res["points"] if r.get("disagrees"))}
+                   "disagreeingPoints": sum(1 for r in res["points"] if r.get("disagrees")),
+                   "measuredBy": {k: sum(1 for st in res["stretches"] if st["measuredBy"] == k)
+                                  for k in ("snap", "person", "agent")},
+                   "unused": res["unused"]}
         elif args.cmd == "seed":
             from .curved import run_seed
             out = run_seed(args)

@@ -32,8 +32,6 @@ from scipy.sparse.csgraph import minimum_spanning_tree, shortest_path
 DIFF = 60            # a drawn pixel differs from the photo by more than this, summed over B, G, R (0..765)
 NODE_PX = 3.0        # stroke pixels are gathered into nodes this far apart
 MIN_STROKE_PX = 20   # strokes with fewer drawn pixels are specks, not lines
-#: a person's line when nothing measures it yet (a 3 to 5 px stroke drawn by hand)
-DEFAULT_SIGMA_PX = 2.0
 
 
 def drawn_mask(photo, drawing) -> np.ndarray:
@@ -122,7 +120,8 @@ def run(photo: str | Path, drawing: str | Path, out: str | Path) -> dict:
 
 def person_sigma(snapped: list[dict], min_points: int = 30) -> dict:
     """How far a person's lines lie from the snapped edge, where the snap is calibrated (the snap's own sigma taken
-    out in quadrature): ``{sigmaPx, points, basis}``. With too few such points, ``DEFAULT_SIGMA_PX``, said so."""
+    out in quadrature): ``{sigmaPx, points, basis}``. With too few such points, the person's point sigma from
+    ``source_calibration.json`` (``tools.survey.sources``), said so."""
     d, snap_var = [], []
     for sn in snapped:
         cal = sn.get("calibration", {})
@@ -132,8 +131,12 @@ def person_sigma(snapped: list[dict], min_points: int = 30) -> dict:
                 d.append(float((np.asarray(r["person"]) - np.asarray(r["snapped"])) @ n))
                 snap_var.append(float(cal[r["kind"]]["sigmaPx"]) ** 2)
     if len(d) < min_points:
-        return {"sigmaPx": DEFAULT_SIGMA_PX, "points": len(d),
-                "basis": f"assumed: fewer than {min_points} person points on calibrated kinds"}
+        from . import sources
+        cal = sources.load()
+        sig = max(sources.point_sigma("person", k, cal) for k in sources.MEASURED_KINDS)
+        return {"sigmaPx": round(sig, 3), "points": len(d),
+                "basis": f"fewer than {min_points} person points on calibrated kinds: source_calibration.json, "
+                         f"person ({cal['sources']['person']['status']}), line and point sigma in quadrature"}
     d = np.asarray(d)
     spread = 1.4826 * float(np.median(np.abs(d - np.median(d))))
     sig = float(np.sqrt(max(spread ** 2 - float(np.mean(snap_var)), 0.25)))

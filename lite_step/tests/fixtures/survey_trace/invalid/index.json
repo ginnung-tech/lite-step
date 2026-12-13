@@ -1,0 +1,11 @@
+{
+ "corner_without_edges.json": "#",
+ "drawing_on_agent.json": "#",
+ "far_without_distance.json": "#",
+ "measure_without_reason.json": "#",
+ "one_point.json": "#",
+ "person_measure_line.json": "#",
+ "person_with_by.json": "#",
+ "unknown_field.json": "#",
+ "unknown_source.json": "#"
+}

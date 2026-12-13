@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ginnung.tech/contracts/survey-trace/schema.json",
+  "title": "survey-trace 2.0: a photo's traced outline",
+  "$ref": "#/$defs/trace",
+  "$defs": {
+    "px": {
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "source": {"type": "string", "enum": ["person", "agent"]},
+    "stretch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "points"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["sky", "ground", "shadow", "body", "contact", "unsure"]},
+        "source": {"$ref": "#/$defs/source"},
+        "by": {"type": "string", "minLength": 1},
+        "drawing": {"type": "string", "minLength": 1},
+        "definition": {"type": "string", "enum": ["clear", "soft", "camouflaged"]},
+        "form": {"type": "string", "enum": ["angled", "smooth"]},
+        "measure": {"type": "string", "enum": ["line"]},
+        "reason": {"type": "string", "minLength": 1},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/px"}, "minItems": 2}
+      },
+      "allOf": [
+        {"if": {"required": ["measure"]}, "then": {"required": ["reason"]}},
+        {"if": {"required": ["by"]}, "then": {"not": {"properties": {"source": {"const": "person"}}, "required": ["source"]}}},
+        {"if": {"required": ["drawing"]}, "then": {"properties": {"source": {"const": "person"}}, "required": ["source"]}},
+        {"if": {"required": ["measure"]}, "then": {"not": {"properties": {"source": {"const": "person"}}, "required": ["source"]}}}
+      ]
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "stretches"],
+      "properties": {
+        "owner": {"type": "string", "minLength": 1},
+        "closed": {"type": "boolean"},
+        "stretches": {"type": "array", "items": {"$ref": "#/$defs/stretch"}, "minItems": 1}
+      }
+    },
+    "feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "px"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["tip", "junction", "corner"]},
+        "px": {"$ref": "#/$defs/px"},
+        "source": {"$ref": "#/$defs/source"},
+        "by": {"type": "string", "minLength": 1},
+        "owners": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 2},
+        "edges": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 2, "maxItems": 2}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "corner"}}}, "then": {"required": ["edges"]}},
+        {"if": {"properties": {"kind": {"const": "junction"}}}, "then": {"required": ["owners"]}},
+        {"if": {"properties": {"kind": {"const": "tip"}}}, "then": {"not": {"anyOf": [{"required": ["edges"]}, {"required": ["owners"]}]}}}
+      ]
+    },
+    "unused": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "what", "why"],
+      "properties": {
+        "ref": {"type": "string", "minLength": 1},
+        "what": {"type": "string", "enum": ["stretch", "feature"]},
+        "why": {"type": "string", "enum": ["far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it"]},
+        "distancePx": {"type": "number", "minimum": 0}
+      },
+      "allOf": [
+        {"if": {"properties": {"why": {"const": "far from every part"}}}, "then": {"required": ["distancePx"]}}
+      ]
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["photo", "parts"],
+      "properties": {
+        "version": {"type": "string", "enum": ["2.0"]},
+        "photo": {"type": "string", "minLength": 1},
+        "image": {"type": "string", "minLength": 1},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/part"}, "minItems": 1},
+        "features": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
+        "unused": {"type": "array", "items": {"$ref": "#/$defs/unused"}}
+      }
+    }
+  }
+}
