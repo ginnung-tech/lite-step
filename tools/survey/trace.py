@@ -23,9 +23,11 @@ Kinds (what lies just outside the stretch, from the owner's side):
 - ``shadow``: the body against a shadow on the ground (its own or another's);
 - ``body``: the owner in front of another part of the same body, or of another body;
 - ``contact``: where the body meets the ground (the edge lies ON the ground, z = 0: a 3D anchor by itself);
-- ``unsure``: traced to be seen, never measured.
+- ``unsure``: traced to be seen, never measured;
+- ``cast`` (survey-trace 2.1): not the owner's outline but the edge of the shadow it casts on the ground (shadow
+  inside, lit ground outside, on z = 0); the snap is not calibrated for it, so the line measures it.
 
-The trace (``trace.json``), one per photo, follows the contract ``survey-trace`` 2.0 (infrastructure
+The trace (``trace.json``), one per photo, follows the contract ``survey-trace`` 2.1 (2.0 still read; infrastructure
 ``contracts/survey-trace/``). It is the one place hand input lives: no pixel coordinate, per-photo label or
 per-photo branch goes in a script (spec D2)::
 
@@ -111,7 +113,7 @@ STEP_PX = 2.0        # points along a stretch
 MAX_JUMP_PX = 1.0    # neighbouring points' offsets differ by at most this (the edge is one smooth path)
 PENALTY = 0.3        # what a pixel of change between neighbours costs, against the evidence (scaled 0..~2)
 PASSES = 2           # the second pass searches again along the first pass's edge (no longer the trace's bends)
-KINDS = ("sky", "ground", "shadow", "body", "contact", "unsure")
+KINDS = ("sky", "ground", "shadow", "body", "contact", "unsure", "cast")
 #: What the looker says of a stretch before any solve, and what it does to the snap's sigma. The calibration was
 #: measured on clear edges; these widen it where the photo gives the snap less to hold. They are heuristics (a
 #: row that used one says so, and its factor is ``kind="uncalibrated"``) until a calibration per label replaces them.
@@ -127,11 +129,12 @@ DISAGREE_RUN = 5
 CALIBRATION = Path(__file__).with_name("snap_calibration.json")
 #: Colours of the check picture (BGR) per kind; a disagreeing stretch is drawn in ``RED``.
 COLOURS = {"sky": (255, 200, 80), "ground": (60, 200, 60), "shadow": (200, 80, 200), "body": (0, 200, 255),
-           "contact": (40, 40, 255), "unsure": (160, 160, 160)}
+           "contact": (40, 40, 255), "unsure": (160, 160, 160), "cast": (120, 60, 120)}
 RED = (0, 0, 255)
 
 # -- the record (contract survey-trace 2.0) -----------------------------------------------------------------------
-VERSION = "2.0"
+VERSION = "2.1"
+VERSIONS = ("2.0", "2.1")       # 2.1 adds the stretch kind ``cast``; a 2.0 file reads as it was
 LINE_SOURCES = ("person", "agent")
 FEATURE_KINDS = ("tip", "junction", "corner")
 UNUSED_WHY = ("far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it")
@@ -255,8 +258,8 @@ def read(doc: dict) -> dict:
     stretches of the file. The input is not changed."""
     _unknown(doc, _TRACE_KEYS, "the trace")
     version = doc.get("version", "1.0")
-    if "version" in doc and version != VERSION:
-        raise ValueError(f"the trace's version is {VERSION} (or absent, 1.0), not {version!r}")
+    if "version" in doc and version not in VERSIONS:
+        raise ValueError(f"the trace's version is one of {VERSIONS} (or absent, 1.0), not {version!r}")
     _text(doc.get("photo"), "the trace's photo")
     if "image" in doc:
         _text(doc["image"], "the trace's image")
@@ -274,6 +277,8 @@ def read(doc: dict) -> dict:
         sts = []
         for j, st in enumerate(p["stretches"]):
             s = _check_stretch(st, f"part {p['owner']} stretch {j}")
+            if s["kind"] == "cast" and version != "2.1":
+                raise ValueError(f"part {p['owner']} stretch {j}: the kind 'cast' is survey-trace 2.1; say \"version\": \"2.1\"")
             s.setdefault("source", "agent")
             s.setdefault("id", f"p{i}s{j}")
             if s["id"] in ids:
@@ -291,7 +296,7 @@ def read(doc: dict) -> dict:
                 raise ValueError(f"corner {f['id']}: its edges {bad} are not stretches of this file")
     if "unused" in doc and not isinstance(doc["unused"], list):
         raise ValueError("unused is a list")
-    out = {"version": VERSION, "photo": doc["photo"], "parts": parts, "features": feats,
+    out = {"version": version if version in VERSIONS else "2.0", "photo": doc["photo"], "parts": parts, "features": feats,
            "unused": [_check_unused(u, f"unused {i}") for i, u in enumerate(doc.get("unused", []))]}
     if "image" in doc:
         out["image"] = doc["image"]

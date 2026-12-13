@@ -52,6 +52,15 @@
      "outlierShare": 0.002,
      "points": 439,
      "lines": 18
+    },
+    "cast": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
     }
    }
   },
@@ -98,6 +107,15 @@
      "lines": 0
     },
     "contact": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    },
+    "cast": {
      "biasPx": 0.0,
      "sigmaLinePx": 2.0,
      "sigmaPointPx": 3.0,

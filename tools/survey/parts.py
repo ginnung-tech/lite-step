@@ -290,7 +290,8 @@ def thin(points, correlation_px: float) -> np.ndarray:
 
 def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, kind: str, trace_file: str,
              stretch: str, drawing: str | None = None, cal: dict | None = None, sigma_point_px: float | None = None,
-             value: float | None = None, sigma: dict | None = None, sigma_reason: str | None = None) -> dict:
+             value: float | None = None, sigma: dict | None = None, sigma_reason: str | None = None,
+             sun: dict | None = None) -> dict:
     """One line into the graph: its ``line_offset`` node ``<id>/offset``, its ``outline_line`` factor ``id`` and
     the offset's prior ``<id>/prior``. ``source`` is ``person``, ``agent`` or ``snap``; ``kind`` the kind of edge.
     The figures are the source's (``sources.entry``); ``sigma_point_px`` only to pass a snapped row's own sigma
@@ -298,7 +299,12 @@ def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, 
     "sigmaLinePx"}``, either or both) and ``sigma_reason``: the agent's own figures over the defaults (spec D4,
     ``sources.resolve``: refused without a reason, or for an agent or detector at or below a person's). Both
     factors record ``sigmaFrom`` and the reason in their measurement. Returns what was added, the rows before and
-    after thinning, and the sigma row for the result (``sigma``)."""
+    after thinning, and the sigma row for the result (``sigma``).
+
+    The factor follows the kind of edge (B5): ``contact`` (where the part meets the ground) is a ``ground_line``,
+    ``cast`` (the edge of the shadow the part casts on the ground) a ``shadow_line`` on the ``sun`` nodes
+    (``{"heading", "clock", "geo"}``: node ids, and ``"when"``: the stated time), every other kind an
+    ``outline_line``."""
     from tools.factorgraph import graph as G
     from . import sources
     e = sources.resolve(source, kind, cal, sigma=sigma, sigma_reason=sigma_reason)
@@ -310,8 +316,15 @@ def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, 
     derived = [trace_file, stretch] + ([drawing] if drawing else [])
     oid = f"{id}/offset"
     graph.add_node(G.Node(oid, "line_offset", [id], {"v": [e["biasPx"] if value is None else float(value)]}))
-    f = G.Factor(id, "outline_line", [part, camera, oid],
-                 {"points": kept.tolist(), "source": source, "edgeKind": kind, **said}, sig,
+    ftype, nodes, extra = "outline_line", [part, camera, oid], {}
+    if kind == "contact":
+        ftype = "ground_line"
+    elif kind == "cast":
+        if not sun or any(k not in sun for k in ("heading", "clock", "geo", "when")):
+            raise ValueError(f"line {id}: a cast shadow's edge needs the sun's nodes: sun={{heading, clock, geo, when}}")
+        ftype, nodes, extra = "shadow_line", [*nodes, sun["heading"], sun["clock"], sun["geo"]], {"when": sun["when"]}
+    f = G.Factor(id, ftype, nodes,
+                 {"points": kept.tolist(), "source": source, "edgeKind": kind, **extra, **said}, sig,
                  f"{e['basis']}; one row per {e['correlationPx']:g} px", K=[list(map(float, r)) for r in np.asarray(K)],
                  kernel="huber", kind=e["factorKind"], derived_from=derived)
     prior = G.Factor(f"{id}/prior", "line_offset_prior", [oid], {"mean": e["biasPx"], **said}, e["sigmaLinePx"],
@@ -323,7 +336,8 @@ def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, 
 
 
 def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file: str, cal: dict | None = None,
-                far_px: dict | None = None, prefix: str | None = None, sigmas: list | None = None) -> dict:
+                far_px: dict | None = None, prefix: str | None = None, sigmas: list | None = None,
+                sun: dict | None = None) -> dict:
     """Every stretch of a snapped trace (``tools.survey.trace.snap``) that entered the graph, as one line each:
     the source that measured it (``measuredBy``), its found points, its sigma. ``parts``: owner -> part node id.
     ``far_px`` (optional, per ``"drawn"`` / ``"snapped"``): a line whose median clearance at the graph's present
@@ -348,7 +362,8 @@ def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file
         if far_px:
             node = graph.nodes[parts[owner]]
             cam = G.node_value(graph.nodes[camera])
-            d = float(np.median(np.abs(clearance(G.node_value(node), cam[0], cam[1], K, pts))))
+            d = float(np.median(np.abs(edge_gap(rs[0]["kind"], G.node_value(node), cam[0], cam[1], K, pts,
+                                                toward_sun=sun_vector(graph, sun) if sun else None))))
             gate = far_px.get("snapped" if by == "snap" else "drawn")
             if gate is not None and d > gate:
                 unused.append({"ref": sid, "what": "stretch", "why": "far from every part", "distancePx": round(d, 1)})
@@ -360,7 +375,7 @@ def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file
                               kind=rs[0]["kind"], trace_file=trace_file, stretch=sid,
                               drawing=(info.get(sid) or {}).get("drawing"), cal=cal,
                               sigma_point_px=rs[0]["sigmaPx"] if by == "snap" else None, sigma=own,
-                              sigma_reason=row.get("reason") if own else None) | {"stretch": sid})
+                              sigma_reason=row.get("reason") if own else None, sun=sun) | {"stretch": sid})
     return {"lines": lines, "unused": unused}
 
 
@@ -381,6 +396,243 @@ def add_point(graph, feature: dict, *, camera: str, point: str, K, trace_file: s
                  derived_from=[trace_file, feature["id"]])
     graph.add_factor(f)
     return f
+
+
+# -- a curved part's ground ring and cast shadow (spec "Pixel evidence by source", B5) ---------------------------
+#
+# Decided 2026-12-13 (open question 2): no part type of its own for a sphere. The limb (``outline_line`` on a
+# ``sky``, ``ground`` or ``body`` stretch), the ground ring (``ground_line`` on a ``contact`` stretch) and the cast
+# shadow (``shadow_line`` on a ``cast`` stretch) work on any curved part through its balls; a sphere is the
+# one-ball case of ``arc_part`` (``sphere``, held so by ``add_one_ball``). Real geometry rarely has perfect
+# spheres; a type only the test scenes would use is not built.
+
+def sphere(centre, radius) -> list:
+    """The one-ball ``arc_part``: its three centreline points at ``centre``, both radii ``radius``."""
+    c = [float(v) for v in centre]
+    return [*c, *c, *c, float(radius), float(radius)]
+
+
+#: ``A v = 0`` for the one-ball case: the start and end centreline points at the middle one, the radii equal
+ONE_BALL = np.zeros((7, 11))
+for _i in range(3):
+    ONE_BALL[_i, _i], ONE_BALL[_i, 3 + _i] = 1.0, -1.0
+    ONE_BALL[3 + _i, 6 + _i], ONE_BALL[3 + _i, 3 + _i] = 1.0, -1.0
+ONE_BALL[6, 9], ONE_BALL[6, 10] = 1.0, -1.0
+
+
+def add_one_ball(graph, part: str, *, sigma: float = 1e-6) -> None:
+    """Hold an ``arc_part`` node to one ball (a sphere, cut at the ground). A ``linear`` factor of kind
+    ``gauge``: it removes the seven numbers the one-ball case does not have, and is counted so (a gauge's rows
+    are taken off the unknowns, not added to the evidence), so the variance factor stays honest."""
+    from tools.factorgraph import graph as G
+    graph.add_factor(G.Factor(f"{part}/one-ball", "linear", [part], {"A": ONE_BALL.tolist(), "b": [0.0] * 7},
+                              sigma, "the model: the part is one ball (a sphere)", kind="gauge"))
+
+
+def _rays(R, c, K, pixels) -> np.ndarray:
+    pix = np.atleast_2d(np.asarray(pixels, dtype=np.float64))
+    d = np.c_[pix, np.ones(len(pix))] @ np.linalg.inv(np.asarray(K, dtype=np.float64)).T @ np.asarray(R).T
+    return d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def _on_ground(R, c, K, pixels) -> tuple[np.ndarray, np.ndarray]:
+    """Where each pixel's ray meets the ground (z = 0), and whether it does (in front of the camera)."""
+    d = _rays(R, c, K, pixels)
+    c = np.asarray(c, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = -c[2] / d[:, 2]
+    ok = np.isfinite(t) & (t > 0)
+    return c + np.where(ok, t, 0.0)[:, None] * d, ok
+
+
+def _signed_px(R, c, K, pixels, X, Y, e) -> np.ndarray:
+    """``e``'s sign times how far (px) the pixel lies from ``Y``'s picture: a ground gap measured in the photo."""
+    K = np.asarray(K, dtype=np.float64)
+    q = (np.asarray(Y) - np.asarray(c)) @ np.asarray(R)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pix = q[:, :2] / q[:, 2:] * [K[0, 0], K[1, 1]] + K[:2, 2]
+    out = np.sign(e) * np.linalg.norm(pix - np.atleast_2d(np.asarray(pixels, dtype=np.float64)), axis=1)
+    return np.where(q[:, 2] > 0, out, np.nan)
+
+
+def ground_gap(part, R, c, K, pixels) -> np.ndarray:
+    """Each pixel's distance (px) to where the part meets the ground, read where the pixel's ray meets the ground:
+    positive outside the part's footprint, negative inside. The footprint is the union of the circles the ground
+    cuts from the balls; the pixel's ground point is moved to the nearest footprint edge and that point's picture
+    is measured from the pixel. A ray that misses the ground, or a part that does not reach it, is far off."""
+    P, r = balls(part)
+    far = 2.0 * float(np.asarray(K)[0][0])
+    X, ok = _on_ground(R, c, K, pixels)
+    rho2 = r * r - P[:, 2] ** 2
+    cut = rho2 > 0
+    if not cut.any():
+        return np.full(len(X), far)
+    Pc, rho = P[cut, :2], np.sqrt(rho2[cut])
+    v = X[:, None, :2] - Pc[None, :, :]                             # pixels x balls x 2
+    dist = np.linalg.norm(v, axis=2)
+    d = dist - rho[None, :]
+    j = np.argmin(d, axis=1)
+    rows = np.arange(len(X))
+    e = d[rows, j]
+    u = v[rows, j] / np.maximum(dist[rows, j], 1e-12)[:, None]
+    Y = np.c_[Pc[j] + rho[j][:, None] * u, np.zeros(len(X))]
+    out = _signed_px(R, c, K, pixels, X, Y, e)
+    return np.where(ok & np.isfinite(out), out, far)
+
+
+def shadow_gap(part, R, c, K, pixels, toward_sun) -> np.ndarray:
+    """Each pixel's distance (px) to the edge of the shadow the part casts on the ground, read where the pixel's
+    ray meets the ground: positive on the lit side, negative in the shadow. A ground point is in a ball's shadow
+    when its line toward the sun passes within the ball's radius of the centre (the ball between it and the sun).
+    The gap in metres is moved along its own gradient on the ground to the edge (first order), and that point's
+    picture is measured from the pixel."""
+    P, r = balls(part)
+    s = np.asarray(toward_sun, dtype=np.float64)
+    s = s / np.linalg.norm(s)
+    far = 2.0 * float(np.asarray(K)[0][0])
+    X, ok = _on_ground(R, c, K, pixels)
+    w = P[None, :, :] - X[:, None, :]                              # pixels x balls x 3
+    along = w @ s
+    perp = w - along[..., None] * s
+    dist = np.linalg.norm(perp, axis=2)
+    d = np.where(along > 0, dist - r[None, :], np.inf)
+    j = np.argmin(d, axis=1)
+    rows = np.arange(len(X))
+    e = d[rows, j]
+    grad = -perp[rows, j] / np.maximum(dist[rows, j], 1e-12)[:, None]       # d(dist)/dX
+    g = grad[:, :2]
+    g2 = np.maximum((g * g).sum(axis=1), 1e-12)
+    Y = np.c_[X[:, :2] - (np.where(np.isfinite(e), e, 0.0) / g2)[:, None] * g, np.zeros(len(X))]
+    out = _signed_px(R, c, K, pixels, X, Y, e)
+    return np.where(ok & np.isfinite(e) & np.isfinite(out), out, far)
+
+
+def _ground_line_fn(f):
+    pts = np.asarray(f.measurement["points"], dtype=np.float64)
+
+    def err(vals):
+        part, (R, c), off = vals
+        return ground_gap(part, R, c, f.K, pts) - off[0]
+    return _factor(err, ("arc_part", "camera_pose", "line_offset"))
+
+
+def _shadow_line_fn(f):
+    from tools.factorgraph import sun as SUN
+    pts = np.asarray(f.measurement["points"], dtype=np.float64)
+    when = f.measurement["when"]
+
+    def err(vals):
+        part, (R, c), off, heading, clock, geo = vals
+        az, el = SUN.position(float(geo[0]), float(geo[1]), when, float(clock[0]))
+        return shadow_gap(part, R, c, f.K, pts, SUN.toward_sun(az, el, float(heading[0]))) - off[0]
+    return _factor(err, ("arc_part", "camera_pose", "line_offset", "heading", "clock", "geo"))
+
+
+def sun_vector(graph, sun: dict) -> np.ndarray:
+    """Toward the sun in the project frame, at the graph's present heading, clock and place (``sun``: their node
+    ids and ``when``)."""
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import sun as SUN
+    h, clk, geo = (G.node_value(graph.nodes[sun[k]]) for k in ("heading", "clock", "geo"))
+    az, el = SUN.position(float(geo[0]), float(geo[1]), sun["when"], float(clk[0]))
+    return SUN.toward_sun(az, el, float(h[0]))
+
+
+def edge_gap(kind: str, part, R, c, K, pixels, *, toward_sun=None) -> np.ndarray:
+    """Each pixel's distance (px) to the part's edge of that kind: ``ground_gap`` for ``contact``, ``shadow_gap``
+    for ``cast`` (needs ``toward_sun``), ``clearance`` for the rest."""
+    if kind == "contact":
+        return ground_gap(part, R, c, K, pixels)
+    if kind == "cast":
+        if toward_sun is None:
+            raise ValueError("a cast shadow's gap needs the sun's direction")
+        return shadow_gap(part, R, c, K, pixels, toward_sun)
+    return clearance(part, R, c, K, pixels)
+
+
+# -- seeds: a ball's tangent cone from its limb ----------------------------------------------------------------------
+
+def cone_from_points(K, pixels) -> dict:
+    """The tangent cone of a ball from pixels on its limb (a traced or snapped ``sky`` stretch): its axis (a unit
+    ray in the camera's frame) and half-angle, fitted so every pixel's ray grazes the cone. ``q`` is the axis
+    times ``1 / sin(half-angle)``: the ball's centre over its radius, in the camera's frame."""
+    from scipy.optimize import least_squares
+    d = _rays(np.eye(3), np.zeros(3), K, pixels)
+    f = float(np.asarray(K)[0][0])
+    a0 = d.mean(axis=0)
+    a0 /= np.linalg.norm(a0)
+    ang0 = float(np.mean(np.arccos(np.clip(d @ a0, -1, 1))))
+    q0 = a0 / np.sin(max(ang0, 1e-3))
+
+    def err(q):
+        n = np.linalg.norm(q)
+        return (np.linalg.norm(np.cross(d, q), axis=1) - 1.0) * f / np.sqrt(max(n * n - 1.0, 1e-9))
+    q = least_squares(err, q0, loss="soft_l1", f_scale=2.0).x
+    n = float(np.linalg.norm(q))
+    return {"q": q.tolist(), "axis": (q / n).tolist(), "halfAngleDeg": float(np.degrees(np.arcsin(1.0 / n))),
+            "rmsPx": float(np.sqrt(np.mean(err(q) ** 2)))}
+
+
+def cone_vote(image, K, radius_px, *, step_px: float = 3.0, keep: float = 1.3) -> dict | None:
+    """A ball's tangent cone found without a trace (a detector, for a seed only; lifted from the L4 runs, which
+    both wrote it): Canny edges vote for a circle centre at each radius in ``radius_px`` (lo, hi), along each
+    edge's gradient; the best few centres are refined as cones (``cone_from_points`` on the edges within a
+    shrinking band that face the centre). Returns the cone with the most supporting edges and their count, or
+    None. Its pixels never enter the graph: seed the part, then trace."""
+    import cv2
+    img = np.asarray(image) if not isinstance(image, (str, bytes)) else cv2.imread(str(image))
+    grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    b = cv2.GaussianBlur(grey, (5, 5), 1)
+    y, x = np.where(cv2.Canny(b, 30, 65) > 0)
+    if len(x) < 25:
+        return None
+    p = np.c_[x, y].astype(np.float64)
+    gx, gy = cv2.Sobel(b, cv2.CV_32F, 1, 0)[y, x], cv2.Sobel(b, cv2.CV_32F, 0, 1)[y, x]
+    g = np.c_[gx, gy] / np.maximum(np.hypot(gx, gy), 1e-9)[:, None]
+    h_img, w_img = grey.shape
+    K = np.asarray(K, dtype=np.float64)
+    scores = []
+    for rad in np.arange(radius_px[0], radius_px[1], step_px):
+        for sign in (1, -1):
+            hst, _, _ = np.histogram2d(*(p + sign * g * rad).T, bins=(max(w_img // 8, 1), max(h_img // 8, 1)),
+                                       range=((0, w_img), (0, h_img)))
+            i, j = np.unravel_index(hst.argmax(), hst.shape)
+            scores.append((hst[i, j], (i + 0.5) * 8, (j + 0.5) * 8, rad))
+    best = None
+    for _, u, v, rad in sorted(scores, reverse=True)[:14]:
+        near = np.abs(np.linalg.norm(p - [u, v], axis=1) - rad)
+        for band in (12.0, 7.0, 4.0, 2.0, keep):
+            facing = np.abs(np.sum((p - [u, v]) / np.maximum(np.linalg.norm(p - [u, v], axis=1), 1e-9)[:, None] * g, axis=1)) > 0.94
+            m = (near < band) & facing
+            if m.sum() < 25:
+                break
+            cone = cone_from_points(K, p[m])
+            ax = np.asarray(cone["axis"])
+            centre = K @ ax
+            u, v = centre[:2] / centre[2]
+            rad = K[0, 0] * np.tan(np.radians(cone["halfAngleDeg"]))
+            near = np.abs(np.linalg.norm(p - [u, v], axis=1) - rad)
+        else:
+            if best is None or m.sum() > best["edges"]:
+                best = {**cone, "edges": int(m.sum())}
+    return best
+
+
+def ball_seed(cones: list, cameras: list) -> dict:
+    """A ball from its tangent cones in two or more photos with known cameras (``(R, c)`` each, ``R`` camera to
+    world): the centre where the cones' axes pass nearest each other, the radius from each cone's half-angle at
+    that distance (their median). Returns ``{"centre", "radius", "part"}`` (``part``: ``sphere``)."""
+    A, b, axes = np.zeros((3, 3)), np.zeros(3), []
+    for cone, (R, c) in zip(cones, cameras):
+        a = np.asarray(R, dtype=np.float64) @ np.asarray(cone["axis"], dtype=np.float64)
+        a /= np.linalg.norm(a)
+        M = np.eye(3) - np.outer(a, a)
+        A += M
+        b += M @ np.asarray(c, dtype=np.float64)
+        axes.append((a, np.asarray(c, dtype=np.float64), np.radians(cone["halfAngleDeg"])))
+    centre = np.linalg.solve(A, b)
+    radius = float(np.median([np.linalg.norm(centre - c) * np.sin(h) for _, c, h in axes]))
+    return {"centre": centre.tolist(), "radius": radius, "part": sphere(centre, radius)}
 
 
 def surface_gap(part, points) -> np.ndarray:
@@ -473,6 +725,12 @@ def register() -> None:
                            groups=lambda f: np.zeros(len(f.measurement["points"]), dtype=np.int64))
     #: {"mean": px}; node: line_offset; sigma: the source's sigmaLinePx
     G.register_factor_type("line_offset_prior", _line_prior_fn, 1, default_kind="prior")
+    line = lambda f: np.zeros(len(f.measurement["points"]), dtype=np.int64)     # noqa: E731
+    #: {"points" (thinned), "source", "edgeKind": "contact"}; nodes: arc_part, camera_pose, line_offset; one group
+    G.register_factor_type("ground_line", _ground_line_fn, rows("points"), groups=line)
+    #: {"points" (thinned), "source", "edgeKind": "cast", "when": ISO time}; nodes: arc_part, camera_pose,
+    #: line_offset, heading, clock, geo; one group
+    G.register_factor_type("shadow_line", _shadow_line_fn, rows("points"), groups=line)
 
 
 register()

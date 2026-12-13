@@ -327,6 +327,17 @@ the cameras are held by (markers, a scale figure's corners, shadows, stations, t
 | `part_prior` | part | `{"value"}`: 11 numbers | a regulariser for what no photo shows (a buried end). Never counted as evidence; what it alone holds is named in `notDetermined` |
 | `object_support` | `ground_pose`, camera | `{"template", "height", "dirs", "reach"}`: a thing of known shape standing on the ground (a scale figure, a car), its corners as a template and its blob's reach | the cameras and the scale. `ground_pose` is x, y, yaw (degrees) and height (m) |
 | `linear` | one vector node | `{"A", "b"}`: `A v = b` | a known height, a gauge (say `kind="gauge"`), a regulariser (say `kind="regulariser"`) |
+| `outline_line` | part, camera, `line_offset` | `{"points"}` thinned, one group: a `sky` / `ground` / `body` stretch (spec A5) | the limb: each row the point's `clearance` minus the line's offset |
+| `ground_line` | part, camera, `line_offset` | the same, a `contact` stretch | where the part meets the ground: each pixel's ground point (z = 0) against the footprint (the circles the ground cuts from the balls), measured back in the photo (`parts.ground_gap`) |
+| `shadow_line` | part, camera, `line_offset`, heading, clock, geo | the same and `"when"`, a `cast` stretch (survey-trace 2.1) | the edge of the shadow the part casts: a ground point whose line toward the sun grazes a ball (`parts.shadow_gap`); gives north and the clock |
+
+A sphere has no type of its own (decided 2026-12-13): it is the one-ball `arc_part` (`parts.sphere`), held so by
+`parts.add_one_ball` (a `linear` factor of kind `gauge`: its seven rows come off the unknowns, so the variance
+factor stays honest). Seed a ball with `parts.cone_from_points` (its tangent cone from limb pixels) per photo and
+`parts.ball_seed` (the cones' axes crossed); `parts.cone_vote` finds a cone with no trace (Canny edges voting, from
+the L4 runs) for a seed only. Test: `test_tools_survey_curved_parts.py` (the ring and the shadow's edge at zero,
+a wrong sun off, a ball and the heading back from a wrong start, the clock's derivative, error over sigma on
+oracle lines).
 
 ```python
 from tools.factorgraph import graph as G
