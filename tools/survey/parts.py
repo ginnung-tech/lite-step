@@ -19,6 +19,25 @@ Three kinds of evidence compare a part with a photo, each a factor type of the f
   the point's distance to the outline in pixels, positive outside.
 - ``horizon``: points on the horizon in a photo, for the camera's pitch and roll.
 
+**A line** (spec A5): a drawn or traced stretch of outline in one photo. Its points share an error (a hand drifts
+for a stretch, an edge finder follows one blur), so a line is not many independent points:
+
+- node ``line_offset`` (1 number, px): how far this line sits off the true edge, along the outline's outward normal;
+- factor ``outline_line`` on a part, a camera and the line's ``line_offset``: one row per kept point, the point's
+  ``clearance`` minus the offset, with the source's ``sigmaPointPx``. All rows of a line are one group, so the
+  robust weight and the 99% gate act on the line;
+- factor ``line_offset_prior`` on the ``line_offset``: the source's ``biasPx``, with its ``sigmaLinePx``
+  (kind ``prior``);
+- thinning (``thin``): one row per ``correlationPx`` of the line's length (40 px for a drawn line, a person's or
+  an agent's; 20 px for snapped points), a line shorter than two lengths gives two rows;
+- the factor's kind is ``measurement`` when the source is calibrated (``status: measured``), else
+  ``uncalibrated``; ``derived_from`` names the trace file, the stretch id and, for a person's line, the drawing.
+
+``add_line`` adds one line, ``add_snapped`` every line of a snapped trace (snapped stretches go through the same
+model, with the snap's figures). The figures come from ``tools.survey.sources``; none is chosen here. A typed point
+(a ``corner`` or ``tip`` feature) enters only where no tool measures it: ``add_point`` makes it a ``reprojection``
+with its source's point sigma.
+
 A thing of known shape standing on the ground (a scale figure, a car, a container) holds the cameras and the
 scale: ``ground_pose`` (4 numbers: x, y, yaw in degrees, height in metres) places a template of its corners, and
 ``object_support`` compares its reach in a photo, as ``part_support`` does for a part. ``linear`` is any linear
@@ -252,6 +271,118 @@ def _horizon_fn(f):
     return _factor(lambda vals: horizon_error(vals[0][0], vals[0][1], f.K, pts, earth=earth), ("pose",))
 
 
+def _line_fn(f):
+    pts = np.asarray(f.measurement["points"], dtype=np.float64)
+
+    def err(vals):
+        part, (R, c), off = vals
+        return clearance(part, R, c, f.K, pts) - off[0]
+    return _factor(err, ("vec", "pose", "vec"))
+
+
+def _line_prior_fn(f):
+    mean = float(f.measurement["mean"])
+    return lambda vals, with_jac: (np.atleast_1d(vals[0]) - mean, [np.ones((1, 1))] if with_jac else None)
+
+
+def thin(points, correlation_px: float) -> np.ndarray:
+    """A line's rows: one per ``correlation_px`` of its length, at the middles of equal pieces along it, read off
+    the line itself (interpolated along its points, in order). A line shorter than two lengths gives two rows."""
+    pts = np.asarray(points, dtype=np.float64)
+    if len(pts) < 2:
+        raise ValueError("a line has two points or more")
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+    if s[-1] <= 0:
+        raise ValueError("a line of no length")
+    n = max(2, int(s[-1] // float(correlation_px)))
+    at = (np.arange(n) + 0.5) * s[-1] / n
+    return np.stack([np.interp(at, s, pts[:, 0]), np.interp(at, s, pts[:, 1])], axis=1)
+
+
+def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, kind: str, trace_file: str,
+             stretch: str, drawing: str | None = None, cal: dict | None = None, sigma_point_px: float | None = None,
+             value: float | None = None) -> dict:
+    """One line into the graph: its ``line_offset`` node ``<id>/offset``, its ``outline_line`` factor ``id`` and
+    the offset's prior ``<id>/prior``. ``source`` is ``person``, ``agent`` or ``snap``; ``kind`` the kind of edge.
+    The figures are the source's (``sources.entry``); ``sigma_point_px`` only to pass a snapped row's own sigma
+    (the snap's calibration widened by what the looker said of the edge). Returns what was added and the rows
+    before and after thinning."""
+    from tools.factorgraph import graph as G
+    from . import sources
+    e = sources.entry(source, kind, cal)
+    pts = np.asarray(points, dtype=np.float64)
+    kept = thin(pts, e["correlationPx"])
+    sig = float(sigma_point_px) if sigma_point_px is not None else e["sigmaPointPx"]
+    derived = [trace_file, stretch] + ([drawing] if drawing else [])
+    oid = f"{id}/offset"
+    graph.add_node(G.Node(oid, "line_offset", [id], {"v": [e["biasPx"] if value is None else float(value)]}))
+    f = G.Factor(id, "outline_line", [part, camera, oid],
+                 {"points": kept.tolist(), "source": source, "edgeKind": kind}, sig,
+                 f"{e['basis']}; one row per {e['correlationPx']:g} px", K=[list(map(float, r)) for r in np.asarray(K)],
+                 kernel="huber", kind=e["factorKind"], derived_from=derived)
+    prior = G.Factor(f"{id}/prior", "line_offset_prior", [oid], {"mean": e["biasPx"]}, e["sigmaLinePx"], e["basis"],
+                     derived_from=derived)
+    graph.add_factor(f)
+    graph.add_factor(prior)
+    return {"factor": f.id, "offset": oid, "prior": prior.id, "rowsBefore": int(len(pts)), "rowsAfter": int(len(kept)),
+            "kind": e["factorKind"]}
+
+
+def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file: str, cal: dict | None = None,
+                far_px: dict | None = None, prefix: str | None = None) -> dict:
+    """Every stretch of a snapped trace (``tools.survey.trace.snap``) that entered the graph, as one line each:
+    the source that measured it (``measuredBy``), its found points, its sigma. ``parts``: owner -> part node id.
+    ``far_px`` (optional, per ``"drawn"`` / ``"snapped"``): a line whose median clearance at the graph's present
+    values lies further than this from its part is left out, ``far from every part`` with its distance.
+    Returns ``{"lines": [...], "unused": [...]}`` in the contract's ``unused`` shape."""
+    from tools.factorgraph import graph as G
+    rows: dict = {}
+    for r in snapped["points"]:
+        if r.get("inGraph"):
+            rows.setdefault(r["stretchId"], []).append(r)
+    info = {s["id"]: s for s in snapped.get("stretches", [])}
+    lines, unused = [], []
+    for sid, rs in rows.items():
+        by = rs[0]["measuredBy"]
+        owner = rs[0]["owner"]
+        if owner not in parts:
+            raise ValueError(f"stretch {sid}: its owner {owner!r} is not a part of the graph ({sorted(parts)})")
+        pts = np.asarray([r["found"] for r in rs], dtype=np.float64)
+        if far_px:
+            node = graph.nodes[parts[owner]]
+            cam = G.node_value(graph.nodes[camera])
+            d = float(np.median(np.abs(clearance(G.node_value(node), cam[0], cam[1], K, pts))))
+            gate = far_px.get("snapped" if by == "snap" else "drawn")
+            if gate is not None and d > gate:
+                unused.append({"ref": sid, "what": "stretch", "why": "far from every part", "distancePx": round(d, 1)})
+                continue
+        lid = f"{prefix or snapped.get('photo') or camera}/{sid}"
+        lines.append(add_line(graph, id=lid, part=parts[owner], camera=camera, K=K, points=pts, source=by,
+                              kind=rs[0]["kind"], trace_file=trace_file, stretch=sid,
+                              drawing=(info.get(sid) or {}).get("drawing"), cal=cal,
+                              sigma_point_px=rs[0]["sigmaPx"] if by == "snap" else None) | {"stretch": sid})
+    return {"lines": lines, "unused": unused}
+
+
+def add_point(graph, feature: dict, *, camera: str, point: str, K, trace_file: str, cal: dict | None = None):
+    """A typed point (a trace's ``corner`` or ``tip`` feature) as a ``reprojection`` on ``camera`` and the 3D point
+    node ``point``, with its source's point sigma: only where no tool measures it. An agent's is ``uncalibrated``
+    unless its source is measured."""
+    from tools.factorgraph import graph as G
+    from . import sources
+    src = feature.get("source", "agent")
+    kinds = sources.MEASURED_KINDS
+    cal = sources.load() if cal is None else cal
+    # a point has no kind of edge: the source's widest point sigma over the kinds
+    e = max((sources.entry(src, k, cal) for k in kinds), key=lambda x: x["sigmaPointPx"])
+    f = G.Factor(f"{feature['id']}@{camera}", "reprojection", [camera, point], list(map(float, feature["px"])),
+                 e["sigmaPointPx"], f"source {src}, a typed {feature['kind']}: {e['basis']}",
+                 K=[list(map(float, r)) for r in np.asarray(K)], kind=e["factorKind"],
+                 derived_from=[trace_file, feature["id"]])
+    graph.add_factor(f)
+    return f
+
+
 def surface_gap(part, points) -> np.ndarray:
     """Each point's distance (m) to the part's skin: positive outside the body, negative inside."""
     P, r = balls(part)
@@ -335,6 +466,13 @@ def register() -> None:
     G.register_factor_type("object_support", _object_fn, rows("reach"), groups=each("reach"))
     #: {"A": [[...]], "b": [...]}: A v - b over one vector node; say its kind (measurement, gauge, regulariser)
     G.register_factor_type("linear", _linear_fn, rows("b"))
+    G.register_node_type("line_offset", 1)
+    #: {"points": [[u, v], ...] (thinned), "source", "edgeKind"}; nodes: arc_part, camera_pose, line_offset; K on
+    #: the factor; one group: the line
+    G.register_factor_type("outline_line", _line_fn, rows("points"),
+                           groups=lambda f: np.zeros(len(f.measurement["points"]), dtype=np.int64))
+    #: {"mean": px}; node: line_offset; sigma: the source's sigmaLinePx
+    G.register_factor_type("line_offset_prior", _line_prior_fn, 1, default_kind="prior")
 
 
 register()

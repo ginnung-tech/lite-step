@@ -2,7 +2,8 @@ name: factorgraph-tests
 
 # The factor graph (tools/factorgraph) and the factor test harness's own measures (tools/factortest), on
 # synthetic numbers and pictures: lite_step/tests/test_tools_factorgraph.py; and pixel evidence by source
-# (tools/survey trace.py, sources.py): lite_step/tests/test_tools_survey_sources.py. GTSAM comes from its PyPI wheel
+# (tools/survey trace.py, sources.py, the line model in parts.py): lite_step/tests/test_tools_survey_sources.py and
+# test_tools_survey_lines.py. GTSAM comes from its PyPI wheel
 # (Linux) only as the reference AgainstGtsam holds tools/factorgraph/lm.py to; Godot is not installed, so no test scene is rendered here (the harness's suite runs locally).
 
 on:
@@ -11,13 +12,13 @@ on:
             "lite_step/tests/test_tools_factortest_*.py", "lite_step/tests/fixtures/factortest-result/**",
             "tools/duck/**", "tools/datum/**", "lite_step/tests/test_tools_duck.py", "lite_step/tests/test_tools_datum.py",
             "lite_step/tests/test_mesh_carves_mesh.py", "agents/dsl-reference.md", "output.py",
-            "tools/survey/**", "lite_step/tests/test_tools_survey_sources.py", "lite_step/tests/fixtures/survey_trace/**",
+            "tools/survey/**", "lite_step/tests/test_tools_survey_sources.py", "lite_step/tests/test_tools_survey_lines.py", "lite_step/tests/fixtures/survey_trace/**",
             "tools/requirements-factorgraph.*", "requirements.txt",
             ".github/workflows/factorgraph-tests.yml"]
   push:
     branches: [main]
     paths: ["tools/factorgraph/**", "tools/factortest/**", "lite_step/tests/test_tools_factorgraph.py",
-            "tools/survey/**", "lite_step/tests/test_tools_survey_sources.py", "lite_step/tests/fixtures/survey_trace/**",
+            "tools/survey/**", "lite_step/tests/test_tools_survey_sources.py", "lite_step/tests/test_tools_survey_lines.py", "lite_step/tests/fixtures/survey_trace/**",
             "tools/requirements-factorgraph.*", "requirements.txt"]
   workflow_dispatch:
 
@@ -54,4 +55,5 @@ jobs:
           python -m pytest lite_step/tests/test_tools_factorgraph.py lite_step/tests/test_tools_factortest_score.py
           lite_step/tests/test_tools_factortest_harness.py lite_step/tests/test_tools_survey_sources.py
           lite_step/tests/test_tools_duck.py lite_step/tests/test_tools_datum.py lite_step/tests/test_mesh_carves_mesh.py
+          lite_step/tests/test_tools_survey_lines.py
           -q -p no:cacheprovider
