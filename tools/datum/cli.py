@@ -252,6 +252,14 @@ def _render_cmd(a: argparse.Namespace) -> int:
     out_dir = Path(a.out).expanduser().resolve() if a.out else ifc.parent
     argv = [sys.executable, str(DRIVER), "--datum", str(d.path), "--godot", str(d.godot), "--ifc", str(ifc),
             "--out", str(out_dir), "--size", str(a.size), "--sides", *a.sides]
+    if a.shared:
+        # The Datum on the control port, as `datum slides --shared`: started when none runs, unless connect-only.
+        try:
+            ensure_running(d, a.port, launch=not a.require_running)
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return EXIT_FAILED
+        argv += ["--port", str(a.port)]
     proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True)
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     try:
@@ -265,7 +273,8 @@ def _render_cmd(a: argparse.Namespace) -> int:
         if report.get("engineLog"):
             print(f"--- end of Datum's log ---\n{report['engineLog']}", file=sys.stderr)
         return EXIT_FAILED
-    print(f"Rendered {ifc.name} with Datum ({report['elements']} elements, {report['triangles']} triangles):")
+    where = f"the Datum on port {a.port}" if a.shared else "an engine of this command's own"
+    print(f"Rendered {ifc.name} with Datum ({report['elements']} elements, {report['triangles']} triangles; {where}):")
     for v in report["views"]:
         # A capture lists at most 100 elements (native-control maxElements), closest first.
         cut = "" if v["elements"] == v["elementsTotal"] else f" (the closest {v['elements']} listed)"
@@ -676,6 +685,11 @@ def render_parser(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("--out", help="folder for the PNGs (default: next to the IFC)")
     ap.add_argument("--size", type=int, default=1024, help="width and height in pixels (default 1024)")
     ap.add_argument("--sides", nargs="+", choices=SIDES, default=list(SIDES), help="the views (default: all six)")
+    ap.add_argument("--shared", action="store_true", help="draw them in the Datum on the control port (the window a "
+                    "person sees, which then shows this model) instead of an engine of this command's own; then "
+                    "--port and --require-running apply")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Datum's control port (default {DEFAULT_PORT})")
+    ap.add_argument("--require-running", action="store_true", help=_REQUIRE_RUNNING_HELP)
     ap.set_defaults(fn=_render_cmd)
     return ap
 
