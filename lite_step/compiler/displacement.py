@@ -351,6 +351,31 @@ def _collect(project, _roots_out: Optional[List] = None,
     return solids, meshes
 
 
+def _every_mesh(project) -> List[object]:
+    """Every ``Mesh`` in the project's tree (storeys, then sites), in tree order, whatever its carve flags,
+    anchoring or placement. Recurses ``_elements`` only: an operand in ``_cuts`` is consumed, never a host."""
+    from lite_step.models import taxonomy as tx
+
+    out: List[object] = []
+    seen: set = set()
+
+    def walk(elem) -> None:
+        if id(elem) in seen:
+            return
+        seen.add(id(elem))
+        if tx.is_mesh(elem):
+            out.append(elem)
+        for child in (getattr(elem, "_elements", None) or []):
+            walk(child)
+
+    for storey in project.storeys:
+        for elem in storey.elements:
+            walk(elem)
+    for site in getattr(project, "sites", None) or []:
+        walk(site)
+    return out
+
+
 def _collect_frames(project) -> List[Tuple[object, List, List]]:
     """``[(frame_root, solids, meshes)]`` — one entry per COMPARABLE frame.
 
@@ -914,7 +939,12 @@ def apply_displacement(project):
     # (``collect_consumed_operand_ids`` skips ``_cuts``) → they never render.
     # EVERY mesh folds its own cuts — an explicit boolean is a geometry feature,
     # independent of terrain semantics (a gravel bed may be sculpted too).
-    for mesh_elem, _aabb in meshes:
+    # Over the WHOLE tree, not the pairing walk's ``meshes``: that walk prunes
+    # ``carve="none"``, anchored and placed subtrees (exempt from INFERRED
+    # carving, which says nothing of a boolean the author wrote), and after the
+    # frames loop ``meshes`` was only the last frame's. Both dropped a mesh's own
+    # ``.difference()`` without a word (2026-12-13).
+    for mesh_elem in _every_mesh(project):
         cuts = list(getattr(mesh_elem, "_cuts", None) or [])
         if cuts:
             _mc(mesh_elem)[1].extend(cuts)

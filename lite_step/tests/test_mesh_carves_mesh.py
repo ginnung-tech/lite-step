@@ -225,14 +225,54 @@ def test_meshes_in_wrappers_of_their_own_carve_by_tree_order():
     assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6) and vol["upper"] == pytest.approx(WHOLE - SHARED, abs=1e-6)
 
 
-def test_a_meshs_own_difference_does_not_cut_it_under_a_storey():
-    """agents/dsl-reference.md says so (the L4 trial was told to sculpt with it, and both meshes stayed whole). If
-    this fails, the compiler now cuts there: change that page, which tells agents to use tree order instead."""
+def test_a_meshs_own_difference_cuts_it_whatever_its_carve_flag():
+    """A boolean the author wrote is not the inferred carve: ``carve="none"`` exempts a mesh from being cut by
+    OTHER meshes, never from its own ``.difference()``. It used to cut nothing there, and say nothing (the L4
+    trial was told to sculpt with it, and both meshes stayed whole)."""
+    for carve in (None, "none", "self"):
+        lower, upper = _crossing()
+        lower.difference(_block("cutter", 800, 0, 200, 1200, 2000, 600))
+        vol = _wrapped((lower, carve), (upper, "none"))
+        assert vol["lower"] == pytest.approx(WHOLE - SHARED, abs=1e-6), carve
+        assert vol["upper"] == pytest.approx(WHOLE, abs=1e-6), "the cutter is consumed, the other mesh untouched"
     lower, upper = _crossing()
     lower.difference(_block("cutter", 800, 0, 200, 1200, 2000, 600))
-    vol = _wrapped((lower, "none"), (upper, "none"))
-    assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6)
+    _, vol = _compile((lower, "none"))
+    assert vol["lower"] == pytest.approx(WHOLE - SHARED, abs=1e-6), "bare under a storey too"
     from pathlib import Path
     doc = (Path(__file__).resolve().parents[2] / "agents" / "dsl-reference.md").read_text(encoding="utf-8")
-    assert "sculpt a mesh with `.difference()`" not in doc
-    assert "`.difference()` on a mesh does not cut outside a `Site`" in doc
+    assert "`.difference()` on a mesh does not cut outside a `Site`" not in doc
+    assert "A mesh's own `.difference()` always cuts it" in doc
+
+
+def test_carve_none_still_keeps_a_mesh_whole_against_other_meshes():
+    """The flag keeps its meaning for the inferred walk: a later overlapping mesh does not carve it."""
+    lower, upper = _crossing()
+    vol = _wrapped((lower, "none"), (upper, None))
+    assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6) and vol["upper"] == pytest.approx(WHOLE, abs=1e-6)
+    lower, upper = _crossing()
+    _, vol = _compile((lower, "none"), (upper, None))
+    assert vol["lower"] == pytest.approx(WHOLE, abs=1e-6) and vol["upper"] == pytest.approx(WHOLE, abs=1e-6)
+
+
+def test_a_placed_subtree_elsewhere_does_not_drop_a_world_meshs_own_difference():
+    """The fold read the pairing walk's last frame only: one placed element anywhere in the model, and every
+    world-frame mesh's own ``.difference()`` was dropped without a word."""
+    from lite_step.models import Point, Transform
+    lower, _ = _crossing()
+    lower.difference(_block("cutter", 800, 0, 200, 1200, 2000, 600))
+    proj = Project(name="meshes")
+    storey = Storey(name="ground", elevation=0)
+    holder = Element(ifc_class="IfcBuildingElementProxy", name="holder")
+    holder.add(lower)
+    placed = Element(ifc_class="IfcBuildingElementProxy", name="placed",
+                     placement=Transform(origin=Point(x=9000, y=0, z=0)))
+    placed.add(_block("elsewhere", 0, 0, 0, 400, 400, 400))
+    storey.add(holder)
+    storey.add(placed)
+    proj.add_storey(storey)
+    proj = normalize_project_to_meters(proj)
+    apply_displacement(proj)
+    vol = {e.name: _volume_m3(e) for top in proj.storeys[0].elements for e in top._elements}
+    assert vol["lower"] == pytest.approx(WHOLE - SHARED, abs=1e-6)
+    assert vol["elsewhere"] == pytest.approx(0.064, abs=1e-6)
