@@ -96,7 +96,7 @@ def _truth(tmp: Path, *, boxes=(), spheres=(), tube=None, figure=None, clock=0.0
                      "R_project_cam": R.tolist(), "centre": c.tolist()})
     spec = {"boxes": list(boxes), **({"scaleFigure": figure} if figure else {})}
     scene = {"spec": spec, "seed": 4, "geo": {"headingDeg": 20.0}, "spheres": list(spheres), "tube": tube,
-             "noise": {"clockOffsetS": clock}}
+             "statedNoise": {"clockOffsetS": clock}}
     (d / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
     (d / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
     return d

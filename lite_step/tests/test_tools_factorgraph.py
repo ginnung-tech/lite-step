@@ -463,14 +463,14 @@ class SceneL1(unittest.TestCase):
         spec = S.load("L1")
         K = C.intrinsics(spec["image"])
         P = S.subject_outline(spec)
-        self.assertEqual(len(P), 16 + 24, "the blocks' corners and the figure's")
+        self.assertEqual(len(P), 16, "the blocks' corners (L1 has no figure: its one scale is the tape)")
         cams = C.plan(spec, "C1", 0)
         self.assertLessEqual(len(cams), 10, "at most 10 photos of evidence")
         for cam in cams:
             uv, z = se3.project_points(K, cam["R"], cam["c"], P)
             self.assertTrue((z > 0).all() and (uv[:, 0] > 0).all() and (uv[:, 0] < 1279).all())
         mid = S.subject_middle(spec)[:2]
-        np.testing.assert_allclose(mid, [7.0, 1.0], err_msg="the figure beside the building does not move the aim")
+        np.testing.assert_allclose(mid, [7.0, 1.0], err_msg="the aim is the blocks' middle")
         az = sorted(np.degrees(np.arctan2(c["c"][1] - mid[1], c["c"][0] - mid[0])) % 360 for c in cams)
         self.assertLess(float(np.diff(az + [az[0] + 360]).max()), 90.0, "spread all round: no quarter left out")
         with self.assertRaises(ValueError):
@@ -567,7 +567,8 @@ class Observed(unittest.TestCase):
     def _doc(self, stated="2026-06-21T15:00:00+02:00"):
         from tools.factorgraph import se3, sun
         from tools.factortest import capture as C, scene as S
-        spec = S.load("L1")
+        # L1 has no figure (its one scale is the tape): one is stood beside it here, as named points to read
+        spec = {**S.load("L1"), "scaleFigure": {"at": [-3.0, -4.0], "height": 1.0, "sigma": 0.002}}
         truth = S.scene_truth(spec)
         az, el = sun.position(spec["geo"]["latitude"], spec["geo"]["longitude"], spec["sun"]["time"])
         s = sun.toward_sun(az, el, spec["geo"]["headingDeg"])

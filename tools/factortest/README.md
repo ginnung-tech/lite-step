@@ -120,15 +120,25 @@ or high). Capture C1 is 8 photos all round from 16 to 24 m (at most 10 photos of
 azimuth); C2 is 6 from anywhere.
 
 ```bash
-python tools/factortest/cli.py render --level L1 --capture C1 --seeds 0
-python tools/factortest/cli.py handoff --level L1 --capture C1 --seed 0 --out <new folder>
+python tools/factortest/cli.py render --level L1 --capture C1 --seeds 4
+python tools/factortest/cli.py handoff --level L1 --capture C1 --seed next --out <new folder>
 ```
 
 `render` runs the projection check's conventions part (L1 has no markers for the rendered part) and checks every
 corner is inside every photo. `handoff` writes what a person would hand over, E1: `photos/photo-01.png`... with
 their K, the scene's own short words (`handoff.about`), one tape measurement (drawn with its sigma per seed), the
-figure's drawing and the place and time (below), in
-`evidence.json`. No poses and no truth: those stay in the render cache, for scoring.
+figure's drawing when the scene has a figure, and the place and time (below), in `evidence.json`. No poses and no
+truth. L1 has no figure: its one scale is the tape, so the process meets a scale given another way, and a weak one.
+
+**The truth is kept by the handoff itself.** It copies the render set's truth to
+`infrastructure/factortest-truth/<level>[-<variant>]-<capture>-s<seed>/` beside this repository (`--truth-root` to
+give another): `renders/`, `cameras.json`, `cameras.godot.json`, `scene.json`, `job.json` and the meshes, and adds
+the set's row to that folder's `README.md`. A kept set is never overwritten. Commit it in `infrastructure`.
+
+**Seeds.** 0 to 2 are for calibrating the measuring tools (`scene.CALIBRATION_SEEDS`). A blind handoff takes 3 and
+up, and never one that a kept truth set of the scene has used: `--seed next` picks the lowest free one, so
+successive runs see different photos (a skill change cannot otherwise be told from fitting one seed). A
+calibration seed is handed over only with `--calibration`.
 
 ## The figure "1" and the sun: scale and north
 
@@ -137,6 +147,13 @@ a foot 0.6 x 0.3 x 0.12 m and a flag at the top toward -X, one dark grey with no
 ([`scene.py`](scene.py) `figure_boxes`). Its corners are in the truth (`onestemc0`..`oneflagc7`), and the handoff
 gives its drawing (`figure`: each block's corners in its own frame, with the maker's tolerance). It is the scale a
 person can read off a photo: in the graph, any two of its corners are a `length` factor.
+
+**The noise the evidence states is applied** (`scene.stated_noise`, drawn from the seed). The figure is built to its
+drawing within the tolerance the handoff states (`scaleFigure.sigma`: 2 mm for L3, 10 mm for L4 and L5): each block's
+far corner is off by a size error per axis. The photos' clock is off the stated time by a draw of the clock's
+stated sigma (`handoff.clockSigmaS`, 60 s): the sun is rendered at the true time, and the handoff states the time as
+before. Both go in the truth (`scene.json`: `statedNoise`, and `figure`, the figure as built), so the priors the
+evidence states can be tested.
 
 A scene whose `sun` has a `time` (ISO 8601 with its UTC offset) is lit by the sun of `geo` at that time
 ([`../factorgraph/sun.py`](../factorgraph/sun.py): the Almanac's low-precision formula, about 0.01 deg, no
@@ -152,7 +169,8 @@ The rendered shadow must fall where that sun puts it, or an agent that reads the
 wrong clock. `python tools/factortest/cli.py shadow-check --level L3 --variant textured` renders the set a second
 time with the shadow off (their ratio is the rendered shadow, whatever the texture) and compares it with the
 sphere's shadow in closed form: it reports where the rendered edge sits against the true one (`edgeOffsetM`) and
-the clock offset that fits the rendered shadow best (`bestClockS`, at most 20 s to pass). With Godot's defaults
+the clock offset from the true time that fits the rendered shadow best (`bestClockS`, at most 20 s to pass; the
+true time is the stated one plus `appliedClockOffsetS`, the clock noise the render applied). With Godot's defaults
 the edge sat 2 cm in (89 s). Datum's `stage.render` uses one orthogonal shadow map (16384, over `shadowMaxDistance`,
 60 m), a hard filter and no normal bias (it moves the lookup along the receiver's normal: 0.6 still put the edge
 5 mm in). Acne needs no bias either: the ground casts no shadow and every other mesh casts from its back faces only,
@@ -219,7 +237,7 @@ are no corners: the outline, the ground line and the texture are the evidence.
 
 ```bash
 python tools/factortest/cli.py render --level L3 --variant textured --capture C1 --seeds 0
-python tools/factortest/cli.py handoff --level L3 --variant uniform --capture C1 --seed 0 --out <new folder>
+python tools/factortest/cli.py handoff --level L3 --variant uniform --capture C1 --seed next --out <new folder>
 ```
 
 ## L4: two sunk spheres, one a 157 m dome
@@ -239,7 +257,8 @@ up) and the sky's lower half in the ground's grey (`ground.skyBelow`), so its ed
 
 ```bash
 python tools/factortest/cli.py render --level L4 --variant textured --capture C1 --seeds 0
-python tools/factortest/cli.py shadow-check --level L4 --variant textured
+python tools/factortest/cli.py shadow-check --level L4 --variant textured --seed 4
+python tools/factortest/cli.py shadow-check --set <a kept truth set>    # e.g. infrastructure/factortest-truth/L4
 ```
 
 ## L5: a giant tube
@@ -269,8 +288,8 @@ has no corner, no plane and no fixed point on it: only its outline, its rings an
 C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The figure "1" is 8 m tall.
 
 ```bash
-python tools/factortest/cli.py render --level L5 --capture C1 --seeds 0
-python tools/factortest/cli.py handoff --level L5 --capture C1 --seed 0 --out <folder>
+python tools/factortest/cli.py render --level L5 --capture C1 --seeds 4
+python tools/factortest/cli.py handoff --level L5 --capture C1 --seed next --out <folder>
 python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level L5   # the copy an outside agent works in
 python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json [--ifc <its model.ifc>]
 ```

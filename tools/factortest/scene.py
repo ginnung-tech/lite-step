@@ -20,7 +20,14 @@ along it.
 Any scene may stand a figure "1" of known height beside the subject (``scaleFigure``: three blocks, the scale a
 person can read off a photo) and light it with the sun of a place and a time (``sun.time`` with ``geo``; the
 project's +Y is at compass bearing ``geo.headingDeg``). Both are facts the factor graph takes (``length``,
-``sun_shadow``).
+``sun_shadow``). L1 has no figure: its one scale is the tape.
+
+**The noise the evidence states is applied** (``stated_noise``): the figure is built to its drawing within the
+maker's tolerance it states (``scaleFigure.sigma``), and the photos' clock is off the stated time by a draw of the
+clock's stated sigma (``handoff.clockSigmaS``). Both are drawn from the seed and recorded in the truth.
+
+**Seeds** 0 to 2 are for calibration (``CALIBRATION_SEEDS``); a blind run takes 3 and up, a new one each time
+(``next_blind_seed``).
 """
 
 from __future__ import annotations
@@ -33,6 +40,8 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SCENES = HERE / "scenes"
+#: Seeds kept for calibrating the measuring tools; a blind run never uses them (the evaluation framework's rule).
+CALIBRATION_SEEDS = (0, 1, 2)
 
 
 def load(level: str, variant: str | None = None) -> dict:
@@ -65,11 +74,33 @@ def spheres(spec: dict) -> list[dict]:
     return [spec["sphere"]] if "sphere" in spec else []
 
 
-def figure_boxes(spec: dict) -> list[dict]:
+def stated_noise(spec: dict, seed: int) -> dict:
+    """What the evidence says is uncertain, drawn for ``seed``: how far the figure as built is off its drawing (per
+    block, a size error on each axis with the stated tolerance ``scaleFigure.sigma``) and how far the photos' clock
+    is off the stated time (``handoff.clockSigmaS``; the true time is the stated one plus this). Nothing for a scene
+    that states neither."""
+    out: dict = {}
+    f = spec.get("scaleFigure")
+    if f:
+        rng = np.random.default_rng([50_000, seed])
+        sd = float(f.get("sigma", 0.002))
+        out["figureSizeErrorM"] = {n: [float(v) for v in rng.normal(0.0, sd, 3)] for n in ("stem", "foot", "flag")}
+        out["figureSigmaM"] = sd
+    if "time" in spec.get("sun", {}):
+        sd = float(spec.get("handoff", {}).get("clockSigmaS", 60.0))
+        out["clockOffsetS"] = float(np.random.default_rng([51_000, seed]).normal(0.0, sd))
+        out["clockSigmaS"] = sd
+    return out
+
+
+def figure_boxes(spec: dict, seed: int | None = None) -> list[dict]:
     """The figure "1" as three blocks standing at ``scaleFigure.at``: a stem 0.2 m square and ``height`` tall, a
     foot 0.6 x 0.3 x 0.12 m and a flag 0.2 m long at the top, toward -X. Faces inside another block are left out;
     the blocks do not share a visible plane (the foot and flag are set back), so nothing fights for depth. One dark
-    grey with no pattern: its corners are found by its outline and its shading."""
+    grey with no pattern: its corners are found by its outline and its shading.
+
+    Without ``seed`` the figure is its drawing; with one it is as built for that seed (``stated_noise``): each
+    block's far corner moved by its size errors, its near corner where the drawing has it."""
     f = spec.get("scaleFigure")
     if not f:
         return []
@@ -80,12 +111,16 @@ def figure_boxes(spec: dict) -> list[dict]:
     rows = (("stem", [0.0, 0.0, 0.0], [0.2 * k, 0.2 * k, h], []),
             ("foot", [-0.2 * k, -0.05 * k, 0.0], [0.4 * k, 0.25 * k, 0.12 * k], []),
             ("flag", [-0.2 * k, 0.03 * k, h - 0.15 * k], [0.0, 0.17 * k, h - 0.03 * k], ["x+"]))
-    return [{"id": f"one{n}", "min": [x + lo[0], y + lo[1], lo[2]], "max": [x + hi[0], y + hi[1], hi[2]],
-             "pxPerMetre": 1, "omit": omit, "figure": True, "pattern": pat} for n, lo, hi, omit in rows]
+    err = stated_noise(spec, seed)["figureSizeErrorM"] if seed is not None else {}
+    return [{"id": f"one{n}", "min": [x + lo[0], y + lo[1], lo[2]],
+             "max": [x + hi[0] + d[0], y + hi[1] + d[1], hi[2] + d[2]],
+             "pxPerMetre": 1, "omit": omit, "figure": True, "pattern": pat}
+            for n, lo, hi, omit in rows for d in [err.get(n, (0.0, 0.0, 0.0))]]
 
 
-def all_boxes(spec: dict) -> list[dict]:
-    return list(spec.get("boxes", [])) + figure_boxes(spec)
+def all_boxes(spec: dict, seed: int | None = None) -> list[dict]:
+    """The scene's blocks and the figure (as built for ``seed``; as drawn without one)."""
+    return list(spec.get("boxes", [])) + figure_boxes(spec, seed)
 
 
 def figure_drawing(spec: dict) -> dict:
@@ -144,18 +179,19 @@ def sphere_image(spec: dict, path: Path, i: int = 0) -> Path:
                                       "uniform": bool(pat.get("uniform"))}}, path)
 
 
-def sun_light(spec: dict) -> dict:
-    """The sun the renderer draws: from ``sun.time`` at ``geo`` (azimuth and elevation, then Godot's light) or,
-    for a spec without a time (L0), its ``pitch`` and ``yaw`` as given."""
+def sun_light(spec: dict, clock_offset_s: float = 0.0) -> dict:
+    """The sun the renderer draws: from ``sun.time`` plus ``clock_offset_s`` (the true time, when the photos' clock
+    is off the stated one) at ``geo`` (azimuth and elevation, then Godot's light) or, for a spec without a time
+    (L0), its ``pitch`` and ``yaw`` as given."""
     from tools.factorgraph import sun as SUN
 
     s = spec["sun"]
     if "time" not in s:
         return {"pitch": s["pitch"], "yaw": s["yaw"], "energy": s.get("energy", 1.0)}
     g = spec["geo"]
-    az, el = SUN.position(g["latitude"], g["longitude"], s["time"])
+    az, el = SUN.position(g["latitude"], g["longitude"], s["time"], clock_offset_s)
     return {**SUN.godot_light(az, el, g.get("headingDeg", 0.0)), "energy": s.get("energy", 1.0),
-            "azimuthDeg": az, "elevationDeg": el}
+            "azimuthDeg": az, "elevationDeg": el, "clockOffsetS": clock_offset_s}
 
 
 # A box's faces: name, the axis its normal is on and its sign. Walls stand up (the picture's up is +Z); the roof's
@@ -169,12 +205,12 @@ def box_corners(box: dict) -> np.ndarray:
     return np.array([[(hi if k >> i & 1 else lo)[i] for i in range(3)] for k in range(8)])
 
 
-def box_faces(spec: dict) -> list[dict]:
+def box_faces(spec: dict, seed: int | None = None) -> list[dict]:
     """Every face drawn: its id, size, centre, axes (``u`` the picture's right, ``v`` its up, ``n = u x v``
     outward), texels per metre and pattern. A face may be cut to a span (``spans``: a face where another block
     stands against it keeps only the part left in the open) or left out (``omit``)."""
     out = []
-    for box in all_boxes(spec):
+    for box in all_boxes(spec, seed):
         lo, hi = np.asarray(box["min"], float), np.asarray(box["max"], float)
         for f_i, (name, axis, sign) in enumerate(_FACES):
             if name in box.get("omit", []):
@@ -201,10 +237,10 @@ def box_faces(spec: dict) -> list[dict]:
 
 def scene_truth(spec: dict, scale: float = 1.0, seed: int = 0) -> dict[str, np.ndarray]:
     """Every true point of the scene: L0's marker corners, the blocks' corners (``<block>c<k>``, the figure's
-    too) and the sphere's points (its truth depends on ``seed``)."""
+    too, as built for ``seed``) and the sphere's points (its truth depends on ``seed``)."""
     if not has_boxes(spec):
         return truth_points(spec["board"], scale)
-    out = {f"{b['id']}c{k}": p for b in all_boxes(spec) for k, p in enumerate(box_corners(b))}
+    out = {f"{b['id']}c{k}": p for b in all_boxes(spec, seed) for k, p in enumerate(box_corners(b))}
     out.update(sphere_points(spec, seed))
     if "tube" in spec:
         from tools.factortest import tube as W
@@ -213,7 +249,7 @@ def scene_truth(spec: dict, scale: float = 1.0, seed: int = 0) -> dict[str, np.n
 
 
 def subject_middle(spec: dict, seed: int = 0) -> np.ndarray:
-    """Where the photos look: the middle of the subject on the ground (the figure beside it does not move it)."""
+    """Where the photos look: the middle of the subject on the ground (a figure beside it does not move it)."""
     if "tube" in spec:  # the middle of what stands above the ground (its shape is the seed's)
         from tools.factortest import tube as W
         o = W.outline(spec["tube"], seed)
@@ -228,12 +264,13 @@ def subject_middle(spec: dict, seed: int = 0) -> np.ndarray:
 
 
 def subject_outline(spec: dict, seed: int = 0) -> np.ndarray:
-    """What every planned photo must hold whole: the board's outline (L0), every block's corners (L1; the figure's
-    too), or the sphere at its highest (its top at the most visible fraction, its widest ring on the ground)."""
+    """What every planned photo must hold whole: the board's outline (L0), every block's corners (L1), the figure
+    where a scene has one, or the sphere at its highest (its top at the most visible fraction, its widest ring on
+    the ground)."""
     if not has_boxes(spec):
         W, H = board_size(spec["board"])
         return np.array([[-W / 2, -H / 2, 0], [W / 2, -H / 2, 0], [W / 2, H / 2, 0], [-W / 2, H / 2, 0]])
-    parts = [box_corners(b) for b in all_boxes(spec)]
+    parts = [box_corners(b) for b in all_boxes(spec, seed)]
     for sp in spheres(spec):
         r = float(sp["radius"])
         cx, cy = sp.get("centreXY", [0.0, 0.0])
@@ -410,3 +447,28 @@ def control_points(spec: dict, seed: int) -> tuple[list[dict], list[dict]]:
     held = [pts[(k + i) % len(pts)] for i in range(c["checkpoints"])]
     used = [p for p in pts if p not in held]
     return used, held
+
+
+def blind_seeds_used(truth_root: Path, level: str) -> set[int]:
+    """The seeds of ``level`` already handed over: every truth set under ``truth_root`` (``scene.json``'s level
+    and seed)."""
+    used = set()
+    for f in Path(truth_root).glob("*/scene.json"):
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if (doc.get("spec") or {}).get("level") == level and isinstance(doc.get("seed"), int):
+            used.add(doc["seed"])
+    return used
+
+
+def next_blind_seed(spec: dict, truth_root: Path) -> int:
+    """The seed for the next blind run of the scene: the lowest of its seeds above the calibration seeds that no
+    truth set under ``truth_root`` has used, so successive runs never see the same photos."""
+    used = blind_seeds_used(truth_root, spec["level"])
+    free = [s for s in spec["seeds"] if s not in CALIBRATION_SEEDS and s not in used]
+    if not free:
+        raise ValueError(f"{spec['level']}: every blind seed of {spec['seeds']} has been handed over "
+                         f"({sorted(used)}); add seeds to scenes/{spec['level']}.json")
+    return min(free)

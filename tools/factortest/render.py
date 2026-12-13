@@ -7,7 +7,8 @@ with ``stage.render`` on its control port (8765), started when none runs.
 
 The set's ground truth is written from what Datum's engine reports it used, not from what was asked:
 
-- ``scene.json``: the spec, the seed, the geo anchor and ``T_project_godot``.
+- ``scene.json``: the spec, the seed, the geo anchor, ``T_project_godot``, the stated noise as applied
+  (``statedNoise``: the figure's size errors, the clock's offset) and the figure as built (``figure``).
 - ``cameras.json``: per photo its id, image size, K and distortion (none) and ``T_project_cam`` (OpenCV camera),
   converted from Godot's own camera transform; and ``printScale``, the real print's scale (the truth's markers
   are ``markerSize * printScale``; 1 for L1, whose blocks are as specified).
@@ -108,7 +109,7 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
     if S.has_boxes(spec):
         scale = 1.0
         quads = [_quad(f["id"], S.pattern_image(f, out / f"{f['id']}.png"), out / f"{f['id']}.mips", f["size"],
-                       f["centre"], f["axes"]) for f in S.box_faces(spec)]
+                       f["centre"], f["axes"]) for f in S.box_faces(spec, seed)]
     else:
         b = spec["board"]
         W, H = S.board_size(b)
@@ -129,7 +130,8 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
         png = W.skin_image(spec["tube"], out / "tube.png", mesh["lengthWithCapM"])
         glb = W.write_glb(mesh, lambda a: np.asarray(a) @ se3.R_PROJECT_GODOT, out / "tube.glb")
         meshes.append({"id": "tube", "glb": str(glb), "image": str(png), "mips": S.mip_chain(png, out / "tube.mips")})
-    light = S.sun_light(spec)
+    noise = S.stated_noise(spec, seed)        # the evidence's stated noise, applied: the truth records it
+    light = S.sun_light(spec, noise.get("clockOffsetS", 0.0))
     truth = S.scene_truth(spec, scale, seed)
     check_ids = sorted(truth)
     job = {
@@ -168,6 +170,7 @@ def render(spec: dict, capture: str, seed: int, *, force: bool = False, log=prin
                     for t in S.spheres_truth(spec, seed)],
         "tube": ({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in tube_truth.items()}
                  if tube_truth is not None else None),
+        "statedNoise": noise, "figure": S.figure_boxes(spec, seed),
         "T_project_godot": np.block([[se3.R_PROJECT_GODOT, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(),
         "godot": raw["godot"]}, indent=1), encoding="utf-8")
     # cameras.json marks the set complete: written last, and whole (a rename), so an interrupted render is redone

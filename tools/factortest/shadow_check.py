@@ -8,8 +8,13 @@ radius), so each ground pixel has a signed distance to the true shadow edge. The
 
 - ``edgeOffsetM``: where the rendered edge sits, as the distance from the true edge (perpendicular to the sun's
   rays; negative: the rendered shadow is smaller than the true one), from the 50% crossing of the shadowed share;
-- ``bestClockS``: the clock offset whose true shadow agrees best with the rendered one (what an agent that reads
-  the shadows perfectly would solve for); 0 when the renderer is right.
+- ``bestClockS``: the clock offset, from the true time, whose shadow agrees best with the rendered one; 0 when the
+  renderer is right. The true time is the stated one plus the clock offset the render applied (``statedNoise``
+  in ``scene.json``; 0 for a set rendered before the noise was applied), reported as ``appliedClockOffsetS``: an
+  agent that reads the shadows perfectly solves for ``appliedClockOffsetS + bestClockS``.
+
+The check reads the set's own spec and figure from its ``scene.json``, so it runs on any kept truth set (a folder
+with ``scene.json``, ``cameras.json``, ``job.json`` and the renders, at the top or in ``renders/``).
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ def _unshadowed(set_dir: Path) -> Path:
     out = set_dir / "noshadow"
     if (out / "cameras.godot.json").is_file():
         return out
+    if not (set_dir / "job.json").is_file():
+        raise FileNotFoundError(f"{set_dir}: no job.json to render the set again with the shadow off")
     if out.exists():
         shutil.rmtree(out)
     out.mkdir()
@@ -64,20 +71,37 @@ def signed_edge(g: np.ndarray, centre: np.ndarray, radius: float, toward: np.nda
     return np.where(t > 0, d - radius, np.nan)
 
 
-def check(spec: dict, set_dir: Path, *, step: int = 2) -> dict:
-    if not S.spheres(spec) or "time" not in spec["sun"]:
-        raise ValueError("the shadow check needs a sphere scene lit by sun.time (L3, L4)")
+def _picture(folder: Path, name: str) -> Path:
+    """A render of the set: at its top (the render cache) or in ``renders/`` (a kept truth set)."""
+    for p in (folder / name, folder / "renders" / name):
+        if p.is_file():
+            return p
+    raise FileNotFoundError(f"{folder}: no render {name}")
+
+
+def check(spec: dict | None, set_dir: Path, *, step: int = 2) -> dict:
+    """The check on the set at ``set_dir``. ``spec`` is the set's own (its ``scene.json``) when None."""
     import cv2
 
-    seed = json.loads((set_dir / "scene.json").read_text(encoding="utf-8"))["seed"]
+    set_dir = Path(set_dir)
+    for sp in [spec] if spec is not None else []:
+        if not S.spheres(sp) or "time" not in sp["sun"]:
+            raise ValueError("the shadow check needs a sphere scene lit by sun.time (L3, L4)")
+    scene = json.loads((set_dir / "scene.json").read_text(encoding="utf-8"))
+    spec = scene["spec"] if spec is None else spec
+    if not S.spheres(spec) or "time" not in spec["sun"]:
+        raise ValueError("the shadow check needs a sphere scene lit by sun.time (L3, L4)")
+    seed = scene["seed"]
+    applied = float((scene.get("statedNoise") or {}).get("clockOffsetS", 0.0))
     sts = S.spheres_truth(spec, seed)
     g0 = spec["geo"]
     rs = R.load_set(set_dir)
     flat = _unshadowed(set_dir)
-    fig = np.array([b for f in S.figure_boxes(spec) for b in (f["min"][:2], f["max"][:2])])
+    built = scene.get("figure") or S.figure_boxes(spec)
+    fig = np.array([b for f in built for b in (f["min"][:2], f["max"][:2])])
     rows = []  # (ground point, shadowed?) over every photo
     for cam in rs["cameras"]:
-        a = cv2.imread(str(set_dir / cam["image"]), cv2.IMREAD_GRAYSCALE).astype(float)
+        a = cv2.imread(str(_picture(set_dir, cam["image"])), cv2.IMREAD_GRAYSCALE).astype(float)
         b = cv2.imread(str(flat / cam["image"]), cv2.IMREAD_GRAYSCALE).astype(float)
         h, w = a.shape
         us, vs, g, ok, d, c = _ground_rays(cam, w, h, step)
@@ -103,7 +127,7 @@ def check(spec: dict, set_dir: Path, *, step: int = 2) -> dict:
     shadowed = np.concatenate([r[1] for r in rows])
 
     def agreement(seconds: float) -> tuple[float, np.ndarray]:
-        az, el = SUN.position(g0["latitude"], g0["longitude"], spec["sun"]["time"], seconds)
+        az, el = SUN.position(g0["latitude"], g0["longitude"], spec["sun"]["time"], applied + seconds)
         tw = SUN.toward_sun(az, el, g0.get("headingDeg", 0.0))
         # in any sphere's shadow: the nearest edge over the spheres (NaN only where no sphere can shadow it)
         e = np.fmin.reduce([signed_edge(G, st["centre"], st["radius"], tw) for st in sts])
@@ -128,6 +152,7 @@ def check(spec: dict, set_dir: Path, *, step: int = 2) -> dict:
     fine = [(s, agreement(s)[0]) for s in np.arange(best[0] - 10, best[0] + 10.5, 1.0)]
     best = max(fine, key=lambda x: x[1])
     return {"pass": bool(abs(best[0]) <= LIMIT_S), "groundSamples": int(np.isfinite(e).sum()),
-            "edgeOffsetM": edge, "agreementAtStatedTime": stated, "bestClockS": float(best[0]),
+            "edgeOffsetM": edge, "agreementAtTrueTime": stated, "bestClockS": float(best[0]),
+            "appliedClockOffsetS": applied,
             "agreementAtBest": best[1], "limitS": LIMIT_S,
             "edgeProfile": [[round(float(m), 3), round(s, 3)] for m, s in zip(mid, share)]}

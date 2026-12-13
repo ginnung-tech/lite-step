@@ -1,0 +1,152 @@
+"""The harness's scenes and handoff (spec C1): L1's one scale is the tape, the noise the evidence states is applied
+and recorded, blind runs take seeds 3 and up and never the same one twice, and the handoff keeps the truth."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("cv2")
+
+from tools.factortest import cli as CLI
+from tools.factortest import scene as S
+
+
+def test_l1_has_no_figure_its_one_scale_is_the_tape():
+    spec = S.load("L1")
+    assert "scaleFigure" not in spec
+    assert not any(k.startswith("one") for k in S.scene_truth(spec, 1.0, 4))
+    assert S.figure_boxes(spec, 4) == []
+    assert spec["tape"]["between"] == ["hallc0", "hallc1"]
+    assert "figureSizeErrorM" not in S.stated_noise(spec, 4)
+
+
+def test_the_figure_is_built_within_its_stated_tolerance_and_recorded_per_seed():
+    spec = S.load("L4", "textured")
+    sd = spec["scaleFigure"]["sigma"]
+    drawn = {b["id"]: b for b in S.figure_boxes(spec)}
+    errs = []
+    for seed in range(3, 40):
+        noise = S.stated_noise(spec, seed)
+        assert noise["figureSigmaM"] == sd
+        for b in S.figure_boxes(spec, seed):
+            d = drawn[b["id"]]
+            assert b["min"] == d["min"], "the near corner stays where the drawing has it"
+            got = np.subtract(b["max"], d["max"])
+            np.testing.assert_allclose(got, noise["figureSizeErrorM"][b["id"][3:]], atol=1e-12)
+            errs.extend(got)
+    errs = np.asarray(errs)
+    assert 0.6 * sd < errs.std() < 1.4 * sd, "drawn with the stated tolerance"
+    assert np.abs(errs).max() > 0.0
+    assert S.stated_noise(spec, 4) == S.stated_noise(spec, 4)
+    assert S.stated_noise(spec, 4) != S.stated_noise(spec, 5)
+    # the truth's figure corners are the built figure's
+    t = S.scene_truth(spec, 1.0, 4)
+    stem = next(b for b in S.figure_boxes(spec, 4) if b["id"] == "onestem")
+    np.testing.assert_allclose(t["onestemc7"], stem["max"])
+
+
+def test_the_clock_is_off_by_a_draw_of_its_stated_sigma_and_the_sun_follows_the_true_time():
+    from tools.factorgraph import sun as SUN
+    spec = S.load("L3", "textured")
+    offs = np.array([S.stated_noise(spec, s)["clockOffsetS"] for s in range(3, 200)])
+    assert 45 < offs.std() < 75 and abs(offs.mean()) < 15
+    off = S.stated_noise(spec, 4)["clockOffsetS"]
+    light = S.sun_light(spec, off)
+    az, el = SUN.position(spec["geo"]["latitude"], spec["geo"]["longitude"], spec["sun"]["time"], off)
+    assert light["azimuthDeg"] == pytest.approx(az) and light["elevationDeg"] == pytest.approx(el)
+    assert light["clockOffsetS"] == off
+    assert abs(light["azimuthDeg"] - S.sun_light(spec)["azimuthDeg"]) > 1e-4
+
+
+def _kept(root: Path, level: str, seed: int, name: str):
+    (root / name).mkdir(parents=True)
+    (root / name / "scene.json").write_text(json.dumps({"spec": {"level": level}, "seed": seed}), encoding="utf-8")
+
+
+def _root(tmp: Path) -> Path:
+    root = tmp / "factortest-truth"
+    root.mkdir()
+    (root / "README.md").write_text("# truth\n\n| Trial | Scene | Variant | Capture | Seed | Lite-STEP commit | "
+                                    "Renderer |\n| --- | --- | --- | --- | --- | --- | --- |\n"
+                                    "| L1, two blocks | `L1.json` | church | C1 | 0 | `8d42427` | Godot |\n\nAfter.\n",
+                                    encoding="utf-8")
+    return root
+
+
+def test_blind_seeds_are_3_and_up_and_rotate(tmp_path):
+    root = _root(tmp_path)
+    spec = S.load("L3", "textured")
+    with pytest.raises(SystemExit, match="kept for calibration"):
+        CLI.resolve_seed(spec, "1", root, calibration=False)
+    with pytest.raises(SystemExit, match="kept for calibration"):
+        CLI.resolve_seed(spec, "4", root, calibration=True)
+    assert CLI.resolve_seed(spec, "2", root, calibration=True) == 2
+    assert CLI.resolve_seed(spec, "next", root, calibration=False) == 3
+    _kept(root, "L3", 3, "L3-textured-C1-s3")
+    _kept(root, "L3", 0, "L3")
+    _kept(root, "L1", 4, "L1-church-C1-s4")
+    assert CLI.resolve_seed(spec, "next", root, calibration=False) == 4
+    with pytest.raises(SystemExit, match="handed over before"):
+        CLI.resolve_seed(spec, "3", root, calibration=False)
+    with pytest.raises(ValueError, match="every blind seed"):
+        S.next_blind_seed({**spec, "seeds": [0, 1, 2, 3]}, root)
+
+
+def test_the_handoff_keeps_the_truth_and_adds_its_row(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    d = tmp_path / "cache" / "set"
+    d.mkdir(parents=True)
+    cams = [{"id": f"C1-s4-{i:02d}", "image": f"C1-s4-{i:02d}.png"} for i in range(2)]
+    (d / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
+    for f in ("cameras.godot.json", "scene.json", "job.json"):
+        (d / f).write_text("{}", encoding="utf-8")
+    for c in cams:
+        (d / c["image"]).write_bytes(b"png")
+    (d / "tube.glb").write_bytes(b"glb")
+    (d / "noise").mkdir()
+    monkeypatch.setattr(CLI.RUN, "code_version", lambda: {"commit": "abcdef0123", "dirty": False})
+    spec = S.load("L5")
+    kept = CLI.keep_truth(spec, "C1", 4, d, root, handoff=tmp_path / "handoff")
+    assert kept == root / "L5-C1-s4"
+    assert sorted(p.name for p in (kept / "renders").iterdir()) == ["C1-s4-00.png", "C1-s4-01.png"]
+    assert {p.name for p in kept.iterdir()} == {"renders", "cameras.json", "cameras.godot.json", "scene.json",
+                                                "job.json", "tube.glb"}
+    lines = (root / "README.md").read_text(encoding="utf-8").splitlines()
+    i = lines.index("| L5-C1-s4 | `L5.json` | (none) | C1 | 4 | `abcdef0` | Datum, `stage.render` on 8765 |")
+    assert lines[i - 1].startswith("| L1, two blocks") and lines[-1] == "After."
+    with pytest.raises(SystemExit, match="never overwritten"):
+        CLI.keep_truth(spec, "C1", 4, d, root, handoff=tmp_path / "handoff")
+
+
+def test_the_shadow_check_measures_from_the_true_time(tmp_path, monkeypatch):
+    """A set whose clock was off by 40 s: the check reads that from scene.json and compares the shadow with the
+    sun at the true time, so a right render scores 0 s however far the stated clock was off."""
+    from tools.factortest import shadow_check as SC
+    spec = S.load("L3", "textured")
+    (tmp_path / "scene.json").write_text(json.dumps({"spec": spec, "seed": 4, "statedNoise": {"clockOffsetS": 40.0}}),
+                                         encoding="utf-8")
+    seen = []
+    real = SC.SUN.position
+
+    def spy(lat, lon, when, seconds=0.0):
+        seen.append(seconds)
+        return real(lat, lon, when, seconds)
+    monkeypatch.setattr(SC.SUN, "position", spy)
+    import cv2
+    cv2.imwrite(str(tmp_path / "a.png"), np.full((10, 10), 100, np.uint8))
+    rng = np.random.default_rng(0)
+    g = np.c_[rng.uniform(-8, 8, (100, 2)), np.zeros(100)]
+    vs, us = np.divmod(np.arange(100), 10)
+    monkeypatch.setattr(SC.R, "load_set", lambda d: {"cameras": [{"image": "a.png"}]})
+    monkeypatch.setattr(SC, "_unshadowed", lambda d: d)
+    monkeypatch.setattr(SC, "_ground_rays", lambda cam, w, h, step: (
+        us, vs, g, np.ones(100, bool), np.tile([0.0, 0.0, -1.0], (100, 1)), np.array([1e4, 1e4, 10.0])))
+    r = SC.check(None, tmp_path)
+    assert seen and seen[0] == 40.0, "the first comparison is at the true time: stated + 40 s"
+    assert r["appliedClockOffsetS"] == 40.0
+    assert math.isfinite(r["bestClockS"])
