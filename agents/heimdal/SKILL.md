@@ -470,10 +470,11 @@ python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/ph
   (what did not enter, and why) into the trace; read it, never write it.
 - **Your own line is evidence with your sigma.** One `agent` source covers every model, and its sigma
   (`tools/survey/source_calibration.json`) lies above a person's until a measurement says otherwise. The snap's
-  sigma per kind is measured (`snap_calibration.json`: sky about 1.3 px, contact 0.9 px, ground 2 px); a person's
+  sigma per kind is measured (`snap_calibration.json`: per point sky about 1.1 px, contact 0.7 px, ground 2 px; along a line, which
+  its points share, sky 2 px, contact 2.3 px, ground 3.2 px); a person's
   (0.9 px along a line, 0.9 px about it) is provisional. Never choose a sigma to make a fit look consistent: a
   shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape). One fixed method
-  snaps every stretch (`snap-1`); never tune it during a run, so every fit measures alike.
+  snaps every stretch (`snap-1b`); never tune it during a run, so every fit measures alike.
 - **A person's drawn outlines are evidence too.** When the person has drawn on a photo (in `drawings/`, named
   after the photo: `photo-NN-outline.png`, `-2` for a second drawing of the same photo), read the drawing back and
   put each line into your trace as a stretch with `"source": "person"`, its owner and kind, and the drawing's file

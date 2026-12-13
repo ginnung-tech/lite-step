@@ -89,6 +89,31 @@ class Snap(unittest.TestCase):
         self.assertLess(float(np.median(dist)), 0.8, "the found edge is the circle's")
         self.assertTrue(all(r["inGraph"] for r in res["points"]))
 
+    def test_an_ideal_step_is_found_where_it_is_whichever_way_the_trace_runs(self):
+        # snap-1 found it 1.5 px off, always to the same side of the trace's normal: the clipped colour map is a
+        # plateau some 4 px wide on a strong edge, and the texture-only region term tipped the path to its end
+        from tools.survey import edges
+        for lo, hi in ((40, 200), (120, 140)):
+            img = np.full((300, 400, 3), lo, np.uint8)
+            img[:, 200:] = hi                      # pixel 199 dark, 200 bright: the edge at x = 199.5
+            maps, feats = edges.edge_maps(img), edges.feature_stack(img)
+            for pts in ([[195, 50], [195, 250]], [[195, 250], [195, 50]], [[204, 50], [204, 250]], [[204, 250], [204, 50]]):
+                res = trace.snap_points(maps, feats, img, np.array(pts, float))
+                x = float(np.median(res["found"][:, 0]))
+                self.assertAlmostEqual(x, 199.5, delta=0.2, msg=f"contrast {lo}-{hi}, trace {pts}: found {x}")
+        # an edge between pixel centres (anti-aliased at 199.8), and one slanted across the rows
+        cov = np.clip(np.arange(400) + 0.5 - 199.8, 0, 1)
+        img = np.repeat(np.repeat((40 + 160 * cov)[None, :, None], 300, 0), 3, 2).round().astype(np.uint8)
+        res = trace.snap_points(edges.edge_maps(img), edges.feature_stack(img), img, np.array([[195, 50], [195, 250]], float))
+        self.assertAlmostEqual(float(np.median(res["found"][:, 0])), 199.8, delta=0.2)
+        yy, xx = np.mgrid[0:300, 0:400].astype(np.float32)
+        d = (xx - (150 + 0.3 * yy)) / math.hypot(1, 0.3)
+        img = np.repeat((40 + 160 * np.clip(d + 0.5, 0, 1))[..., None], 3, 2).round().astype(np.uint8)
+        res = trace.snap_points(edges.edge_maps(img), edges.feature_stack(img), img,
+                                np.array([[161.0, 50], [221.0, 250]]))
+        f = res["found"]
+        self.assertLess(abs(float(np.median((f[:, 0] - (150 + 0.3 * f[:, 1])) / math.hypot(1, 0.3)))), 0.2)
+
     def test_what_the_looker_says_of_an_edge_widens_its_sigma_and_is_marked_a_heuristic(self):
         img = np.zeros((400, 400, 3), np.uint8)
         img[:] = np.linspace(150, 210, 400, dtype=np.uint8)[:, None, None]

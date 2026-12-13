@@ -109,11 +109,11 @@
    }
   },
   "snap": {
-   "status": "provisional",
-   "method": "snap-1",
+   "status": "measured",
+   "method": "snap-1b",
    "sigmaLinePx": null,
    "correlationPx": 20,
-   "basis": "per point: snap_calibration.json (seeds 0 to 2 of the tube); the length from the run-4 L7 detector's edges; the shared part along a stretch not measured yet"
+   "basis": "per kind from snap_calibration.json (seeds 0 to 2 of the tube, snap-1b): the point sigma, the line's spread and its correlation length; the figures here are used only for a kind it does not hold"
   }
  }
 }

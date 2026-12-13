@@ -197,9 +197,10 @@ class SourceCalibration(unittest.TestCase):
         self.assertEqual((a["sigmaLinePx"], a["sigmaPointPx"], a["correlationPx"]), (2.0, 3.0, 40.0))
         self.assertEqual((p["status"], a["status"]), ("provisional", "set"))
         self.assertEqual({p["factorKind"], a["factorKind"]}, {"uncalibrated"}, "not measured: uncalibrated")
-        snap = S.entry("snap", "sky", cal)
-        self.assertEqual(snap["correlationPx"], 20.0)
-        self.assertEqual(snap["sigmaPointPx"], trace.calibration()["kinds"]["sky"]["sigmaPx"], "from the snap's file")
+        snap, sky = S.entry("snap", "sky", cal), trace.calibration()["kinds"]["sky"]
+        self.assertEqual((snap["status"], snap["factorKind"]), ("measured", "measurement"), "seeds 0 to 2")
+        self.assertEqual((snap["sigmaPointPx"], snap["sigmaLinePx"], snap["correlationPx"]),
+                         (sky["sigmaPx"], sky["sigmaLinePx"], sky["correlationPx"]), "all from the snap's file")
         with self.assertRaises(KeyError):
             S.entry("snap", "shadow", cal)                      # the snap cannot measure a shadow's edge
 
