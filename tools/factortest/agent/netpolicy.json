@@ -1,0 +1,6 @@
+{
+ "about": "The only door out of an agent run (gate.py): this upstream, these path prefixes, these methods. The agent's container has no other route.",
+ "upstream": "openrouter.ai",
+ "paths": ["/api/v1/chat/completions", "/api/v1/models"],
+ "methods": ["GET", "POST"]
+}

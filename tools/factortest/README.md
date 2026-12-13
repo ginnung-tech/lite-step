@@ -463,6 +463,67 @@ A pattern is a finding:
 If the graph or the model is not as good as it can be, triage the pattern and iterate. Every figure on a slide is
 read from `evidence.json` and `solution.json`, never typed in.
 
+## Agent runs
+
+Small open-weight models (`agent/models.json`) run the blind levels, each run in a Linux container of its own with a
+headless Datum on the GPU, and are scored by `score.py` (spec `infrastructure/specs/agent-evaluation-framework.md`).
+
+```bash
+python tools/factortest/cli.py agent-check [--models a,b]          # each model: one tool call and one picture, through pi
+python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qwen4-35b-a3b --runs 5 --ref HEAD \
+    [--budget 10] [--run-budget 1] [--run-minutes 45] [--image ah-run:latest] [--gl d3d12|llvmpipe]
+```
+
+**A run** (`agent/run.py`):
+
+1. A blind copy of the repository at `--ref` (`blind_copy.py`), `handoff/<level>/` built from the seed's kept truth
+   set (its renders are the photos; the evidence is written as `cli.py handoff` writes it) and `BRIEF.md`
+   (`agent/brief.py`, the blind trials' brief with the container's rules). Only blind seeds (3 and up) with exactly
+   one kept truth set are run. The truth itself stays on this side.
+2. A Docker network of the run's own, `--internal`: no route out. On it the run's **gate** (`agent/gate.py`), the one
+   container also on Docker's bridge. The gate holds the OpenRouter key (from this shell's `OPENROUTER_API_KEY`,
+   handed to WSL by name through `WSLENV` and to the gate's container only), forwards to `openrouter.ai` only and only
+   the paths in `agent/netpolicy.json`, refuses another model than the run's, and refuses (402) any request that could
+   take the run past its dollars; then it writes `gate/stop.json`. It logs every answer's tokens and cost
+   (`gate/ledger.jsonl`) and every refusal (`gate/refused.jsonl`).
+3. The agent's container: read-only, the blind copy at `/work` its only host folder that can be written (home and
+   `/tmp` are tmpfs), two CPUs, 8 GB, WSL's GPU (`/dev/dxg`). `agent/image/entry.sh` starts a virtual display,
+   records what the network lets through (`network` in `run.json`: direct connections to openrouter.ai, example.com
+   and 1.1.1.1 must be refused, a path off the allowlist answered 403 by the gate) and that Datum draws
+   (`datumCheck`: a small `stage.render`, its GL renderer and seconds), then runs pi 1.3.0 (Gróa's harness and
+   version) with the model over the gate. pi's key is a dummy.
+4. The run stops when pi ends, when the gate has written `stop.json` (`budget`), or at `--run-minutes` (`wall clock`).
+   Two heavy slots (`worktrees/heavy-slot.sh`) are held for the run's life.
+5. Kept in `runs/agent/<suite>/<run>/`: `work/` (the blind copy with `handoff/<level>/result.json`, the IFC, the deck,
+   `WRITEUP.md` and pi's session), `transcript.jsonl` (pi's events), `gate/`, `score.json`, and `run.json`: the stop
+   reason, wall time, tokens, cost (OpenRouter's `/api/v1/generation` figure for each answer when it has them all,
+   else the gate's ledger), tool calls, which workflow files the run left, and the score's headline (error over
+   sigma, RMS of all, of the shape and of the cameras; camera errors; corner error; scale).
+
+**A suite** (`agent/suite.py`, `agent/plan.py`): `manifest.json` first (every run, its caps and its truth set), then
+the runs in order, **at most two containers at a time**. The suite's dollars are at most **10 USD**: a run starts only
+when what was spent, plus the whole budget of each run still going, plus its own budget stays within `--budget`, and
+the gate stops each run at its own budget, so a suite cannot pass its cap. Then `summary.json` and `summary.md`: each
+run's row and, per model, the median and spread of each metric. Not built yet (a second PR): the oracle factor graph
+(each truth metric over the oracle's), the previous best as a ratchet, and `--compare`'s paired bootstrap.
+
+**The image** (`agent/image/`): Ubuntu 24.04, Lite-STEP's and the factor graph's requirements in `/opt/venv`, node 24
+and pi 1.3.0, Xvfb and Mesa, and Datum. Datum is the "Datum Linux" export of the Datum source (MIT binaries) at the
+commit Lite-STEP is pinned to; Lite-STEP drives it as a source (`~/.ginnung/datum.json` in the container), through
+`/opt/datum/bin/godot`, which drops `--path` and runs the exported build on the display with the Compatibility
+renderer: on the GPU through Mesa's d3d12 driver (`DATUM_GL=d3d12`), else llvmpipe. `GALLIUM_DRIVER` is set for the
+engine only: Xvfb hangs when it sees d3d12. Datum's Python tools (the client, the bundler, the project builder) are
+compiled to bytecode in a build stage (`image/shim.py`), so the image holds no Datum source file; the three files
+Lite-STEP reads as text get shims that load the compiled module. No secret is in the image. Rebuild it (WSL or Linux
+with Docker; never in CI, never pushed):
+
+```bash
+tools/factortest/agent/image/build.sh --datum <Datum source clone> --commit <the Datum commit> \
+    --godot <Godot_v4.7.2-stable_linux.x86_64> --templates <Godot_v4.7.2-stable_export_templates.tpz> --tag ah-run:latest
+```
+
+From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTRO`) and maps `C:\` to `/mnt/c`.
+
 ## Files
 
 | File | What |
@@ -480,6 +541,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
 | `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |
+| `agent/` | Agent runs: the image, the gate, one run, the suite, the model check ("Agent runs") |
 | `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
 | `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |
 | `../factorgraph/gtsam_reference.py` | The same solve through GTSAM, for the tests only |

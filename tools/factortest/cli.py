@@ -8,6 +8,8 @@
     python tools/factortest/cli.py handoff --level L1 --variant church --capture C1 --seed next --out <folder>
     python tools/factortest/cli.py shadow-check --level L4 --variant textured --seed 4
     python tools/factortest/cli.py shadow-check --set <a kept truth set>
+    python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qwen4-35b-a3b --runs 5 --ref HEAD
+    python tools/factortest/cli.py agent-check [--models a,b]
 """
 
 from __future__ import annotations
@@ -248,32 +250,17 @@ def keep_truth(spec: dict, capture: str, seed: int, d: Path, root: Path, *, hand
     return dst
 
 
-def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path, root: Path | None = None) -> int:
-    """One render set as a person would hand it over (E1): the photos under neutral names, each with its K; the
-    tape (one measurement with its sigma) when the scene has one; the figure's drawing when one stands there; the
-    place and the time the photos were taken (the sun's, with the clock's and the place's own sigmas), never the
-    heading. No poses, no truth: those are kept in ``root`` (``keep_truth``), never in the handoff."""
+def write_handoff(spec: dict, cameras: list[dict], seed: int, photos: dict[str, Path], out: Path) -> tuple[dict, list]:
+    """The handoff's photos (``photos``: each camera's image name to the picture to hand over) under neutral names,
+    and its ``evidence.json``, written into ``out``; returns the evidence and what it states besides the photos.
+    Used by ``handoff`` (a fresh render) and by the agent runs (``agent/``: a kept truth set's renders)."""
     import shutil
 
     import numpy as np
 
-    from tools.factortest import noise as N
-    if not S.has_boxes(spec):
-        raise SystemExit("handoff is built for scenes of solids (L1 on)")
-    if out.exists() and any(out.iterdir()):
-        raise SystemExit(f"{out} is not empty")
-    if root is not None and (root / set_name(spec, capture, seed)).exists():
-        raise SystemExit(f"{root / set_name(spec, capture, seed)} is kept already: a truth set is never overwritten")
-    d = R.render(spec, capture, seed)
-    pc = _conventions_check(spec, d)
-    if not pc["pass"]:
-        raise SystemExit(f"the render set fails its conventions check: {pc}")
-    rs = R.load_set(d)
-    photos = N.apply(tier, spec, d, [c["image"] for c in rs["cameras"]], seed,
-                     d / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
     (out / "photos").mkdir(parents=True)
     ev_photos = []
-    for i, c in enumerate(rs["cameras"]):
+    for i, c in enumerate(cameras):
         src = Path(photos[c["image"]])
         name = f"photo-{i + 1:02d}{src.suffix}"
         shutil.copyfile(src, out / "photos" / name)
@@ -307,7 +294,31 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path, root: Pa
     ev["frame"] = ("Build the model in a right-handed frame with Z up, metres; put its origin and heading where you "
                    "like and say where. If you can tell where north is, give the compass bearing of your +Y.")
     (out / "evidence.json").write_text(json.dumps(ev, indent=1), encoding="utf-8")
-    print(f"handoff: {len(ev_photos)} photos, {', '.join(said) or 'nothing else'} -> {out}")
+    return ev, said
+
+
+def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path, root: Path | None = None) -> int:
+    """One render set as a person would hand it over (E1): the photos under neutral names, each with its K; the
+    tape (one measurement with its sigma) when the scene has one; the figure's drawing when one stands there; the
+    place and the time the photos were taken (the sun's, with the clock's and the place's own sigmas), never the
+    heading. No poses, no truth: those are kept in ``root`` (``keep_truth``), never in the handoff."""
+    from tools.factortest import noise as N
+    if not S.has_boxes(spec):
+        raise SystemExit("handoff is built for scenes of solids (L1 on)")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty")
+    if root is not None and (root / set_name(spec, capture, seed)).exists():
+        raise SystemExit(f"{root / set_name(spec, capture, seed)} is kept already: a truth set is never overwritten")
+    d = R.render(spec, capture, seed)
+    pc = _conventions_check(spec, d)
+    if not pc["pass"]:
+        raise SystemExit(f"the render set fails its conventions check: {pc}")
+    rs = R.load_set(d)
+    photos = N.apply(tier, spec, d, [c["image"] for c in rs["cameras"]], seed,
+                     d / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
+    ev, said = write_handoff(spec, rs["cameras"], seed, {c["image"]: Path(photos[c["image"]]) for c in rs["cameras"]},
+                             out)
+    print(f"handoff: {len(ev['photos'])} photos, {', '.join(said) or 'nothing else'} -> {out}")
     if root is not None:
         keep_truth(spec, capture, seed, d, root, handoff=out)
     else:
@@ -358,7 +369,39 @@ def main(argv: list[str] | None = None) -> int:
     so.add_argument("--ifc", type=Path, help="the run's resulting model: the tube's surface both ways")
     so.add_argument("--traces", type=Path, help="the run's traces (default: traces/ beside the result)")
     so.add_argument("--out", type=Path, help="write the score here (JSON)")
+    ag = sub.add_parser("agent-suite", help="weak models on blind seeds, each in its own container (README \"Agent runs\")")
+    ag.add_argument("--level", required=True, help="L1, L3, L4 or L5")
+    ag.add_argument("--seeds", required=True, help="blind seeds (3 and up), e.g. 4 or 3-7; each needs a kept truth set")
+    ag.add_argument("--models", required=True, help="comma list of agent/models.json ids")
+    ag.add_argument("--runs", type=int, default=1, help="runs per model and seed")
+    ag.add_argument("--ref", default="HEAD", help="the Lite-STEP commit the agents get (a blind copy of it)")
+    ag.add_argument("--compare", help="an earlier suite folder (not built yet: a second PR)")
+    ag.add_argument("--budget", type=float, default=10.0, help="the suite's dollars, at most 10")
+    ag.add_argument("--run-budget", type=float, default=1.0, help="each run's dollars")
+    ag.add_argument("--run-minutes", type=float, default=45.0, help="each run's wall clock")
+    ag.add_argument("--image", default="ah-run:latest", help="the run image (agent/image/build.sh)")
+    ag.add_argument("--gl", choices=("d3d12", "llvmpipe"), default="d3d12", help="Datum on the GPU (WSL) or not")
+    ag.add_argument("--truth-root", type=Path, help="where the truth is kept (default: infrastructure/"
+                    "factortest-truth beside this repository)")
+    ac = sub.add_parser("agent-check", help="does each model answer a tool call and a picture through pi?")
+    ac.add_argument("--models", help="comma list (default: every model in agent/models.json)")
+    ac.add_argument("--image", default="ah-run:latest")
+    ac.add_argument("--gl", choices=("d3d12", "llvmpipe"), default="d3d12")
     ap_args = ap.parse_args(argv)
+    if ap_args.cmd == "agent-suite":
+        from tools.factortest.agent import suite as AS
+        AS.run_suite(level=ap_args.level, seeds=_seeds(ap_args.seeds, []), models=_list(ap_args.models, []),
+                     runs=ap_args.runs, ref=ap_args.ref, image=ap_args.image, suite_budget=ap_args.budget,
+                     run_budget=ap_args.run_budget, run_minutes=ap_args.run_minutes,
+                     truth_root=truth_root(ap_args.truth_root), compare=ap_args.compare, gl=ap_args.gl)
+        return 0
+    if ap_args.cmd == "agent-check":
+        from tools.factortest.agent import check as AC
+        from tools.factortest.agent import plan as AP
+        from tools.factortest.agent import suite as AS
+        r = AC.check(_list(ap_args.models, list(AP.load_models())), image=ap_args.image, out_root=AS.RUNS,
+                     gl=ap_args.gl)
+        return 0 if all(v["pass"] for v in r.values()) else 1
     if ap_args.cmd == "review":
         return _review(ap_args.run_dir)
     if ap_args.cmd == "score":
