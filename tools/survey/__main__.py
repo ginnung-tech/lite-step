@@ -207,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
     trc.add_argument("--image", required=True)
     trc.add_argument("--trace", required=True, help="trace.json (see tools/survey/trace.py)")
     trc.add_argument("--out", required=True)
+    crn = sub.add_parser("corners", help="each corner feature of a trace measured as the crossing of its two fitted "
+                                         "edges (B1); writes corners.json and corners-check.png. --calibrate: the tool "
+                                         "against L1 render sets' truth")
+    crn.add_argument("--image")
+    crn.add_argument("--trace", help="trace.json with corner features (see tools/survey/corners.py)")
+    crn.add_argument("--out")
+    crn.add_argument("--calibrate", nargs="+", metavar="SET", help="L1 render sets (truth folders)")
     for name, hlp in (("seed", "the first tube: the traced outlines' visual hull, a centreline through its parts in order"),
                       ("wriggle", "fit the tube (and the cameras) until its own outline lies on the traced edges, with the stop rule")):
         q = sub.add_parser(name, help=hlp)
@@ -265,9 +272,33 @@ def _dispatch(args) -> int:
                 "cameras": _cameras, "depth": _depth, "measure": _measure, "answer": _answer, "camera": _camera,
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
-                "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline}
+                "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline,
+                "corners": _corners}
     handler = handlers.get(args.cmd)
     return handler(args)
+
+
+def _corners(args) -> int:
+    """Prints the corners measured and refused (corners.json, corners-check.png in --out), or with --calibrate the
+    calibration (also written to --out when given). Exit 0 written, 2 could not run."""
+    from . import corners
+    if args.calibrate:
+        cal = corners.calibrate(args.calibrate)
+        text = json.dumps(cal, indent=1)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
+    if not (args.image and args.trace and args.out):
+        print("corners: --image, --trace and --out (or --calibrate SET ...)")
+        return 2
+    res = corners.run(args.image, args.trace, args.out)
+    for c in res["corners"]:
+        print(f"{c['id']}: ({c['px'][0]:.2f}, {c['px'][1]:.2f}) moved {c['movePx']:.2f} px from the hint, "
+              f"sigma {c['sigmaPx']:.3f} px")
+    for r in res["refused"]:
+        print(f"{r['id']}: refused, {r['why']} (enters as a typed point)")
+    return 0
 
 
 def _skyline(args) -> int:

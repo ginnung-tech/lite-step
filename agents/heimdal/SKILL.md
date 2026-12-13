@@ -371,7 +371,14 @@ Hidden elements are not listed; a frame shows only what it sees.
 **How a shape is measured depends on its outline** (after the L4 factor test, 2026-12-12).
 
 - **Right angles and a simple outline** (a box, a slab, a flag on a pole): its corners are enough. Name the corners
-  in each photo, triangulate them through the solved cameras, and fit the shape to those 3D points.
+  in each photo's trace (a `corner` feature: the model's corner name, a rough place, the two stretches that meet
+  there) and let the corner tool measure them: `python -m tools.survey corners --image P --trace T --out DIR`
+  crosses the two fitted edge lines (`tools/survey/corners.py`, about 0.2 px on the L1 renders) and gives the
+  photo's corners one joint covariance (corners that share an edge share its error). It refuses a corner whose
+  edges are nearly parallel or too short, and says why; a refused corner enters as your typed point, with your
+  sigma. The graph for this case is `tools/factorgraph/observed.py` (`corners.as_group` writes a photo's corners
+  as one `groups` entry; a refused corner is an ordinary `observations` entry); fit the shape to the corners
+  there.
 - **Curved or freeform** (a sphere, a dome, a vault, a tube, a body that dives into the ground and out again):
   points are not enough. An outline point is not a place on the body: each camera sees a different rim, so a 3D
   "point" lifted from an outline means nothing in another photo, and points you place on your own fitted curve
