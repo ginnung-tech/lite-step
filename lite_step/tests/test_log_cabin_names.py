@@ -33,7 +33,7 @@ import json, sys
 path, seed = sys.argv[1], sys.argv[2]
 source = open(path, encoding="utf-8").read()
 for old, new in (
-    ("RANDOM_SEED = int(time.time())", "RANDOM_SEED = " + seed),
+    ("RANDOM_SEED = 2026", "RANDOM_SEED = " + seed),
     ('NUM_LOGS_PER_WALL = param(7, "", "Logs per wall")', 'NUM_LOGS_PER_WALL = param(3, "", "Logs per wall")'),
 ):
     assert source.count(old) == 1, old

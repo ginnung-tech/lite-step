@@ -31,7 +31,7 @@ import numpy as np
 path = sys.argv[1]
 source = open(path, encoding="utf-8").read()
 for old, new in (
-    ("RANDOM_SEED = int(time.time())", "RANDOM_SEED = 20261204"),
+    ("RANDOM_SEED = 2026", "RANDOM_SEED = 20261204"),
     ('NUM_LOGS_PER_WALL = param(7, "", "Logs per wall")', 'NUM_LOGS_PER_WALL = param(4, "", "Logs per wall")'),
 ):
     assert source.count(old) == 1, old

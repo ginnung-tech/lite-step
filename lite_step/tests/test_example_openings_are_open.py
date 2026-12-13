@@ -36,10 +36,10 @@ _REPO = Path(__file__).resolve().parents[2]
 _EXAMPLES = {
     "villa": ("08_murermestervilla.py", ()),
     # A fixed seed: the cabin draws its logs at random on every compile.
-    "cabin": ("05_log_cabin.py", (("RANDOM_SEED = int(time.time())", "RANDOM_SEED = 20261204"),)),
+    "cabin": ("05_log_cabin.py", (("RANDOM_SEED = 2026", "RANDOM_SEED = 20261204"),)),
     # The same cabin with its logs in ONE wall: holes are voids, units sit on a facade per side.
     "notched_cabin": ("05b_log_cabin_log_carve.py",
-                      (("RANDOM_SEED = int(time.time())", "RANDOM_SEED = 20261204"),)),
+                      (("RANDOM_SEED = 2026", "RANDOM_SEED = 20261204"),)),
 }
 
 
