@@ -149,9 +149,16 @@ def names(run_id: str) -> dict:
     return {"net": f"ah-net-{slug}", "gate": f"ah-gate-{slug}", "agent": f"ah-agent-{slug}"}
 
 
-def gate_config(model: dict, budget_usd: float) -> dict:
-    return {"model": model["id"], "price": model["priceUsdPerToken"], "budgetUsd": budget_usd, "port": GATE_PORT,
-            "ledgerDir": "/gate", "policy": "/opt/harness/netpolicy.json", "timeoutS": 600}
+def gate_config(model: dict, budget_usd: float, *, level: str | None = None, minutes: float | None = None,
+                deadline_epoch: float | None = None) -> dict:
+    """The gate's config. With ``minutes`` and ``deadline_epoch`` (when the harness stops the run, Unix time) the
+    gate tells the agent the clock on each request and, in the last 10 minutes, to write its result now."""
+    cfg = {"model": model["id"], "price": model["priceUsdPerToken"], "budgetUsd": budget_usd, "port": GATE_PORT,
+           "ledgerDir": "/gate", "policy": "/opt/harness/netpolicy.json", "timeoutS": 600}
+    if minutes and deadline_epoch:
+        cfg.update({"minutes": float(minutes), "deadlineEpoch": float(deadline_epoch), "warnMinutesLeft": 10.0,
+                    "resultPath": f"handoff/{level}/result.json" if level else "result.json"})
+    return cfg
 
 
 def agent_env(model: dict, level: str) -> list[str]:
@@ -174,7 +181,9 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
     n = names(rd.name)
     gate_dir = rd / "gate"
     gate_dir.mkdir(exist_ok=True)
-    (gate_dir / "config.json").write_text(json.dumps(gate_config(model, budget_usd), indent=1), encoding="utf-8")
+    (gate_dir / "config.json").write_text(json.dumps(gate_config(
+        model, budget_usd, level=level if prompt is None else None, minutes=minutes if prompt is None else None,
+        deadline_epoch=time.time() + minutes * 60.0), indent=1), encoding="utf-8")
     rec: dict = {"containers": n, "gl": gl}
     t0 = time.monotonic()
     try:

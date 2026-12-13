@@ -485,7 +485,12 @@ python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qw
    handed to WSL by name through `WSLENV` and to the gate's container only), forwards to `openrouter.ai` only and only
    the paths in `agent/netpolicy.json`, refuses another model than the run's, and refuses (402) any request that could
    take the run past its dollars; then it writes `gate/stop.json`. It logs every answer's tokens and cost
-   (`gate/ledger.jsonl`) and every refusal (`gate/refused.jsonl`).
+   (`gate/ledger.jsonl`) and every refusal (`gate/refused.jsonl`). It also tells the agent the run's clock: each
+   chat request gets a last user line, `[run clock] N of 45 minutes used, M left.`; from half time it adds to write
+   `handoff/<L>/result.json` if it is not there yet, and in the last 10 minutes to stop exploring and write it now.
+   The agent has no other sense of time: the first L1 smoke (5 runs, qwen4-35b-a3b, no clock) met the 45-minute wall
+   every time still refining its own line detector, with a solve but no `result.json`. The note is not kept in
+   pi's session; the ledger line records it (`clockNote`).
 3. The agent's container: read-only, the blind copy at `/work` its only host folder that can be written (home and
    `/tmp` are tmpfs), two CPUs, 8 GB, WSL's GPU (`/dev/dxg`). `agent/image/entry.sh` starts a virtual display,
    records what the network lets through (`network` in `run.json`: direct connections to openrouter.ai, example.com

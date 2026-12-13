@@ -242,6 +242,70 @@ def test_gate_end_to_end_key_model_allowlist_and_budget(tmp_path):
         up.shutdown()
 
 
+# ── the run's clock, as the gate tells it ────────────────────────────────────
+
+
+def test_clock_note_counts_then_nudges_then_orders_the_write():
+    early = G.clock_note(5 * 60, 45, "handoff/L1/result.json")
+    assert early.startswith("[run clock] 5 of 45 minutes used, 40 left.") and "result.json" not in early
+    half = G.clock_note(23 * 60, 45, "handoff/L1/result.json")
+    assert "If handoff/L1/result.json is not written yet" in half and "Stop exploring" not in half
+    late = G.clock_note(35 * 60, 45, "handoff/L1/result.json")
+    assert "10 left" in late and "Stop exploring now: write handoff/L1/result.json" in late
+    assert "0 left" in G.clock_note(50 * 60, 45, "r.json")      # past the wall: never negative
+
+
+def test_with_note_adds_to_the_last_user_message_or_appends_one():
+    tool_last = [{"role": "user", "content": "go"}, {"role": "tool", "tool_call_id": "a", "content": "x"}]
+    out = G.with_note(tool_last, "N")
+    assert out[-1] == {"role": "user", "content": "N"} and len(tool_last) == 2   # the input is not changed
+    assert G.with_note([{"role": "user", "content": "go"}], "N") == [{"role": "user", "content": "go\n\nN"}]
+    pic = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:"}}]}]
+    assert G.with_note(pic, "N")[-1]["content"][-1] == {"type": "text", "text": "N"}
+    assert G.with_note([], "N") == [{"role": "user", "content": "N"}]
+
+
+def test_gate_tells_the_clock_only_when_the_run_has_one(tmp_path):
+    up = _serve(_Upstream)
+    pol = G.load_policy()
+    base = {"model": "qwen/qwen4-35b-a3b", "price": {"prompt": 1e-8, "completion": 1e-8}}
+    timed = {**base, "minutes": 45, "deadlineEpoch": time.time() + 8 * 60, "resultPath": "handoff/L1/result.json"}
+    gates = [_serve(G.make_handler(c, pol, G.Ledger(tmp_path / str(i), 1.0), "k",
+                                   connect=lambda: http.client.HTTPConnection("127.0.0.1", up.server_port)))
+             for i, c in enumerate((base, timed))]
+    try:
+        for g in gates:
+            c = http.client.HTTPConnection("127.0.0.1", g.server_port, timeout=10)
+            c.request("POST", "/api/v1/chat/completions", headers={"Content-Type": "application/json"},
+                      body=json.dumps({"model": "qwen/qwen4-35b-a3b", "messages": [{"role": "user", "content": "go"}]}))
+            r = c.getresponse()
+            assert r.status == 200
+            r.read()
+        led = tmp_path / "1" / "ledger.jsonl"
+        for _ in range(100):                                      # the gate settles just after it answers
+            if led.is_file():
+                break
+            time.sleep(0.02)
+        untimed_sent, timed_sent = _Upstream.seen[-2:]
+        assert untimed_sent["body"]["messages"] == [{"role": "user", "content": "go"}]
+        note = timed_sent["body"]["messages"][-1]["content"]
+        assert "37 of 45 minutes used, 8 left" in note and "Stop exploring now" in note
+        rec = json.loads(led.read_text().splitlines()[-1])
+        assert rec["clockNote"] == "37 of 45 minutes used, 8 left"
+    finally:
+        for g in gates:
+            g.shutdown()
+        up.shutdown()
+
+
+def test_gate_config_carries_the_clock_for_a_level_run_only():
+    from tools.factortest.agent import run as R
+    m = {"id": "q/m", "priceUsdPerToken": {"prompt": 1e-7, "completion": 1e-7}}
+    assert "deadlineEpoch" not in R.gate_config(m, 1.0)
+    cfg = R.gate_config(m, 1.0, level="L1", minutes=45, deadline_epoch=1000.0)
+    assert cfg["resultPath"] == "handoff/L1/result.json" and cfg["minutes"] == 45 and cfg["warnMinutesLeft"] == 10
+
+
 def test_sse_usage_reads_the_last_chunk_with_a_usage():
     lines = [b'data: {"id":"gen-9","choices":[]}', b'data: {"id":"gen-9","usage":{"cost":0.01}}', b"data: [DONE]"]
     assert G.sse_usage(lines) == ({"cost": 0.01}, "gen-9")

@@ -121,7 +121,9 @@ named `agent/{l}-modelling`. `handoff/` is not committed.
    changed, why, and the numbers before and after.
 
 Write `result.json` as soon as you have a first solve, and write it again after each better one: the run is
-stopped at its budget (money and time), and what is in `handoff/{L}/` then is what is scored.
+stopped at its budget (money and time), and what is in `handoff/{L}/` then is what is scored. A `[run clock]`
+line at the end of your messages says how many minutes are used and left; when it says to write the result
+now, do that before anything else.
 
 ## Rules
 

@@ -14,7 +14,11 @@ What it does to each request from the agent:
 - on a chat completion, refuses another model than the run's (403) and asks OpenRouter for the usage with its
   cost (``usage: {include: true}``; streamed, ``stream_options.include_usage``);
 - refuses the request (402) when the dollars spent plus what this request could cost (``reserve_usd``) would pass
-  the run's budget, and writes ``stop.json`` (``reason: budget``), which the harness reads to end the run.
+  the run's budget, and writes ``stop.json`` (``reason: budget``), which the harness reads to end the run;
+- tells the agent the run's clock (``clock_note``): given the config's ``deadlineEpoch``, each chat request
+  carries a last user line with the minutes used and left, and in the last ``warnMinutesLeft`` minutes the order
+  to write the result file now. The agent has no other sense of time, and without it runs met the wall still
+  exploring, with nothing written.
 
 Every answer's usage (tokens, cost, the generation id) is appended to ``ledger.jsonl``; every refusal to
 ``refused.jsonl``. Standard library only: it runs in the run image with nothing else.
@@ -76,6 +80,40 @@ def reserve_usd(body_chars: int, max_tokens: int | None, price: dict) -> float:
     ``max_tokens`` (``DEFAULT_MAX_TOKENS`` when none), at ``price`` (USD per token: ``prompt``, ``completion``)."""
     out = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else DEFAULT_MAX_TOKENS
     return body_chars * TOKENS_PER_CHAR * float(price["prompt"]) + out * float(price["completion"])
+
+
+def clock_note(elapsed_s: float, minutes: float, result_path: str, warn_left: float = 10.0) -> str:
+    """The line the agent is given about the run's clock, ``elapsed_s`` seconds into a run of ``minutes``.
+    Before half time: minutes used and left. From half time: also to write ``result_path`` if it is not there.
+    In the last ``warn_left`` minutes: stop exploring and write it now; what is there at the end is scored."""
+    used = max(0.0, elapsed_s / 60.0)
+    left = max(0.0, minutes - used)
+    head = f"[run clock] {used:.0f} of {minutes:.0f} minutes used, {left:.0f} left."
+    if left <= warn_left:
+        return (f"{head} The run is stopped in {left:.0f} minutes. Stop exploring now: write {result_path} from "
+                f"your best solve so far, even a rough one, before anything else; then improve it only if time is "
+                f"left. What is in that folder when the clock runs out is what is scored; nothing else counts.")
+    if used >= minutes / 2:
+        return (f"{head} If {result_path} is not written yet, write a first one from your current solve now, "
+                f"then improve it.")
+    return head
+
+
+def with_note(messages: list, note: str) -> list:
+    """``messages`` with ``note`` as the last user text: added to a last user message, or as a new one."""
+    out = list(messages)
+    last = out[-1] if out and isinstance(out[-1], dict) else None
+    if last is not None and last.get("role") == "user":
+        c = last.get("content")
+        if isinstance(c, str):
+            out[-1] = {**last, "content": c + "\n\n" + note}
+        elif isinstance(c, list):
+            out[-1] = {**last, "content": [*c, {"type": "text", "text": note}]}
+        else:
+            out.append({"role": "user", "content": note})
+    else:
+        out.append({"role": "user", "content": note})
+    return out
 
 
 class Ledger:
@@ -160,6 +198,10 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
     upstream = policy["upstream"]
     model = cfg["model"]
     price = cfg["price"]
+    deadline = cfg.get("deadlineEpoch")
+    minutes = cfg.get("minutes")
+    result_path = cfg.get("resultPath") or "result.json"
+    warn_left = float(cfg.get("warnMinutesLeft", 10.0))
 
     def default_connect():
         return http.client.HTTPSConnection(upstream, 443, timeout=cfg.get("timeoutS", 600),
@@ -211,6 +253,11 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
                 if doc.get("model") != model:
                     return self._refuse(403, f"model {doc.get('model')!r} is not this run's ({model})")
                 doc["usage"] = {"include": True}
+                note = None
+                if deadline and minutes and isinstance(doc.get("messages"), list):
+                    elapsed = time.time() - (float(deadline) - float(minutes) * 60.0)
+                    note = clock_note(elapsed, float(minutes), result_path, warn_left)
+                    doc["messages"] = with_note(doc["messages"], note)
                 stream = bool(doc.get("stream"))
                 if stream:
                     doc["stream_options"] = {**(doc.get("stream_options") or {}), "include_usage": True}
@@ -273,7 +320,10 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
                     pass
             finally:
                 if chat:
-                    ledger.settle(reserve, usage_record(usage, gen, model, status, time.monotonic() - t0))
+                    rec = usage_record(usage, gen, model, status, time.monotonic() - t0)
+                    if note:
+                        rec["clockNote"] = note.split("]", 1)[1].split(".", 1)[0].strip()
+                    ledger.settle(reserve, rec)
 
     return Handler
 
@@ -281,7 +331,8 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--config", type=Path, required=True,
-                    help="JSON: model, price {prompt, completion} USD per token, budgetUsd, port, ledgerDir")
+                    help="JSON: model, price {prompt, completion} USD per token, budgetUsd, port, ledgerDir; "
+                         "for the clock: deadlineEpoch, minutes, resultPath, warnMinutesLeft")
     a = ap.parse_args(argv)
     cfg = json.loads(a.config.read_text(encoding="utf-8"))
     key = os.environ.pop("OPENROUTER_API_KEY", "")
