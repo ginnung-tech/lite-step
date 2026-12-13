@@ -462,6 +462,10 @@ class Solution:
     #: the evidence's chi-squared over its redundancy (rows of evidence minus unknowns): near 1 when the sigmas
     #: are honest and the model fits; None without redundancy. Reported, never used to rescale a sigma.
     variance_factor: float | None = None
+    #: the joint covariance of every node in the solve's tangent (a camera as [w, v] in its own frame), and each
+    #: node's slice of it: for a quantity derived from several nodes (``place.photo_geo``). None without a gauge.
+    joint: np.ndarray | None = None
+    offsets: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         est = {}
@@ -633,4 +637,5 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False) -
                     covariance=covariance, residuals=rows, cost=res.cost,
                     iterations=res.iterations, converged=res.converged, message=res.message,
                     point_ids=pids if point_joint is not None else [], point_joint=point_joint,
-                    families=families(rows), variance_factor=chi2_ev / redundancy if redundancy > 0 else None)
+                    families=families(rows), variance_factor=chi2_ev / redundancy if redundancy > 0 else None,
+                    joint=C, offsets=offs if C is not None else {})

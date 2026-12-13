@@ -226,6 +226,25 @@ G.register_factor_type("line_samples", build, dim, groups=groups)
   camera's centre minus the fix (project frame, metres; sigma one number or one per axis). Keep one station out
   of the solve as a check point.
 
+### Photos from many days and places: `tools/factorgraph/place.py`
+
+The `heading`, `clock` and `geo` nodes above hold one place and one day. A survey of a landmark is made of photos
+taken years apart from all over a city, so `import tools.factorgraph.place` registers each photo's own:
+
+- **`sun`** node (azimuth, elevation, degrees): the sun when that photo was taken.
+- **`sun_direction`** `[heading, sun, caster, shadow]`: a shadow in that photo measures its sun (3 rows, radians).
+- **`sun_ephemeris`** `[sun, geo, clock]`, `{"when": ISO time with offset}`: the almanac's sun at the photo's
+  stated time plus its own `clock` node. Give each photo its own clock with a `clock_prior` as wide as the camera's
+  clock is unsure: a camera left on another time zone or on standard time in summer shows as a whole hour.
+- **`camera_geo`** `[camera, heading, geo]`, `{"lat", "lon", "h"}`: a camera's place stated on the earth (GPS, a
+  map pin, a named viewpoint; `h` in metres above the project's z = 0), through WGS84. A sigma per row lets an
+  unknown height go wide. Pins on photo pages are often the object's place, not the camera's: use `kernel="huber"`.
+  The pins fix north (the `heading`) only against something that holds the object in the frame: the model.
+
+`place.photo_geo(solution, camera)` gives each camera's latitude, longitude and height with a 3x3 covariance (east,
+north, up metres) from the joint covariance (`Solution.joint`) of the camera, the heading and the origin.
+`place.photo_sun(solution, node)` gives a photo's sun with its covariance.
+
 ## L3: a sphere sunk in the ground
 
 A sphere of radius 3 m with 30 to 70% of its height above ground, the fraction drawn per seed
