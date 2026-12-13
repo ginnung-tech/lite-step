@@ -386,11 +386,18 @@ Hidden elements are not listed; a frame shows only what it sees.
 - **At least one duck run**: present the duckies (the duck method's slides) in Datum, look at every one yourself, say what you see, change the model
   or the evidence where a slide shows a fault, and present again. The first deck of the L6 test showed one photo
   16 px out; the cause (a crest given to the wrong part) was found by looking, and was the largest gain of the run.
-- **Measurements stay measurements**: a sigma comes from a stated source and is fixed before the solve, the same
-  for every photo (`tools/survey/source_calibration.json` for a person's or your own line,
-  `snap_calibration.json` for the snap, a data sheet), or the factor says `kind="uncalibrated"`. There is no sigma
-  left for you to choose, and none to change between solves: a different sigma is a different evidence set. A
-  regulariser is `kind="regulariser"` and is never reported as agreement; a residual figure comes from
+- **Sigmas are yours to set, in one place.** Keep one table of the sigmas you use, a reason with each, and write
+  it to the result (`sigmas`, factortest-result 1.1): `source` (`person`, `agent`, `detector`, `snap`), `kind`
+  (an edge kind, `point` or `any`), optional `photos`, `sigmaLinePx` and/or `sigmaPointPx`, `from` (`calibration`
+  when you took the default, `agent` when you set it) and a one-line `reason` for each you set. The defaults are
+  `tools/survey/source_calibration.json` and `snap_calibration.json`; give the same table to the builders
+  (`parts.add_snapped(..., sigmas=table)`, or `sigma=` and `sigma_reason=` on `parts.add_line`). A sigma may differ
+  by kind of photo or of edge, and may change between solves when its reason says why (whitened residuals near 2
+  on the shadows of backlit photos, say). Two rules the builder holds you to: a sigma you set without a reason is
+  refused, and pixels you placed or your own code found (`agent`, `detector`) get a larger sigma than a person's
+  line of the same kind. A factor with a sigma you set is `kind="uncalibrated"`, and says so (`sigmaFrom`).
+  Sigmas the handoff's evidence states (a figure's size, a phone's place and clock) stay as given. A regulariser
+  is `kind="regulariser"` and is never reported as agreement; a residual figure comes from
   `tools.factorgraph.review.residual_figure`, never drawn by hand.
 
 **An edge a detector found is a measurement with an error that depends on the edge.** Before any solve, look at
@@ -468,11 +475,11 @@ python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/ph
   A kept line enters with your sigma, and every kept line is scored later against the truth, line or snap. One
   stretch gives one measurement; the other source is only recorded as agreeing or not. The tool writes `unused`
   (what did not enter, and why) into the trace; read it, never write it.
-- **Your own line is evidence with your sigma.** One `agent` source covers every model, and its sigma
-  (`tools/survey/source_calibration.json`) lies above a person's until a measurement says otherwise. The snap's
+- **Your own line is evidence with your sigma.** One `agent` source covers every model; its default
+  (`tools/survey/source_calibration.json`) lies above a person's, and so must any you set. The snap's
   sigma per kind is measured (`snap_calibration.json`: per point sky about 1.1 px, contact 0.7 px, ground 2 px; along a line, which
   its points share, sky 2 px, contact 2.3 px, ground 3.2 px); a person's
-  (0.9 px along a line, 0.9 px about it) is provisional. Never choose a sigma to make a fit look consistent: a
+  (0.9 px along a line, 0.9 px about it) is provisional. Never set a sigma only to make a fit look consistent: a
   shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape). One fixed method
   snaps every stretch (`snap-1b`); never tune it during a run, so every fit measures alike.
 - **A person's drawn outlines are evidence too.** When the person has drawn on a photo (in `drawings/`, named

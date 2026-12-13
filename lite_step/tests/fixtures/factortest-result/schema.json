@@ -1,33 +1,82 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ginnung.tech/contracts/factortest-result/schema.json",
-  "title": "factortest-result 1.0: what a factor-graph run hands in",
+  "title": "factortest-result 1.1: what a factor-graph run hands in",
   "$ref": "#/$defs/result",
   "$defs": {
-    "vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "matrix": {
       "type": "array",
       "minItems": 1,
-      "items": {"type": "array", "items": {"type": "number"}, "minItems": 1}
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 1
+      }
     },
     "camera": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["R", "centre", "covariance"],
+      "required": [
+        "R",
+        "centre",
+        "covariance"
+      ],
       "properties": {
-        "R": {"type": "array", "items": {"$ref": "#/$defs/vec3"}, "minItems": 3, "maxItems": 3},
-        "centre": {"$ref": "#/$defs/vec3"},
+        "R": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/vec3"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "centre": {
+          "$ref": "#/$defs/vec3"
+        },
         "covariance": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["order", "matrix"],
+          "required": [
+            "order",
+            "matrix"
+          ],
           "properties": {
-            "order": {"type": "array", "items": {"type": "string"}, "const": ["rx", "ry", "rz", "cx", "cy", "cz"]},
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "const": [
+                "rx",
+                "ry",
+                "rz",
+                "cx",
+                "cy",
+                "cz"
+              ]
+            },
             "matrix": {
               "type": "array",
               "minItems": 6,
               "maxItems": 6,
-              "items": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 6,
+                "maxItems": 6
+              }
             }
           }
         }
@@ -35,96 +84,365 @@
     },
     "value": {
       "anyOf": [
-        {"type": "number"},
-        {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/value"}}
+        {
+          "type": "number"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        }
       ]
     },
     "parameter": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["value", "covariance"],
+      "required": [
+        "value",
+        "covariance"
+      ],
       "properties": {
-        "value": {"$ref": "#/$defs/value"},
-        "covariance": {"$ref": "#/$defs/matrix"}
+        "value": {
+          "$ref": "#/$defs/value"
+        },
+        "covariance": {
+          "$ref": "#/$defs/matrix"
+        }
       }
     },
     "family": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "kind", "rowsBefore", "rowsAfter"],
+      "required": [
+        "name",
+        "kind",
+        "rowsBefore",
+        "rowsAfter"
+      ],
       "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "kind": {"type": "string", "enum": ["measurement", "uncalibrated", "prior"]},
-        "rowsBefore": {"type": "integer", "minimum": 0},
-        "rowsAfter": {"type": "integer", "minimum": 0},
-        "groups": {"type": "integer", "minimum": 0}
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "measurement",
+            "uncalibrated",
+            "prior"
+          ]
+        },
+        "rowsBefore": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rowsAfter": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sigmaFrom": {
+          "type": "string",
+          "enum": [
+            "calibration",
+            "agent",
+            "evidence"
+          ]
+        }
       }
     },
     "unused": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["photo", "ref", "why"],
+      "required": [
+        "photo",
+        "ref",
+        "why"
+      ],
       "properties": {
-        "photo": {"type": "string", "minLength": 1},
-        "ref": {"type": "string", "minLength": 1},
-        "why": {"type": "string", "enum": ["far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it"]},
-        "distancePx": {"type": "number", "minimum": 0}
+        "photo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why": {
+          "type": "string",
+          "enum": [
+            "far from every part",
+            "kind unsure",
+            "disagrees",
+            "awaiting look",
+            "no tool measures it"
+          ]
+        },
+        "distancePx": {
+          "type": "number",
+          "minimum": 0
+        }
       }
     },
     "result": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "level", "frame", "cameras", "shape", "scale", "solve", "families", "unused"],
+      "required": [
+        "version",
+        "level",
+        "frame",
+        "cameras",
+        "shape",
+        "scale",
+        "solve",
+        "families",
+        "unused"
+      ],
       "properties": {
-        "version": {"type": "string", "enum": ["1.0"]},
-        "level": {"type": "string", "pattern": "^L[0-9]+$"},
-        "frame": {"type": "string", "minLength": 10},
+        "version": {
+          "type": "string",
+          "enum": [
+            "1.0",
+            "1.1"
+          ]
+        },
+        "level": {
+          "type": "string",
+          "pattern": "^L[0-9]+$"
+        },
+        "frame": {
+          "type": "string",
+          "minLength": 10
+        },
         "cameras": {
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": {"$ref": "#/$defs/camera"}
+          "additionalProperties": {
+            "$ref": "#/$defs/camera"
+          }
         },
         "shape": {
           "type": "object",
           "minProperties": 1,
-          "propertyNames": {"pattern": "^[A-Za-z0-9_-]+\\.(corners|size|centre|radius|centreline|at)$"},
-          "additionalProperties": {"$ref": "#/$defs/parameter"}
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]+\\.(corners|size|centre|radius|centreline|at)$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/parameter"
+          }
         },
         "heading": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["bearingDeg", "sigmaDeg"],
-          "properties": {"bearingDeg": {"type": "number"}, "sigmaDeg": {"type": "number", "exclusiveMinimum": 0}}
+          "required": [
+            "bearingDeg",
+            "sigmaDeg"
+          ],
+          "properties": {
+            "bearingDeg": {
+              "type": "number"
+            },
+            "sigmaDeg": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
         },
         "clock": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["offsetS", "sigmaS"],
-          "properties": {"offsetS": {"type": "number"}, "sigmaS": {"type": "number", "exclusiveMinimum": 0}}
+          "required": [
+            "offsetS",
+            "sigmaS"
+          ],
+          "properties": {
+            "offsetS": {
+              "type": "number"
+            },
+            "sigmaS": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
         },
         "scale": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["reference", "residual", "unit"],
+          "required": [
+            "reference",
+            "residual",
+            "unit"
+          ],
           "properties": {
-            "reference": {"type": "string", "enum": ["tape", "figure"]},
-            "residual": {"type": "number"},
-            "unit": {"type": "string", "enum": ["m"]}
+            "reference": {
+              "type": "string",
+              "enum": [
+                "tape",
+                "figure"
+              ]
+            },
+            "residual": {
+              "type": "number"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "m"
+              ]
+            }
           }
         },
         "solve": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cost", "iterations", "converged"],
+          "required": [
+            "cost",
+            "iterations",
+            "converged"
+          ],
           "properties": {
-            "cost": {"type": "number", "minimum": 0},
-            "iterations": {"type": "integer", "minimum": 0},
-            "converged": {"type": "boolean"}
+            "cost": {
+              "type": "number",
+              "minimum": 0
+            },
+            "iterations": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "converged": {
+              "type": "boolean"
+            }
           }
         },
-        "families": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/family"}},
-        "unused": {"type": "array", "items": {"$ref": "#/$defs/unused"}}
-      }
+        "families": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/family"
+          }
+        },
+        "unused": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unused"
+          }
+        },
+        "sigmas": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sigma"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version": {
+                "const": "1.1"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sigmas"
+            ]
+          }
+        }
+      ]
+    },
+    "sigma": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "kind",
+        "from"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "person",
+            "agent",
+            "detector",
+            "snap"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sky",
+            "ground",
+            "shadow",
+            "body",
+            "contact",
+            "point",
+            "any"
+          ]
+        },
+        "photos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "sigmaLinePx": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sigmaPointPx": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "from": {
+          "type": "string",
+          "enum": [
+            "calibration",
+            "agent"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "sigmaLinePx"
+          ]
+        },
+        {
+          "required": [
+            "sigmaPointPx"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "from": {
+                "const": "agent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      ]
     }
   }
 }

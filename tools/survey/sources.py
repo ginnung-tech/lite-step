@@ -27,8 +27,14 @@ too little or on a test seed) or ``set`` (stated, not measured). Only ``measured
 The snap's per-point figures live in ``snap_calibration.json`` (``calibrate_snap.py``); this file names the length
 and the status, and ``load`` fills each kind from there, so the two never disagree.
 
-Two rules are checked on loading (decided 2026-12-13): there is one ``agent`` entry for all models and one ``person``
-entry for all people, and the agent's ``sigmaLinePx`` and ``sigmaPointPx`` lie above the person's for every kind.
+**These are defaults, and the agent sets the sigmas, for now** (spec D4, decided 2026-12-13: the agent's task is to
+model the model, not to pass a statistical exam). The tools use this file's figures when the agent gives none; the
+agent may override any of them with a one-line reason, in one table (``check_sigmas``; the result's ``sigmas``,
+factortest-result 1.1). Each factor records where its sigma came from (``sigmaFrom``: ``calibration`` or ``agent``,
+and the reason); an agent-set sigma makes it ``uncalibrated``. One rule holds, and the factor builder checks it
+(``resolve``), not the loading: a sigma for pixels the agent placed or its own code found (``agent``,
+``detector``) lies above the one a person's lines of that kind get. The snap is exempt: it is a fixed, calibrated
+tool. There is one ``agent`` entry for all models and one ``person`` entry for all people.
 
 ``line_statistics`` turns lines of signed errors against a truth into these fields; ``calibrate_sources.py`` (a
 source's traces against a render set) and ``calibrate_snap.py`` (the snap) both use it.
@@ -44,6 +50,13 @@ import numpy as np
 CALIBRATION = Path(__file__).with_name("source_calibration.json")
 SNAP_CALIBRATION = Path(__file__).with_name("snap_calibration.json")
 SOURCES = ("person", "agent", "snap")
+#: who may name a sigma in the agent's table (a detector has no defaults here: its sigma is always the agent's)
+SIGMA_SOURCES = ("person", "agent", "detector", "snap")
+#: sources whose sigma must lie above a person's of the same kind (D4)
+ABOVE_PERSON = ("agent", "detector")
+#: what a sigma in the table applies to: a kind of edge, a typed point, or every kind
+SIGMA_KINDS = ("sky", "ground", "shadow", "body", "contact", "point", "any")
+SIGMA_FROM = ("calibration", "agent")
 #: the kinds of edge a source is calibrated for (``unsure`` is never measured)
 MEASURED_KINDS = ("sky", "ground", "shadow", "body", "contact")
 STATUSES = ("measured", "provisional", "set")
@@ -109,13 +122,6 @@ def check(doc: dict, snap_cal: dict | None = None) -> dict:
                 raise ValueError(f"source_calibration {name}: no figures for the kinds {missing}")
         out["sources"][name] = {**{k: v for k, v in s.items() if k != "kinds"},
                                 "kinds": {k: _check_entry(name, k, e) for k, e in kinds.items()}}
-    person, agent = out["sources"]["person"]["kinds"], out["sources"]["agent"]["kinds"]
-    for k in MEASURED_KINDS:
-        for f in ("sigmaLinePx", "sigmaPointPx"):
-            if agent[k][f] <= person[k][f]:
-                raise ValueError(f"source_calibration: the agent's {f} for {k} ({agent[k][f]}) is at or below the "
-                                 f"person's ({person[k][f]}). An agent's line counts less than a person's until a "
-                                 "measurement says otherwise (spec D4)")
     return out
 
 
@@ -145,6 +151,108 @@ def entry(source: str, kind: str, cal: dict | None = None) -> dict:
         e["basis"] += "; sigmaLinePx not measured, its point sigma taken"
         e["factorKind"] = "uncalibrated"
     return e
+
+
+# -- the agent's sigmas (D4) -------------------------------------------------------------------------------------
+
+def check_sigmas(table) -> list[dict]:
+    """The agent's sigma table (the result's ``sigmas``, factortest-result 1.1), checked: each row a ``source``
+    (``SIGMA_SOURCES``), a ``kind`` (``SIGMA_KINDS``), optional ``photos``, ``sigmaLinePx`` and/or
+    ``sigmaPointPx``, ``from`` (``calibration`` or ``agent``) and, from the agent, a ``reason``. ``ValueError``
+    otherwise; an override with no reason is refused."""
+    if table is None:
+        return []
+    if not isinstance(table, list):
+        raise ValueError("sigmas: a list of rows")
+    out = []
+    for i, r in enumerate(table):
+        w = f"sigmas[{i}]"
+        if not isinstance(r, dict):
+            raise ValueError(f"{w}: an object")
+        extra = set(r) - {"source", "kind", "photos", "sigmaLinePx", "sigmaPointPx", "from", "reason"}
+        if extra:
+            raise ValueError(f"{w}: {sorted(extra)} not fields of a sigma")
+        if r.get("source") not in SIGMA_SOURCES:
+            raise ValueError(f"{w}.source: one of {SIGMA_SOURCES}, not {r.get('source')!r}")
+        if r.get("kind") not in SIGMA_KINDS:
+            raise ValueError(f"{w}.kind: one of {SIGMA_KINDS}, not {r.get('kind')!r}")
+        if r.get("from", "agent") not in SIGMA_FROM:
+            raise ValueError(f"{w}.from: one of {SIGMA_FROM}")
+        if "sigmaLinePx" not in r and "sigmaPointPx" not in r:
+            raise ValueError(f"{w}: sigmaLinePx, sigmaPointPx or both")
+        row = {"source": r["source"], "kind": r["kind"], "from": r.get("from", "agent")}
+        for f in ("sigmaLinePx", "sigmaPointPx"):
+            if f in r:
+                row[f] = _num(r[f], f"{w}.{f}", positive=True)
+        if "photos" in r:
+            if not (isinstance(r["photos"], list) and r["photos"] and all(isinstance(x, str) and x for x in r["photos"])):
+                raise ValueError(f"{w}.photos: a list of photo ids")
+            row["photos"] = list(r["photos"])
+        if row["from"] == "agent":
+            reason = r.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"{w}: a sigma the agent sets carries its reason (one line: why this figure)")
+            row["reason"] = reason.strip()
+        out.append(row)
+    return out
+
+
+def pick(table: list[dict] | None, source: str, kind: str, photo: str | None = None) -> dict | None:
+    """The agent's row for ``source`` on ``kind`` in ``photo``: one naming the photo before one for every photo,
+    one naming the kind before ``any``. None when the table has none (the defaults stand)."""
+    best, rank = None, -1
+    for r in check_sigmas(table):
+        if r["source"] != source or r["kind"] not in (kind, "any"):
+            continue
+        if "photos" in r and photo not in r["photos"]:
+            continue
+        k = 2 * ("photos" in r) + (r["kind"] == kind)
+        if k > rank:
+            best, rank = r, k
+    return best
+
+
+def resolve(source: str, kind: str, cal: dict | None = None, *, sigma: dict | None = None,
+            sigma_reason: str | None = None) -> dict:
+    """The figures a factor of ``source`` on ``kind`` is built with: the defaults (``entry``), with the agent's
+    ``sigma`` (``{"sigmaPointPx", "sigmaLinePx"}``, either or both) over them. Adds ``sigmaFrom`` (``calibration``
+    or ``agent``) and, from the agent, ``sigmaReason``; an agent-set sigma makes the factor ``uncalibrated``.
+    Refused (``ValueError``): an override with no reason, and a sigma for ``agent`` or ``detector`` at or below the
+    one a person's lines of the kind get (D4; the snap is exempt). A ``detector`` has no defaults: it needs both."""
+    cal = load() if cal is None else cal
+    sigma = {k: v for k, v in (sigma or {}).items() if k in ("sigmaPointPx", "sigmaLinePx") and v is not None}
+    if source == "detector":
+        if set(sigma) != {"sigmaPointPx", "sigmaLinePx"}:
+            raise ValueError("a detector has no default sigma: give sigmaPointPx and sigmaLinePx, with a reason")
+        e = dict(entry("agent", kind, cal))
+        e.update(source="detector", status="set", basis="the agent's, for a detector")
+    else:
+        e = dict(entry(source, kind, cal))
+    e["sigmaFrom"] = "calibration"
+    if sigma:
+        if not isinstance(sigma_reason, str) or not sigma_reason.strip():
+            raise ValueError(f"a sigma set for {source}/{kind} ({sigma}) needs its reason (one line: why this figure)")
+        e.update({k: _num(v, f"{source}/{kind} {k}", positive=True) for k, v in sigma.items()})
+        e.update(sigmaFrom="agent", sigmaReason=sigma_reason.strip(), factorKind="uncalibrated",
+                 basis=f"set by the agent: {sigma_reason.strip()}")
+    if source in ABOVE_PERSON and kind in MEASURED_KINDS:
+        person = entry("person", kind, cal)
+        for f in ("sigmaPointPx", "sigmaLinePx"):
+            if e[f] <= person[f]:
+                raise ValueError(f"{source}/{kind}: {f} {e[f]:g} is at or below a person's ({person[f]:g}). Pixels "
+                                 "the agent placed or its own code found count less than a person's line (spec D4)")
+    return e
+
+
+def as_result_row(e: dict, photos: list[str] | None = None) -> dict:
+    """One row of the result's ``sigmas`` table for figures ``resolve`` gave."""
+    row = {"source": e["source"], "kind": e["edgeKind"], "sigmaLinePx": round(float(e["sigmaLinePx"]), 4),
+           "sigmaPointPx": round(float(e["sigmaPointPx"]), 4), "from": e["sigmaFrom"]}
+    if photos:
+        row["photos"] = list(photos)
+    if e["sigmaFrom"] == "agent":
+        row["reason"] = e["sigmaReason"]
+    return row
 
 
 def point_sigma(source: str, kind: str, cal: dict | None = None) -> float:

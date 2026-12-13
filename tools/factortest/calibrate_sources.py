@@ -18,7 +18,7 @@ The result is merged into ``tools/survey/source_calibration.json`` (``--out``): 
 ``status: measured`` (``provisional`` with fewer than ``MIN_LINES`` lines), its figures per kind, ``from`` (the
 render sets) and, for the agent, ``by`` (the model the lines came from, ``--by`` or the stretches' own ``by``; take
 the second-best model in use, not the best). A kind with too few lines keeps its old figures. The file is checked
-as it is loaded before it is written: an agent at or below the person is refused, not written.
+as it is loaded before it is written. These figures are the tools' defaults; the agent may set its own (spec D4).
 """
 from __future__ import annotations
 
