@@ -7,6 +7,7 @@ name: factorgraph-tests
 on:
   pull_request:
     paths: ["tools/factorgraph/**", "tools/factortest/**", "lite_step/tests/test_tools_factorgraph.py",
+            "lite_step/tests/test_tools_factortest_*.py", "lite_step/tests/fixtures/factortest-result/**",
             "tools/requirements-factorgraph.*", "requirements.txt",
             ".github/workflows/factorgraph-tests.yml"]
   push:
@@ -44,4 +45,4 @@ jobs:
       - name: Run
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest lite_step/tests/test_tools_factorgraph.py -q -p no:cacheprovider
+        run: python -m pytest lite_step/tests/test_tools_factorgraph.py lite_step/tests/test_tools_factortest_score.py -q -p no:cacheprovider

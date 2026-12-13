@@ -268,17 +268,22 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--seed", type=int, default=0)
     rv = sub.add_parser("review", help="the rubber-ducky review of one run")
     rv.add_argument("run_dir", type=Path)
-    so = sub.add_parser("score", help="an outside agent's L5 result against the truth (surface both ways, cameras)")
+    so = sub.add_parser("score", help="a run's result (factortest-result 1.0) against the truth, any level")
     so.add_argument("--truth", type=Path, required=True, help="the render set (scene.json, cameras.json)")
-    so.add_argument("--result", type=Path, required=True, help="the agent's result.json")
-    so.add_argument("--ifc", type=Path, required=True, help="the agent's resulting model")
+    so.add_argument("--result", type=Path, required=True, help="the run's result.json")
+    so.add_argument("--ifc", type=Path, help="the run's resulting model: the tube's surface both ways")
+    so.add_argument("--traces", type=Path, help="the run's traces (default: traces/ beside the result)")
     so.add_argument("--out", type=Path, help="write the score here (JSON)")
     ap_args = ap.parse_args(argv)
     if ap_args.cmd == "review":
         return _review(ap_args.run_dir)
     if ap_args.cmd == "score":
         from tools.factortest import score as SC
-        r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc)
+        try:
+            r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc, traces=ap_args.traces)
+        except SC.ResultError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 2
         text = json.dumps(r, indent=1)
         if ap_args.out:
             SC.out_file(ap_args.out).write_text(text, encoding="utf-8")
