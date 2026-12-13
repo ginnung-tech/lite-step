@@ -340,6 +340,33 @@ class Plots(unittest.TestCase):
         self.assertEqual(sum(1 for n in three if n["kind"] == "circle" and "screen" in n["at"]), 3)
         self.assertEqual([n["kind"] for n in review._box_plot_on_screen([], 0.2)], ["callout"])
 
+    def test_the_figures_texts_stay_on_the_picture_and_never_overlap(self):
+        from tools.factorgraph import review
+        cases = [([0.05, 0.4, 0.1, 0.38, 0.12, 0.39, 0.37, 0.08, 2.5], None, "m{}c0"),
+                 ([0.3, 0.31, 0.32, 0.33, 0.34, 0.35], 0.34, "tower-north-east-top-{}"),
+                 ([5.0, 4.9, 4.8, 4.7, 0.1], 4.95, "p{}"),
+                 ([1.0, 1.0, 1.0, 1.0, 1.0], 0.01, "edge-point-{}")]
+        for errs, gate, name in cases:
+            items = [{"point": name.format(i), "world": [float(i), 1.0, 2.0], "err": e} for i, e in enumerate(errs)]
+            notes, _ = review.residual_figure(items, gate, what="edge point")
+            boxes = [review.callout_box(n["text"], *n["at"]["screen"]) for n in notes if n["kind"] == "callout"]
+            for b in boxes:
+                self.assertTrue(0.0 <= b[0] and b[2] <= 1.0 and 0.0 <= b[1] and b[3] <= 1.0, (name, b))
+            for i, a in enumerate(boxes):
+                for b in boxes[i + 1:]:
+                    apart = a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+                    self.assertTrue(apart, (name, a, b))
+
+    def test_only_a_point_beyond_the_gate_or_the_needle_is_drawn_in_the_warning_colour(self):
+        from tools.factorgraph import review
+        errs = [0.30, 0.31, 0.32, 0.33, 0.29, 0.30, 0.31, 0.9]
+        items = [{"point": f"p{i}", "world": [float(i), 1.0, 2.0], "err": e} for i, e in enumerate(errs)]
+        notes, _ = review.residual_figure(items, 0.5)
+        tone = {tuple(n["at"]["world"]): n["tone"] for n in notes if n["kind"] == "circle" and "world" in n["at"]}
+        self.assertEqual(tone[(7.0, 1.0, 2.0)], "warning", "0.9 px is beyond the 0.5 px gate")
+        self.assertEqual({v for k, v in tone.items() if k != (7.0, 1.0, 2.0)}, {"neutral"},
+                         "ranked but ordinary: not a warning")
+
     def test_every_leader_ends_at_a_ring_of_its_own_colour_and_the_figure_is_one_sided(self):
         from tools.factorgraph import review
         errs = [0.05, 0.4, 0.1, 0.38, 0.12, 0.39, 0.37, 0.08, 2.5]

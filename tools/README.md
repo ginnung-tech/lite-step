@@ -235,7 +235,9 @@ python -m tools.survey scene --workdir . --id balcony-depth-r12 --spec survey/sc
 A viewer (the Ginnung native app) draws these; it prepares nothing itself. So the preparation happens here.
 
 - **`layer`** writes `model/layers/<id>/`: the cloud as tiles a viewer can draw at once, the frames as thumbnails with their
-  cameras, and `layer.json` with the alignment. The PLY is in the reconstruction's own frame (x y z; `red green blue`,
+  cameras (one `frames-<n>.json` and one `frames` item per picture: Datum shows a whole item when a view looks
+  through one of its frames, so a shared item drew the other cameras across the photo), and `layer.json` with the
+  alignment. The PLY is in the reconstruction's own frame (x y z; `red green blue`,
   `deviation_mm` and `confidence` are taken along when it has them). `--align` is the same file `cameras` takes, and its gate
   is recorded: a failed gate still writes the layer, and the viewer shows it as not aligned.
   - **Tiles:** an octree, each level adding points to the ones above, every tile at most 65,536 points, positions as 16-bit
@@ -547,7 +549,7 @@ Tests: `test_tools_survey_skyline.py`.
 | --- | --- |
 | `scene` | the model as triangles per element (ifcopenshell), with the aggregation tree; cached |
 | `raycast` | the ID buffer and depth through any survey camera (Embree ray casting via embreex, or Open3D; without either, a slower pure-NumPy caster, logged as a warning); sections by depth range |
-| `live` | the survey's drones in the person's open Datum app (port 8765): one per picture, flown to the newest camera `look` sensed for it (at most every 0.1 s; `live.stop(view)` in a `finally` sends the last); only for showing, `LITE_STEP_LIVE_VIEW=0` turns it off |
+| `live` | the survey's drones in the person's open Datum app (port 8765): one per picture, flown to the newest camera `look` sensed for it (at most every 0.1 s; `live.stop(view)` in a `finally` sends the last); only for showing; the fixed commands (`add`, `answer`, `camera`, `cameras`) start it only with `--live`, never unasked, and `LITE_STEP_LIVE_VIEW=0` turns it off everywhere |
 | `sensor` | the seam every measuring tool senses through: `open_sensor(ifc, "auto" \| "datum" \| "raycast")` gives `render(camera)`, `render_many(cameras)` and the element table (`scene`: elements, parents, `group_of`, `bounds_of`); `elements_in_view` / `write_elements_in_view` (what a frame shows, closest first); `look(seeing, cam, label=)` / `look_many` / `bounds`: how every gate, fit and search renders (`seeing` is a sensor or a `Scene`; watchers hear each camera sensed) |
 | `parity` | the ray caster against Datum on the same cameras, per pixel by GlobalId |
 
@@ -600,7 +602,9 @@ to them:
 - a value that moves beyond the two readings' uncertainty (`sqrt(a^2 + b^2)`) has a `changes` entry for this
   round;
 - the round and request are the counted ones, and the last round is `converged` or `ask`;
-- a request's first round, and a round on the same model as the last, report `previousCheck: not_checked`;
+- a request's first round, and a round on the same model as the last, report `previousCheck: not_checked`,
+  unless they decide `converged`: that reports `passed` with the check measured this round, in any round, so a
+  model that already meets the plan converges at once;
 - an instruction carries `checkSpec`, and a reported check or `converged` carries `checkResult`: a number
   measured on the person's own pictures (never a viewer screenshot, text or an illustration), each with a
   passed camera, its `output` a file under `survey/` written this round. While `sources.json` holds no picture

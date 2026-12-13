@@ -39,6 +39,17 @@ def _survey_camera(R, c, K, w, h) -> dict:
 
 TRACED = 4
 VIEW_NOTES = 200   # tools/duck: a view holds at most 200 notes
+#: How large a callout's text is on the slide, as a share of the screen: Datum writes a callout at 1.3 times its
+#: text size (18 px, 26 px in the sketch look; ginnung-native engine/ui/overlay_layer.gd), baseline at the anchor,
+#: left-aligned. Measured on the 1920 x 1080 slide at the sketch size (34 px), the larger: a character is at most
+#: 0.0105 of the width, a line 0.045 of the height (ascent 0.034 above the baseline). The figure is laid out with
+#: these, so no two of its texts overlap and none runs off the picture.
+CALLOUT_CHAR, CALLOUT_LINE, CALLOUT_ASCENT, SCREEN_MARGIN = 0.0105, 0.045, 0.034, 0.01
+
+
+def callout_box(text: str, x: float, y: float) -> tuple[float, float, float, float]:
+    """The screen box (x0, y0, x1, y1) a callout's text takes, anchored at (x, y) (its baseline's left end)."""
+    return x, y - CALLOUT_ASCENT, x + len(text) * CALLOUT_CHAR, y + CALLOUT_LINE - CALLOUT_ASCENT
 
 
 def _corners_that_fit(items: list[dict], plot_notes: int) -> list[dict]:
@@ -70,7 +81,13 @@ def residual_figure(items: list[dict], gate_px: float | None, *, what: str = "co
     if t is None:
         return [note(f"no residuals of a {what} in this photo", screen=(0.7, 0.1))], set()
     top = plots._nice_top(max(t["max"], gate_px or 0.0))
-    x, half, y0, y1 = 0.92, 0.008, 0.85, 0.25
+    worst = sorted(items, key=lambda i: abs(float(i["err"])), reverse=True)[:traced]
+    labels = [f"{it['point']} {abs(float(it['err'])):.2f}" for it in worst]
+    # the needle stands far enough from the right edge for its widest label to fit beside it
+    widest = max((len(s) for s in labels), default=0) * CALLOUT_CHAR
+    x, half = min(0.92, 1.0 - SCREEN_MARGIN - 0.012 - widest), 0.008
+    y0 = 0.85
+    y1 = y0 - 0.6
 
     def y(v: float) -> float:
         return y0 - (y0 - y1) * min(max(v / top, 0.0), 1.0)
@@ -78,26 +95,43 @@ def residual_figure(items: list[dict], gate_px: float | None, *, what: str = "co
     def seg(a, b, tone="neutral"):
         return line(P(*a), P(*b), tone=tone)
 
-    out = [note(f"residual per {what}, px (n={t['n']})", screen=(x - 0.07, y1 - 0.06)),
-           note("needle 0 to the largest ordinary value; ticks: median, 75 %", screen=(x - 0.07, y1 - 0.035)),
-           note(f"{top:g}", screen=(x - 0.04, y1)), note("0", screen=(x - 0.04, y0)),
-           seg((x - half, y0), (x + half, y0)),
-           seg((x, y0), (x, y(t["high"]))),
-           seg((x - half, y(t["q3"])), (x + half, y(t["q3"]))),
-           seg((x - 1.5 * half, y(t["median"])), (x + 1.5 * half, y(t["median"])), tone="load")]
+    def left_of(text: str, gap: float = 0.015) -> float:       # a text that ends ``gap`` left of the needle
+        return max(SCREEN_MARGIN, x - gap - len(text) * CALLOUT_CHAR)
+
+    def fit_right(text: str, at: float) -> float:              # a text that starts at ``at`` unless it would run off
+        return max(SCREEN_MARGIN, min(at, 1.0 - SCREEN_MARGIN - len(text) * CALLOUT_CHAR))
+
+    head = [f"residual per {what}, px (n={t['n']})", "needle: 0 to the largest ordinary value",
+            "ticks: median, 75 %"]
+    out = [note(h, screen=(fit_right(h, x - 0.07), y1 - (len(head) - k) * CALLOUT_LINE - 0.01))
+           for k, h in enumerate(head)]
+    out += [note(f"{top:g}", screen=(left_of(f"{top:g}"), y1 + 0.012)), note("0", screen=(left_of("0"), y0 + 0.012)),
+            seg((x - half, y0), (x + half, y0)),
+            seg((x, y0), (x, y(t["high"]))),
+            seg((x - half, y(t["q3"])), (x + half, y(t["q3"]))),
+            seg((x - 1.5 * half, y(t["median"])), (x + 1.5 * half, y(t["median"])), tone="load")]
     out += [seg((x - half / 2, y(v)), (x + half / 2, y(v))) for v in t["outliers"][:40]]
     if gate_px is not None:
+        text = f"99% gate {gate_px:.2f}"
+        # beside its tick, left of the needle, clear of the top and 0 labels
+        gy = min(max(y(gate_px) + 0.012, y1 + 0.012 + CALLOUT_LINE), y0 + 0.012 - CALLOUT_LINE)
         out += [seg((x - 0.018, y(gate_px)), (x + 0.018, y(gate_px)), tone="warning"),
-                note(f"99% gate {gate_px:.2f}", screen=(x - 0.09, y(gate_px)), tone="warning")]
-    worst = sorted(items, key=lambda i: abs(float(i["err"])), reverse=True)[:traced]
-    label_y = -1.0
+                note(text, screen=(left_of(text, 0.022), gy), tone="warning")]
+    # a column of labels right of the needle, a line apart, kept on the picture
+    ys, prev = [], -1.0
     for it in worst:
+        prev = max(y(abs(float(it["err"]))) + 0.012, prev + CALLOUT_LINE)
+        ys.append(prev)
+    over = (ys[-1] + CALLOUT_LINE - CALLOUT_ASCENT) - (1.0 - SCREEN_MARGIN) if ys else 0.0
+    ys = [v - max(over, 0.0) for v in ys]
+    for it, text, ly in zip(worst, labels, ys):
         e = abs(float(it["err"]))
-        label_y = max(y(e), label_y + 0.035)        # a column of labels, never on top of each other
-        out += [circle(screen=(x, y(e)), tone="warning"),
-                line(P(x, y(e)), at(world=it["world"]), tone="warning"),
-                circle(world=it["world"], tone="warning"),
-                note(f"{it['point']} {e:.2f}", screen=(x + 0.012, label_y), tone="warning")]
+        # the warning colour is for what is out of the ordinary: beyond the gate, or beyond the needle's reach
+        tone = "warning" if (gate_px is not None and e > gate_px) or e > t["high"] else "neutral"
+        out += [circle(screen=(x, y(e)), tone=tone),
+                line(P(x, y(e)), at(world=it["world"]), tone=tone),
+                circle(world=it["world"], tone=tone),
+                note(text, screen=(x + 0.012, ly), tone=tone)]
     return out, {it["point"] for it in worst}
 
 

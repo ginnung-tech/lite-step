@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+LIVE_HELP = ("show where the survey looks in the open Datum app (port 8765, a drone per picture); "
+             "off unless asked")
 SENSOR_HELP = "what senses the model: Datum when one is chosen (`lite-step datum setup`), else the ray caster"
 
 
@@ -49,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--points", help="a JSON list of control points [{px, world, by}] (four or more)")
     add.add_argument("--model", default="output.ifc", help="the model to fit against (relative to the workdir)")
     add.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
+    add.add_argument("--live", action="store_true", help=LIVE_HELP)
     add.add_argument("--illustrative", action="store_true")
     add.add_argument("--topic", help="the issue (BCF topic guid) the picture came with: its question names it")
     add.add_argument("--view", help="a drawing's view: south (the south face, looking north), north, east, west, "
@@ -68,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--frames", help="these image names instead (comma-separated)")
     rec.add_argument("--model", default="output.ifc")
     rec.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
+    rec.add_argument("--live", action="store_true", help=LIVE_HELP)
     rec.add_argument("--title", default="reconstruction")
     dep = sub.add_parser("depth", help="per element, how far the model lies in front of or behind a "
                                        "reconstruction's depth map, through that frame's camera")
@@ -99,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                      "(answer.camera, survey 1.8) is frozen through the gate")
     ans.add_argument("--model", default="output.ifc", help="the model the gate checks a Datum camera against")
     ans.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
+    ans.add_argument("--live", action="store_true", help=LIVE_HELP)
     cam = sub.add_parser("camera", help="freeze a camera your own script solved (a refined pose) through the gate, as "
                          "method registration; a pose kept anywhere else is a draft nothing reads")
     cam.add_argument("--workdir", default=".")
@@ -109,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
     cam.add_argument("--model", default="output.ifc")
     cam.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
+    cam.add_argument("--live", action="store_true", help=LIVE_HELP)
     ans.add_argument("--words")
     idx = sub.add_parser("index", help="write survey/index.json (last, after the files are kept)")
     idx.add_argument("--workdir", default=".")
@@ -242,14 +248,15 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     from . import live
 
-    view = live.start() if args.cmd in _SENSING else None
+    view = live.start() if args.cmd in _SENSING and getattr(args, "live", False) else None
     try:
         return _dispatch(args)
     finally:
         live.stop(view)
 
 
-#: the commands that sense the model, so the open Datum app is shown where they look (`live.py`)
+#: the commands that sense the model; with ``--live`` the open Datum app is shown where they look (`live.py`).
+#: Never unasked: a run in a sandbox, or one that must not touch the person's window, never probes the port.
 _SENSING = ("add", "answer", "camera", "cameras")
 
 
@@ -405,12 +412,12 @@ def _answer(args) -> int:
 
 
 def _camera(args) -> int:
-    from .intake import confined, gate_camera
+    from .intake import gate_camera
 
     try:
         wd = Path(args.workdir)
-        camd = json.loads(confined(wd, args.camera).read_text(encoding="utf-8"))
-        seed = json.loads(confined(wd, args.seed).read_text(encoding="utf-8"))
+        camd = json.loads(given(wd, args.camera).read_text(encoding="utf-8"))
+        seed = json.loads(given(wd, args.seed).read_text(encoding="utf-8"))
         with _eyes(args) as seeing:
             entry = gate_camera(wd, args.source, camd, seeing, method="registration", now=_now(),
                                 reason=args.reason, model_version=args.model_version, seed=seed)
@@ -423,11 +430,11 @@ def _camera(args) -> int:
 
 
 def _partials(args) -> int:
-    from .intake import add_partials, confined, write_photo_ink
+    from .intake import add_partials, write_photo_ink
 
     try:
         if args.cmd == "partials":
-            parts = json.loads(confined(args.workdir, args.parts).read_text(encoding="utf-8"))
+            parts = json.loads(given(args.workdir, args.parts).read_text(encoding="utf-8"))
             out = add_partials(args.workdir, args.source, parts, camera_version=args.camera_version)
             print(json.dumps({"shots": [s["id"] for s in out]}))
         else:
@@ -479,14 +486,13 @@ def _plan(args) -> int:
 def _cameras(args) -> int:
     """Prints the alignment and one line per frame taken in. Exit 0 aligned, 1 the alignment failed its gate (the
     frames are kept, their cameras recorded as failed), 2 could not run (the message says what is missing)."""
-    from .intake import confined
     from .recon import ReconError, import_frames, read_colmap, read_transforms
 
     wd = Path(args.workdir).resolve()
     try:
-        frames = read_colmap(confined(wd, args.colmap)) if args.colmap else read_transforms(confined(wd, args.transforms))
-        align = json.loads(confined(wd, args.align).read_text(encoding="utf-8")) if args.align else None
-        model = confined(wd, args.model)
+        frames = read_colmap(given(wd, args.colmap)) if args.colmap else read_transforms(given(wd, args.transforms))
+        align = json.loads(given(wd, args.align).read_text(encoding="utf-8")) if args.align else None
+        model = given(wd, args.model)
         names = [s.strip() for s in args.frames.split(",")] if args.frames else None
         if model.exists():
             with _eyes(args, model) as scene:
@@ -556,11 +562,11 @@ def _shape(args) -> int:
 def _eyes(args, model: Path | None = None):
     """The model a gate checks a camera against (`--model`, inside the workdir), as a sensor: Datum's `sense`
     when one is chosen, else the ray caster (tessellated once per IFC); `--sensor` / $LITE_STEP_SENSOR choose."""
-    from .intake import IntakeError, confined
+    from .intake import IntakeError
     from .sensor import SensorError, open_sensor
 
     wd = Path(args.workdir)
-    model = model if model is not None else confined(wd, args.model)
+    model = model if model is not None else given(wd, args.model)
     if not model.exists():
         raise IntakeError(f"no model at {args.model}: a camera is checked against the model it lines up")
     try:
@@ -577,16 +583,36 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def given(workdir, value) -> Path:
+    """A path given on the command line, inside the working directory. Read as the person wrote it: under the
+    working directory when it is there, else from the folder the command runs in when that lands inside the
+    working directory (``--workdir handoff/L1 --picture handoff/L1/photos/p.png`` is the one picture, not
+    ``handoff/L1/handoff/L1/...``). Refused when it leaves the working directory."""
+    from .intake import IntakeError, confined
+    root = Path(workdir).resolve()
+    p = Path(value)
+    if not p.is_absolute() and not (root / p).exists():
+        here = (Path.cwd() / p).resolve()
+        if here.is_relative_to(root):
+            return here
+    try:
+        return confined(root, p)
+    except IntakeError:
+        raise IntakeError(f"{value} is outside {root.name}/ (paths are read under the working directory, "
+                          "or from here when that lands inside it)") from None
+
+
+
 def _add(args) -> int:
     """One picture in; prints the intake's answer for it (the host's SurveyIntakeResult, one source).
 
     Every path is inside the working directory: the picture, the viewpoint, the points and the model."""
-    from .intake import add_source, confined
+    from .intake import add_source
 
     wd = Path(args.workdir).resolve()
     now = _now()
     try:
-        picture = confined(wd, args.picture)
+        picture = given(wd, args.picture)
         if args.crop:
             from .intake import crop_picture
 
@@ -594,7 +620,7 @@ def _add(args) -> int:
             if len(box) != 4:
                 raise ValueError(f"--crop {args.crop!r}: four integers x0,y0,x1,y1")
             picture = crop_picture(wd, picture, box)
-        cam =_viewer_camera(confined(wd, args.bcfv), picture) if args.bcfv else None
+        cam =_viewer_camera(given(wd, args.bcfv), picture) if args.bcfv else None
         src = add_source(wd, picture, kind=args.kind, title=args.title, now=now, convention=args.convention,
                          origin=args.origin, added_by=args.by, source_id=args.source_id, viewer_camera=cam,
                          illustrative=args.illustrative)
@@ -619,17 +645,17 @@ def _viewer_camera(bcfv: Path, picture: Path) -> dict:
 
 def _parity(args) -> int:
     from . import parity
-    from .intake import IntakeError, confined
+    from .intake import IntakeError
 
     w, h = (int(v) for v in args.size.lower().split("x"))
     if bool(args.datum) != bool(args.godot):
         print(json.dumps({"error": "--datum and --godot go together"}))
         return 2
     try:  # every path read or written stays inside the working directory, as in the other commands
-        model = confined(args.workdir, args.model)
-        cams = parity.load_cameras(confined(args.workdir, args.cameras)) if args.cameras else None
-        out = confined(args.workdir, args.out) if args.out else None
-        cache = confined(args.workdir, args.cache_dir) if args.cache_dir else None
+        model = given(args.workdir, args.model)
+        cams = parity.load_cameras(given(args.workdir, args.cameras)) if args.cameras else None
+        out = given(args.workdir, args.out) if args.out else None
+        cache = given(args.workdir, args.cache_dir) if args.cache_dir else None
     except IntakeError as e:
         print(json.dumps({"error": str(e)}))
         return 2
@@ -643,11 +669,11 @@ def _parity(args) -> int:
 
 
 def _fit(wd: Path, src: dict, args, now: str) -> dict:
-    from .intake import ask_align, confined, fit_points, fit_viewer, no_fit
+    from .intake import ask_align, fit_points, fit_viewer, no_fit
 
     if src["kind"] == "text" or src.get("illustrative"):
         return no_fit(wd, src["id"])
-    model = confined(wd, args.model)
+    model = given(wd, args.model)
     if not model.exists():
         # Nothing to line the picture up with, and nothing the person could point at: not a failed fit, and no
         # question (staging 2026-11-26: "mark four points on the model" for a carport not yet built).
@@ -658,7 +684,7 @@ def _fit(wd: Path, src: dict, args, now: str) -> dict:
     with _eyes(args, model) as scene:
         if src["kind"] == "viewer_screenshot":
             return fit_viewer(wd, src["id"], scene, now=now, topic=args.topic)
-        pts = json.loads(confined(wd, args.points).read_text(encoding="utf-8"))
+        pts = json.loads(given(wd, args.points).read_text(encoding="utf-8"))
         if args.view:
             from .intake import fit_points_ortho
 

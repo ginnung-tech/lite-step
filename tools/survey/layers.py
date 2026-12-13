@@ -638,9 +638,14 @@ def world_of(xyz: np.ndarray, transform: dict) -> np.ndarray:
 
 
 def frames_from_survey(workdir: Path, out_dir: Path, source_ids: Optional[Sequence[str]] = None,
-                       limit: Optional[int] = None) -> dict:
+                       limit: Optional[int] = None, *, one_per_frame: bool = False) -> dict:
     """``frames.json`` and thumbnails for the survey's sources that have a passed PERSPECTIVE camera
-    (their latest version). Cameras in ``survey/cameras.json`` are already in the model's frame."""
+    (their latest version). Cameras in ``survey/cameras.json`` are already in the model's frame.
+
+    ``one_per_frame`` (a layer) writes ``frames-<n>.json`` per frame instead, named in the result's ``files``:
+    Datum shows a whole frames item when a view looks through one of its frames, so with every picture in one
+    item the other cameras were drawn across the photo (as ``tools/duck`` found, 2026-12-13). An evidence
+    scene keeps its one ``frames.json`` (its contract names one file)."""
     import cv2
 
     survey = Path(workdir) / "survey"
@@ -680,21 +685,32 @@ def frames_from_survey(workdir: Path, out_dir: Path, source_ids: Optional[Sequen
             break
     doc = {"frames": VERSION, "items": items}
     refuse(check_frames(doc), "frames.json")
-    _write_json(out_dir / "frames.json", doc)
-    return doc
+    if not one_per_frame:
+        _write_json(out_dir / "frames.json", doc)
+        return doc
+    files = []
+    for n, item in enumerate(items, 1):
+        _write_json(out_dir / f"frames-{n}.json", {"frames": VERSION, "items": [item]})
+        files.append(f"frames-{n}.json")
+    for old in sorted(Path(out_dir).glob("frames*.json")):  # a rewrite with fewer frames leaves none behind
+        if old.name not in files and re.fullmatch(r"frames(-\d+)?\.json", old.name):
+            old.unlink()
+    return dict(doc, files=files)
 
 
 def write_layer(out_dir: Path, *, layer_id: str, title: str, source: dict, transform: dict, alignment: dict,
-                model_commit: Optional[str], cloud: Optional[Cloud] = None, frames: bool = False) -> dict:
+                model_commit: Optional[str], cloud: Optional[Cloud] = None,
+                frames: Sequence[str] = ()) -> dict:
     """Write ``layer.json`` under ``out_dir`` (``model/layers/<id>/``), with the cloud as tiles under
-    ``cloud/``. ``frames`` says a ``frames.json`` is already there."""
+    ``cloud/``. ``frames`` names the frames files already there (``frames_from_survey(..., one_per_frame=True)``),
+    one item each."""
     out_dir = Path(out_dir)
     items, report = [], {}
     if cloud is not None:
         report = write_tiles(cloud, out_dir / "cloud")
         items.append({"id": "cloud", "kind": "points", "index": "cloud/points.json"})
-    if frames:
-        items.append({"id": "frames", "kind": "frames", "file": "frames.json"})
+    for n, rel in enumerate(frames, 1):
+        items.append({"id": f"f{n}", "kind": "frames", "file": rel})
     doc = {"layers": VERSION, "id": layer_id, "title": title, "source": source, "transform": transform,
            "alignment": alignment, "modelCommit": model_commit, "items": items}
     refuse(check_layer(doc), "layer.json")
@@ -814,14 +830,13 @@ def main_layer(args: Any, now: str) -> dict:
         # Frames alone: the survey's cameras are already in the model's frame.
         transform = {"scale": 1.0, "rotation": np.eye(3).tolist(), "translation": [0.0, 0.0, 0.0], "to": "ifc", "units": "m"}
         record = {"method": "identity", "gate": {"passed": True, "rmsMm": 0.0, "limitMm": ALIGN_LIMIT_MM}, "points": []}
-    if want_frames:
-        frames_from_survey(workdir, out_dir, frame_ids)
+    frame_files = frames_from_survey(workdir, out_dir, frame_ids, one_per_frame=True)["files"] if want_frames else []
     inputs = []
     if args.points:
         inputs.append({"name": Path(args.points).name, "sha256": _sha(_inside(workdir, args.points).read_bytes())})
     source = {"kind": args.source_kind, "tool": args.tool or "tools.survey layer", "by": args.by, "created": now, "inputs": inputs}
     done = write_layer(out_dir, layer_id=args.id, title=args.title or args.id, source=source, transform=transform,
-                       alignment=record, model_commit=args.model_commit or _head_commit(workdir), cloud=cloud, frames=want_frames)
+                       alignment=record, model_commit=args.model_commit or _head_commit(workdir), cloud=cloud, frames=frame_files)
     return {"layer": str(out_dir / "layer.json"), "points": done["points"], "dropped": done["dropped"],
             "gate": record["gate"], "items": [i["id"] for i in done["layer"]["items"]]}
 

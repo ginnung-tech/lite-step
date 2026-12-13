@@ -320,27 +320,37 @@ def test_frames_come_from_the_surveys_passed_perspective_cameras(workdir, capsys
     picture[:, :, 1] = 120
     cv2.imwrite(str(survey / "sources" / "f1.png"), picture)
     cv2.imwrite(str(survey / "sources" / "plan.png"), picture)
+    cv2.imwrite(str(survey / "sources" / "f2.png"), picture)
     camera = {"kind": "perspective", "viewPoint": [9, 13, 1.7], "direction": [0, 1, 0], "upVector": [0, 0, 1],
               "fieldOfView": 60, "imageW": 1600, "imageH": 900}
     (survey / "sources.json").write_text(json.dumps({"version": "1.1", "sources": [
-        {"id": "f1", "file": "sources/f1.png"}, {"id": "plan", "file": "sources/plan.png"}]}), encoding="utf-8")
+        {"id": "f1", "file": "sources/f1.png"}, {"id": "plan", "file": "sources/plan.png"},
+        {"id": "f2", "file": "sources/f2.png"}]}), encoding="utf-8")
     (survey / "cameras.json").write_text(json.dumps({"version": "1.2", "cameras": [
         {"source": "f1", "version": 1, "gate": "failed", "camera": dict(camera, fieldOfView=20)},
         {"source": "f1", "version": 2, "gate": "passed", "camera": camera},
-        {"source": "plan", "version": 1, "gate": "passed", "camera": {"kind": "ortho"}}]}), encoding="utf-8")
+        {"source": "plan", "version": 1, "gate": "passed", "camera": {"kind": "ortho"}},
+        {"source": "f2", "version": 1, "gate": "passed", "camera": dict(camera, viewPoint=[2, 13, 1.7])}]}),
+        encoding="utf-8")
+    (workdir / "model" / "layers" / "photos").mkdir(parents=True)
+    (workdir / "model" / "layers" / "photos" / "frames.json").write_text("{}", encoding="utf-8")  # an older layer's
     code, out = _run(["layer", "--workdir", str(workdir), "--id", "photos", "--frames", "all", "--source-kind", "photos",
                       "--model-commit", COMMIT], capsys)
     assert code == 0, out
     root = workdir / "model" / "layers" / "photos"
-    frames = json.loads((root / "frames.json").read_text(encoding="utf-8"))
-    assert L.check_frames(frames) is None
-    assert [f["id"] for f in frames["items"]] == ["f1"], "a drawing's ortho camera is not a frame"
-    frame = frames["items"][0]
+    # one frames item per picture: Datum shows a whole item through one of its frames, so a shared item drew the
+    # other cameras across the photo
+    docs = [json.loads((root / f"frames-{n}.json").read_text(encoding="utf-8")) for n in (1, 2)]
+    assert all(L.check_frames(d) is None for d in docs)
+    assert [[f["id"] for f in d["items"]] for d in docs] == [["f1"], ["f2"]], "a drawing's ortho camera is not a frame"
+    assert not (root / "frames.json").exists(), "no item names it any more"
+    frame = docs[0]["items"][0]
     assert frame["camera"]["fieldOfView"] == 60, "the latest PASSED camera"
     assert (frame["w"], frame["h"]) == (1024, 576), "a thumbnail, at most 1024 px on the long side"
     assert (root / frame["image"]).is_file()
     layer = json.loads((root / "layer.json").read_text(encoding="utf-8"))
-    assert [i["kind"] for i in layer["items"]] == ["frames"] and layer["transform"]["scale"] == 1.0
+    assert [(i["kind"], i["file"]) for i in layer["items"]] == [("frames", "frames-1.json"), ("frames", "frames-2.json")]
+    assert L.check_layer(layer) is None and layer["transform"]["scale"] == 1.0
 
 
 def test_a_path_outside_the_working_directory_is_refused(workdir, capsys):
