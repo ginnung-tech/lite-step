@@ -340,7 +340,7 @@ Omitting `carve=` behaves as `"other"` but is not the same statement: an undecla
 
 **A mesh never carves a solid; it carves an earlier mesh.**
 EVERY mesh is carved by the solids sunk into it: terrain, a fill bed, a bare context mesh alike. Tree order does not apply there; every overlapping solid carves it unless exempted.
-Mesh against mesh is the solid rule again: the LATER mesh carves the EARLIER one, `carve="self"` on the later turns the pair round, `carve="none"` keeps both whole. This is THE way to cut one mesh by another, wrapped or bare: `.difference()` on a mesh does not cut outside a `Site`. Each cutter cuts with its AUTHORED shape. A site's meshes count as earliest — the ground stands first, so a mesh footing sunk into terrain takes its pit out of the terrain.
+Mesh against mesh is the solid rule again: the LATER mesh carves the EARLIER one, `carve="self"` on the later turns the pair round, `carve="none"` keeps both whole. This is the way to let one mesh cut another, wrapped or bare. Each cutter cuts with its AUTHORED shape. A site's meshes count as earliest — the ground stands first, so a mesh footing sunk into terrain takes its pit out of the terrain.
 Interlocking parts (log courses crossing at a corner, a woven bond) need ONE parent with the parts added in laying order: a container's whole subtree precedes its next sibling, so parts split over sibling containers cannot alternate.
 The carve is EXACT, so clearance is enough — a deck spanning a valley takes nothing out of the ground beneath it.
 A solid that swallows the whole mesh carves it to nothing, and says so at compile, naming the volume lost.
@@ -382,7 +382,7 @@ Never author a MEANINGFUL hole with `.difference()`: it is a sculpt, so nothing 
 **`.void()` works on every solid and every container.**
 Curved solids (`Sweep` / `Revolve` / `Pipe` / `Bar`) included; on a container the hole lands on every part it overlaps, at any depth, and warns if it overlaps none.
 On a `Site` it is a different verb: it clears the TERRAIN mesh — an uncounted subtraction — and never touches what stands on the site.
-On a bare `Mesh` and on a `Space` it is refused at compile. To cut one mesh by another, let tree order do it (below: the later mesh carves the earlier, `carve="self"` turns the pair round). A mesh's own `.difference()` cuts only a `Site`'s terrain mesh; on a mesh under a storey, bare or in an `Element` wrapper, it cuts nothing and says nothing (compiled 2026-12-13: two overlapping 2 m cubes kept 8 m³ each with `.difference()`, 4 m³ and 8 m³ by tree order).
+On a bare `Mesh` and on a `Space` it is refused at compile. To cut one mesh by another, let tree order do it (below: the later mesh carves the earlier, `carve="self"` turns the pair round). A mesh's own `.difference()` always cuts it: under a storey or a `Site`, bare or in an `Element` wrapper, whatever its `carve=` flag, anchored or placed. `carve="none"` keeps a mesh whole only against OTHER meshes and solids (the inferred carve by tree order), never against a boolean you wrote on it.
 
 **`.opening(unit, along=, up=)` — `.anchor()` for a `Window` / `Door`.**
 Cuts the hole through the host and every part standing in it, then places the unit as the fill. Counted AND filled, measured in the host frame.
