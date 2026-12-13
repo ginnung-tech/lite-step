@@ -8,6 +8,8 @@ along each visible stretch (a vertex every ``VERTEX_PX`` px, each off by ``VERTE
 the true outline is the snap's error for that kind. Per kind it writes the bias (median, + outward from the body), the sigma (1.4826 x the
 median absolute deviation), the share of outliers (beyond 3 sigma) and whether the kind may go into a factor graph
 (``inGraph``: at least ``MIN_POINTS`` points, sigma at most ``MAX_SIGMA_PX``, outliers at most ``MAX_OUTLIERS``).
+Each kind also gets ``sigmaLinePx`` and ``correlationPx`` (``tools.survey.sources.line_statistics``, one line per
+stretch snapped), which ``sources`` reads in place of its own figures for the snap.
 
     python tools/factortest/calibrate_snap.py <render set> [<render set> ...] [--out tools/survey/snap_calibration.json]
 """
@@ -25,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.survey import edges, trace  # noqa: E402
+from tools.survey import edges, sources, trace  # noqa: E402
 from tools.survey.tube import Tube  # noqa: E402
 
 VERTEX_PX, VERTEX_SD_PX, SHIFT_SD_PX = 30.0, 3.0, 2.0
@@ -131,7 +133,7 @@ def along_normal_distance(found: np.ndarray, normal: np.ndarray, curve: np.ndarr
 
 def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
     rng = np.random.default_rng([61_000, seed])
-    errs: dict[str, list[float]] = {}
+    lines: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     per_photo = []
     for rs in render_sets:
         scene = json.loads((rs / "scene.json").read_text(encoding="utf-8"))
@@ -155,13 +157,28 @@ def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
                 # + outward from the body: the trace's normal turned to the true outline's outward normal
                 near = np.argmin(np.linalg.norm(res["found"][ok][:, None, :] - pts[None, :, :], axis=2), axis=1)
                 e = e * np.sign(np.einsum("ij,ij->i", res["normal"][ok], nrm[near]) + 1e-12)
-                e = e[np.isfinite(e)]
-                errs.setdefault(run["kind"], []).extend(e.tolist())
-                counts[run["kind"]] = counts.get(run["kind"], 0) + len(e)
+                finite = np.isfinite(e)
+                lines.setdefault(run["kind"], []).append((res["found"][ok][finite], e[finite]))
+                counts[run["kind"]] = counts.get(run["kind"], 0) + int(finite.sum())
             per_photo.append({"set": rs.name, "photo": cam["id"], "points": counts})
+    return {"method": trace.SNAP_METHOD,
+            "settings": {"bandPx": trace.BAND_PX, "windowPx": trace.WINDOW_PX, "stepPx": trace.STEP_PX,
+                         "maxJumpPx": trace.MAX_JUMP_PX},
+            "simulatedTrace": {"vertexEveryPx": VERTEX_PX, "vertexSdPx": VERTEX_SD_PX, "shiftSdPx": SHIFT_SD_PX},
+            "rule": {"minPoints": MIN_POINTS, "maxSigmaPx": MAX_SIGMA_PX, "maxOutlierShare": MAX_OUTLIERS},
+            "from": [rs.name for rs in render_sets], "kinds": summarise(lines), "perPhoto": per_photo}
+
+
+def summarise(lines: dict[str, list[tuple[np.ndarray, np.ndarray]]]) -> dict:
+    """Per kind, from its lines (one per stretch snapped: the found points, N x 2 px in order, and their signed
+    errors): the point figures of the whole kind, and the line's spread and correlation length
+    (``sources.line_statistics``)."""
     kinds_out = {}
-    for k, e in sorted(errs.items()):
-        e = np.asarray(e)
+    for k, ls in sorted(lines.items()):
+        ls = [(q, e) for q, e in ls if len(e)]
+        if not ls:
+            continue                     # stretches whose every snap failed: the kind stays "never measured"
+        e = np.concatenate([x for _, x in ls])
         bias = float(np.median(e))
         sig = float(1.4826 * np.median(np.abs(e - bias))) if len(e) else float("nan")
         sig = max(sig, 0.1)
@@ -172,15 +189,14 @@ def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
                         "rmsInliersPx": round(float(np.sqrt(np.mean((e[inl] - bias) ** 2))) if inl.any() else float("nan"), 3),
                         "p95AbsPx": round(float(np.percentile(np.abs(e), 95)), 3),
                         "inGraph": bool(len(e) >= MIN_POINTS and sig <= MAX_SIGMA_PX and outl <= MAX_OUTLIERS)}
+        st = sources.line_statistics(ls)
+        for key in ("sigmaLinePx", "correlationPx"):  # unmeasured (one line, no pair): sources keeps its own
+            if st.get(key) is not None:
+                kinds_out[k][key] = st[key]
     for k in trace.KINDS:
         kinds_out.setdefault(k, {"points": 0, "inGraph": False,
                                  "note": "never measured by the calibration" if k != "unsure" else "never measured"})
-    return {"method": trace.SNAP_METHOD,
-            "settings": {"bandPx": trace.BAND_PX, "windowPx": trace.WINDOW_PX, "stepPx": trace.STEP_PX,
-                         "maxJumpPx": trace.MAX_JUMP_PX},
-            "simulatedTrace": {"vertexEveryPx": VERTEX_PX, "vertexSdPx": VERTEX_SD_PX, "shiftSdPx": SHIFT_SD_PX},
-            "rule": {"minPoints": MIN_POINTS, "maxSigmaPx": MAX_SIGMA_PX, "maxOutlierShare": MAX_OUTLIERS},
-            "from": [rs.name for rs in render_sets], "kinds": kinds_out, "perPhoto": per_photo}
+    return kinds_out
 
 
 def render_set(path: Path) -> Path:
