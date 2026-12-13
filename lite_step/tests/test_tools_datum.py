@@ -623,3 +623,40 @@ def test_slides_caption_is_not_offered_on_the_shared_datum(tmp_path, monkeypatch
     code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--caption", "--shared"])
     assert code == cli.EXIT_FAILED and "takes no caption yet" in err
     assert sent == []
+
+# ── render: its own engine by default; --shared draws in the Datum on the port, as `datum slides --shared` ──
+
+def _render_report(ran: list):
+    def fake_run(argv, **kw):
+        ran.append(argv)
+        out = Path(argv[argv.index("--out") + 1])
+        return _Reply(0, json.dumps({"ok": True, "elements": 1, "triangles": 12, "views": [
+            {"side": "iso", "file": str(out / "render_iso.png"), "elementsFile": str(out / "render_iso.elements.json"),
+             "elements": 1, "elementsTotal": 1}]}))
+    return fake_run
+
+
+def test_render_uses_an_engine_of_its_own_unless_shared(tmp_path, monkeypatch):
+    _project(tmp_path)                                       # keeps a Datum choice
+    sent = _no_datum(monkeypatch)
+    ran: list = []
+    monkeypatch.setattr(cli.subprocess, "run", _render_report(ran))
+    code, out, err = run(["render", str(_an_ifc(tmp_path)), "--sides", "iso"])
+    assert code == cli.EXIT_OK, err
+    assert sent == [] and "--port" not in ran[0] and "engine of this command's own" in out
+    # --shared: the running Datum on the port is used and named, nothing started when one listens.
+    monkeypatch.setattr(cli, "reachable", lambda port: port == 8799)
+    code, out, err = run(["render", str(_an_ifc(tmp_path)), "--sides", "iso", "--shared", "--port", "8799"])
+    assert code == cli.EXIT_OK, err
+    assert ran[1][ran[1].index("--port") + 1] == "8799" and "the Datum on port 8799" in out
+    assert sent == []
+
+
+def test_render_shared_connect_only_starts_nothing(tmp_path, monkeypatch):
+    _project(tmp_path)
+    sent = _no_datum(monkeypatch)
+    ran: list = []
+    monkeypatch.setattr(cli.subprocess, "run", _render_report(ran))
+    code, _out, err = run(["render", str(_an_ifc(tmp_path)), "--shared", "--require-running", "--port", "8799"])
+    assert code == cli.EXIT_FAILED and "No running Datum reachable on port 8799" in err
+    assert sent == [] and ran == []

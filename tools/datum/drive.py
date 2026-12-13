@@ -1,16 +1,17 @@
 """Render views of an IFC with a Datum source. Run by ``lite-step render``, never imported by it.
 
-    python drive.py --datum <source> --godot <godot> --ifc <file.ifc> --out <folder> [--size N] [--sides ...]
+    python drive.py --datum <source> --godot <godot> --ifc <file.ifc> --out <folder> [--size N] [--sides ...] [--port N]
 
 It runs in its own process because the Datum source has a ``tools`` package of its own, which would
 clash with Lite-STEP's: here the source comes first on ``sys.path``. It
 
 1. bundles the IFC the way Datum opens models (``python -m tools.ifc_bundle``, in the source),
 2. starts Datum's engine in render mode with a window, over its standard input and output (no port:
-   ``stdio_engine.py``),
+   ``stdio_engine.py``); with ``--port`` it connects to the Datum running there instead (``lite-step render
+   --shared``: the window a person sees, which then shows the rendered model),
 3. loads the bundle, frames every drawn element from each side and captures the ``rgb`` and ``id``
    passes, and writes the picture and, beside it, what is in it: ``<prefix><side>.elements.json``,
-4. stops only the engine it started.
+4. stops only the engine it started (a Datum it connected to keeps running).
 
 The elements file is the capture's own list (native-control ``capture``): the elements in view, closest
 first, at most 100, each with its visibility (visible, partly or hidden, what hides it, its box on the
@@ -67,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--size", type=int, default=1024)
     ap.add_argument("--sides", nargs="+", required=True)
     ap.add_argument("--prefix", default="render_")
+    ap.add_argument("--port", type=int, help="draw in the Datum running on this control port instead of an engine of our own")
     a = ap.parse_args(argv)
 
     src = Path(a.datum).resolve()
@@ -91,9 +93,15 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError(f"{ifc.name} has no element Datum draws")
 
         gn, launch = stdio_engine.client(src)
-        # Over the engine's standard input and output, not a port: sandboxes may refuse loopback sockets.
-        c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work)
-        engines.append(c)
+        if a.port is not None:
+            # The shared Datum: connected to, never started or stopped here (its window stays the person's).
+            c = gn.connect(a.port, source="script")
+            shared.append(c)
+            say(f"drawing in the Datum on port {a.port}")
+        else:
+            # Over the engine's standard input and output, not a port: sandboxes may refuse loopback sockets.
+            c = stdio_engine.start(gn, launch, out_dir=work / "captures", log_dir=work)
+            engines.append(c)
         loaded = c.call("model.load", path=str(glb), timeout=600)
         say(f"Datum shows {loaded['elements']} elements, {loaded['triangles']} triangles")
         views = []
@@ -109,7 +117,12 @@ def main(argv: list[str] | None = None) -> int:
             say(f"{side}: {target.name}, {len(shot['elements'])} of {shot['elementsTotal']} elements listed")
         return {"views": views, "elements": loaded["elements"], "triangles": loaded["triangles"]}
 
-    return stdio_engine.driven("lite-step-render-", body)
+    shared: list = []
+    try:
+        return stdio_engine.driven("lite-step-render-", body)
+    finally:
+        for c in shared:
+            c.close()
 
 
 if __name__ == "__main__":

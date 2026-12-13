@@ -1001,6 +1001,7 @@ lite-step datum status                    # the choice, and whether it can rende
 lite-step render output.ifc               # render_north.png ... render_iso.png beside the IFC, each with
                                           # render_<side>.elements.json: what is in it, closest first
 lite-step render output.ifc --sides iso top --size 1600 --out renders
+lite-step render output.ifc --shared       # in the Datum window on the control port instead of an engine of its own
 lite-step datum open                      # show the project around this folder in the Datum window
 lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
 lite-step datum slides review/deck --out review/datum   # every slide as Datum draws it, by an engine of its own
@@ -1011,7 +1012,8 @@ lite-step datum slides review/deck --out review/datum --caption  # each slide's 
 **Pictures come from Datum.** Every picture a workflow makes or looks at is drawn by this computer's Datum, so
 what an agent checks is what a person sees in the app:
 
-- a model's views: `lite-step render`;
+- a model's views: `lite-step render` starts an engine of its own over pipes, as `datum slides` does, and stops it
+  (`--shared` draws in the Datum on the port instead, which then shows that model; `--port`, `--require-running`);
 - a presentation's slides, the rubber-ducky flow's included: `lite-step datum slides <project> --out <folder>` starts
   an engine of its own, opens the project in it, shows each slide's view and captures it, with the model, the
   evidence layers and the slide's marks (`01-<view>.png`, ...), then stops it. It talks to that engine over pipes:
@@ -1024,7 +1026,7 @@ what an agent checks is what a person sees in the app:
 - the factor test harness's photos: `tools/factortest` sends each job to Datum (`stage.render`, native-control 0.46);
 - measuring: `tools/survey` senses through Datum's `sense`.
 
-`datum open`, the harness's photos and `datum slides --shared` reach the Datum on port 8765 (the one VS Code uses) and start it when none runs.
+`datum open`, the harness's photos, `datum slides --shared` and `render --shared` reach the Datum on port 8765 (the one VS Code uses) and start it when none runs.
 
 **One Datum, several clients.** A running Datum serves every client on its port; nothing is gained by a second one,
 and a second one cannot listen on a port that is held.
