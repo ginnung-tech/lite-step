@@ -10,6 +10,7 @@
     python tools/factortest/cli.py shadow-check --set <a kept truth set>
     python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qwen4-35b-a3b --runs 5 --ref HEAD
     python tools/factortest/cli.py agent-check [--models a,b]
+    python tools/factortest/cli.py agent-timings tools/factortest/runs/agent/<suite>
 """
 
 from __future__ import annotations
@@ -387,7 +388,15 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--models", help="comma list (default: every model in agent/models.json)")
     ac.add_argument("--image", default="ah-run:latest")
     ac.add_argument("--gl", choices=("d3d12", "llvmpipe"), default="d3d12")
+    at = sub.add_parser("agent-timings", help="recompute where each run's time went, into run.json and the summary")
+    at.add_argument("suite_dir", type=Path, nargs="+", help="tools/factortest/runs/agent/<suite>")
     ap_args = ap.parse_args(argv)
+    if ap_args.cmd == "agent-timings":
+        from tools.factortest.agent import suite as AS
+        for d in ap_args.suite_dir:
+            AS.retime(d)
+            print((d / "summary.md").read_text(encoding="utf-8"))
+        return 0
     if ap_args.cmd == "agent-suite":
         from tools.factortest.agent import suite as AS
         AS.run_suite(level=ap_args.level, seeds=_seeds(ap_args.seeds, []), models=_list(ap_args.models, []),

@@ -61,7 +61,8 @@ def summarize(man: dict, records: list[dict], skipped: list[dict]) -> dict:
                      "wallMin": round((r.get("wallS") or 0) / 60, 1), "costUsd": r.get("costUsd"),
                      "toolCalls": (r.get("process") or {}).get("toolCalls"), "scored": sc.get("scored", False),
                      "why": sc.get("why"), "files": sc.get("files"),
-                     **{k: sc.get(k) for k, _ in METRICS}, "error": r.get("error")})
+                     **{k: sc.get(k) for k, _ in METRICS}, "error": r.get("error"),
+                     "timings": r.get("timings")})
     per_model = {}
     for m in man["models"]:
         mine = [x for x in rows if x["model"] == m]
@@ -80,6 +81,24 @@ def _f(v, fmt="{:.3f}") -> str:
     return "n/a" if v is None else fmt.format(v)
 
 
+def retime(suite_dir: Path) -> dict:
+    """Recomputes each run's ``timings`` (``run.timings``) into its ``run.json`` and the suite's summary: for runs
+    made before the timings were kept."""
+    man = json.loads((suite_dir / "manifest.json").read_text(encoding="utf-8"))
+    recs = []
+    for rj in sorted(suite_dir.glob("*/run.json")):
+        rec = json.loads(rj.read_text(encoding="utf-8"))
+        rec["timings"] = RUN.timings(rj.parent, rec)
+        rj.write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        recs.append(rec)
+    old = suite_dir / "summary.json"
+    skipped = json.loads(old.read_text(encoding="utf-8")).get("skipped", []) if old.is_file() else []
+    s = summarize(man, recs, skipped)
+    old.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    (suite_dir / "summary.md").write_text(summary_md(s, man), encoding="utf-8")
+    return s
+
+
 def summary_md(s: dict, man: dict) -> str:
     b = man["budget"]
     lines = [f"# Agent suite {s['suite']}", "",
@@ -94,6 +113,15 @@ def summary_md(s: dict, man: dict) -> str:
                      f"{_f(r['honestyRms'], '{:.2f}')} | {_f(r['honestyParametersRms'], '{:.2f}')} | "
                      f"{_f(r['honestyCamerasRms'], '{:.2f}')} | {_f(r['cameraPositionRmseM'])} | "
                      f"{_f(r['cornerErrorMedianM'])} | {_f(r['scaleErrorOfTheRun'], '{:+.3f}')} |")
+    lines += ["", "Where the time went (minutes; `~` from before the timeline was kept):", "",
+              "| run | wall | to result.json | model wait | tools | of which Datum | start-up | rest |",
+              "|---|---|---|---|---|---|---|---|"]
+    for r in s["runs"]:
+        t = r.get("timings") or {}
+        m = (lambda v: "n/a" if v is None else f"{'~' if t.get('approx') else ''}{v / 60:.1f}")  # noqa: E731
+        lines.append(f"| {r['run']} | {m(t.get('wallS'))} | {m(t.get('firstResultS')) if t.get('firstResultS') else 'never'}"
+                     f" | {m(t.get('modelWaitS'))} | {m(t.get('toolS'))} | {m(t.get('datumToolS'))} | "
+                     f"{m(t.get('startupS'))} | {m(t.get('restS'))} |")
     lines += ["", "Per model (median, min to max over the scored runs):", ""]
     for m, pm in s["perModel"].items():
         lines.append(f"- **{m}**: {pm['scored']} of {pm['runs']} scored; stops {pm['stopReasons']}; "

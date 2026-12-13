@@ -352,3 +352,51 @@ def test_shim_marker_files_match_what_lite_step_reads():
     spec.loader.exec_module(shim)
     assert set(shim.MARKERS) >= {m.removeprefix("tools/") for m in locate.SOURCE_MARKERS if m.startswith("tools/")}
     assert (path.parent / "Dockerfile").is_file()
+
+
+# ── where a run's time went ──────────────────────────────────────────────────
+
+
+def _ledger(rd, secs):
+    (rd / "gate").mkdir(parents=True, exist_ok=True)
+    (rd / "gate" / "ledger.jsonl").write_text("".join(json.dumps({"seconds": s}) + "\n" for s in secs))
+
+
+def test_tee_keeps_the_transcript_and_times_tool_calls_but_not_message_updates(tmp_path):
+    import io
+
+    from tools.factortest.agent import run as R
+    lines = ["[run] network {}\n", "[run] pi start 2026-12-13T17:57:07Z\n", '{"type":"message_update"}\n',
+             '{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"lite-step datum render"}}\n',
+             '{"type":"tool_execution_end","toolCallId":"a","toolName":"bash"}\n']
+    R._tee_transcript(io.StringIO("".join(lines)), tmp_path, time.monotonic())
+    assert (tmp_path / "transcript.jsonl").read_text() == "".join(lines)
+    tl = [json.loads(x) for x in (tmp_path / "timeline.jsonl").read_text().splitlines()]
+    assert [e["type"] for e in tl] == ["run:network", "run:pi", "tool_execution_start", "tool_execution_end"]
+    assert tl[2]["datum"] is True and tl[2]["tool"] == "bash" and tl[3]["call"] == "a"
+
+
+def test_timings_split_the_wall_into_startup_model_tools_and_rest(tmp_path):
+    from tools.factortest.agent import run as R
+    tl = [{"t": 10.0, "type": "run:pi"},
+          {"t": 20.0, "type": "tool_execution_start", "call": "a", "tool": "bash", "datum": True},
+          {"t": 50.0, "type": "tool_execution_end", "call": "a", "tool": "bash"},
+          {"t": 60.0, "type": "tool_execution_start", "call": "b", "tool": "read"},
+          {"t": 65.0, "type": "tool_execution_end", "call": "b", "tool": "read"},
+          {"t": 70.0, "type": "tool_execution_start", "call": "c", "tool": "bash"}]   # never ended: not counted
+    (tmp_path / "timeline.jsonl").write_text("".join(json.dumps(e) + "\n" for e in tl))
+    _ledger(tmp_path, [40.0, 20.5])
+    t = R.timings(tmp_path, {"wallS": 200.0, "firstResultS": 120.0})
+    assert t["approx"] is False and t["startupS"] == 10.0 and t["modelWaitS"] == 60.5 and t["requests"] == 2
+    assert t["toolS"] == 35.0 and t["datumToolS"] == 30.0 and t["toolByName"] == {"bash": 30.0, "read": 5.0}
+    assert t["restS"] == 200.0 - 10.0 - 60.5 - 35.0 and t["firstResultS"] == 120.0
+
+
+def test_timings_of_a_run_without_a_timeline_are_marked_approx(tmp_path):
+    from tools.factortest.agent import run as R
+    _ledger(tmp_path, [30.0])
+    (tmp_path / "transcript.jsonl").write_text("[run] pi start 2026-12-13T17:57:07Z\n")
+    began = 1797184610.0                                        # 2026-12-13T17:56:50Z
+    t = R.timings(tmp_path, {"wallS": 100.0, "containersStartedAt": began})
+    assert t["approx"] is True and t["toolS"] is None and t["startupS"] == 17.0
+    assert t["restS"] == 100.0 - 17.0 - 30.0

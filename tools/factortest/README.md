@@ -503,7 +503,12 @@ python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qw
    `WRITEUP.md` and pi's session), `transcript.jsonl` (pi's events), `gate/`, `score.json`, and `run.json`: the stop
    reason, wall time, tokens, cost (OpenRouter's `/api/v1/generation` figure for each answer when it has them all,
    else the gate's ledger), tool calls, which workflow files the run left, and the score's headline (error over
-   sigma, RMS of all, of the shape and of the cameras; camera errors; corner error; scale).
+   sigma, RMS of all, of the shape and of the cameras; camera errors; corner error; scale), and `timings`: where the
+   wall went, in seconds: start-up (network probe and Datum check, to pi's start), model wait (the sum of the gate's
+   request latencies), tools (the sum of tool executions; those whose command names datum apart), the rest, and
+   when `result.json` was first seen. pi's events carry no times, so the harness stamps each line as it arrives
+   (`timeline.jsonl`). `cli.py agent-timings <suite>` recomputes them into `run.json` and the summary; for a run
+   from before the timeline only the wall, model wait and an estimated start-up are known (`approx`).
 
 **A suite** (`agent/suite.py`, `agent/plan.py`): `manifest.json` first (every run, its caps and its truth set), then
 the runs in order, **at most two containers at a time**. The suite's dollars are at most **10 USD**: a run starts only

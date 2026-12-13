@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -185,7 +186,7 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
         model, budget_usd, level=level if prompt is None else None, minutes=minutes if prompt is None else None,
         deadline_epoch=time.time() + minutes * 60.0), indent=1), encoding="utf-8")
     rec: dict = {"containers": n, "gl": gl}
-    t0 = time.monotonic()
+    t0, t0_wall = time.monotonic(), time.time()
     try:
         _docker("network", "create", "--internal", n["net"])
         _docker("run", "-d", "--name", n["gate"], "--network", "bridge", "-e", "OPENROUTER_API_KEY",
@@ -199,12 +200,18 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
                 *(["-e", f"AH_PROMPT={prompt}"] if prompt else []),
                 "-v", f"{docker_path(work)}:/work", "--cpus", "2", "--memory", "8g", "--pids-limit", "2048",
                 image, "/opt/harness/entry.sh"]
-        with open(rd / "transcript.jsonl", "w", encoding="utf-8") as out, \
-                open(rd / "container-stderr.log", "w", encoding="utf-8") as err:
-            proc = subprocess.Popen(argv, stdout=out, stderr=err, env=_env_with_key())
+        result = work / "handoff" / level / "result.json"
+        with open(rd / "container-stderr.log", "w", encoding="utf-8") as err:
+            rec["containersStartedAt"] = round(t0_wall, 3)
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, env=_env_with_key(),
+                                    text=True, encoding="utf-8", errors="replace")
+            reader = threading.Thread(target=_tee_transcript, args=(proc.stdout, rd, t0), daemon=True)
+            reader.start()
             deadline = t0 + minutes * 60
             reason = None
             while proc.poll() is None:
+                if "firstResultS" not in rec and result.is_file():
+                    rec["firstResultS"] = round(time.monotonic() - t0, 1)
                 if (gate_dir / "stop.json").is_file():
                     reason = "budget"
                 elif time.monotonic() > deadline:
@@ -218,6 +225,9 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
                     break
                 time.sleep(POLL_S)
             rec["exitCode"] = proc.returncode
+            reader.join(30)
+        if "firstResultS" not in rec and result.is_file():
+            rec["firstResultS"] = round(time.monotonic() - t0, 1)
         if reason is None:
             reason = "finished" if proc.returncode == 0 else "agent error"
             if (gate_dir / "stop.json").is_file():
@@ -230,6 +240,84 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
         _docker("network", "rm", n["net"], check=False)
         rec["wallS"] = round(time.monotonic() - t0, 1)
     return rec
+
+
+def _tee_transcript(stream, rd: Path, t0: float) -> None:
+    """The agent container's stdout to ``transcript.jsonl`` as it comes, and to ``timeline.jsonl`` the second
+    (from the containers' start) each line arrived, with its event type and tool call: pi's events carry no
+    times, so this is where the run's timings come from (``timings``)."""
+    with open(rd / "transcript.jsonl", "w", encoding="utf-8") as out, \
+            open(rd / "timeline.jsonl", "w", encoding="utf-8") as tl:
+        for ln in stream:
+            t = round(time.monotonic() - t0, 3)
+            out.write(ln)
+            out.flush()
+            ev: dict = {"t": t}
+            if ln.startswith("{"):
+                try:
+                    doc = json.loads(ln)
+                except ValueError:
+                    doc = {}
+                ev["type"] = doc.get("type")
+                if doc.get("toolCallId"):
+                    ev["call"] = doc["toolCallId"]
+                    ev["tool"] = doc.get("toolName")
+                    args = doc.get("args") or {}
+                    if isinstance(args, dict) and "datum" in str(args.get("command") or ""):
+                        ev["datum"] = True
+                if ev["type"] == "message_update":
+                    continue                       # thousands per run, and no use to the timings
+            elif ln.startswith("[run] "):
+                ev["type"] = "run:" + ln[6:].split(" ", 1)[0].strip()
+            else:
+                continue
+            tl.write(json.dumps(ev) + "\n")
+
+
+def timings(rd: Path, rec: dict) -> dict:
+    """Where a run's wall time went, in seconds: ``wallS`` (containers up to all removed), ``startupS`` (to pi's
+    start: network probe and Datum check), ``modelWaitS`` (the sum of the gate's request latencies), ``toolS``
+    (the sum of tool executions; ``datumToolS`` those whose command names datum; ``toolByName``),
+    ``restS`` (what is left: pi itself, overlap, the stop), ``firstResultS`` (when ``result.json`` was first seen,
+    polled every 5 s). From ``timeline.jsonl`` when the run has one; a run from before it has only the wall, the
+    model wait and an estimated start-up, and says ``approx``."""
+    wall = rec.get("wallS")
+    led = read_jsonl(rd / "gate" / "ledger.jsonl")
+    model = round(sum(float(r.get("seconds") or 0.0) for r in led), 1)
+    out: dict = {"wallS": wall, "modelWaitS": model, "requests": len(led), "firstResultS": rec.get("firstResultS")}
+    tl = read_jsonl(rd / "timeline.jsonl")
+    if tl:
+        start = next((e["t"] for e in tl if e.get("type") == "run:pi"), None)
+        open_: dict = {}
+        tool, datum, by = 0.0, 0.0, {}
+        for e in tl:
+            if e.get("type") == "tool_execution_start":
+                open_[e.get("call")] = e
+            elif e.get("type") == "tool_execution_end" and e.get("call") in open_:
+                b = open_.pop(e["call"])
+                d = e["t"] - b["t"]
+                tool += d
+                by[b.get("tool")] = round(by.get(b.get("tool"), 0.0) + d, 1)
+                if b.get("datum"):
+                    datum += d
+        out.update({"startupS": start, "toolS": round(tool, 1), "datumToolS": round(datum, 1), "toolByName": by,
+                    "approx": False})
+    else:
+        start = None
+        m = re.search(r"\[run\] pi start (\S+)", (rd / "transcript.jsonl").read_text(encoding="utf-8", errors="replace")
+                      if (rd / "transcript.jsonl").is_file() else "")
+        began = rec.get("containersStartedAt")
+        if m and began is None and rec.get("ended") and wall:
+            # before containersStartedAt was kept: the containers started a wall before the run's end, less the
+            # moving and scoring after it (seconds)
+            began = time.mktime(time.strptime(rec["ended"][:19], "%Y-%m-%dT%H:%M:%S")) - wall
+        if m and began is not None:
+            import calendar
+            start = round(calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ")) - began, 1)
+        out.update({"startupS": start, "toolS": None, "datumToolS": None, "toolByName": None, "approx": True})
+    if wall is not None and start is not None:
+        out["restS"] = round(wall - start - model - (out["toolS"] or 0.0), 1)
+    return out
 
 
 # ── what a run leaves ────────────────────────────────────────────────────────
@@ -395,6 +483,7 @@ def execute(run: dict, *, suite_dir: Path, ref: str, image: str, models: dict, t
     rec["costUsd"] = rec["cost"]["costUsd"]
     rec.update(run_lines(rd))
     rec["process"] = tools_used(read_jsonl(rd / "transcript.jsonl"))
+    rec["timings"] = timings(rd, rec)
     rec["score"] = score_run(rd, run["level"], truth_set) if (rd / "work").is_dir() else {"scored": False,
                                                                                          "why": "no blind copy"}
     (rd / "run.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
