@@ -1005,6 +1005,7 @@ lite-step datum open                      # show the project around this folder 
 lite-step datum open model.py --evidence bay-2 --play egress-01   # a model file, then a scene and a result
 lite-step datum slides review/deck --out review/datum   # every slide as Datum draws it, by an engine of its own
 lite-step datum slides review/deck --out review/datum --shared   # in the window on the control port instead
+lite-step datum slides review/deck --out review/datum --caption  # each slide's title and about drawn over it
 ```
 
 **Pictures come from Datum.** Every picture a workflow makes or looks at is drawn by this computer's Datum, so
@@ -1016,7 +1017,10 @@ what an agent checks is what a person sees in the app:
   evidence layers and the slide's marks (`01-<view>.png`, ...), then stops it. It talks to that engine over pipes:
   no control port, so the window a person has open is not used, a closed window cannot stop a review, and a
   sandbox that refuses loopback sockets does not matter (`--shared` draws in the Datum on the port instead). Look
-  at these rather than pictures drawn another way;
+  at these rather than pictures drawn another way. `--caption` draws each slide's title and about over its picture
+  as the presentation strip shows them (the view's title and about when the slide has none; a slide with neither
+  is drawn plain, with a warning). It needs a Datum of native-control 0.50 or newer and is not offered with
+  `--shared` (Datum's `capture` command line takes no caption yet);
 - the factor test harness's photos: `tools/factortest` sends each job to Datum (`stage.render`, native-control 0.46);
 - measuring: `tools/survey` senses through Datum's `sense`.
 

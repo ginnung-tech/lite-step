@@ -561,3 +561,66 @@ def test_slides_are_drawn_by_an_engine_of_their_own_unless_shared(tmp_path, monk
     assert code == cli.EXIT_FAILED
     assert "no window" in err
     assert "the end of the log" in err
+
+
+# ── captions: a slide's title and about over its picture (native-control 0.50 `capture {caption}`) ──
+
+def _captioned(tmp_path: Path) -> Path:
+    proj = _project(tmp_path)
+    (proj / "project" / "views").mkdir()
+    (proj / "project" / "views" / "south.json").write_text(json.dumps(
+        {"title": "From the south", "about": "The view's own words"}), encoding="utf-8")
+    (proj / "project" / "presentations" / "main.json").write_text(json.dumps({"presentation": "1.0", "slides": [
+        {"view": "overview", "title": "The whole site", "about": "Three photos agree"},
+        {"view": "south"},
+        {"view": "plain"}]}), encoding="utf-8")
+    return proj
+
+
+def _driver_captions(monkeypatch, out_dir: Path) -> list:
+    seen: list = []
+
+    def fake_run(argv, **kw):
+        seen.append(json.loads(Path(argv[argv.index("--captions") + 1]).read_text(encoding="utf-8"))
+                    if "--captions" in argv else None)
+        return _Reply(0, json.dumps({"ok": True, "files": [], "project": {}}))
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    return seen
+
+
+def test_slides_caption_sends_each_slides_words_or_its_views(tmp_path, monkeypatch):
+    proj = _captioned(tmp_path)
+    _no_datum(monkeypatch)
+    seen = _driver_captions(monkeypatch, tmp_path / "out")
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--caption"])
+    assert code == cli.EXIT_OK, err
+    assert seen == [[{"title": "The whole site", "about": "Three photos agree"},
+                     {"title": "From the south", "about": "The view's own words"},
+                     None]]
+    assert "plain" in err and "without a caption" in err
+    # Without the flag the driver is asked for no captions: the pictures stay plain.
+    seen.clear()
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out")])
+    assert code == cli.EXIT_OK and seen == [None] and "caption" not in err
+
+
+def test_slides_caption_refuses_words_the_contract_does_not_take(tmp_path, monkeypatch):
+    proj = _captioned(tmp_path)
+    _no_datum(monkeypatch)
+    seen = _driver_captions(monkeypatch, tmp_path / "out")
+    (proj / "project" / "presentations" / "main.json").write_text(json.dumps({"presentation": "1.0", "slides": [
+        {"view": "overview", "title": "t", "about": "a" * 401}]}), encoding="utf-8")
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--caption"])
+    assert code == cli.EXIT_FAILED and "about has 401 characters" in err and seen == []
+    assert cli.slide_caption(proj, {"view": "overview", "title": "x" * 120}) == {"title": "x" * 120}
+    with pytest.raises(ValueError, match="title has 121 characters"):
+        cli.slide_caption(proj, {"view": "overview", "title": "x" * 121})
+
+
+def test_slides_caption_is_not_offered_on_the_shared_datum(tmp_path, monkeypatch):
+    proj = _captioned(tmp_path)
+    sent = _no_datum(monkeypatch)
+    code, _out, err = run(["slides", str(proj), "--out", str(tmp_path / "out"), "--caption", "--shared"])
+    assert code == cli.EXIT_FAILED and "takes no caption yet" in err
+    assert sent == []
