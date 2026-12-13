@@ -1,0 +1,119 @@
+{
+ "about": "Each source's error against known truth, per kind of edge (tools/survey/sources.py). Written by tools/factortest/calibrate_sources.py; the snap's per-point figures come from snap_calibration.json.",
+ "sources": {
+  "person": {
+   "status": "provisional",
+   "basis": "18 lines, 439 points of one person's drawings on the L7 photos (tube scene L5, capture C1, seed 3, a test seed), against the true outline; the same figures for every kind",
+   "from": [
+    "C1-s3-f2ce83051f96-ac327fed5a9b"
+   ],
+   "kinds": {
+    "sky": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
+    },
+    "ground": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
+    },
+    "shadow": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
+    },
+    "body": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
+    },
+    "contact": {
+     "biasPx": 0.06,
+     "sigmaLinePx": 0.89,
+     "sigmaPointPx": 0.9,
+     "correlationPx": 40,
+     "outlierShare": 0.002,
+     "points": 439,
+     "lines": 18
+    }
+   }
+  },
+  "agent": {
+   "status": "set",
+   "by": null,
+   "basis": "set, not measured: what snap_calibration.json assumes of a rough trace (simulatedTrace: shift 2 px, vertex 3 px); the length is the person's. Above the person's, as the loader requires",
+   "from": [],
+   "kinds": {
+    "sky": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    },
+    "ground": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    },
+    "shadow": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    },
+    "body": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    },
+    "contact": {
+     "biasPx": 0.0,
+     "sigmaLinePx": 2.0,
+     "sigmaPointPx": 3.0,
+     "correlationPx": 40,
+     "outlierShare": null,
+     "points": 0,
+     "lines": 0
+    }
+   }
+  },
+  "snap": {
+   "status": "provisional",
+   "method": "snap-1",
+   "sigmaLinePx": null,
+   "correlationPx": 20,
+   "basis": "per point: snap_calibration.json (seeds 0 to 2 of the tube); the length from the run-4 L7 detector's edges; the shared part along a stretch not measured yet"
+  }
+ }
+}

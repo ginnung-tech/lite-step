@@ -25,32 +25,64 @@ Kinds (what lies just outside the stretch, from the owner's side):
 - ``contact``: where the body meets the ground (the edge lies ON the ground, z = 0: a 3D anchor by itself);
 - ``unsure``: traced to be seen, never measured.
 
-The trace (``trace.json``), one per photo::
+The trace (``trace.json``), one per photo, follows the contract ``survey-trace`` 2.0 (infrastructure
+``contracts/survey-trace/``). It is the one place hand input lives: no pixel coordinate, per-photo label or
+per-photo branch goes in a script (spec D2)::
 
-    {"photo": "photo-03", "image": "photos/photo-03.png",
-     "parts": [{"owner": "hump-2", "closed": true,
-                "stretches": [{"kind": "sky", "definition": "soft", "form": "smooth", "points": [[u, v], ...]},
-                              {"kind": "contact", "points": [...]}]}],
-     "features": [{"id": "head-tip", "kind": "tip", "px": [u, v]},
-                  {"id": "j1", "kind": "junction", "px": [u, v], "owners": ["hump-1", "hump-2"]}]}
+    {"version": "2.0", "photo": "photo-06", "image": "photos/photo-06.png",
+     "parts": [{"owner": "head", "closed": false,
+                "stretches": [{"id": "s1", "kind": "ground", "source": "person",
+                               "drawing": "drawings/photo-06-outline.png", "points": [[u, v], ...]},
+                              {"id": "s2", "kind": "shadow", "source": "agent", "by": "<model id>",
+                               "definition": "soft", "points": [...]},
+                              {"id": "s3", "kind": "sky", "source": "agent", "measure": "line",
+                               "reason": "the snap follows the shadow's edge here", "points": [...]}]}],
+     "features": [{"id": "head-tip", "kind": "tip", "px": [u, v], "source": "agent"},
+                  {"id": "j1", "kind": "junction", "px": [u, v], "owners": ["hump-1", "hump-2"]},
+                  {"id": "tower-ne-top", "kind": "corner", "px": [u, v], "edges": ["s7", "s8"]}],
+     "unused": [{"ref": "s2", "what": "stretch", "why": "awaiting look"}]}
+
+A stretch's ``source`` is ``person`` or ``agent``: one source each, whoever draws and whatever model (``by`` says
+where an agent's line came from; no sigma is looked up by it). A person's line comes from
+``python -m tools.survey person`` (``tools.survey.person``). A file without ``version`` is 1.0: a stretch with no
+``source`` is the agent's, one with no ``id`` is ``p<part>s<stretch>`` (both counted from 0). ``read`` refuses what
+the contract refuses, and two things its schema cannot say: a stretch id used twice, and a corner whose ``edges``
+are not stretches of the file. A ``corner`` feature says which vertex is which corner of the model: a hint for a
+tool, and a point of its own only where no tool measures it. ``unused`` is written by this tool, never by hand.
 
 Say of each stretch how the edge looks there, before any solve: ``definition`` (``clear``, ``soft``,
 ``camouflaged``) and ``form`` (``angled``, ``smooth``). They widen the snap's sigma where the photo gives it less
 to hold (``HEURISTIC_SIGMA``); a row widened so says ``heuristic`` and its basis, and belongs in the graph as
 ``kind="uncalibrated"``. A label is evidence: changing one after a solve is a new evidence set, not a tuning knob.
 
-A part's stretches, in order, go once round it (``closed``) or along its visible edge. A stretch may be a person's
-line (``"source": "person"``, its points from ``python -m tools.survey person``, see ``tools.survey.person``): it is
-snapped like the others and both pixels are kept (``person``, ``snapped``). On a calibrated kind the snap measures
-and the person's line confirms; on a kind the snap cannot measure (``shadow``, ``body``) the person's line is the
-measurement (``measuredBy: person``), its sigma measured by ``person.person_sigma``. A person's line that the snap
-contradicts by more than three sigmas is flagged (``disagrees``): look at it in the check picture. Pixels are x right, y down,
-in the photo's own pixels. Owners are named the same in every photo (the same part is the same name).
+**Which source becomes the measurement** (spec A3, one rule per row). One stretch gives one measurement (D7): the
+other source is recorded as agreeing or disagreeing, never counted as well. The combined sigma is the snap's and
+the line source's point sigma (``sources.point_sigma``: the line's offset and its scatter) in quadrature; a line
+disagrees with the snap where ``DISAGREE_RUN`` points in a row lie more than three combined sigmas from it.
 
-``python -m tools.survey trace --image P --trace T.json --out DIR [--check]`` writes ``snapped.json`` (each point:
-owner, kind, the trace's pixel and normal, the found pixel, its offset, the evidence, its sigma and whether it goes
-into the graph) and ``trace-check.png`` (the photo, the trace thin, the found edge coloured by kind, the points that
-moved more than the band's half in red).
+- The snap is calibrated for the kind (``inGraph``) and agrees: the snapped edge, with the snap's sigma. Recorded:
+  the line's distance from the snap (``lineOffsetPx``), which keeps measuring that source.
+- The snap cannot measure the kind (``shadow``, ``body``): the line itself, with its source's sigma
+  (``measuredBy: person`` or ``agent``).
+- A person's line and the snap disagree: the person's line, with the person's sigma. Recorded: ``disagrees``; the
+  stretch is drawn red in the check picture.
+- An agent's line and the snap disagree: nothing, until the agent has looked at the check picture
+  (``unused``: ``awaiting look``). It then fixes the trace, or keeps its line by marking the stretch
+  ``"measure": "line"`` with a ``reason``: the line enters with the agent's sigma (``measuredBy: agent``), and the
+  reason and the snap's agreement are recorded.
+- Kind ``unsure``: nothing (``unused``: ``kind unsure``); drawn, looked at.
+
+The person wins a disagreement: in the one measurement there is, a person was never far off and a detector was.
+The agent's kept line wins too, once it has looked: it enters with the larger sigma.
+
+Owners are named the same in every photo (the same part is the same name). Pixels are x right, y down, in the
+photo's own pixels, the top-left pixel's centre at (0, 0).
+
+``python -m tools.survey trace --image P --trace T.json --out DIR`` writes ``snapped.json`` (each point: owner,
+kind, stretch id, source, the trace's pixel and normal, the found pixel, its offset, the evidence, its sigma, what
+measured it and whether it goes into the graph; per stretch what entered and why; the ``unused`` list),
+``trace-check.png`` (the photo, the trace thin, the found edge coloured by kind, points at the band's edge circled
+red, disagreeing stretches red) and the ``unused`` list back into the trace file.
 """
 from __future__ import annotations
 
@@ -61,6 +93,7 @@ import cv2
 import numpy as np
 
 from . import edges
+from . import sources as S
 from .outline import _normals, _resample
 
 #: The one snap method. Changing any of these is a new method: bump the name and calibrate again.
@@ -81,11 +114,25 @@ KINDS = ("sky", "ground", "shadow", "body", "contact", "unsure")
 #: (a rounded rim: no corner pins a point along it, and a stripe on the body runs alongside the edge).
 HEURISTIC_SIGMA = {"definition": {"clear": 1.0, "soft": 2.0, "camouflaged": 4.0},
                    "form": {"angled": 1.0, "smooth": 1.5}}
-PERSON_SIGMA_PX = 2.0  # a person's line before it is measured against the snap (person.person_sigma)
+#: A line disagrees with the snap where this many neighbouring points (``STEP_PX`` apart) lie more than three
+#: combined sigmas from it: a run, not one stray point (a stray point is the robust gate's to judge).
+DISAGREE_RUN = 5
 CALIBRATION = Path(__file__).with_name("snap_calibration.json")
-#: Colours of the check picture (BGR) per kind.
+#: Colours of the check picture (BGR) per kind; a disagreeing stretch is drawn in ``RED``.
 COLOURS = {"sky": (255, 200, 80), "ground": (60, 200, 60), "shadow": (200, 80, 200), "body": (0, 200, 255),
            "contact": (40, 40, 255), "unsure": (160, 160, 160)}
+RED = (0, 0, 255)
+
+# -- the record (contract survey-trace 2.0) -----------------------------------------------------------------------
+VERSION = "2.0"
+LINE_SOURCES = ("person", "agent")
+FEATURE_KINDS = ("tip", "junction", "corner")
+UNUSED_WHY = ("far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it")
+_TRACE_KEYS = {"version", "photo", "image", "parts", "features", "unused"}
+_PART_KEYS = {"owner", "closed", "stretches"}
+_STRETCH_KEYS = {"id", "kind", "source", "by", "drawing", "definition", "form", "measure", "reason", "points"}
+_FEATURE_KEYS = {"id", "kind", "px", "source", "by", "owners", "edges"}
+_UNUSED_KEYS = {"ref", "what", "why", "distancePx"}
 
 
 def calibration() -> dict:
@@ -99,26 +146,157 @@ def calibration() -> dict:
     return cal
 
 
-def _check_stretch(st: dict, where: str) -> None:
+def _text(v, where: str) -> str:
+    if not isinstance(v, str) or not v.strip():
+        raise ValueError(f"{where} must be a non-empty string, not {v!r}")
+    return v
+
+
+def _px(v, where: str) -> list:
+    if (not isinstance(v, (list, tuple)) or len(v) != 2
+            or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and np.isfinite(x) for x in v)):
+        raise ValueError(f"{where} must be [u, v], two numbers, not {v!r}")
+    return [float(v[0]), float(v[1])]
+
+
+def _unknown(d: dict, allowed: set, where: str) -> None:
+    if not isinstance(d, dict):
+        raise ValueError(f"{where} must be an object")
+    extra = sorted(set(d) - allowed)
+    if extra:
+        raise ValueError(f"{where}: unknown field(s) {extra} (contract survey-trace {VERSION})")
+
+
+def _check_stretch(st: dict, where: str) -> dict:
+    _unknown(st, _STRETCH_KEYS, where)
     if st.get("kind") not in KINDS:
         raise ValueError(f"{where}: kind {st.get('kind')!r} is not one of {KINDS}")
     for label, allowed in HEURISTIC_SIGMA.items():
         if st.get(label) is not None and st[label] not in allowed:
             raise ValueError(f"{where}: {label} {st[label]!r} is not one of {tuple(allowed)}")
-    pts = np.asarray(st.get("points", []), dtype=float)
-    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+    if "source" in st and st["source"] not in LINE_SOURCES:
+        raise ValueError(f"{where}: source {st['source']!r} is not one of {LINE_SOURCES}")
+    for k in ("id", "by", "drawing", "reason"):
+        if k in st:
+            _text(st[k], f"{where} {k}")
+    if "measure" in st and st["measure"] != "line":
+        raise ValueError(f"{where}: measure is 'line' or absent, not {st['measure']!r}")
+    if "measure" in st and "reason" not in st:
+        raise ValueError(f"{where}: 'measure': 'line' needs a reason (what the check picture showed)")
+    if "by" in st and st.get("source") == "person":
+        raise ValueError(f"{where}: a person's stretch names no one ('by' is for an agent's model)")
+    if "drawing" in st and st.get("source") != "person":
+        raise ValueError(f"{where}: 'drawing' is a person's stretch's ('source': 'person')")
+    if "measure" in st and st.get("source") == "person":
+        raise ValueError(f"{where}: a person's line is measured as it is; 'measure' is for an agent's stretch")
+    pts = st.get("points")
+    if not isinstance(pts, list) or len(pts) < 2:
         raise ValueError(f"{where}: points must be two or more [u, v]")
+    out = dict(st)
+    out["points"] = [_px(p, f"{where} point {i}") for i, p in enumerate(pts)]
+    return out
 
 
-def _check_trace(trace: dict) -> None:
-    if not isinstance(trace.get("parts"), list) or not trace["parts"]:
+def _check_feature(f: dict, where: str) -> dict:
+    _unknown(f, _FEATURE_KEYS, where)
+    _text(f.get("id"), f"{where} id")
+    if f.get("kind") not in FEATURE_KINDS:
+        raise ValueError(f"{where}: kind {f.get('kind')!r} is not one of {FEATURE_KINDS}")
+    out = dict(f)
+    out["px"] = _px(f.get("px"), f"{where} px")
+    if "source" in f and f["source"] not in LINE_SOURCES:
+        raise ValueError(f"{where}: source {f['source']!r} is not one of {LINE_SOURCES}")
+    if "by" in f:
+        _text(f["by"], f"{where} by")
+    if f["kind"] == "corner":
+        e = f.get("edges")
+        if not isinstance(e, list) or len(e) != 2:
+            raise ValueError(f"{where}: a corner names exactly two stretch ids in 'edges'")
+        for x in e:
+            _text(x, f"{where} edge")
+    if f["kind"] == "junction":
+        o = f.get("owners")
+        if not isinstance(o, list) or len(o) < 2:
+            raise ValueError(f"{where}: a junction names two or more parts in 'owners'")
+        for x in o:
+            _text(x, f"{where} owner")
+    if f["kind"] == "tip" and ("edges" in f or "owners" in f):
+        raise ValueError(f"{where}: a tip has neither edges nor owners")
+    out.setdefault("source", "agent")
+    return out
+
+
+def _check_unused(u: dict, where: str) -> dict:
+    _unknown(u, _UNUSED_KEYS, where)
+    _text(u.get("ref"), f"{where} ref")
+    if u.get("what") not in ("stretch", "feature"):
+        raise ValueError(f"{where}: what is 'stretch' or 'feature', not {u.get('what')!r}")
+    if u.get("why") not in UNUSED_WHY:
+        raise ValueError(f"{where}: why {u.get('why')!r} is not one of {UNUSED_WHY}")
+    if "distancePx" in u and (isinstance(u["distancePx"], bool) or not isinstance(u["distancePx"], (int, float))
+                              or u["distancePx"] < 0):
+        raise ValueError(f"{where}: distancePx must be a number at or above 0")
+    if u["why"] == "far from every part" and "distancePx" not in u:
+        raise ValueError(f"{where}: 'far from every part' says how far (distancePx)")
+    return dict(u)
+
+
+def read(doc: dict) -> dict:
+    """A trace checked against the contract and filled in: ``version`` "2.0", every stretch with its ``source``
+    (default ``agent``) and ``id`` (default ``p<part>s<stretch>``), every feature with its ``source``. Refuses
+    (``ValueError``) what the contract refuses, a stretch id used twice, and a corner whose ``edges`` are not
+    stretches of the file. The input is not changed."""
+    _unknown(doc, _TRACE_KEYS, "the trace")
+    version = doc.get("version", "1.0")
+    if "version" in doc and version != VERSION:
+        raise ValueError(f"the trace's version is {VERSION} (or absent, 1.0), not {version!r}")
+    _text(doc.get("photo"), "the trace's photo")
+    if "image" in doc:
+        _text(doc["image"], "the trace's image")
+    if not isinstance(doc.get("parts"), list) or not doc["parts"]:
         raise ValueError("a trace needs parts: [{owner, stretches: [{kind, points}]}]")
-    for i, p in enumerate(trace["parts"]):
-        if not str(p.get("owner", "")).strip():
+    parts, ids = [], set()
+    for i, p in enumerate(doc["parts"]):
+        _unknown(p, _PART_KEYS, f"part {i}")
+        if not isinstance(p.get("owner"), str) or not p["owner"].strip():
             raise ValueError(f"part {i} has no owner")
-        for j, st in enumerate(p.get("stretches", [])):
-            _check_stretch(st, f"part {p['owner']} stretch {j}")
+        if "closed" in p and not isinstance(p["closed"], bool):
+            raise ValueError(f"part {p['owner']}: closed is true or false")
+        if not isinstance(p.get("stretches"), list) or not p["stretches"]:
+            raise ValueError(f"part {p['owner']} has no stretches")
+        sts = []
+        for j, st in enumerate(p["stretches"]):
+            s = _check_stretch(st, f"part {p['owner']} stretch {j}")
+            s.setdefault("source", "agent")
+            s.setdefault("id", f"p{i}s{j}")
+            if s["id"] in ids:
+                raise ValueError(f"part {p['owner']} stretch {j}: the id {s['id']!r} is used twice in the file")
+            ids.add(s["id"])
+            sts.append(s)
+        parts.append({"owner": p["owner"], "closed": bool(p.get("closed", False)), "stretches": sts})
+    if "features" in doc and not isinstance(doc["features"], list):
+        raise ValueError("features is a list")
+    feats = [_check_feature(f, f"feature {i}") for i, f in enumerate(doc.get("features", []))]
+    for f in feats:
+        if f["kind"] == "corner":
+            bad = [e for e in f["edges"] if e not in ids]
+            if bad:
+                raise ValueError(f"corner {f['id']}: its edges {bad} are not stretches of this file")
+    if "unused" in doc and not isinstance(doc["unused"], list):
+        raise ValueError("unused is a list")
+    out = {"version": VERSION, "photo": doc["photo"], "parts": parts, "features": feats,
+           "unused": [_check_unused(u, f"unused {i}") for i, u in enumerate(doc.get("unused", []))]}
+    if "image" in doc:
+        out["image"] = doc["image"]
+    return out
 
+
+def load(path: str | Path) -> dict:
+    """A trace file, read (``read``)."""
+    return read(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+# -- the snap -----------------------------------------------------------------------------------------------------
 
 def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> dict:
     """One polyline snapped: ``{trace, normal, found, offset, evidence}`` (arrays, a point every ``STEP_PX``)."""
@@ -154,54 +332,118 @@ def _smooth(pts: np.ndarray, closed: bool, sigma: float = 2.0) -> np.ndarray:
     return np.stack([np.convolve(ext[:, i], w, mode="valid") for i in range(2)], axis=1)
 
 
-def snap(image, trace: dict, cal: dict | None = None) -> dict:
-    """Every stretch of a trace snapped to the photo's edge. See the module's docstring for the output."""
-    _check_trace(trace)
+def disagreeing(offsets: np.ndarray, limit: float, run: int = DISAGREE_RUN) -> np.ndarray:
+    """Which points lie in a run of ``run`` or more neighbours each more than ``limit`` from the line."""
+    far = np.abs(np.nan_to_num(np.asarray(offsets, float), nan=0.0)) > limit
+    out = np.zeros(len(far), bool)
+    i = 0
+    while i < len(far):
+        if far[i]:
+            j = i
+            while j < len(far) and far[j]:
+                j += 1
+            if j - i >= run:
+                out[i:j] = True
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = None) -> dict:
+    """Every stretch of a trace snapped to the photo's edge, and per stretch which source becomes the measurement
+    (the A3 rule, see the module's docstring). ``cal``: the snap's calibration (``snap_calibration.json``);
+    ``sources``: the source calibration (``tools.survey.sources``)."""
+    tr = read(trace)
     cal = calibration() if cal is None else cal
+    srcs = S.load(snap_cal=cal) if sources is None else sources
     img = edges._read(image)
     maps = edges.edge_maps(img)
     feats = edges.feature_stack(img)
-    rows, parts = [], []
-    for part in trace["parts"]:
+    rows, parts, stretches, unused = [], [], [], []
+    for part in tr["parts"]:
         outline = []
-        for k, st in enumerate(part.get("stretches", [])):
+        for k, st in enumerate(part["stretches"]):
             res = snap_points(maps, feats, img, np.asarray(st["points"], float))
             c = cal.get("kinds", {}).get(st["kind"])
-            calibrated = bool(c and c.get("inGraph"))
-            by_person = st.get("source") == "person"
+            snap_ok = bool(c and c.get("inGraph"))
+            src = st["source"]
             said = {label: st[label] for label in HEURISTIC_SIGMA if st.get(label) is not None}
             widen = float(np.prod([HEURISTIC_SIGMA[label][v] for label, v in said.items()])) if said else 1.0
+            ok = np.isfinite(res["offset"])
+            snap_sigma = float(c["sigmaPx"]) * widen if snap_ok else None
+            line_sigma = S.point_sigma(src, st["kind"], srcs) if st["kind"] != "unsure" else None
+            dis = np.zeros(len(ok), bool)
+            if snap_ok and line_sigma is not None:
+                dis = disagreeing(res["offset"], 3.0 * float(np.hypot(snap_sigma, line_sigma)))
+            disagrees = bool(dis.any())
+            kept = src == "agent" and st.get("measure") == "line"
+            # the A3 rule: what enters the graph from this stretch
+            if st["kind"] == "unsure":
+                by, why = None, "kind unsure"
+            elif kept:
+                by, why = src, None
+            elif not snap_ok:
+                by, why = src, None
+            elif not disagrees:
+                by, why = "snap", None
+            elif src == "person":
+                by, why = "person", None
+            else:
+                by, why = None, "awaiting look"
+            rec = {"id": st["id"], "owner": part["owner"], "kind": st["kind"], "source": src,
+                   "measuredBy": by, "inGraph": by is not None,
+                   "snap": ("cannot measure this kind" if not snap_ok
+                            else "disagrees" if disagrees else "agrees")}
+            if snap_ok and ok.any():
+                rec["lineOffsetPx"] = round(float(np.median(res["offset"][ok])), 3)
+                rec["disagreeingPoints"] = int(dis.sum())
+            if kept:
+                rec["reason"] = st["reason"]
+            if st.get("by"):
+                rec["by"] = st["by"]
+            if st.get("drawing"):
+                rec["drawing"] = st["drawing"]
+            if why:
+                rec["unused"] = why
+                unused.append({"ref": st["id"], "what": "stretch", "why": why})
+            elif disagrees:                       # it entered, and the snap's disagreement is on record
+                unused.append({"ref": st["id"], "what": "stretch", "why": "disagrees"})
+            stretches.append(rec)
+            line_in = by in ("person", "agent")
+            sigma = snap_sigma if by == "snap" else line_sigma if line_in else None
             for i in range(len(res["trace"])):
-                if not np.isfinite(res["offset"][i]):
+                if not ok[i]:
                     continue
-                row = {"owner": part["owner"], "kind": st["kind"], "stretch": k,
+                row = {"owner": part["owner"], "kind": st["kind"], "stretch": k, "stretchId": st["id"],
+                       "source": src,
                        "trace": [round(float(v), 2) for v in res["trace"][i]],
                        "normal": [round(float(v), 4) for v in res["normal"][i]],
                        "found": [round(float(v), 2) for v in res["found"][i]],
                        "offset": round(float(res["offset"][i]), 2),
                        "evidence": round(float(res["evidence"][i]), 3),
                        "atBand": bool(abs(res["offset"][i]) >= BAND_PX - 0.5),
-                       "sigmaPx": float(c["sigmaPx"]) * widen if calibrated else None,
-                       "inGraph": calibrated, "measuredBy": "snap"}
+                       "sigmaPx": sigma, "inGraph": by is not None, "measuredBy": by,
+                       "disagrees": bool(dis[i])}
                 if said:
                     row.update(said)
-                    if calibrated and widen > 1.0:
+                    if by == "snap" and widen > 1.0:
                         row.update({"heuristic": True, "sigmaBasis": f"calibration {c['sigmaPx']} px x {widen:g} ("
-                                    + ", ".join(f"{k} {v}" for k, v in said.items()) + ")"})
-                if by_person:
-                    row.update({"source": "person", "person": row["trace"], "snapped": row["found"],
-                                "disagrees": bool(abs(res["offset"][i]) > 3 * float(np.hypot(
-                                    float(c["sigmaPx"]) if calibrated else BAND_PX / 4, PERSON_SIGMA_PX)))})
-                    if not calibrated and st["kind"] != "unsure":
-                        # the snap cannot see this kind: the person's line is the measurement
-                        row.update({"found": row["person"], "inGraph": True, "measuredBy": "person", "sigmaPx": None})
+                                    + ", ".join(f"{a} {v}" for a, v in said.items()) + ")"})
+                if snap_ok:
+                    row["snapped"] = row["found"]
+                if line_in:
+                    row["found"] = row["trace"]
+                    row["sigmaBasis"] = f"source {src}, kind {st['kind']}: line and point sigma in quadrature"
+                if src == "person":
+                    row["person"] = row["trace"]
                 rows.append(row)
-            outline.extend((res["trace"] if by_person and not calibrated else res["found"]).tolist())
-        parts.append({"owner": part["owner"], "closed": bool(part.get("closed", False)),
+            outline.extend((res["trace"] if line_in or not snap_ok else res["found"]).tolist())
+        parts.append({"owner": part["owner"], "closed": part["closed"],
                       "outline": [[round(u, 2), round(v, 2)] for u, v in outline]})
     h, w = img.shape[:2]
-    return {"method": SNAP_METHOD, "photo": trace.get("photo"), "image": trace.get("image"), "size": [w, h],
-            "points": rows, "parts": parts, "features": trace.get("features", []),
+    return {"method": SNAP_METHOD, "photo": tr["photo"], "image": tr.get("image"), "size": [w, h],
+            "points": rows, "parts": parts, "stretches": stretches, "features": tr["features"], "unused": unused,
             "calibration": dict(cal.get("kinds", {})), "summary": summary(rows)}
 
 
@@ -217,39 +459,51 @@ def summary(rows: list[dict]) -> dict:
 
 
 def check_picture(image, snapped: dict, trace: dict | None = None) -> np.ndarray:
-    """The photo with the trace (thin white), the found edge per kind, points at the band's edge circled red,
-    and the features marked. For the agent's own look: does the found edge lie on the body's edge?"""
+    """The photo with the trace (thin white), the found edge per kind, points at the band's edge circled red, a
+    stretch that disagrees with the snap drawn red over its length, and the features marked. For the agent's own
+    look: does the found edge lie on the body's edge, and which line is right where they disagree?"""
     img = cv2.imread(str(image)) if isinstance(image, (str, Path)) else np.asarray(image).copy()
+    red = {s["id"] for s in snapped.get("stretches", []) if s.get("snap") == "disagrees"}
     if trace:
-        for part in trace["parts"]:
-            for st in part.get("stretches", []):
-                p = np.asarray(st["points"], np.float64)
-                cv2.polylines(img, [np.round(p).astype(np.int32)], False, (255, 255, 255), 1, cv2.LINE_AA)
+        for part in read(trace)["parts"]:
+            for st in part["stretches"]:
+                p = np.round(np.asarray(st["points"], np.float64)).astype(np.int32)
+                cv2.polylines(img, [p], False, RED if st["id"] in red else (255, 255, 255),
+                              2 if st["id"] in red else 1, cv2.LINE_AA)
     for r in snapped["points"]:
         u, v = r["found"]
-        cv2.circle(img, (int(round(u)), int(round(v))), 1, COLOURS[r["kind"]], -1, cv2.LINE_AA)
+        cv2.circle(img, (int(round(u)), int(round(v))), 1, RED if r.get("disagrees") else COLOURS[r["kind"]], -1,
+                   cv2.LINE_AA)
+        if r.get("disagrees") and r.get("snapped") and r["snapped"] != r["found"]:
+            su, sv = r["snapped"]
+            cv2.circle(img, (int(round(su)), int(round(sv))), 1, RED, -1, cv2.LINE_AA)
         if r["atBand"]:
-            cv2.circle(img, (int(round(u)), int(round(v))), 5, (0, 0, 255), 1, cv2.LINE_AA)
+            cv2.circle(img, (int(round(u)), int(round(v))), 5, RED, 1, cv2.LINE_AA)
     for f in snapped.get("features", []):
         u, v = f["px"]
         cv2.drawMarker(img, (int(round(u)), int(round(v))), (0, 255, 255), cv2.MARKER_CROSS, 14, 2)
         cv2.putText(img, str(f.get("id", f.get("kind"))), (int(u) + 6, int(v) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
                     (0, 255, 255), 1, cv2.LINE_AA)
     y = 18
-    for k, c in COLOURS.items():
+    for k, c in (*COLOURS.items(), ("disagrees", RED)):
         cv2.putText(img, k, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, 1, cv2.LINE_AA)
         y += 18
     return img
 
 
 def run(image: str | Path, trace_file: str | Path, out: str | Path, *, check: bool = True) -> dict:
-    trace = json.loads(Path(trace_file).read_text(encoding="utf-8"))
-    res = snap(image, trace)
+    """Snap a trace file; write ``snapped.json``, the check picture, and the ``unused`` list into the trace file
+    (the one field of it this tool writes)."""
+    raw = json.loads(Path(trace_file).read_text(encoding="utf-8"))
+    res = snap(image, raw)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "snapped.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
     if check:
-        cv2.imwrite(str(out / "trace-check.png"), check_picture(image, res, trace))
+        cv2.imwrite(str(out / "trace-check.png"), check_picture(image, res, raw))
+    if raw.get("unused", []) != res["unused"]:
+        raw["unused"] = res["unused"]
+        Path(trace_file).write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
     return res
 
 

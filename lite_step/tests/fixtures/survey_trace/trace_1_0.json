@@ -1,0 +1,6 @@
+{"photo": "photo-03", "image": "photos/photo-03.png",
+ "parts": [{"owner": "hump-2", "closed": true,
+            "stretches": [{"kind": "sky", "definition": "soft", "form": "smooth", "points": [[10.0, 20.0], [30.0, 22.0]]},
+                          {"kind": "contact", "points": [[30.0, 22.0], [31.0, 60.0]]},
+                          {"kind": "ground", "source": "person", "points": [[31.0, 60.0], [12.0, 61.0]]}]}],
+ "features": [{"id": "head-tip", "kind": "tip", "px": [5.0, 6.0]}]}

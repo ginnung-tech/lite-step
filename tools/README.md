@@ -376,16 +376,34 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
 
 - **Trace** (`trace.py`): the outline is traced by eye on each photo, in stretches, each with its owner (a part of
   the body) and its kind: what lies beyond the edge (`sky`, `ground`, `shadow`, `body`), the `contact` with the
-  ground, or `unsure`. One method snaps every stretch to the photo's edge (`snap-1`: edge evidence across the
-  trace's normal, a smooth path through it, twice). The method's error per kind is measured, not chosen:
-  `snap_calibration.json`, written by `tools/factortest/calibrate_snap.py` from scenes whose truth is known.
-  Only kinds with a measured sigma, enough points and few outliers enter the fit (`inGraph`); the others are
-  for looking.
+  ground, or `unsure`. The trace file is the contract `survey-trace` 2.0 (infrastructure
+  `contracts/survey-trace/`): every stretch names its `source` (`person` or `agent`; an old file without one is
+  the agent's), an `id`, and for an agent optionally `by` (the model; no sigma is looked up by it). Labels and
+  corner hints (`"kind": "corner"` with the two stretch ids of its `edges`) go in `features`. Typed input lives in
+  the trace record, never in a script. One method snaps every stretch to the photo's edge (`snap-1`: edge
+  evidence across the trace's normal, a smooth path through it, twice). The method's error per kind is measured,
+  not chosen: `snap_calibration.json`, written by `tools/factortest/calibrate_snap.py` from scenes whose truth is
+  known.
+- **Which source measures a stretch** (the A3 rule, `trace.py`'s docstring): where the snap is calibrated for the
+  kind and agrees with the line, the snapped edge; where it cannot measure the kind (`shadow`, `body`), the line
+  with its source's sigma; where a person's line and the snap disagree (a run of points beyond three combined
+  sigmas), the person's line, flagged `disagrees` and drawn red in `trace-check.png`; where an agent's line and the
+  snap disagree, nothing until the agent has looked: it fixes the trace or keeps its line with `"measure": "line"`
+  and a `reason`, and the line enters with the agent's sigma. `unsure` enters nothing. One stretch gives one
+  measurement; the other source is recorded as agreeing or disagreeing. The tool writes `unused` (what did not
+  enter, and why) into the trace file.
+- **Sigma per source** (`sources.py`, `source_calibration.json`): per source (`person`, `agent`, `snap`) and kind,
+  the bias, how far a whole line sits off (`sigmaLinePx`), the scatter about the line (`sigmaPointPx`), the length
+  over which errors move together (`correlationPx`) and the outlier share, with `status` (`measured`,
+  `provisional`, `set`). One `person` entry whoever draws, one `agent` entry whatever model; the file fails to load
+  if the agent's sigmas are at or below the person's for any kind. A person's: 0.89 / 0.90 px over 40 px,
+  provisional (one person, a test seed). An agent's: 2.0 / 3.0 px, set. The snap's per-point figures are read from
+  `snap_calibration.json`. `python tools/factortest/calibrate_sources.py <render sets> --lines <traces>` measures a
+  source's lines against a render set's true outline and writes the file.
 - **A person's drawing** (`person.py`): lines drawn on a copy of the photo (`photo-NN-outline.png`, same size)
-  are read back as ordered lines. A stretch with `"source": "person"` is snapped like any other where its kind
-  is calibrated (the person sets where to look, the snap measures); where the snap cannot see the kind, the
-  person's line is the measurement, with the person's own spread against the snap as its sigma
-  (`person_sigma`). A person can be wrong: lines far from the snapped edge are flagged `disagrees`.
+  are read back as ordered lines, to go into the trace as stretches with `"source": "person"` (and the drawing in
+  `drawing`). `person_sigma` measures a person's lines against the snapped edge where the snap is calibrated; with
+  too few such points it is the person's figure in `source_calibration.json`.
 - **Seed** (`hull.py`): the visual hull of the traced outlines, carved coarse then fine inside the ground
   contacts' box; a smooth centreline through each part in order, dipping under the ground between parts.
 - **Wriggle** (`wriggle.py`): one factor per snapped point (its kind's sigma and bias, Huber), the shape's
@@ -398,7 +416,8 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   rubber-ducky review. The outline gate (`overlay.outline_agreement`) counts only the photo's outline within
   25 px of the model's: the horizon and a wide textured ground are not the model's to explain.
 
-Tests: `test_tools_survey_trace_wriggle.py`.
+Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
+row of the A3 rule, the calibration's load rules).
 
 ### Corrections: a person's input from Datum
 

@@ -91,7 +91,8 @@ class Problem:
 def photos_from(cams: dict, snapped: list[dict], cal: dict | None = None, *, sigma_rot_deg: float = 0.2,
                 sigma_pos_m: float = 1.0) -> list[Photo]:
     """The frozen measurement set: every ``inGraph`` point of every snapped trace, with its kind's sigma and bias
-    (a point a person's line measures: the person's sigma, ``person.person_sigma`` over all the traces, no bias)."""
+    (a point a person's line measures: the person's sigma, ``person.person_sigma`` over all the traces, no bias; a
+    point an agent's line measures: the agent's sigma the trace gave it, no bias)."""
     from .person import person_sigma
     ps = person_sigma(snapped)["sigmaPx"]
     out = []
@@ -104,10 +105,11 @@ def photos_from(cams: dict, snapped: list[dict], cal: dict | None = None, *, sig
                          np.asarray([r["found"] for r in rows], float).reshape(-1, 2),
                          np.asarray([r["kind"] for r in rows], dtype=object),
                          np.asarray([r["owner"] for r in rows], dtype=object),
-                         np.asarray([ps if r.get("measuredBy") == "person" else kinds_cal[r["kind"]]["sigmaPx"]
-                                     for r in rows], float),
-                         np.asarray([0.0 if r.get("measuredBy") == "person" else kinds_cal[r["kind"]].get("biasPx", 0.0)
-                                     for r in rows], float),
+                         np.asarray([ps if r.get("measuredBy") == "person"
+                                     else r["sigmaPx"] if r.get("measuredBy") == "agent"
+                                     else kinds_cal[r["kind"]]["sigmaPx"] for r in rows], float),
+                         np.asarray([0.0 if r.get("measuredBy") in ("person", "agent")
+                                     else kinds_cal[r["kind"]].get("biasPx", 0.0) for r in rows], float),
                          sigma_rot_deg, sigma_pos_m))
     return out
 
