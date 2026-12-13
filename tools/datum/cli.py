@@ -479,18 +479,56 @@ def _open_cmd(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def presentation_views(root: Path, name: str) -> list[str]:
-    """The views of a project's presentation, slide by slide (``project/presentations/<name>.json``, layout 2;
-    ``model/presentations/<name>.json``, layout 1)."""
+def presentation_slides(root: Path, name: str) -> list[dict]:
+    """A project's presentation, slide by slide (``project/presentations/<name>.json``, layout 2;
+    ``model/presentations/<name>.json``, layout 1): ``{view, title?, about?}`` as the file has them."""
     for folder in ("project", "model"):
         f = root / folder / "presentations" / f"{name}.json"
         if f.is_file():
             doc = json.loads(f.read_text(encoding="utf-8"))
-            views = [s["view"] for s in doc.get("slides", []) if isinstance(s, dict) and isinstance(s.get("view"), str)]
-            if not views:
+            slides = [s for s in doc.get("slides", []) if isinstance(s, dict) and isinstance(s.get("view"), str)]
+            if not slides:
                 raise ValueError(f"{f} has no slides")
-            return views
+            return slides
     raise ValueError(f"no presentation '{name}' in {root} (project/presentations/{name}.json)")
+
+
+def presentation_views(root: Path, name: str) -> list[str]:
+    """The views of a project's presentation, slide by slide."""
+    return [s["view"] for s in presentation_slides(root, name)]
+
+
+# native-control 0.50 `capture {caption}`: `title` 1 to 120 characters, `about` at most 400.
+CAPTION_TITLE_MAX, CAPTION_ABOUT_MAX = 120, 400
+
+
+def slide_caption(root: Path, slide: dict) -> Optional[dict]:
+    """The words Datum draws over a slide's picture (native-control 0.50 ``capture {caption}``), as the presentation
+    strip shows them: the slide's ``title`` and ``about``, else its view's (``project/views/<view>.json``). None
+    when neither has a title: a caption needs one. Words over the contract's lengths are refused, not cut."""
+    title, about = slide.get("title"), slide.get("about")
+    if not isinstance(title, str) or not title:
+        for folder in ("project", "model"):
+            f = root / folder / "views" / f"{slide['view']}.json"
+            if f.is_file():
+                view = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(view, dict):
+                    title = view.get("title")
+                    if not isinstance(about, str) or not about:
+                        about = view.get("about")
+                break
+    if not isinstance(title, str) or not title:
+        return None
+    if len(title) > CAPTION_TITLE_MAX:
+        raise ValueError(f"slide '{slide['view']}': title has {len(title)} characters; a caption takes at most "
+                         f"{CAPTION_TITLE_MAX}")
+    caption = {"title": title}
+    if isinstance(about, str) and about:
+        if len(about) > CAPTION_ABOUT_MAX:
+            raise ValueError(f"slide '{slide['view']}': about has {len(about)} characters; a caption takes at most "
+                             f"{CAPTION_ABOUT_MAX}")
+        caption["about"] = about
+    return caption
 
 
 def _slides_cmd(a: argparse.Namespace) -> int:
@@ -503,15 +541,26 @@ def _slides_cmd(a: argparse.Namespace) -> int:
     if root is None:
         print(f"error: no project at or above {a.target}", file=sys.stderr)
         return EXIT_UNAVAILABLE
+    if a.caption and a.shared:
+        print("error: --caption draws with an engine of this command's own: Datum's command line (`capture`, used "
+              "by --shared) takes no caption yet. Leave out --shared.", file=sys.stderr)
+        return EXIT_FAILED
     try:
-        views = presentation_views(root, a.name)
+        slides = presentation_slides(root, a.name)
+        views = [s["view"] for s in slides]
+        captions = [slide_caption(root, s) for s in slides] if a.caption else None
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED
+    if captions is not None:
+        bare = [v for v, c in zip(views, captions) if c is None]
+        if bare:
+            print(f"warning: no title on slide(s) {', '.join(bare)} nor on their views: drawn without a caption",
+                  file=sys.stderr)
     out = Path(a.out).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     if not a.shared:
-        return _slides_own(d, root, views, out, a)
+        return _slides_own(d, root, views, out, a, captions)
     try:
         ensure_running(d, a.port, launch=not a.require_running)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
@@ -544,11 +593,17 @@ def _slides_cmd(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _slides_own(d: Datum, root: Path, views: list[str], out: Path, a: argparse.Namespace) -> int:
-    """The slides drawn by an engine this command starts and stops itself, over pipes (``slides_drive.py``)."""
+def _slides_own(d: Datum, root: Path, views: list[str], out: Path, a: argparse.Namespace,
+                captions: Optional[list] = None) -> int:
+    """The slides drawn by an engine this command starts and stops itself, over pipes (``slides_drive.py``).
+    ``captions``, one per view (None for a slide drawn without one), go to the driver as JSON on its stdin."""
     argv = [sys.executable, str(SLIDES_DRIVER), "--datum", str(d.path), "--godot", str(d.godot), "--project", str(root),
-            "--out", str(out), "--size", a.size, "--python", sys.executable, "--views", *views]
-    proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True, env=datum_env(d))
+            "--out", str(out), "--size", a.size, "--python", sys.executable]
+    if captions is not None:
+        argv.append("--captions")
+    argv += ["--views", *views]
+    proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True, env=datum_env(d),
+                          input=json.dumps(captions) if captions is not None else None)
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     try:
         report = json.loads(lines[-1])
@@ -659,6 +714,9 @@ def main(argv: list[str]) -> int:
     sl.add_argument("--require-running", action="store_true", help=_REQUIRE_RUNNING_HELP)
     sl.add_argument("--shared", action="store_true", help="draw them in the Datum on the control port (the window a "
                     "person sees) instead of an engine of this command's own; then --port and --require-running apply")
+    sl.add_argument("--caption", action="store_true", help="draw each slide's title and about over its picture, "
+                    "as the presentation strip shows them (the view's when the slide has none; Datum native-control "
+                    "0.50 `capture {caption}`); not with --shared")
     sl.set_defaults(fn=_slides_cmd)
     a = ap.parse_args(argv)
     try:

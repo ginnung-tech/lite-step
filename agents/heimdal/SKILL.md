@@ -607,7 +607,8 @@ yours to start (the person's, another agent's, or you run in a sandbox), set `LI
 pass `--require-running`: the command then only connects, and fails at once with
 `No running Datum reachable on port N` when it cannot; report that instead of starting one. **Your own review
 never needs that window**: `lite-step datum slides <project> --out <folder>` draws every slide with an engine it
-starts and stops itself, over pipes, whether or not a Datum is open anywhere. Exit code 2 means no
+starts and stops itself, over pipes, whether or not a Datum is open anywhere (`--caption` draws each slide's
+title and about over it, so a picture sent on its own still says what it shows). Exit code 2 means no
 Datum can be used here (the person chose none, or has not set one up): say so in your reply and go on; the
 files in `survey/` are the result either way. On Gróa nothing is opened: the person sees the project in
 Ginnung.
