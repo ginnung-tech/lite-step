@@ -29,6 +29,9 @@ _sys.modules[__name__] = _importlib.import_module(__name__.rsplit(".", 1)[0] + "
 
 
 def build(src: Path, out: Path) -> list[str]:
+    src, out = src.resolve(), out.resolve()
+    if not src.is_dir():
+        raise SystemExit(f"{src} is not a folder")
     if out.exists():
         raise SystemExit(f"{out} exists")
     made = []

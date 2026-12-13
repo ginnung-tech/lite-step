@@ -360,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
                               make_handler(cfg, policy, ledger, key))
     print(f"[gate] {cfg['model']} -> https://{policy['upstream']} {policy['paths']}, budget {ledger.budget} USD "
           f"(spent {ledger.spent:.4f})", file=sys.stderr, flush=True)
-    srv.serve_forever()
+    srv.serve_forever()  # NOSONAR - plain HTTP on the run's internal network only; TLS to the upstream
     return 0
 
 

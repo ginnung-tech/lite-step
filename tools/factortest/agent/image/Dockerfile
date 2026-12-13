@@ -20,7 +20,7 @@ RUN cd /tmp && curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/lat
     && curl --proto '=https' --tlsv1.2 -fsSLO "https://nodejs.org/dist/latest-v24.x/$f" && grep " $f$" sums | sha256sum -c - \
     && tar -xJf "$f" -C /usr/local --strip-components=1 && rm "$f" sums && node --version
 # pi, the same harness and version as Gróa's image (groa-worker docker/Dockerfile)
-RUN npm install -g @earendil-works/pi-coding-agent@1.3.0 && npm cache clean --force
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0 && npm cache clean --force
 # Python: one venv for the agent, Lite-STEP's requirements and the factor graph's
 COPY requirements.txt factorgraph-requirements.txt /opt/req/
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install -q -r /opt/req/requirements.txt \

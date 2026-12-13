@@ -42,8 +42,12 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print(__doc__.strip().split("\n\n")[1].strip())
         return 2
+    path = Path(argv[0]).resolve()
+    if path.suffix != ".json" or not path.is_relative_to(Path.cwd().resolve()):
+        print(f"{argv[0]}: a .json file under the working folder")
+        return 2
     try:
-        doc = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         print(f"{argv[0]}: {e}")
         return 1

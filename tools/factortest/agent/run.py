@@ -190,7 +190,7 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
     try:
         _docker("network", "create", "--internal", n["net"])
         _docker("run", "-d", "--name", n["gate"], "--network", "bridge", "-e", "OPENROUTER_API_KEY",
-                "-v", f"{docker_path(gate_dir)}:/gate", "--read-only", "--tmpfs", "/tmp", "--cpus", "0.5",
+                "-v", f"{docker_path(gate_dir)}:/gate", "--read-only", "--tmpfs", "/tmp", "--cpus", "0.5",  # NOSONAR - the container's own tmpfs
                 "--memory", "512m", image, "python3", "/opt/harness/gate.py", "--config", "/gate/config.json")
         _docker("network", "connect", "--alias", "gate", n["net"], n["gate"])
         gpu = ["--device", "/dev/dxg", "-v", "/usr/lib/wsl:/usr/lib/wsl:ro"] if gl == "d3d12" else []
