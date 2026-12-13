@@ -174,3 +174,23 @@ def test_the_seed_output_py_passes_ruff_as_shipped():
         run = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", *extra, "output.py"],
                              cwd=REPO, capture_output=True, text=True, check=False)
         assert run.returncode == 0, run.stdout + run.stderr
+def test_the_snap_calibration_gives_each_kind_its_line_spread_and_correlation_length():
+    """sources reads sigmaLinePx and correlationPx per kind from snap_calibration.json; calibrate_snap measures them
+    from its stretches, one line each."""
+    from tools.factortest import calibrate_snap as CS
+    from tools.survey import sources as SRC
+    rng = np.random.default_rng(3)
+    lines = []
+    for offset in rng.normal(0, 0.8, 30):                      # each line sits off by its own offset
+        q = np.stack([np.arange(120.0), np.full(120, 50.0)], 1)
+        slow = np.convolve(rng.normal(0, 0.5, 160), np.ones(40) / np.sqrt(40), "valid")[:120]  # moves over ~40 px
+        lines.append((q, offset + slow))
+    kinds = CS.summarise({"sky": lines, "ground": [lines[0]], "shadow": [(np.zeros((0, 2)), np.zeros(0))]})
+    st = SRC.line_statistics(lines)
+    assert kinds["sky"]["sigmaLinePx"] == st["sigmaLinePx"] and 0.5 < st["sigmaLinePx"] < 1.2
+    assert kinds["sky"]["correlationPx"] == st["correlationPx"] and 20 < st["correlationPx"] < 120
+    assert kinds["sky"]["points"] == 30 * 120
+    assert "sigmaLinePx" not in kinds["ground"], "one line has no spread: sources keeps its own figure"
+    assert kinds["shadow"]["points"] == 0 and not kinds["shadow"]["inGraph"]
+    filled = SRC._snap_kinds({"sigmaLinePx": 9.0, "correlationPx": 99.0}, {"kinds": kinds})
+    assert filled["sky"]["sigmaLinePx"] == st["sigmaLinePx"] and filled["sky"]["correlationPx"] == st["correlationPx"]
