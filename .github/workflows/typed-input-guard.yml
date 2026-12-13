@@ -1,0 +1,37 @@
+name: typed-input-guard
+
+# Spec "Pixel evidence by source", D2: what is placed by looking at a photo (a pixel, a label, which photo needs
+# what) goes in the photo's trace record, never in a script. The guard reads every Python file under tools/ and
+# refuses a pixel literal next to a photo id, a branch on a photo's id or number, and a per-photo table. The rules
+# live in .github/typed_input_guard/typed_input_guard.py. Stdlib Python only (the runner's python3); no install.
+
+on:
+  pull_request:
+    paths: ["tools/**", ".github/typed_input_guard/**", ".github/workflows/typed-input-guard.yml"]
+  push:
+    branches: [main]
+    paths: ["tools/**", ".github/typed_input_guard/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: typed-input-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  typed-input-guard:
+    name: typed input guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the guard's own matching
+        run: python3 -m unittest discover -s .github/typed_input_guard -v
+
+      - name: Scan tools/
+        run: python3 .github/typed_input_guard/typed_input_guard.py
