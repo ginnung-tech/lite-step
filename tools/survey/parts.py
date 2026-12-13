@@ -301,40 +301,48 @@ def thin(points, correlation_px: float) -> np.ndarray:
 
 def add_line(graph, *, id: str, part: str, camera: str, K, points, source: str, kind: str, trace_file: str,
              stretch: str, drawing: str | None = None, cal: dict | None = None, sigma_point_px: float | None = None,
-             value: float | None = None) -> dict:
+             value: float | None = None, sigma: dict | None = None, sigma_reason: str | None = None) -> dict:
     """One line into the graph: its ``line_offset`` node ``<id>/offset``, its ``outline_line`` factor ``id`` and
     the offset's prior ``<id>/prior``. ``source`` is ``person``, ``agent`` or ``snap``; ``kind`` the kind of edge.
     The figures are the source's (``sources.entry``); ``sigma_point_px`` only to pass a snapped row's own sigma
-    (the snap's calibration widened by what the looker said of the edge). Returns what was added and the rows
-    before and after thinning."""
+    (the snap's calibration widened by what the looker said of the edge). ``sigma`` (``{"sigmaPointPx",
+    "sigmaLinePx"}``, either or both) and ``sigma_reason``: the agent's own figures over the defaults (spec D4,
+    ``sources.resolve``: refused without a reason, or for an agent or detector at or below a person's). Both
+    factors record ``sigmaFrom`` and the reason in their measurement. Returns what was added, the rows before and
+    after thinning, and the sigma row for the result (``sigma``)."""
     from tools.factorgraph import graph as G
     from . import sources
-    e = sources.entry(source, kind, cal)
+    e = sources.resolve(source, kind, cal, sigma=sigma, sigma_reason=sigma_reason)
     pts = np.asarray(points, dtype=np.float64)
     kept = thin(pts, e["correlationPx"])
-    sig = float(sigma_point_px) if sigma_point_px is not None else e["sigmaPointPx"]
+    sig = float(sigma_point_px) if sigma_point_px is not None and not (sigma or {}).get("sigmaPointPx") \
+        else e["sigmaPointPx"]
+    said = {"sigmaFrom": e["sigmaFrom"], **({"sigmaReason": e["sigmaReason"]} if e["sigmaFrom"] == "agent" else {})}
     derived = [trace_file, stretch] + ([drawing] if drawing else [])
     oid = f"{id}/offset"
     graph.add_node(G.Node(oid, "line_offset", [id], {"v": [e["biasPx"] if value is None else float(value)]}))
     f = G.Factor(id, "outline_line", [part, camera, oid],
-                 {"points": kept.tolist(), "source": source, "edgeKind": kind}, sig,
+                 {"points": kept.tolist(), "source": source, "edgeKind": kind, **said}, sig,
                  f"{e['basis']}; one row per {e['correlationPx']:g} px", K=[list(map(float, r)) for r in np.asarray(K)],
                  kernel="huber", kind=e["factorKind"], derived_from=derived)
-    prior = G.Factor(f"{id}/prior", "line_offset_prior", [oid], {"mean": e["biasPx"]}, e["sigmaLinePx"], e["basis"],
-                     derived_from=derived)
+    prior = G.Factor(f"{id}/prior", "line_offset_prior", [oid], {"mean": e["biasPx"], **said}, e["sigmaLinePx"],
+                     e["basis"], derived_from=derived)
     graph.add_factor(f)
     graph.add_factor(prior)
     return {"factor": f.id, "offset": oid, "prior": prior.id, "rowsBefore": int(len(pts)), "rowsAfter": int(len(kept)),
-            "kind": e["factorKind"]}
+            "kind": e["factorKind"], "sigma": sources.as_result_row(e | {"sigmaPointPx": sig})}
 
 
 def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file: str, cal: dict | None = None,
-                far_px: dict | None = None, prefix: str | None = None) -> dict:
+                far_px: dict | None = None, prefix: str | None = None, sigmas: list | None = None) -> dict:
     """Every stretch of a snapped trace (``tools.survey.trace.snap``) that entered the graph, as one line each:
     the source that measured it (``measuredBy``), its found points, its sigma. ``parts``: owner -> part node id.
     ``far_px`` (optional, per ``"drawn"`` / ``"snapped"``): a line whose median clearance at the graph's present
     values lies further than this from its part is left out, ``far from every part`` with its distance.
+    ``sigmas``: the agent's sigma table (``sources.check_sigmas``, the result's ``sigmas``); the row for a line's
+    source, kind and photo (``sources.pick``) is put over the defaults, with its reason.
     Returns ``{"lines": [...], "unused": [...]}`` in the contract's ``unused`` shape."""
+    from . import sources
     from tools.factorgraph import graph as G
     rows: dict = {}
     for r in snapped["points"]:
@@ -357,10 +365,13 @@ def add_snapped(graph, snapped: dict, *, parts: dict, camera: str, K, trace_file
                 unused.append({"ref": sid, "what": "stretch", "why": "far from every part", "distancePx": round(d, 1)})
                 continue
         lid = f"{prefix or snapped.get('photo') or camera}/{sid}"
+        row = sources.pick(sigmas, by, rs[0]["kind"], snapped.get("photo"))
+        own = {k: row[k] for k in ("sigmaPointPx", "sigmaLinePx") if k in row} if row and row["from"] == "agent" else None
         lines.append(add_line(graph, id=lid, part=parts[owner], camera=camera, K=K, points=pts, source=by,
                               kind=rs[0]["kind"], trace_file=trace_file, stretch=sid,
                               drawing=(info.get(sid) or {}).get("drawing"), cal=cal,
-                              sigma_point_px=rs[0]["sigmaPx"] if by == "snap" else None) | {"stretch": sid})
+                              sigma_point_px=rs[0]["sigmaPx"] if by == "snap" else None, sigma=own,
+                              sigma_reason=row.get("reason") if own else None) | {"stretch": sid})
     return {"lines": lines, "unused": unused}
 
 

@@ -367,8 +367,10 @@ a node `line_offset` (px, how far the whole line sits off the edge), a factor `o
 and that offset (one row per kept point, the point's clearance minus the offset, the source's `sigmaPointPx`; the
 rows of a line are one group, so the robust weight and the 99% gate act on the line), and `line_offset_prior` (the
 source's `biasPx` and `sigmaLinePx`). A line gives one row per `correlationPx` of its length (40 px drawn, 20 px
-snapped), never fewer than two. The figures come from `source_calibration.json`; a factor is `measurement` only
-when its source is measured, else `uncalibrated`. Every factor names its trace file, stretch id and drawing in
+snapped), never fewer than two. The figures are the defaults in `source_calibration.json`, or the agent's own
+(`sigma=` and `sigma_reason=` on `add_line`, `sigmas=` table on `add_snapped`); both factors record `sigmaFrom`
+(`calibration` or `agent`, with the reason) and return the row for the result's `sigmas`. A factor is
+`measurement` only when its source is measured and the agent did not set its sigma, else `uncalibrated`. Every factor names its trace file, stretch id and drawing in
 `derived_from`.
 
 ```python
@@ -422,8 +424,10 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
 - **Sigma per source** (`sources.py`, `source_calibration.json`): per source (`person`, `agent`, `snap`) and kind,
   the bias, how far a whole line sits off (`sigmaLinePx`), the scatter about the line (`sigmaPointPx`), the length
   over which errors move together (`correlationPx`) and the outlier share, with `status` (`measured`,
-  `provisional`, `set`). One `person` entry whoever draws, one `agent` entry whatever model; the file fails to load
-  if the agent's sigmas are at or below the person's for any kind. A person's: 0.89 / 0.90 px over 40 px,
+  `provisional`, `set`). One `person` entry whoever draws, one `agent` entry whatever model. These are the tools'
+  defaults, not a gate (spec D4): the agent may set any sigma with a one-line reason (`sources.resolve`,
+  `check_sigmas`, `pick`); one set without a reason is refused, and so is a sigma for `agent` or `detector` at or
+  below a person's of the same kind (the snap is exempt), checked where the factor is built. A person's: 0.89 / 0.90 px over 40 px,
   provisional (one person, a test seed). An agent's: 2.0 / 3.0 px, set. The snap's per-point figures are read from
   `snap_calibration.json`. `python tools/factortest/calibrate_sources.py <render sets> --lines <traces>` measures a
   source's lines against a render set's true outline and writes the file.

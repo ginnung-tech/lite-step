@@ -204,15 +204,59 @@ class SourceCalibration(unittest.TestCase):
         with self.assertRaises(KeyError):
             S.entry("snap", "shadow", cal)                      # the snap cannot measure a shadow's edge
 
-    def test_an_agent_sigma_at_or_below_the_persons_for_any_kind_fails_to_load(self):
+    def test_the_defaults_load_whatever_the_agents_figures_are(self):
+        # D4 (2026-12-13): the file holds defaults, not a gate; the rule sits in the factor builder
         doc = json.loads(S.CALIBRATION.read_text(encoding="utf-8"))
-        S.check(doc)
-        for field in ("sigmaLinePx", "sigmaPointPx"):
-            for value in (doc["sources"]["person"]["kinds"]["body"][field], 0.1):
-                bad = copy.deepcopy(doc)
-                bad["sources"]["agent"]["kinds"]["body"][field] = value
-                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "at or below"):
-                    S.check(bad)
+        doc["sources"]["agent"]["kinds"]["body"]["sigmaPointPx"] = 0.1
+        self.assertEqual(S.check(doc)["sources"]["agent"]["kinds"]["body"]["sigmaPointPx"], 0.1)
+
+    def test_a_sigma_the_agent_sets_is_recorded_with_its_reason_and_is_uncalibrated(self):
+        cal = S.load()
+        why = "the sky edge is hazy on these photos"
+        e = S.resolve("agent", "sky", cal, sigma={"sigmaLinePx": 4.0}, sigma_reason=why)
+        self.assertEqual((e["sigmaFrom"], e["sigmaReason"], e["factorKind"]), ("agent", why, "uncalibrated"))
+        self.assertEqual((e["sigmaLinePx"], e["sigmaPointPx"]), (4.0, S.entry("agent", "sky", cal)["sigmaPointPx"]))
+        d = S.resolve("agent", "sky", cal)
+        self.assertEqual((d["sigmaFrom"], "sigmaReason" in d), ("calibration", False))
+        snap = S.resolve("snap", "sky", cal, sigma={"sigmaPointPx": 0.4}, sigma_reason="a crisp render")
+        self.assertEqual((snap["sigmaFrom"], snap["factorKind"]), ("agent", "uncalibrated"),
+                         "even the measured snap is uncalibrated once the agent sets its sigma")
+        self.assertEqual(S.as_result_row(e, ["photo-01"]),
+                         {"source": "agent", "kind": "sky", "sigmaLinePx": 4.0, "sigmaPointPx": e["sigmaPointPx"],
+                          "from": "agent", "photos": ["photo-01"], "reason": why})
+        table = [{"source": "agent", "kind": "any", "sigmaLinePx": 3.0, "from": "agent", "reason": "all photos"},
+                 {"source": "agent", "kind": "sky", "photos": ["photo-02"], "sigmaLinePx": 5.0, "from": "agent",
+                  "reason": "photo-02 is backlit"}]
+        self.assertEqual(S.pick(table, "agent", "sky", "photo-02")["sigmaLinePx"], 5.0, "the photo's own row first")
+        self.assertEqual(S.pick(table, "agent", "sky", "photo-01")["sigmaLinePx"], 3.0)
+        self.assertIsNone(S.pick(table, "person", "sky", "photo-01"), "no row: the defaults stand")
+
+    def test_a_sigma_set_without_a_reason_is_refused(self):
+        cal = S.load()
+        for reason in (None, "", "   "):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "reason"):
+                S.resolve("person", "sky", cal, sigma={"sigmaPointPx": 2.0}, sigma_reason=reason)
+        with self.assertRaisesRegex(ValueError, "reason"):
+            S.check_sigmas([{"source": "agent", "kind": "sky", "sigmaLinePx": 3.0, "from": "agent"}])
+        S.check_sigmas([{"source": "person", "kind": "any", "sigmaLinePx": 0.89, "from": "calibration"}])
+
+    def test_an_agent_or_detector_sigma_at_or_below_a_persons_is_refused_and_the_snap_is_exempt(self):
+        cal = S.load()
+        person = S.entry("person", "body", cal)
+        for source in ("agent", "detector"):
+            for field in ("sigmaPointPx", "sigmaLinePx"):
+                for value in (person[field], person[field] / 2):
+                    sigma = {"sigmaPointPx": 5.0, "sigmaLinePx": 5.0, field: value}
+                    with self.subTest(source=source, field=field, value=value), \
+                            self.assertRaisesRegex(ValueError, "at or below a person's"):
+                        S.resolve(source, "body", cal, sigma=sigma, sigma_reason="test")
+            ok = S.resolve(source, "body", cal, sigma={"sigmaPointPx": 5.0, "sigmaLinePx": 5.0}, sigma_reason="t")
+            self.assertEqual(ok["sigmaFrom"], "agent")
+        S.resolve("snap", "sky", cal, sigma={"sigmaPointPx": 0.1, "sigmaLinePx": 0.1}, sigma_reason="crisp")
+        tight = copy.deepcopy(cal)
+        tight["sources"]["agent"]["kinds"]["body"]["sigmaPointPx"] = person["sigmaPointPx"]
+        with self.assertRaisesRegex(ValueError, "at or below a person's"):
+            S.resolve("agent", "body", tight)      # a default at the person's is refused where it is used
 
     def test_a_missing_kind_or_source_or_an_unknown_status_fails_to_load(self):
         doc = json.loads(S.CALIBRATION.read_text(encoding="utf-8"))
@@ -241,7 +285,7 @@ class SourceCalibration(unittest.TestCase):
 
 
 class CalibrateSources(unittest.TestCase):
-    def test_a_measured_source_is_merged_and_an_agent_measured_below_the_person_is_not_written(self):
+    def test_a_measured_source_is_merged_and_the_agents_model_is_named(self):
         from tools.factortest import calibrate_sources as CSrc
         doc = json.loads(S.CALIBRATION.read_text(encoding="utf-8"))
         fig = {"biasPx": 0.1, "sigmaLinePx": 0.7, "sigmaPointPx": 0.8, "correlationPx": 35.0, "outlierShare": 0.0,
@@ -254,11 +298,9 @@ class CalibrateSources(unittest.TestCase):
         self.assertEqual(S.entry("person", "sky", cal)["factorKind"], "measurement")
         self.assertEqual(cal["sources"]["person"]["kinds"]["sky"]["sigmaPointPx"], 0.8)
         self.assertEqual(doc["sources"]["person"]["status"], "provisional", "the input is not changed")
-        tight = {"sources": {"agent": {k: dict(fig, sigmaPointPx=0.5) for k in S.MEASURED_KINDS}},
+        agent = {"sources": {"agent": {k: dict(fig, sigmaPointPx=3.5) for k in S.MEASURED_KINDS}},
                  "from": ["C1-s0-x"], "models": ["m"], "far": []}
-        with self.assertRaisesRegex(ValueError, "at or below"):
-            S.check(CSrc.merge(doc, tight, None))
-        self.assertEqual(CSrc.merge(doc, tight, None)["sources"]["agent"]["by"], "m")
+        self.assertEqual(CSrc.merge(doc, agent, None)["sources"]["agent"]["by"], "m")
 
     def test_a_handoff_photo_name_maps_to_its_camera_only_with_one_render_set(self):
         from tools.factortest import calibrate_sources as CSrc

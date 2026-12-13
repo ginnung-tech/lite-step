@@ -5,5 +5,7 @@
  "unknown_shape_suffix.json": "#",
  "parameter_without_covariance.json": "#",
  "covariance_other_order.json": "#",
- "no_unused.json": "#"
+ "no_unused.json": "#",
+ "agent_sigma_without_reason.json": "#",
+ "v1_1_without_sigmas.json": "#"
 }

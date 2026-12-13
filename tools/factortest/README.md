@@ -324,7 +324,9 @@ python tools/factortest/simulate_trace.py <render set> --out <folder>
 python tools/factortest/cli.py score --truth <render set> --result <result.json> [--ifc <model.ifc>] [--out <score.json>]
 ```
 
-Every level's run hands in one shape, `factortest-result` 1.0 (`infrastructure/contracts/factortest-result/`; the
+Every level's run hands in one shape, `factortest-result` 1.1, or 1.0 from before the agent set its sigmas
+(`infrastructure/contracts/factortest-result/`; 1.1 adds `sigmas`, every sigma the run used with a reason for each the
+agent set, and a family's `sigmaFrom`; the
 schema and fixtures are copied in `lite_step/tests/fixtures/factortest-result/`, and a test fails when the copy
 drifts). [`score.py`](score.py) checks it first and refuses it, with every reason, when it does not hold: cameras
 as a list, `c` for `centre`, a covariance of another order or side, and a family of factors without both
@@ -455,7 +457,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
 | `scenes/L5.json`, `tube.py` | Test scene L5: the tube's spline, radius, skin, mesh (glb) and truth |
-| `score.py` | A run's result (`factortest-result` 1.0) against the truth, any level: error over sigma per parameter and camera |
+| `score.py` | A run's result (`factortest-result` 1.0 or 1.1) against the truth, any level: error over sigma per parameter and camera |
 | `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
 | `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |

@@ -1,6 +1,6 @@
 """A run's result against the truth, for every level (README "Scoring a result").
 
-The result is a ``factortest-result`` 1.0 file (``infrastructure/contracts/factortest-result/``; the schema and its
+The result is a ``factortest-result`` 1.0 or 1.1 file (1.1: the run's ``sigmas``, each with a reason where the agent set it) (``infrastructure/contracts/factortest-result/``; the schema and its
 fixtures are copied in ``lite_step/tests/fixtures/factortest-result/``). It is checked first and refused, with every
 reason, when it does not hold to the contract; that includes a family of factors that does not state both
 ``rowsBefore`` and ``rowsAfter`` (spec C3) and a covariance whose side is not the number of numbers in its value.
@@ -46,7 +46,10 @@ import numpy as np
 
 from tools.factorgraph import se3
 
-VERSION = "1.0"
+VERSION = "1.1"
+#: the versions the scorer takes: 1.1 adds the run's ``sigmas`` table (required) and a family's ``sigmaFrom``
+VERSIONS = ("1.0", "1.1")
+SIGMA_FROM_FAMILY = ("calibration", "agent", "evidence")
 SUFFIXES = ("corners", "size", "centre", "radius", "centreline", "at")
 FAMILY_KINDS = ("measurement", "uncalibrated", "prior")
 UNUSED_WHY = ("far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it")
@@ -113,16 +116,32 @@ def _keys(d: dict, where: str, required: tuple, allowed: tuple, errs: list[str])
 
 
 def validate(doc: Any) -> list[str]:
-    """Every way ``doc`` breaks factortest-result 1.0 (the schema, and what the schema cannot check: a covariance's
-    side, its symmetry). An empty list is a result the scorer takes."""
+    """Every way ``doc`` breaks factortest-result 1.0 or 1.1 (the schema, and what the schema cannot check: a
+    covariance's side, its symmetry). An empty list is a result the scorer takes."""
     errs: list[str] = []
     if not isinstance(doc, dict):
         return ["the result: a JSON object"]
     _keys(doc, "result", ("version", "level", "frame", "cameras", "shape", "scale", "solve", "families", "unused"),
           ("version", "level", "frame", "cameras", "shape", "heading", "clock", "scale", "solve", "families",
-           "unused"), errs)
-    if "version" in doc and doc["version"] != VERSION:
-        errs.append(f"version: {VERSION}, not {doc['version']!r}")
+           "unused", "sigmas"), errs)
+    if "version" in doc and doc["version"] not in VERSIONS:
+        errs.append(f"version: one of {', '.join(VERSIONS)}, not {doc['version']!r}")
+    v11 = doc.get("version") == "1.1"
+    if v11 and "sigmas" not in doc:
+        errs.append("sigmas: required in 1.1 (spec D4: every sigma the run used, with a reason for each the agent set)")
+    if "sigmas" in doc and not v11:
+        errs.append("sigmas: a field of 1.1, not of 1.0")
+    if "sigmas" in doc:
+        from tools.survey import sources as S
+        rows = doc["sigmas"]
+        if not isinstance(rows, list) or not rows:
+            errs.append("sigmas: a list, at least one")
+        else:
+            for i, r in enumerate(rows):
+                try:
+                    S.check_sigmas([r])
+                except ValueError as e:
+                    errs.append(str(e).replace("sigmas[0]", f"sigmas[{i}]"))
     if "level" in doc and not (isinstance(doc["level"], str) and re.fullmatch(r"L[0-9]+", doc["level"])):
         errs.append("level: L and a number")
     if "frame" in doc and not (isinstance(doc["frame"], str) and len(doc["frame"]) >= 10):
@@ -223,7 +242,10 @@ def validate(doc: Any) -> list[str]:
                     if k not in f:
                         errs.append(f"{w}.{k}: required (spec C3: a family states its rows before and after "
                                     "thinning, both)")
-                _keys(f, w, ("name", "kind"), ("name", "kind", "rowsBefore", "rowsAfter", "groups"), errs)
+                _keys(f, w, ("name", "kind"), ("name", "kind", "rowsBefore", "rowsAfter", "groups")
+                      + (("sigmaFrom",) if v11 else ()), errs)
+                if "sigmaFrom" in f and f["sigmaFrom"] not in SIGMA_FROM_FAMILY:
+                    errs.append(f"{w}.sigmaFrom: one of {', '.join(SIGMA_FROM_FAMILY)}")
                 if "name" in f and not (isinstance(f["name"], str) and f["name"]):
                     errs.append(f"{w}.name: a name")
                 if "kind" in f and f["kind"] not in FAMILY_KINDS:

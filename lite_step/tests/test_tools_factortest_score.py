@@ -43,12 +43,28 @@ def test_every_invalid_fixture_is_refused_with_its_reason():
     want = {"cameras_as_list.json": "cameras:", "family_without_rows_before.json": "rowsBefore: required (spec C3",
             "camera_c_not_centre.json": "centre: required", "unknown_shape_suffix.json": "sphere.diameter",
             "parameter_without_covariance.json": "covariance: required",
-            "covariance_other_order.json": "covariance.order", "no_unused.json": "unused: required"}
+            "covariance_other_order.json": "covariance.order", "no_unused.json": "unused: required",
+            "agent_sigma_without_reason.json": "carries its reason", "v1_1_without_sigmas.json": "sigmas: required"}
     names = json.loads((CONTRACT / "invalid" / "index.json").read_text(encoding="utf-8"))
     assert sorted(names) == sorted(want)
     for name in names:
         errs = SC.validate(json.loads((CONTRACT / "invalid" / name).read_text(encoding="utf-8")))
         assert any(want[name] in e for e in errs), (name, errs)
+
+
+def test_a_1_0_result_is_still_taken_and_sigmas_belong_to_1_1_only():
+    doc = json.loads((CONTRACT / "result_spheres_1_1.json").read_text(encoding="utf-8"))
+    assert doc["version"] == "1.1" and SC.validate(doc) == []
+    old = {k: v for k, v in doc.items() if k != "sigmas"} | {"version": "1.0"}
+    old["families"] = [{k: v for k, v in f.items() if k != "sigmaFrom"} for f in old["families"]]
+    assert SC.validate(old) == []
+    assert any("a field of 1.1" in e for e in SC.validate(old | {"sigmas": doc["sigmas"]}))
+    bad = copy.deepcopy(doc)
+    bad["families"][0]["sigmaFrom"] = "guessed"
+    assert any("sigmaFrom" in e for e in SC.validate(bad))
+    bad = copy.deepcopy(doc)
+    bad["sigmas"][0]["source"] = "camera"
+    assert any("sigmas[0].source" in e for e in SC.validate(bad))
 
 
 def test_a_covariance_of_the_wrong_side_and_a_boolean_for_a_number_are_refused():

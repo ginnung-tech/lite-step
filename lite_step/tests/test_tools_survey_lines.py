@@ -176,6 +176,42 @@ class LineInTheGraph(unittest.TestCase):
             np.diff(loop[90:180], axis=0), axis=1).sum()) // 40)), "a person's line: one row per 40 px")
         self.assertIn("d.png", f["photo-01/s2"].derived_from)
 
+    def test_the_agents_sigma_table_goes_into_the_factors_with_its_reason_and_back_into_the_result(self):
+        R, c = _camera(*CAMS[0])
+        loop = _outline(R, c, 360)
+        rows = [{"owner": "b", "kind": "shadow", "stretchId": "s1", "found": p.tolist(), "inGraph": True,
+                 "measuredBy": "agent", "sigmaPx": 3.6} for p in loop[:90]]
+        rows += [{"owner": "b", "kind": "sky", "stretchId": "s2", "found": p.tolist(), "inGraph": True,
+                  "measuredBy": "agent", "sigmaPx": 3.6} for p in loop[90:180]]
+        sn = {"photo": "photo-01", "points": rows, "stretches": []}
+        why = "the shadow's edge is soft on these photos"
+        table = [{"source": "agent", "kind": "shadow", "sigmaLinePx": 4.0, "sigmaPointPx": 5.0, "from": "agent",
+                  "reason": why}]
+
+        def build(tab):
+            g = G.Graph()
+            g.add_node(G.Node("body", "arc_part", [], {"v": BODY.tolist()}))
+            g.add_node(G.Node("cam", "camera_pose", [], {"R": R.tolist(), "c": c.tolist()}))
+            return g, parts.add_snapped(g, sn, parts={"b": "body"}, camera="cam", K=K, trace_file="t.json",
+                                        sigmas=tab)
+        g, out = build(table)
+        f = {x.id: x for x in g.factors}
+        line, prior = f["photo-01/s1"], f["photo-01/s1/prior"]
+        self.assertEqual((line.sigma, prior.sigma), (5.0, 4.0))
+        self.assertEqual((line.measurement["sigmaFrom"], line.measurement["sigmaReason"]), ("agent", why))
+        self.assertEqual((prior.measurement["sigmaFrom"], prior.measurement["sigmaReason"]), ("agent", why))
+        self.assertEqual(line.kind, "uncalibrated")
+        default = f["photo-01/s2"]
+        self.assertEqual((default.measurement["sigmaFrom"], "sigmaReason" in default.measurement),
+                         ("calibration", False), "a kind the table does not name keeps its default")
+        self.assertEqual(default.sigma, S.entry("agent", "sky")["sigmaPointPx"])
+        self.assertEqual([x["sigma"]["from"] for x in out["lines"]], ["agent", "calibration"])
+        self.assertEqual(out["lines"][0]["sigma"]["reason"], why)
+        with self.assertRaisesRegex(ValueError, "reason"):
+            build([{**table[0], "reason": ""}])
+        with self.assertRaisesRegex(ValueError, "at or below a person's"):
+            build([{**table[0], "sigmaPointPx": S.entry("person", "shadow")["sigmaPointPx"]}])
+
     def test_a_typed_point_enters_as_a_reprojection_with_its_sources_point_sigma(self):
         g = G.Graph()
         R, c = _camera(*CAMS[0])
