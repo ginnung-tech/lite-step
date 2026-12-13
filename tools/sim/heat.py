@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -61,6 +62,9 @@ MAX_THICKNESS_M = 2.0
 COS = 0.95
 #: Slivers smaller than this are no surface (m2).
 MIN_AREA_M2 = 0.01
+#: A room face with at least this much area that no element covers is said loudly (a missing roof, ceiling,
+#: wall or floor, or an element too far off the room's boundary to be read): nothing is counted there.
+BARE_M2 = 0.25
 #: A room this close above the lowest floor level stands on the ground (metres).
 GROUND_BAND_M = 0.5
 #: EN ISO 6946 surface resistances (m2K/W): inside by the direction the heat goes, and outside.
@@ -240,6 +244,10 @@ def envelope(ifc: Any, element: Any, meshes: dict, not_solid: set[int], scale: f
         entry["frameMaterials"] = _plain_materials(ifc, of_frame, element)
         entry["layers"] = next((layers for layers in (_layers(m, element, scale) for m in materials[key]) if layers), None)
         entry["materials"] = _plain_materials(ifc, materials[key], element)
+        # Per piece of geometry, what it is of: a surface of an element of several materials (round logs with
+        # moss between them) takes the material of the pieces that lie on it (``_surface_entry``).
+        # A list beside meshIds, not a mapping: the read model is kept as JSON, whose keys are text.
+        entry["partMaterials"] = [_plain_materials(ifc, [m], element)[0] for m in materials[key]]
     return list(entries.values())
 
 
@@ -306,7 +314,7 @@ def _faces(tris: np.ndarray) -> tuple[list[dict], float]:
 
 def _soup(entries: list[dict], meshes: dict) -> dict:
     """Every triangle of every bounding element, with whose it is, its outward normal and its middle."""
-    tris, normals, owners, pane = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], [], []
+    tris, normals, owners, pane, part = [np.zeros((0, 3, 3))], [np.zeros((0, 3))], [], [], []
     for i, entry in enumerate(entries):
         panes = set(entry.get("paneIds") or [])
         for pid in entry["meshIds"]:
@@ -316,10 +324,11 @@ def _soup(entries: list[dict], meshes: dict) -> dict:
             normals.append(out)
             owners += [i] * len(kept)
             pane += [pid in panes] * len(kept)
+            part += [pid] * len(kept)
     all_tris = np.concatenate(tris)
     reach = np.array([REVEAL_M if entries[i]["ifcClass"] in OPENINGS else GAP_M for i in owners], dtype=float)
     return {"tris": all_tris, "normals": np.concatenate(normals), "owner": np.array(owners, dtype=np.int64),
-            "pane": np.array(pane, dtype=bool), "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
+            "pane": np.array(pane, dtype=bool), "part": np.array(part, dtype=np.int64), "middle": all_tris.mean(axis=1), "reach": reach, "lo": all_tris.min(axis=1), "hi": all_tris.max(axis=1)}
 
 
 def _near(soup: dict, tris: np.ndarray) -> dict:
@@ -417,6 +426,16 @@ def _near_slice(region: Any, near: dict, mine: np.ndarray, along: np.ndarray, de
     return far_side - near_side
 
 
+def _part_areas(region: Any, near: dict, which: np.ndarray, face: dict) -> dict[int, float]:
+    """How much of ``region`` each piece of geometry among ``which`` covers, seen along the face's normal."""
+    out: dict[int, float] = {}
+    for pid in np.unique(near["part"][which]).tolist():
+        area = _region(near["tris"][which & (near["part"] == pid)], face).intersection(region).area
+        if area >= MIN_AREA_M2:
+            out[int(pid)] = float(area)
+    return out
+
+
 def _on_face(face: dict, near: dict, openings: np.ndarray, skins: Optional[np.ndarray] = None) -> dict[int, dict]:
     """Per bounding element, the part of ``face`` it covers looking into the room, its thickness there
     and what is stacked behind it. Where two elements lie on the face one behind the other (a board
@@ -445,7 +464,7 @@ def _on_face(face: dict, near: dict, openings: np.ndarray, skins: Optional[np.nd
         if not is_opening:
             taken.append(region)
         thickness = _thickness(region, near, mine, along, depth, facing & mine, face)
-        found[owner] = {"region": region, "thicknessM": thickness,
+        found[owner] = {"region": region, "thicknessM": thickness, "partAreas": _part_areas(region, near, facing & mine, face),
                         "nearSliceM": None if is_opening else _near_slice(region, near, mine, along, depth, facing & mine, face),
                         "behind": [] if is_opening or thickness is None
                         else _stack(region, owner, front + thickness, near, along, depth, face,
@@ -522,6 +541,8 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
     openings = np.array([entries[o]["ifcClass"] in OPENINGS for o in near["owner"]], dtype=bool)
     skins = np.array([entries[o]["ifcClass"] == "IfcRoof" for o in near["owner"]], dtype=bool)
     found = _on_face(face, near, openings, skins)
+    covered = unary_union([f["region"] for f in found.values()]) if found else None
+    face["bareM2"] = float(face["shape"].area if covered is None else face["shape"].difference(covered).area)
     holes = unary_union([f["region"] for owner, f in found.items() if entries[owner]["ifcClass"] in OPENINGS])
     behind = _behind(face, zone, every)
     parts = []
@@ -533,10 +554,12 @@ def _face_parts(face: dict, zone: int, entries: list[dict], near: dict, every: d
             shared = left.intersection(shape)
             parts.append({"owner": owner, "kind": kind, "to": "zone", "toZone": other, "area": shared.area,
                           "thicknessM": hit["thicknessM"], "shape": shared, "n": face["n"], "behind": hit["behind"],
+                          "partAreas": hit.get("partAreas") or {},
                           "nearSliceM": hit.get("nearSliceM"), **glazing})
             left = left.difference(shape)
         parts.append({"owner": owner, "kind": kind, "to": "ground" if kind == "floor" and on_ground else "outside",
                       "toZone": None, "area": left.area, "thicknessM": hit["thicknessM"], "shape": left, "n": face["n"],
+                      "partAreas": hit.get("partAreas") or {},
                       "behind": hit["behind"], "nearSliceM": hit.get("nearSliceM"), **glazing})
         if "pane" in hit:
             for p in parts:
@@ -562,10 +585,12 @@ def _gathered(parts: list[dict]) -> list[dict]:
         # reach both alike. Everything else is one surface per element, whichever way its parts face.
         looks = tuple(np.round(np.asarray(p["n"], dtype=np.float64), 2).tolist()) if p["kind"] == "window" else None
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
-                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None, "paneEdge": None,
+                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None, "paneEdge": None, "partAreas": {},
                                  **{key: [0.0, 0.0] for key in MEASURED}})
         if p["area"] > s.get("_largest", 0.0):
             s["_largest"], s["behind"], s["nearSliceM"] = p["area"], p.get("behind") or [], p.get("nearSliceM")
+        for pid, area in (p.get("partAreas") or {}).items():
+            s["partAreas"][pid] = s["partAreas"].get(pid, 0.0) + area
         s["area"] += p["area"]
         s["n"] = s["n"] + p["area"] * np.asarray(p["n"], dtype=np.float64)
         s["places"] = s["places"] + p["places"]
@@ -788,8 +813,29 @@ def looks_towards(normal: Any, north: Optional[list[float]]) -> tuple[Optional[f
     return round(azimuth, 2) % 360.0, round(tilt, 2)
 
 
+def _surface_entry(entry: dict, part_areas: dict) -> dict:
+    """The element as one surface of it sees it. An element of several materials and no layer set (round logs
+    and the moss between them) says nothing as a whole; where the pieces that lie on the surface are of one
+    material that states its conductivity, the surface is of that material, and its thickness is measured
+    through them. Else the element as it is."""
+    if entry.get("layers") or len(entry["materials"]) <= 1 or not part_areas:
+        return entry
+    named: dict[str, dict] = {}
+    kinds = entry.get("partMaterials") or []
+    for pid in part_areas:
+        at = entry["meshIds"].index(pid) if pid in entry["meshIds"] else None
+        if at is None or at >= len(kinds):
+            return entry
+        material = kinds[at]
+        named[material["name"]] = material
+    if len(named) != 1:
+        return entry
+    material = next(iter(named.values()))
+    return {**entry, "materials": [material]} if material["conductivity"] else entry
+
+
 def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
-    entry = entries[s["owner"]]
+    entry = _surface_entry(entries[s["owner"]], s.get("partAreas") or {})
     behind = [[(entries[owner], share, thickness, first) for owner, share, thickness, first in layer] for layer in s.get("behind") or []]
     u, u_from, assumed = u_value(entry, s["kind"], s["to"], s["thicknessM"], s, behind)
     glazed = glazed_share(entry, s)
@@ -913,6 +959,30 @@ def _rooms(spaces: list[dict], named: dict, meshes: dict) -> list[dict]:
     return rooms
 
 
+def bare_faces(ref: str, faces: list[dict]) -> Optional[str]:
+    """What of a room's boundary no element covers, by where it faces, said as one sentence; None when every face
+    is covered but for less than ``BARE_M2`` each. A room open to the sky, or whose round logs touch its boundary
+    only along a line, loses heat there that no surface counts: a result must say so, not look complete."""
+    where: dict[str, float] = {}
+    for face in faces:
+        area = face.get("bareM2", 0.0)
+        if area < BARE_M2:
+            continue
+        nz = float(face["n"][2])
+        if nz > COS:
+            side = "top (no roof or ceiling)"
+        elif nz < -COS:
+            side = "bottom (no floor)"
+        else:
+            side = "sides (no wall)"
+        where[side] = where.get(side, 0.0) + area
+    if not where:
+        return None
+    said = ", ".join(f"{area:.1f} m2 of its {side}" for side, area in sorted(where.items()))
+    return (f"{ref}: {said} has no element within {GAP_M * 100:g} cm of the room's boundary facing it, so nothing is "
+            "counted there: the heat lost through it is missing from every figure")
+
+
 def export(model: Any) -> dict:
     """``thermal.json`` for a read model (``tools.sim.model.Model``)."""
     if not model.spaces:
@@ -927,6 +997,7 @@ def export(model: Any) -> dict:
     soup = _soup(entries, model.meshes)
     lowest = min(room["space"]["floorM"] for room in rooms)
     derived: list[str] = []
+    bare: list[str] = []
     zones = []
     bins, solid, shaded = sun_bins(model.north), None, 0
     for z, room in enumerate(rooms):
@@ -947,6 +1018,10 @@ def export(model: Any) -> dict:
             if assumed is not None and assumed not in derived:
                 derived.append(assumed)
         surfaces.sort(key=lambda s: (KINDS.index(s["kind"]), s["ref"], s["to"], s["toZone"] or ""))
+        bare_note = bare_faces(space["ref"], room["faces"])
+        if bare_note is not None:
+            bare.append(bare_note)
+            print(f"thermal: WARNING {bare_note}", file=sys.stderr, flush=True)
         corners = room["tris"].reshape(-1, 3)
         zones.append({"ref": space["ref"], "globalId": space["globalId"], "floorM": space["floorM"], "heightM": space["heightM"],
                       "areaM2": space["areaM2"], "volumeM3": round(room["volume"], 3),
@@ -966,7 +1041,7 @@ def export(model: Any) -> dict:
         "level lies on the ground; every other surface faces outside",
         "which rooms have a heater is not read from the model: IFC has no plain statement of it, so a scenario names the rooms with none",
         "north is as the IFC states it (TrueNorth)" if model.north else "north is along the model's +Y: the IFC states no TrueNorth",
-        *sorted(derived)]
+        *sorted(derived), *bare]
     if shaded:
         assumptions.append(f"what shades a window or a glazed door is cast from its places toward the middle of every "
                            f"{SHADE_STEP_DEG}° bin of the sun's direction, against every triangle of the model and the site but its own; "

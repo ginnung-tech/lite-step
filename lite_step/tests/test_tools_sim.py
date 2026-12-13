@@ -1492,11 +1492,51 @@ def test_a_room_with_no_lid_stands_open_and_is_not_called_a_hole(tmp_path):
     kinds = [e["kind"] for e in s["events"]]
     assert "open" in kinds
     assert "leak" not in kinds
+    opened = next(e for e in s["events"] if e["kind"] == "open")
+    assert "open to the sky" in opened["text"], opened["text"]
+    assert "no roof or ceiling" in opened["text"], opened["text"]
     with pytest.raises(SimError) as refused:
         run_leak(tmp_path / "none", tmp_path, "wrong-room", {"rooms": ["space:nope"]})
     assert refused.value.path == "inputs.rooms[0]"
     assert "space:room" in refused.value.reason
 
+
+def test_a_room_face_nothing_covers_is_said_and_a_closed_room_says_nothing(tmp_path, capsys):
+    """lite-step#193: a room open to the sky lost heat through its top that no surface counted, silently."""
+    from tools.sim import heat
+    from tools.sim import model as sim_model
+
+    open_top = heat.export(sim_model.load(_box_project(tmp_path / "none", "none") / "model" / "output.ifc"))
+    said = [a for a in open_top["assumptions"] if a.startswith("space:room:")]
+    assert len(said) == 1, open_top["assumptions"]
+    assert "top (no roof or ceiling)" in said[0]
+    assert "nothing is counted there" in said[0]
+    assert "24.0 m2" in said[0], "the whole 6 x 4 m top"
+    assert "sides" not in said[0], "the walls are there"
+    assert "bottom" not in said[0], "the floor is there"
+    assert "thermal: WARNING space:room" in capsys.readouterr().err
+    closed = heat.export(sim_model.load(_box_project(tmp_path / "whole", "whole") / "model" / "output.ifc"))
+    assert not any("has no element within" in a for a in closed["assumptions"]), closed["assumptions"]
+    assert heat.bare_faces("space:x", [{"n": [0.0, 0.0, 1.0], "bareM2": heat.BARE_M2 - 0.01}]) is None
+
+def test_a_surface_of_an_element_of_several_materials_takes_the_material_of_the_pieces_on_it():
+    """lite-step#193: a log wall is logs and moss; the room sees the logs, so the wall's surface is pine."""
+    from tools.sim import heat
+
+    pine = {"name": "Timber_Log_Pine", "conductivity": 0.12, **heat.NO_STORE}
+    moss = {"name": "Moss_Chinking", "conductivity": 0.04, **heat.NO_STORE}
+    wall = {"ref": "wall:log", "layers": None, "materials": [pine, moss], "meshIds": [11, 12, 13],
+            "partMaterials": [pine, moss, pine], "uStated": None}
+    seen = heat._surface_entry(wall, {11: 1.2, 13: 0.4})
+    assert seen["materials"] == [pine], "only logs lie on the surface"
+    u, u_from, _assumed = heat.u_value(seen, "wall", "outside", 0.36)
+    assert u == pytest.approx(1 / (0.13 + 0.36 / 0.12 + 0.04), rel=1e-5)
+    assert "Timber_Log_Pine" in u_from
+    assert heat._surface_entry(wall, {11: 1.0, 12: 0.2}) is wall, "logs and moss on it: the element says nothing as a whole"
+    assert heat._surface_entry(wall, {99: 1.0}) is wall, "a piece the element does not have"
+    assert heat.u_value(wall, "wall", "outside", 0.36) == (None, None, None), "the whole wall still says nothing"
+    unsaid = {**wall, "partMaterials": [{**pine, "conductivity": None}, moss, pine]}
+    assert heat._surface_entry(unsaid, {11: 1.0}) is unsaid, "a material with no conductivity is not taken"
 
 def test_a_doorway_with_no_leaf_is_named_as_the_door_that_does_not_close(tmp_path):
     s = run_leak(_box_project(tmp_path / "doorway", "whole", doorway=True), tmp_path, "doorway", {})

@@ -564,7 +564,8 @@ def build_moss_meshes(
         else:
             faces.extend([(0, 2, 1), (0, 3, 2), (last, last + 2, last + 3), (last, last + 1, last + 2)])
 
-        moss_meshes.append(Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=MOSS_COLOR))
+        moss_meshes.append(Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=MOSS_COLOR,
+                                material="Moss_Chinking"))
 
     return moss_meshes
 
@@ -618,7 +619,8 @@ def build_foundation_slab_mesh() -> Mesh:
         (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
         (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
     ]
-    return Mesh(name="foundation_slab_body", vertices=verts, faces=faces, is_watertight=True, color=SLAB_COLOR)
+    return Mesh(name="foundation_slab_body", vertices=verts, faces=faces, is_watertight=True, color=SLAB_COLOR,
+                material="Concrete_C30-37")
 
 
 def build_site_block() -> Site:
