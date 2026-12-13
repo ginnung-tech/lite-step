@@ -367,7 +367,7 @@ def truth_tube(scene: dict) -> dict | None:
 
 def clock_offset(scene: dict) -> float:
     """The offset of the true time from the stated one that the render applied (0 for a set rendered before)."""
-    return float((scene.get("noise") or {}).get("clockOffsetS", 0.0))
+    return float((scene.get("statedNoise") or {}).get("clockOffsetS", 0.0))
 
 
 # --- scoring -------------------------------------------------------------------------------------------------

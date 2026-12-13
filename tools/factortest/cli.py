@@ -5,7 +5,9 @@
     python tools/factortest/cli.py suite --level L0 [--write-baseline]
     python tools/factortest/cli.py review <run folder>
     python tools/factortest/cli.py render --level L1 --variant church --capture C1 --seeds 0
-    python tools/factortest/cli.py handoff --level L1 --variant church --capture C1 --seed 0 --out <folder>
+    python tools/factortest/cli.py handoff --level L1 --variant church --capture C1 --seed next --out <folder>
+    python tools/factortest/cli.py shadow-check --level L4 --variant textured --seed 4
+    python tools/factortest/cli.py shadow-check --set <a kept truth set>
 """
 
 from __future__ import annotations
@@ -175,11 +177,82 @@ def _conventions_check(spec: dict, set_dir: Path) -> dict:
             "photos": len(rs["cameras"]), "allInside": inside}
 
 
-def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
+def truth_root(given: Path | None = None) -> Path:
+    """Where the truth behind every handoff is kept: ``infrastructure/factortest-truth`` beside this repository
+    (or beside its worktree folder), else ``given``."""
+    if given is not None:
+        root = Path(given).resolve()
+        if not (root / "README.md").is_file():
+            raise SystemExit(f"{root}: not a truth folder (it has no README.md with the table of sets)")
+        return root
+    for base in (ROOT.parent, ROOT.parent.parent):
+        root = base / "infrastructure" / "factortest-truth"
+        if (root / "README.md").is_file():
+            return root
+    raise SystemExit("no infrastructure/factortest-truth beside this repository: give --truth-root")
+
+
+def resolve_seed(spec: dict, value: str, root: Path, calibration: bool) -> int:
+    """``--seed``: a number, or ``next`` (the lowest blind seed no kept truth set of the scene has used). A blind
+    handoff never takes a calibration seed (0 to 2) unless ``--calibration`` says it is one."""
+    if value == "next":
+        if calibration:
+            raise SystemExit("--seed next picks a blind seed; give a calibration seed by number")
+        return S.next_blind_seed(spec, root)
+    try:
+        seed = int(value)
+    except ValueError:
+        raise SystemExit(f"--seed {value!r}: a number or next") from None
+    if (seed in S.CALIBRATION_SEEDS) != calibration:
+        raise SystemExit(f"--seed {seed}: seeds {list(S.CALIBRATION_SEEDS)} are kept for calibration, and a blind "
+                         "run takes 3 and up" + (" (--calibration is for those seeds only)" if calibration else
+                                                  "; say --calibration to hand over a calibration seed"))
+    if not calibration and seed in S.blind_seeds_used(root, spec["level"]):
+        raise SystemExit(f"--seed {seed}: {spec['level']} seed {seed} was handed over before (see {root / 'README.md'}); "
+                         "a blind run takes photos no run has seen (--seed next)")
+    return seed
+
+
+def set_name(spec: dict, capture: str, seed: int) -> str:
+    return "-".join([spec["level"], *([spec["variant"]] if spec.get("variant") else []), capture, f"s{seed}"])
+
+
+def keep_truth(spec: dict, capture: str, seed: int, d: Path, root: Path, *, handoff: Path) -> Path:
+    """Copy the render set's truth to ``root/<set name>/`` (``renders/``, ``cameras.json``, ``cameras.godot.json``,
+    ``scene.json``, ``job.json`` and the meshes) and add its row to ``root/README.md``. Refuses a set already kept."""
+    import shutil
+
+    name = set_name(spec, capture, seed)
+    dst = root / name
+    if dst.exists():
+        raise SystemExit(f"{dst} is kept already: a truth set is never overwritten")
+    (dst / "renders").mkdir(parents=True)
+    rs = json.loads((d / "cameras.json").read_text(encoding="utf-8"))
+    for c in rs["cameras"]:
+        shutil.copyfile(d / c["image"], dst / "renders" / c["image"])
+    for f in ("cameras.json", "cameras.godot.json", "scene.json", "job.json"):
+        shutil.copyfile(d / f, dst / f)
+    for f in sorted(d.glob("*.glb")):
+        shutil.copyfile(f, dst / f.name)
+    code = RUN.code_version()
+    commit = code["commit"][:7] + (" (tools/ changed)" if code["dirty"] else "")
+    row = (f"| {name} | `{spec['level']}.json` | {spec.get('variant') or '(none)'} | {capture} | {seed} | `{commit}` | "
+           f"Datum, `stage.render` on 8765 |")
+    readme = root / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    last = max(i for i, ln in enumerate(lines) if ln.startswith("| ") and not ln.startswith("| ---"))
+    lines.insert(last + 1, row)
+    readme.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"truth kept: {dst} (handoff {handoff}); row added to {readme}")
+    return dst
+
+
+def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path, root: Path | None = None) -> int:
     """One render set as a person would hand it over (E1): the photos under neutral names, each with its K; the
     tape (one measurement with its sigma) when the scene has one; the figure's drawing when one stands there; the
     place and the time the photos were taken (the sun's, with the clock's and the place's own sigmas), never the
-    heading. No poses, no truth: those stay in the render cache."""
+    heading. No poses, no truth: those are kept in ``root`` (``keep_truth``), never in the handoff."""
     import shutil
 
     import numpy as np
@@ -189,6 +262,8 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
         raise SystemExit("handoff is built for scenes of solids (L1 on)")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty")
+    if root is not None and (root / set_name(spec, capture, seed)).exists():
+        raise SystemExit(f"{root / set_name(spec, capture, seed)} is kept already: a truth set is never overwritten")
     d = R.render(spec, capture, seed)
     pc = _conventions_check(spec, d)
     if not pc["pass"]:
@@ -233,7 +308,10 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path) -> int:
                    "like and say where. If you can tell where north is, give the compass bearing of your +Y.")
     (out / "evidence.json").write_text(json.dumps(ev, indent=1), encoding="utf-8")
     print(f"handoff: {len(ev_photos)} photos, {', '.join(said) or 'nothing else'} -> {out}")
-    print(f"(the truth stays in the render cache: {d})")
+    if root is not None:
+        keep_truth(spec, capture, seed, d, root, handoff=out)
+    else:
+        print(f"(the truth stays in the render cache only: {d})")
     return 0
 
 
@@ -258,11 +336,17 @@ def main(argv: list[str] | None = None) -> int:
     ho.add_argument("--level", required=True)
     ho.add_argument("--variant")
     ho.add_argument("--capture", required=True)
-    ho.add_argument("--seed", type=int, required=True)
+    ho.add_argument("--seed", required=True, help="a blind seed (3 and up) or next: the lowest no kept truth set "
+                    "of the scene has used")
+    ho.add_argument("--calibration", action="store_true", help="hand over a calibration seed (0 to 2)")
     ho.add_argument("--noise", default="T0", help="T0 or T1")
     ho.add_argument("--out", type=Path, required=True, help="a new folder")
+    ho.add_argument("--truth-root", type=Path, help="where the truth is kept (default: infrastructure/"
+                    "factortest-truth beside this repository)")
     sc = sub.add_parser("shadow-check", help="does the rendered shadow fall where the scene's sun puts it? (L3)")
-    sc.add_argument("--level", required=True)
+    sc.add_argument("--set", type=Path, help="a kept truth set (scene.json, cameras.json, job.json, renders) "
+                    "instead of --level")
+    sc.add_argument("--level")
     sc.add_argument("--variant")
     sc.add_argument("--capture", default="C1")
     sc.add_argument("--seed", type=int, default=0)
@@ -289,6 +373,13 @@ def main(argv: list[str] | None = None) -> int:
             SC.out_file(ap_args.out).write_text(text, encoding="utf-8")
         print(text)
         return 0
+    if ap_args.cmd == "shadow-check" and ap_args.set is not None:
+        from tools.factortest import shadow_check as SC
+        r = SC.check(None, ap_args.set)
+        print(json.dumps({k: v for k, v in r.items() if k != "edgeProfile"}, indent=1))
+        return 0 if r["pass"] else 1
+    if not ap_args.level:
+        raise SystemExit("--level is required (or --set for shadow-check)")
     spec = S.load(ap_args.level, ap_args.variant)
     if ap_args.cmd == "shadow-check":
         from tools.factortest import shadow_check as SC
@@ -296,7 +387,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: v for k, v in r.items() if k != "edgeProfile"}, indent=1))
         return 0 if r["pass"] else 1
     if ap_args.cmd == "handoff":
-        return _handoff(spec, ap_args.capture, ap_args.seed, ap_args.noise, ap_args.out)
+        root = truth_root(ap_args.truth_root)
+        seed = resolve_seed(spec, ap_args.seed, root, ap_args.calibration)
+        print(f"{spec['level']} seed {seed}")
+        return _handoff(spec, ap_args.capture, seed, ap_args.noise, ap_args.out, root)
     caps = _list(ap_args.capture, spec["captures"])
     seeds = _seeds(ap_args.seeds, spec["seeds"])
     if ap_args.cmd == "render":

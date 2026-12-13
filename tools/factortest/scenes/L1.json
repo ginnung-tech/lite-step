@@ -1,7 +1,7 @@
 {
   "level": "L1",
   "name": "A building of two connected rectangular volumes",
-  "tests": "Basic pose and structure: corners, occlusion where the blocks meet, a scale from one tape",
+  "tests": "Basic pose and structure: corners, occlusion where the blocks meet, a scale from one tape (its only scale: no figure stands here)",
   "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
   "captures": ["C1", "C2"],
   "evidence": ["E1", "E5"],
@@ -12,8 +12,6 @@
   "ground": {"size": 120.0, "texturePx": 1024, "tiles": 24, "frequency": 0.02},
   "sun": {"time": "2026-06-21T15:00:00+02:00", "energy": 1.0,
           "note": "the sun of geo at this time (tools/factorgraph/sun.py): azimuth 222.9, elevation 52.1 deg"},
-  "scaleFigure": {"at": [-3.0, -4.0], "height": 1.0, "sigma": 0.002,
-                  "note": "a figure '1' 1 m tall beside the building: the scale a person can read off a photo"},
   "boxesNote": "a long low block (8 x 4 m, 4 m high) and an upright one (4 x 4 m, 8 m high) against its end, set 2 m to one side so no view of the building looks like another; where the tower stands against the hall's end wall, that wall keeps only the part in the open (spans). Every face is textured with its own pattern; sizes in whole powers of two of texels at pxPerMetre (the renderer's mipmaps).",
   "variants": {
     "church": {

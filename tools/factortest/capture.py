@@ -29,7 +29,7 @@ def plan(spec: dict, capture: str, seed: int) -> list[dict]:
     K = intrinsics(spec["image"])
     w, h = spec["image"]["width"], spec["image"]["height"]
     outline = S.subject_outline(spec, seed)
-    middle = S.subject_middle(spec, seed)   # L0: the origin; L1: the blocks' middle (the figure beside them does not move it)
+    middle = S.subject_middle(spec, seed)   # L0: the origin; L1: the blocks' middle; a figure beside them does not move it
     n = cfg["photos"]
     high = cfg.get("high")
     raised = {int((k + 0.5) * n / high["photos"]) for k in range(high["photos"])} if high else set()
