@@ -504,8 +504,11 @@ python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/ph
   After the look, either fix the trace (the snap was right) and snap again, or keep your line: mark the stretch
   `"measure": "line"` with a `reason` that says what the picture showed (the snap took a shadow's edge, a stripe).
   A kept line enters with your sigma, and every kept line is scored later against the truth, line or snap. One
-  stretch gives one measurement; the other source is only recorded as agreeing or not. The tool writes `unused`
-  (what did not enter, and why) into the trace; read it, never write it.
+  stretch gives one measurement; the other source is only recorded as agreeing or not. That holds between two
+  lines too: where your stretch and a person's run over the same outline of one owner, the person's enters and
+  yours is recorded under `coveredBy` (agrees or not); between two of yours, the one listed first enters. Where
+  the snap found no edge or stopped at its band's edge, that counts as disagreeing, whatever sigma you set. The
+  tool writes `unused` (what did not enter, and why) into the trace; read it, never write it.
 - **Your own line is evidence with your sigma.** One `agent` source covers every model; its default
   (`tools/survey/source_calibration.json`) lies above a person's, and so must any you set. The snap's
   sigma per kind is measured (`snap_calibration.json`: per point sky about 1.1 px, contact 0.7 px, ground 2 px; along a line, which

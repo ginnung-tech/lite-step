@@ -438,8 +438,11 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   sigmas), the person's line, flagged `disagrees` and drawn red in `trace-check.png`; where an agent's line and the
   snap disagree, nothing until the agent has looked: it fixes the trace or keeps its line with `"measure": "line"`
   and a `reason`, and the line enters with the agent's sigma. `unsure` enters nothing. One stretch gives one
-  measurement; the other source is recorded as agreeing or disagreeing. The tool writes `unused` (what did not
-  enter, and why) into the trace file.
+  measurement; the other source is recorded as agreeing or disagreeing, two lines over the same outline of one
+  owner included (D7: the person's, else the first listed, enters; the other's stretch records `coveredBy`). A
+  point where the snap found no edge or stopped at its band's edge counts as disagreeing (`beyond_reach`), so a
+  line with a wide sigma can still disagree. The tool writes `unused` (what did not enter, and why) into the trace
+  file.
 - **Sigma per source** (`sources.py`, `source_calibration.json`): per source (`person`, `agent`, `snap`) and kind,
   the bias, how far a whole line sits off (`sigmaLinePx`), the scatter about the line (`sigmaPointPx`), the length
   over which errors move together (`correlationPx`) and the outlier share, with `status` (`measured`,

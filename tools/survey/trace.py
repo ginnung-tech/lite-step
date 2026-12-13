@@ -60,7 +60,13 @@ to hold (``HEURISTIC_SIGMA``); a row widened so says ``heuristic`` and its basis
 **Which source becomes the measurement** (spec A3, one rule per row). One stretch gives one measurement (D7): the
 other source is recorded as agreeing or disagreeing, never counted as well. The combined sigma is the snap's and
 the line source's point sigma (``sources.point_sigma``: the line's offset and its scatter) in quadrature; a line
-disagrees with the snap where ``DISAGREE_RUN`` points in a row lie more than three combined sigmas from it.
+disagrees with the snap where ``DISAGREE_RUN`` points in a row lie more than three combined sigmas from it, or the
+snap found no edge there or stopped at its band's edge (``beyond_reach``).
+
+Two stretches of one owner over the same outline (``covered``: within ``COVER_PX`` of each other, not merely meeting
+end to end) are one measurement too: the person's, else the one listed first, enters; the other's points stay out
+of the graph and its stretch records ``coveredBy`` (the stretch, the points, the median distance, and whether the
+two lines agree within three combined point sigmas; one that does not is listed ``unused``: ``disagrees``).
 
 - The snap is calibrated for the kind (``inGraph``) and agrees: the snapped edge, with the snap's sigma. Recorded:
   the line's distance from the snap (``lineOffsetPx``), which keeps measuring that source.
@@ -393,6 +399,73 @@ def disagreeing(offsets: np.ndarray, limit: float, run: int = DISAGREE_RUN) -> n
     return out
 
 
+#: D7: two stretches of one owner cover the same outline where one's points lie within this many px of the other's
+#: line (the snap's band: as far as the snap would look for the same edge), away from the other's two ends
+COVER_PX = BAND_PX
+#: which of two covering stretches is the measurement: the person's, else the one listed first
+SOURCE_RANK = {"person": 0, "agent": 1}
+
+
+def _to_polyline(P: np.ndarray, line: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each point's distance to a polyline, and whether it lies past one of the polyline's two ends (by more than
+    half a ``STEP_PX``: two stretches that meet end to end do not cover each other)."""
+    A, B = line[:-1], line[1:]
+    E = B - A
+    L2 = np.maximum(np.einsum("ij,ij->i", E, E), 1e-12)
+    raw = np.einsum("nij,ij->ni", P[:, None, :] - A[None], E) / L2[None]
+    t = np.clip(raw, 0.0, 1.0)
+    Q = A[None] + t[..., None] * E[None]
+    d = np.linalg.norm(P[:, None, :] - Q, axis=2)
+    k = np.argmin(d, axis=1)
+    rows = np.arange(len(P))
+    past = (raw[rows, k] - t[rows, k]) * np.sqrt(L2[k])          # px beyond the segment's end, along it
+    at_end = ((k == 0) & (past < -STEP_PX / 2)) | ((k == len(E) - 1) & (past > STEP_PX / 2))
+    return d[rows, k], at_end
+
+
+def covered(stretches: list[dict], srcs: dict) -> list[dict | None]:
+    """D7, one stretch gives one measurement: per stretch (``{owner, source, kind, id, trace}``, ``trace`` its points
+    as snapped, ``STEP_PX`` apart), where a stretch of the same owner that ranks before it (``SOURCE_RANK``, then the
+    order of the trace) covers it: ``{by, mask, distancePx, agrees}``, or None. A stretch of kind ``unsure`` covers
+    nothing and is covered by nothing (it never enters). A covered point leaves the graph;
+    the two lines agree unless ``DISAGREE_RUN`` covered points in a row lie more than three combined point sigmas
+    (``sources.point_sigma``) apart."""
+    out: list[dict | None] = []
+    for a, sa in enumerate(stretches):
+        best = None
+        for b, sb in enumerate(stretches):
+            if (b == a or sb["owner"] != sa["owner"] or "unsure" in (sa["kind"], sb["kind"]) or len(sb["trace"]) < 2
+                    or len(sa["trace"]) < 1):
+                continue
+            first = (SOURCE_RANK.get(sb["source"], 9), b) < (SOURCE_RANK.get(sa["source"], 9), a)
+            if not first:
+                continue
+            d, at_end = _to_polyline(sa["trace"], sb["trace"])
+            mask = (d <= COVER_PX) & ~at_end
+            # a run of DISAGREE_RUN covered points, more of them than any other stretch covers
+            if disagreeing(np.where(mask, 1.0, 0.0), 0.5).any() and (best is None or mask.sum() > best["mask"].sum()):
+                best = {"by": sb["id"], "mask": mask, "d": d, "kinds": (sa["kind"], sb["kind"]),
+                        "sources": (sa["source"], sb["source"])}
+        if best is not None:
+            (ka, kb), (pa, pb) = best["kinds"], best["sources"]
+            sig = [S.point_sigma(src, k, srcs) for src, k in ((pa, ka), (pb, kb)) if k != "unsure"]
+            limit = 3.0 * float(np.hypot(*sig)) if len(sig) == 2 else COVER_PX
+            dd = np.where(best["mask"], best["d"], 0.0)
+            best = {"by": best["by"], "mask": best["mask"],
+                    "distancePx": round(float(np.median(best["d"][best["mask"]])), 2),
+                    "agrees": not bool(disagreeing(dd, limit).any())}
+        out.append(best)
+    return out
+
+
+def beyond_reach(offsets: np.ndarray) -> np.ndarray:
+    """The snap's offsets for the A3 test, with a point that found no edge, or stopped at the band's edge, as far
+    as can be: there the snap did not find the line's edge. Without it a line whose three combined sigmas exceed the
+    band (an agent that set a wide sigma) could never disagree, and a point with no edge counted as agreeing."""
+    off = np.asarray(offsets, dtype=np.float64)
+    return np.where(~np.isfinite(off) | (np.abs(np.nan_to_num(off)) >= BAND_PX - 0.5), np.inf, off)
+
+
 def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = None) -> dict:
     """Every stretch of a trace snapped to the photo's edge, and per stretch which source becomes the measurement
     (the A3 rule, see the module's docstring). ``cal``: the snap's calibration (``snap_calibration.json``);
@@ -404,10 +477,17 @@ def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = Non
     maps = edges.edge_maps(img)
     feats = edges.feature_stack(img)
     rows, parts, stretches, unused = [], [], [], []
-    for part in tr["parts"]:
+    snapped = [[snap_points(maps, feats, img, np.asarray(st["points"], float)) for st in part["stretches"]]
+               for part in tr["parts"]]
+    flat = [{"owner": part["owner"], "source": st["source"], "kind": st["kind"], "id": st["id"],
+             "trace": snapped[pi][k]["trace"]} for pi, part in enumerate(tr["parts"]) for k, st in enumerate(part["stretches"])]
+    cover = iter(covered(flat, srcs))
+    for pi, part in enumerate(tr["parts"]):
         outline = []
         for k, st in enumerate(part["stretches"]):
-            res = snap_points(maps, feats, img, np.asarray(st["points"], float))
+            res = snapped[pi][k]
+            cov = next(cover)
+            gone = cov["mask"] if cov is not None else np.zeros(len(res["trace"]), bool)
             c = cal.get("kinds", {}).get(st["kind"])
             snap_ok = bool(c and c.get("inGraph"))
             src = st["source"]
@@ -418,7 +498,7 @@ def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = Non
             line_sigma = S.point_sigma(src, st["kind"], srcs) if st["kind"] != "unsure" else None
             dis = np.zeros(len(ok), bool)
             if snap_ok and line_sigma is not None:
-                dis = disagreeing(res["offset"], 3.0 * float(np.hypot(snap_sigma, line_sigma)))
+                dis = disagreeing(beyond_reach(res["offset"]), 3.0 * float(np.hypot(snap_sigma, line_sigma)))
             disagrees = bool(dis.any())
             kept = src == "agent" and st.get("measure") == "line"
             # the A3 rule: what enters the graph from this stretch
@@ -441,6 +521,13 @@ def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = Non
             if snap_ok and ok.any():
                 rec["lineOffsetPx"] = round(float(np.median(res["offset"][ok])), 3)
                 rec["disagreeingPoints"] = int(dis.sum())
+            if cov is not None:
+                rec["coveredBy"] = {"stretch": cov["by"], "points": int(gone.sum()), "distancePx": cov["distancePx"],
+                                    "agrees": cov["agrees"]}
+                if gone.all():
+                    rec["inGraph"] = False
+                if not cov["agrees"] and not why and not disagrees:
+                    unused.append({"ref": st["id"], "what": "stretch", "why": "disagrees"})
             if kept:
                 rec["reason"] = st["reason"]
             if st.get("by"):
@@ -466,8 +553,10 @@ def snap(image, trace: dict, cal: dict | None = None, sources: dict | None = Non
                        "offset": round(float(res["offset"][i]), 2),
                        "evidence": round(float(res["evidence"][i]), 3),
                        "atBand": bool(abs(res["offset"][i]) >= BAND_PX - 0.5),
-                       "sigmaPx": sigma, "inGraph": by is not None, "measuredBy": by,
-                       "disagrees": bool(dis[i])}
+                       "sigmaPx": sigma, "inGraph": by is not None and not gone[i],
+                       "measuredBy": by if not gone[i] else None, "disagrees": bool(dis[i])}
+                if gone[i]:
+                    row["coveredBy"] = cov["by"]
                 if said:
                     row.update(said)
                     if by == "snap" and widen > 1.0:
