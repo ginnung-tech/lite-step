@@ -312,7 +312,12 @@ def run_lines(rd: Path) -> dict:
 
 
 def find_ifc(work: Path, level: str) -> Path | None:
-    cands = [p for p in work.rglob("*.ifc") if ".git" not in p.parts and "deck" not in p.parts]
+    """The IFC the run wrote: the newest ``.ifc`` git does not track (the copy's own examples are tracked), in the
+    handoff first; None when the run wrote none."""
+    tracked = set(subprocess.run(["git", "-C", str(work), "ls-files", "*.ifc"], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace").stdout.split())
+    cands = [p for p in work.rglob("*.ifc") if ".git" not in p.parts and "deck" not in p.parts
+             and p.relative_to(work).as_posix() not in tracked]
     pref = [p for p in cands if f"handoff/{level}" in p.as_posix()] or cands
     return max(pref, key=lambda p: p.stat().st_mtime) if pref else None
 
