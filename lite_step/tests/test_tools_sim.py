@@ -1493,7 +1493,8 @@ def test_a_room_with_no_lid_stands_open_and_is_not_called_a_hole(tmp_path):
     assert "open" in kinds
     assert "leak" not in kinds
     opened = next(e for e in s["events"] if e["kind"] == "open")
-    assert "open to the sky" in opened["text"] and "no roof or ceiling" in opened["text"], opened["text"]
+    assert "open to the sky" in opened["text"], opened["text"]
+    assert "no roof or ceiling" in opened["text"], opened["text"]
     with pytest.raises(SimError) as refused:
         run_leak(tmp_path / "none", tmp_path, "wrong-room", {"rooms": ["space:nope"]})
     assert refused.value.path == "inputs.rooms[0]"
@@ -1508,9 +1509,11 @@ def test_a_room_face_nothing_covers_is_said_and_a_closed_room_says_nothing(tmp_p
     open_top = heat.export(sim_model.load(_box_project(tmp_path / "none", "none") / "model" / "output.ifc"))
     said = [a for a in open_top["assumptions"] if a.startswith("space:room:")]
     assert len(said) == 1, open_top["assumptions"]
-    assert "top (no roof or ceiling)" in said[0] and "nothing is counted there" in said[0]
+    assert "top (no roof or ceiling)" in said[0]
+    assert "nothing is counted there" in said[0]
     assert "24.0 m2" in said[0], "the whole 6 x 4 m top"
-    assert "sides" not in said[0] and "bottom" not in said[0], "the walls and the floor are there"
+    assert "sides" not in said[0], "the walls are there"
+    assert "bottom" not in said[0], "the floor is there"
     assert "thermal: WARNING space:room" in capsys.readouterr().err
     closed = heat.export(sim_model.load(_box_project(tmp_path / "whole", "whole") / "model" / "output.ifc"))
     assert not any("has no element within" in a for a in closed["assumptions"]), closed["assumptions"]
@@ -1527,7 +1530,8 @@ def test_a_surface_of_an_element_of_several_materials_takes_the_material_of_the_
     seen = heat._surface_entry(wall, {11: 1.2, 13: 0.4})
     assert seen["materials"] == [pine], "only logs lie on the surface"
     u, u_from, _assumed = heat.u_value(seen, "wall", "outside", 0.36)
-    assert u == pytest.approx(1 / (0.13 + 0.36 / 0.12 + 0.04), rel=1e-5) and "Timber_Log_Pine" in u_from
+    assert u == pytest.approx(1 / (0.13 + 0.36 / 0.12 + 0.04), rel=1e-5)
+    assert "Timber_Log_Pine" in u_from
     assert heat._surface_entry(wall, {11: 1.0, 12: 0.2}) is wall, "logs and moss on it: the element says nothing as a whole"
     assert heat._surface_entry(wall, {99: 1.0}) is wall, "a piece the element does not have"
     assert heat.u_value(wall, "wall", "outside", 0.36) == (None, None, None), "the whole wall still says nothing"

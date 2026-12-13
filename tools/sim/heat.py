@@ -585,12 +585,10 @@ def _gathered(parts: list[dict]) -> list[dict]:
         # reach both alike. Everything else is one surface per element, whichever way its parts face.
         looks = tuple(np.round(np.asarray(p["n"], dtype=np.float64), 2).tolist()) if p["kind"] == "window" else None
         s = surfaces.setdefault((p["owner"], p["kind"], p["to"], p["toZone"], looks),
-                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None, "paneEdge": None,
+                                {**p, "area": 0.0, "places": [], "n": np.zeros(3), "paneArea": None, "paneEdge": None, "partAreas": {},
                                  **{key: [0.0, 0.0] for key in MEASURED}})
         if p["area"] > s.get("_largest", 0.0):
             s["_largest"], s["behind"], s["nearSliceM"] = p["area"], p.get("behind") or [], p.get("nearSliceM")
-        if s["area"] == 0.0:
-            s["partAreas"] = {}
         for pid, area in (p.get("partAreas") or {}).items():
             s["partAreas"][pid] = s["partAreas"].get(pid, 0.0) + area
         s["area"] += p["area"]
@@ -971,7 +969,12 @@ def bare_faces(ref: str, faces: list[dict]) -> Optional[str]:
         if area < BARE_M2:
             continue
         nz = float(face["n"][2])
-        side = "top (no roof or ceiling)" if nz > COS else "bottom (no floor)" if nz < -COS else "sides (no wall)"
+        if nz > COS:
+            side = "top (no roof or ceiling)"
+        elif nz < -COS:
+            side = "bottom (no floor)"
+        else:
+            side = "sides (no wall)"
         where[side] = where.get(side, 0.0) + area
     if not where:
         return None
