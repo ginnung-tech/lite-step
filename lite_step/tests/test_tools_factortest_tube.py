@@ -1,4 +1,4 @@
-"""L5's worm (tools/factortest/worm.py): a smooth tube that never folds through itself, wears its skin outward,
+"""L5's tube (tools/factortest/tube.py): a smooth tube that never folds through itself, wears its skin outward,
 and whose truth the scoring can trust."""
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ except ImportError:  # pragma: no cover
 
 
 @unittest.skipUnless(HAVE, "needs opencv and scipy")
-class Worm(unittest.TestCase):
+class L5Tube(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from tools.factortest import scene as S
         cls.spec = S.load("L5")
-        cls.w = cls.spec["worm"]
+        cls.w = cls.spec["tube"]
 
     def test_every_seed_bends_no_tighter_than_its_radius_allows_and_faces_out(self):
-        from tools.factortest import worm as W
+        from tools.factortest import tube as W
         for seed in range(10):
             t = W.truth(self.w, seed)
             br = W.bend_radius(t["centreline"], self.w["stepM"])
@@ -38,26 +38,26 @@ class Worm(unittest.TestCase):
             facing = (fn * m["normals"][I[:, 0]]).sum(1)
             self.assertEqual(int(((facing <= 0) & real).sum()), 0, f"seed {seed}: a face looks inward")
 
-    def test_the_worm_is_a_worm_humped_in_and_out_of_the_ground_with_its_head_reared(self):
-        from tools.factortest import worm as W
+    def test_the_tube_humps_in_and_out_of_the_ground_with_its_head_reared(self):
+        from tools.factortest import tube as W
         t = W.truth(self.w, 3)
         z, r = t["centreline"][:, 2], t["radius"]
         self.assertLess(z[0] + r[0], 0.0, "the tail starts under the ground")
         self.assertAlmostEqual(float(z.max()), self.w["headHeightM"], delta=0.5)
         under = (z + r < 0)[20:-20]
         self.assertGreaterEqual(int(np.sum(np.diff(under.astype(int)) == 1)), 1, "it dips under between humps")
-        self.assertGreaterEqual(len([k for k in W.skin_points(self.w, 3) if k.startswith("wormhump")]), 2)
+        self.assertGreaterEqual(len([k for k in W.skin_points(self.w, 3) if k.startswith("tubehump")]), 2)
         self.assertAlmostEqual(float(r.max()), self.w["radius"]["body"] + self.w["band"]["extraM"], delta=0.05)
         self.assertAlmostEqual(float(r[-1]), self.w["radius"]["head"], delta=1e-6)
         self.assertTrue(200.0 < t["lengthM"] < 235.0, t["lengthM"])
 
     def test_its_truth_is_the_seeds_own_and_its_skin_points_lie_on_its_skin(self):
-        from tools.factortest import worm as W
+        from tools.factortest import tube as W
         a, b, a2 = W.truth(self.w, 0), W.truth(self.w, 1), W.truth(self.w, 0)
         np.testing.assert_array_equal(a["centreline"], a2["centreline"])
         self.assertFalse(np.allclose(a["controlPoints"], b["controlPoints"]))
         pts = W.skin_points(self.w, 0)
-        d = W.surface_distance(np.stack([pts[k] for k in pts if k != "wormtip"]), a)
+        d = W.surface_distance(np.stack([pts[k] for k in pts if k != "tubetip"]), a)
         self.assertLess(float(np.abs(d).max()), 0.01)
         m = W.surface(a)
         above = m["positions"][m["positions"][:, 2] > 0][::50]
@@ -69,7 +69,7 @@ class Worm(unittest.TestCase):
         from pathlib import Path
 
         from tools.factorgraph import se3
-        from tools.factortest import worm as W
+        from tools.factortest import tube as W
         m = W.surface(W.truth(self.w, 0))
         with tempfile.TemporaryDirectory() as d:
             path = W.write_glb(m, lambda a: np.asarray(a) @ se3.R_PROJECT_GODOT, Path(d) / "w.glb")
@@ -93,7 +93,7 @@ class Worm(unittest.TestCase):
 
         from tools.factorgraph import se3
         from tools.factortest import score as SC
-        from tools.factortest import worm as W
+        from tools.factortest import tube as W
         t = W.truth(self.w, 3)
         m = W.surface(t)
         Rg = se3.so3_exp([0.0, 0.0, np.radians(30.0)])
@@ -108,7 +108,7 @@ class Worm(unittest.TestCase):
             cams.append({"R_project_cam": R.tolist(), "centre": c.tolist()})
             est[f"photo-{i + 1:02d}"] = {"R": (R.T @ Rg).tolist(), "c": agent(c).tolist()}
         heading = 50.0
-        scene = {"worm": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()},
+        scene = {"tube": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()},
                  "spec": {"scaleFigure": {"at": [0.0, -120.0]}}, "geo": {"headingDeg": heading}}
         y_true = Rg @ np.array([0.0, 1.0, 0.0])
         given = (heading + np.degrees(np.arctan2(y_true[0], y_true[1]))) % 360

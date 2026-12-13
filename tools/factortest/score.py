@@ -1,4 +1,4 @@
-"""Scoring an outside agent's L5 result against the truth (README "L5: a giant worm").
+"""Scoring an outside agent's L5 result against the truth (README "L5: a giant tube").
 
 The agent works in its own frame. Its solved cameras (``result.json``, ``R`` world to camera and ``c``) are
 matched to the true ones by photo order and aligned by Umeyama (a similarity: scale, rotation, translation), and
@@ -8,7 +8,7 @@ everything it modelled is moved by that alignment. Then:
 - **model to truth**: every modelled surface above the ground, sampled every ~``spacing`` metres, as its signed
   distance to the true skin (positive outside);
 - **truth to model**: the true skin above the ground, as its distance to the nearest modelled sample (how much of
-  the worm the model covers: the share within 0.25 / 0.5 / 1 m);
+  the tube the model covers: the share within 0.25 / 0.5 / 1 m);
 - **heading**: the bearing the agent gave for its +Y, against the truth's, after the alignment's rotation;
 - **scale**: the alignment's scale (1 when the agent's scale, from the figure, is right).
 
@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from tools.factorgraph import se3
-from tools.factortest import worm as W
+from tools.factortest import tube as W
 
 
 def _sample(vertices: np.ndarray, triangles: np.ndarray, spacing: float, rng) -> np.ndarray:
@@ -71,8 +71,8 @@ def score(truth_dir: Path, result: Path, ifc: Path, *, spacing: float = 0.25, fi
     res = json.loads(result.read_text(encoding="utf-8"))
     # the solved cameras sit under "estimates" or "cameras"; the centre is "c" or "centre"
     est = res.get("estimates") or res.get("cameras") or res
-    truth = {k: np.asarray(v) for k, v in scene["worm"].items() if isinstance(v, list)}
-    truth.update({k: v for k, v in scene["worm"].items() if not isinstance(v, list)})
+    truth = {k: np.asarray(v) for k, v in scene["tube"].items() if isinstance(v, list)}
+    truth.update({k: v for k, v in scene["tube"].items() if not isinstance(v, list)})
 
     # photo-NN (the handoff's names) is the NN-th true camera
     pairs = []

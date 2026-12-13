@@ -35,7 +35,7 @@ MIN_POINTS, MAX_SIGMA_PX, MAX_OUTLIERS = 200, 3.0, 0.2
 
 
 def truth_tube(scene: dict) -> Tube:
-    w = scene["worm"]
+    w = scene["tube"]
     cl, rad, arc = (np.asarray(w[k], float) for k in ("centreline", "radius", "arcM"))
     ctrl = cl[::4] if (len(cl) - 1) % 4 == 0 else np.vstack([cl[::4], cl[-1]])
     return Tube(ctrl, np.interp(np.linspace(0, arc[-1], int(arc[-1] / 2) + 1), arc, rad), ("open", "round"))

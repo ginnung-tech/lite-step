@@ -1,9 +1,9 @@
-"""L5's subject: a giant worm, one smooth freeform tube (a spec with ``worm``).
+"""L5's subject: a giant tube, one smooth freeform tube (a spec with ``tube``).
 
 Its centreline is a centripetal Catmull-Rom spline through ``controlPoints`` points drawn per seed: the tail
 starts under the ground, the body rises in ``humps`` arches (between them it dips into the ground), and the head
 lifts ``headHeight`` metres up. Its radius runs from ``radius.tail`` to ``radius.body`` and back to
-``radius.head``, with a thicker band (``band``, as an earthworm's saddle). The head ends in a half sphere. The
+``radius.head``, with a thicker band (``band``). The head ends in a half sphere. The
 skin is grey rings every ``ringEveryM`` metres with spots between them, wrapped once round the tube and along it.
 
 The truth is the centreline and the radius along it (``truth``), and points on the skin for the projection check
@@ -108,7 +108,7 @@ def radius_at(w: dict, u: np.ndarray, rng_band: float) -> np.ndarray:
 
 
 def truth(w: dict, seed: int) -> dict:
-    """The worm for ``seed``: its control points, its centreline every ``stepM`` and the radius there, its length,
+    """The tube for ``seed``: its control points, its centreline every ``stepM`` and the radius there, its length,
     the band's place (arc fraction) and its head's tip."""
     P = control_points(w, seed)
     step = float(w.get("stepM", 0.5))
@@ -125,7 +125,7 @@ def truth(w: dict, seed: int) -> dict:
         sm[:3], sm[-3:] = line[:3], line[-3:]
         line, s = _resample(sm, step)
     else:
-        raise RuntimeError(f"worm seed {seed}: its centreline still bends tighter than its radius")
+        raise RuntimeError(f"tube seed {seed}: its centreline still bends tighter than its radius")
     u = s / s[-1]
     r = radius_at(w, u, band_at)
     tangent = line[-1] - line[-2]
@@ -206,12 +206,12 @@ def skin_points(w: dict, seed: int) -> dict[str, np.ndarray]:
     (a centreline high point where the tube stands at least 2 m clear of the ground)."""
     t = truth(w, seed)
     line, r = t["centreline"], t["radius"]
-    out = {"wormtip": t["headTip"]}
+    out = {"tubetip": t["headTip"]}
     z = line[:, 2]
     crest = [i for i in range(1, len(z) - 1) if z[i] >= z[i - 1] and z[i] > z[i + 1] and z[i] + r[i] > 2.0
              and i < len(z) - 40]
     for k, i in enumerate(crest):
-        out[f"wormhump{k}"] = line[i] + np.array([0.0, 0.0, r[i]])
+        out[f"tubehump{k}"] = line[i] + np.array([0.0, 0.0, r[i]])
     return out
 
 
@@ -236,7 +236,7 @@ def skin_image(w: dict, path: Path, length_m: float) -> Path:
     along, around = (int(v) for v in w.get("texturePx", [4096, 1024]))
     for n, v in (("along", along), ("around", around)):
         if v & (v - 1):
-            raise ValueError(f"worm texture {n} is {v} px: it must be a power of two")
+            raise ValueError(f"tube texture {n} is {v} px: it must be a power of two")
     pat = w["pattern"]
     rng = np.random.default_rng(pat["seed"])
     img = np.full((along, around), int(pat["background"]), np.uint8)
@@ -273,9 +273,9 @@ def write_glb(mesh: dict, to_godot, path: Path) -> Path:
                       "target": 34963 if i == 3 else 34962})
         offset += (len(b) + 3) // 4 * 4
     gltf = {
-        "asset": {"version": "2.0", "generator": "lite-step tools/factortest/worm.py"},
-        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "worm"}],
-        "meshes": [{"name": "worm", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
+        "asset": {"version": "2.0", "generator": "lite-step tools/factortest/tube.py"},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "tube"}],
+        "meshes": [{"name": "tube", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
                                                     "indices": 3}]}],
         "buffers": [{"byteLength": offset}],
         "bufferViews": views,

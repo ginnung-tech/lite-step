@@ -1,6 +1,6 @@
 {
  "level": "L5",
- "name": "A giant worm: one smooth freeform tube about 215 m long, humped in and out of the ground, its head reared up",
+ "name": "A giant tube: one smooth freeform tube about 215 m long, humped in and out of the ground, its head reared up",
  "tests": "A freeform curved surface with no fixed points on it: its centreline and its radius along the length from what each photo shows of its outline and its rings; the scale from a figure '1'; north from the sun",
  "seeds": [
   0,
@@ -55,7 +55,7 @@
   "time": "2026-06-21T18:00:00+02:00",
   "energy": 1.0,
   "shadowMaxDistance": 800.0,
-  "note": "an early-evening summer sun: the worm's humps throw long shadows"
+  "note": "an early-evening summer sun: the tube's humps throw long shadows"
  },
  "shadowCheck": {
   "bandM": 8.0,
@@ -71,7 +71,7 @@
   "scale": 8.0,
   "sigma": 0.01
  },
- "worm": {
+ "tube": {
   "lengthM": 180.0,
   "controlPoints": 17,
   "centreXY": [
@@ -117,7 +117,7 @@
    "ringGrey": 80,
    "spots": 2500
   },
-  "note": "the tail starts under the ground; 2 or 3 humps, between them the body dips into the ground; the radius runs 3 m (tail) to 7 m (body) to 5 m (head), with a band 1.5 m thicker over 12 m; rings every 1.5 m and spots between (worm.py)",
+  "note": "the tail starts under the ground; 2 or 3 humps, between them the body dips into the ground; the radius runs 3 m (tail) to 7 m (body) to 5 m (head), with a band 1.5 m thicker over 12 m; rings every 1.5 m and spots between (tube.py)",
   "minBendRadii": 1.3
  },
  "capture": {

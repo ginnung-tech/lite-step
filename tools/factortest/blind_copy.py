@@ -93,7 +93,7 @@ def make(dest: Path, ref: str = "HEAD") -> str:
         p.unlink()
     left = [str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
             and "factortest" in p.read_text(encoding="utf-8", errors="replace")
-            and re.search(r"scenes/L\d|scene\.py|worm\.py|render\.py", p.read_text(encoding="utf-8", errors="replace"))
+            and re.search(r"scenes/L\d|scene\.py|tube\.py|render\.py", p.read_text(encoding="utf-8", errors="replace"))
             and "factortest/README.md" not in str(p).replace("\\", "/")]
     git = ["git", "-C", str(dest)]
     subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
