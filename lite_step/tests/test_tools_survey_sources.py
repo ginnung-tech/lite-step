@@ -174,6 +174,21 @@ class WhichSourceMeasures(unittest.TestCase):
         self.assertEqual((st["snap"], st["reason"], st["measuredBy"]), ("disagrees", why, "agent"))
         self.assertEqual(res["unused"], [{"ref": "s0", "what": "stretch", "why": "disagrees"}])
 
+    def test_a_line_whose_sigma_is_wider_than_the_snaps_reach_still_disagrees_where_the_snap_runs_out(self):
+        """An agent that set a wide sigma (point sigma 7.1 px: three combined sigmas 21 px, past the snap's 12 px
+        band): its line 16 px off the edge used to agree with whatever the snap stopped on."""
+        wide = _sources(agent=(5.0, 5.0))
+        tr = {"version": "2.0", "photo": "p", "parts": [{"owner": "o", "stretches": [
+            {"id": "s0", "kind": "sky", "source": "agent", "points": [[30.0, 166.0], [270.0, 166.0]]}]}]}
+        res = trace.snap(_picture(), tr, cal=SNAP_CAL, sources=wide)
+        rows = self.rows(res, "s0")
+        self.assertTrue(any(r["atBand"] for r in rows), "the snap stopped at its band's edge")
+        self.assertEqual(res["unused"], [{"ref": "s0", "what": "stretch", "why": "awaiting look"}])
+        self.assertTrue(all(not r["inGraph"] for r in rows))
+        off = trace.beyond_reach(np.array([1.0, np.nan, -trace.BAND_PX, 3.0]))
+        self.assertEqual(off[0], 1.0)
+        self.assertTrue(np.isinf(off[1]) and np.isinf(off[2]), "no edge, and the band's edge, are as far as can be")
+
     def test_kind_unsure_enters_nothing_and_says_so(self):
         res, _ = _snap(("unsure", "agent", 151.0, {}), ("unsure", "person", 151.0, {}))
         self.assertTrue(res["points"] and not any(r["inGraph"] for r in res["points"]), "drawn, never fitted")
@@ -199,6 +214,56 @@ class WhichSourceMeasures(unittest.TestCase):
             self.assertEqual(back.pop("unused"), [{"ref": "p0s0", "what": "stretch", "why": "kind unsure"}])
             self.assertEqual(back, raw)
             self.assertTrue((Path(tmp) / "out" / "trace-check.png").is_file())
+
+
+def _one_owner(*stretches):
+    """Stretches (kind, source, y, x from, x to) of one owner, snapped on the picture's one edge."""
+    sts = [{"id": f"s{i}", "kind": kind, "source": src, "points": [[x0, y], [x1, y]]}
+           for i, (kind, src, y, x0, x1) in enumerate(stretches)]
+    return trace.snap(_picture(), {"version": "2.0", "photo": "p", "parts": [{"owner": "o", "stretches": sts}]},
+                      cal=SNAP_CAL, sources=_sources())
+
+
+class OneStretchOneMeasurement(unittest.TestCase):
+    """D7: where a person's and an agent's stretch cover the same outline of one owner, the person's enters and the
+    agent's is recorded as agreeing or disagreeing. The edge is at y = 150; the two lines' three combined point
+    sigmas here are 4.7 px."""
+
+    def by(self, res):
+        return {st["id"]: st for st in res["stretches"]}
+
+    def test_an_agents_line_on_a_persons_enters_nothing_and_agrees(self):
+        res = _one_owner(("shadow", "agent", 151.0, 30.0, 270.0), ("shadow", "person", 152.0, 30.0, 270.0))
+        st = self.by(res)
+        self.assertEqual(st["s0"]["coveredBy"]["stretch"], "s1", "the person's line wins, though listed second")
+        self.assertTrue(st["s0"]["coveredBy"]["agrees"] and not st["s0"]["inGraph"])
+        self.assertNotIn("coveredBy", st["s1"])
+        agent = [r for r in res["points"] if r["stretchId"] == "s0"]
+        self.assertTrue(agent and all(not r["inGraph"] and r["coveredBy"] == "s1" for r in agent))
+        self.assertTrue(all(r["inGraph"] and r["measuredBy"] == "person" for r in res["points"] if r["stretchId"] == "s1"))
+        self.assertEqual(res["unused"], [])
+
+    def test_two_lines_eight_pixels_apart_disagree_and_it_is_on_record(self):
+        res = _one_owner(("shadow", "person", 151.0, 30.0, 270.0), ("shadow", "agent", 159.0, 30.0, 270.0))
+        cov = self.by(res)["s1"]["coveredBy"]
+        self.assertEqual((cov["stretch"], cov["agrees"]), ("s0", False))
+        self.assertAlmostEqual(cov["distancePx"], 8.0, delta=0.5)
+        self.assertEqual(res["unused"], [{"ref": "s1", "what": "stretch", "why": "disagrees"}])
+
+    def test_where_the_snap_measures_both_the_edge_enters_once(self):
+        res = _one_owner(("sky", "person", 151.0, 30.0, 270.0), ("sky", "agent", 149.0, 30.0, 270.0))
+        inside = [r for r in res["points"] if r["inGraph"]]
+        self.assertTrue(inside and {r["stretchId"] for r in inside} == {"s0"}, "the agent's snapped rows stay out")
+
+    def test_stretches_that_meet_end_to_end_do_not_cover_each_other(self):
+        res = _one_owner(("shadow", "person", 151.0, 30.0, 150.0), ("shadow", "agent", 151.0, 150.0, 270.0),
+                         ("shadow", "agent", 151.0, 300.0, 299.0))
+        self.assertFalse(any("coveredBy" in st for st in res["stretches"]))
+        self.assertTrue(all(r["inGraph"] for r in res["points"] if r["stretchId"] in ("s0", "s1")))
+
+    def test_another_owners_line_in_the_same_place_is_its_own_measurement(self):
+        res, _ = _snap(("shadow", "person", 151.0, {}), ("shadow", "agent", 151.0, {}))
+        self.assertFalse(any("coveredBy" in st for st in res["stretches"]))
 
 
 class SourceCalibration(unittest.TestCase):
