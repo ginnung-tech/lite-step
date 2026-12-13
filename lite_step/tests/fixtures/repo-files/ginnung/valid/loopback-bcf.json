@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "projectId": "P0003",
+  "name": "Fixture cabin",
+  "bcf": { "baseUrl": "http://127.0.0.1:5123/bcf/2.1", "projectId": "P0003" },
+  "resolver": "ginnung",
+  "files": { "origin": "https://ginnung.tech" },
+  "git": { "hub": "ginnung", "upstreams": [] }
+}

@@ -246,3 +246,51 @@ def test_the_attributes_are_never_written_through_what_the_repository_put_in_the
     (plain / ".gitattributes").write_bytes(b"*.png binary")
     assert cli._attributes(plain, True) == "written"
     assert (plain / ".gitattributes").read_bytes() == b"*.png binary\nproject/** -text\n", "kept, the line added after"
+
+
+# ── ginnung.json checked against its schema before it is written (contract repo-files 1.8) ──────────
+
+GINNUNG_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repo-files" / "ginnung"
+
+
+def test_the_contracts_descriptors_are_read_as_the_schema_reads_them():
+    """Every valid fixture passes; every invalid one is refused at exactly the path the contract names."""
+    valid = sorted((GINNUNG_FIXTURES / "valid").glob("*.json"))
+    assert valid, "the vendored fixtures are missing"
+    for f in valid:
+        assert cli.descriptor_problems(json.loads(f.read_text(encoding="utf-8"))) == [], f.name
+    expected = json.loads((GINNUNG_FIXTURES / "expected.json").read_text(encoding="utf-8"))["invalid"]
+    assert sorted(expected) == sorted(p.name for p in (GINNUNG_FIXTURES / "invalid").glob("*.json"))
+    for name, path in expected.items():
+        problems = cli.descriptor_problems(json.loads((GINNUNG_FIXTURES / "invalid" / name).read_text(encoding="utf-8")))
+        assert [p for p, _ in problems] == [path], f"{name}: {problems}"
+
+
+def test_a_reply_that_breaks_the_schema_is_refused_and_nothing_is_written(bare, tmp_path):
+    for i, (wrong, path) in enumerate((({**DESCRIPTOR, "title": "x"}, "title"),
+                                       ({**DESCRIPTOR, "ifcSchema": "IFC5"}, "ifcSchema"),
+                                       ({**DESCRIPTOR, "files": {"origin": "https://ginnung.tech/f"}}, "files.origin"),
+                                       ({**DESCRIPTOR, "upstream": {"tag": "v1.2.3"}}, "upstream.commit"))):
+        folder = tmp_path / f"broken-{i}"
+        with pytest.raises(cli.ProjectError, match="breaks its schema") as refused:
+            cli.clone("P0001", folder, token="client", api=API, opener=FakeApi(bare, project=wrong))
+        assert path in str(refused.value) and "Nothing was written" in str(refused.value)
+        assert not (folder / "ginnung.json").exists()
+
+
+def test_the_vendored_descriptor_fixtures_are_the_contracts():
+    """With an ``infrastructure`` checkout beside this repository, the copy here must equal it."""
+    import os
+    given = os.environ.get("GINNUNG_CONTRACTS_DIR")
+    live = next((b / "repo-files" / "fixtures" / "ginnung" for b in
+                 ([Path(given)] if given else [REPO.parent / "infrastructure" / "contracts",
+                                                REPO.parent.parent / "infrastructure" / "contracts"])
+                 if (b / "repo-files" / "fixtures" / "ginnung" / "expected.json").is_file()), None)
+    if live is None:
+        pytest.skip("no infrastructure checkout here: the vendored copy is what is tested")
+    drift = [str(p.relative_to(GINNUNG_FIXTURES)) for p in sorted(GINNUNG_FIXTURES.rglob("*")) if p.is_file() and (
+        not (live / p.relative_to(GINNUNG_FIXTURES)).is_file()
+        or (live / p.relative_to(GINNUNG_FIXTURES)).read_bytes().replace(b"\r\n", b"\n") != p.read_bytes().replace(b"\r\n", b"\n"))]
+    drift += [str(p.relative_to(live)) for p in sorted(live.rglob("*.json"))
+              if not (GINNUNG_FIXTURES / p.relative_to(live)).is_file()]
+    assert drift == [], "copy these again from infrastructure/contracts/repo-files/fixtures/ginnung"

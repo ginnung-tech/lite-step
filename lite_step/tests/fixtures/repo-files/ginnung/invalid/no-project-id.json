@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "Harbour Pavilion",
+  "ifcSchema": "IFC4X3_ADD2",
+  "bcf": {
+    "baseUrl": "https://api.ginnung.tech/bcf/2.1",
+    "projectId": "P0001"
+  },
+  "files": {
+    "origin": "https://ginnung.tech"
+  },
+  "git": {
+    "hub": "ginnung",
+    "upstreams": []
+  },
+  "resolver": "ginnung",
+  "upstream": {
+    "tag": "v1.5.0",
+    "commit": "8f3d2a1c9e4b7f0a1b2c3d4e5f60718293a4b5c6",
+    "litestepRuntimeVersion": "1.5.0",
+    "litestepMetaVersion": 21
+  }
+}

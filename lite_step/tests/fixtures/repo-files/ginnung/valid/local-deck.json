@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "projectId": "P9002",
+  "name": "L1 | Two volumes",
+  "ifcSchema": "IFC4X3",
+  "git": { "hub": "local", "upstreams": [] }
+}
