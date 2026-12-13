@@ -27,7 +27,7 @@ too little or on a test seed) or ``set`` (stated, not measured). Only ``measured
 The snap's per-point figures live in ``snap_calibration.json`` (``calibrate_snap.py``); this file names the length
 and the status, and ``load`` fills each kind from there, so the two never disagree.
 
-**These are defaults, and the agent sets the sigmas, for now** (spec D4, arbirk 2026-12-13: the agent's task is to
+**These are defaults, and the agent sets the sigmas, for now** (spec D4, decided 2026-12-13: the agent's task is to
 model the model, not to pass a statistical exam). The tools use this file's figures when the agent gives none; the
 agent may override any of them with a one-line reason, in one table (``check_sigmas``; the result's ``sigmas``,
 factortest-result 1.1). Each factor records where its sigma came from (``sigmaFrom``: ``calibration`` or ``agent``,
