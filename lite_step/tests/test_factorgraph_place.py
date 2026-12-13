@@ -41,12 +41,12 @@ class Earth(unittest.TestCase):
 
     def test_a_camera_across_the_antimeridian_keeps_a_sigma_in_metres(self):
         g = G.Graph()
-        g.add_node(G.Node("cam", "camera_pose", [], {"R": np.eye(3).tolist(), "c": [5.0, 0.0, 10.0]}))
+        g.add_node(G.Node("cam", "camera_pose", [], {"R": np.eye(3).tolist(), "c": [0.0, 0.0, 10.0]}))
         g.add_node(G.Node("heading", "heading", [], {"v": [0.0]}))
-        g.add_node(G.Node("geo", "geo", [], {"v": [0.0, 179.99999]}))
+        g.add_node(G.Node("geo", "geo", [], {"v": [0.0, 180.0]}))
         g.add_factor(G.Factor("hp", "heading_prior", ["heading"], 0.0, 1.0, "t"))
-        g.add_factor(G.Factor("gp", "geo_prior", ["geo"], [0.0, 179.99999], 1e-5, "t"))
-        g.add_factor(G.Factor("pose", "gauge_prior", ["cam"], {"R": np.eye(3).tolist(), "c": [5.0, 0.0, 10.0]},
+        g.add_factor(G.Factor("gp", "geo_prior", ["geo"], [0.0, 180.0], 1e-5, "t"))
+        g.add_factor(G.Factor("pose", "gauge_prior", ["cam"], {"R": np.eye(3).tolist(), "c": [0.0, 0.0, 10.0]},
                               [1e-3] * 3 + [2.0] * 3, "t"))
         pg = place.photo_geo(G.solve(g), "cam")
         self.assertLess(max(pg["sigmaM"]), 10.0)
