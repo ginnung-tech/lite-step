@@ -1,0 +1,441 @@
+"""The agent-run harness's pure parts (tools/factortest/agent; README "Agent runs"): the suite's dollar cap, the
+two-at-a-time scheduler, the manifest, the gate's allowlist and budget, models.json, the brief."""
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from tools.factortest.agent import brief as B
+from tools.factortest.agent import gate as G
+from tools.factortest.agent import plan as P
+
+# ── the suite's budget ───────────────────────────────────────────────────────
+
+
+def test_budget_holds_runs_until_the_cap_and_never_past_it():
+    b = P.Budget(5.0)
+    held = [b.try_hold(f"r{i}", 1.0) for i in range(6)]
+    assert held == [True] * 5 + [False]
+    b.release("r0", 0.25)                       # spent 0.25, four runs still hold 4.0
+    assert b.try_hold("r5", 1.0) is False       # 0.25 + 4 + 1 > 5
+    assert b.try_hold("r6", 0.75) is True       # 0.25 + 4 + 0.75 = 5
+    assert abs(b.left) < 1e-9
+
+
+def test_a_run_of_unknown_cost_counts_its_whole_budget():
+    b = P.Budget(2.0)
+    assert b.try_hold("a", 1.0)
+    b.release("a", None)
+    assert b.spent == 1.0
+
+
+@pytest.mark.parametrize("cap", [0.0, -1.0, 10.01, 50.0])
+def test_a_suite_budget_above_ten_dollars_is_refused(cap):
+    with pytest.raises(P.PlanError):
+        P.Budget(cap)
+
+
+# ── the scheduler ────────────────────────────────────────────────────────────
+
+
+def _runs(n, budget=1.0):
+    return [{"id": f"r{i}", "budgetUsd": budget} for i in range(n)]
+
+
+def test_scheduler_runs_at_most_two_at_a_time():
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def execute(r):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.05)
+        with lock:
+            live[0] -= 1
+        return {"runId": r["id"], "costUsd": 0.1}
+    out = P.schedule(_runs(6), execute, P.Budget(10.0))
+    assert peak[0] == 2
+    assert all(o.started for o in out)
+    assert [o.run_id for o in out] == [f"r{i}" for i in range(6)]
+
+
+def test_scheduler_refuses_more_than_two():
+    with pytest.raises(P.PlanError):
+        P.schedule(_runs(1), lambda r: {}, P.Budget(1.0), max_parallel=3)
+
+
+def test_scheduler_skips_runs_the_budget_cannot_hold():
+    # each run costs its whole budget: 3 of 1 USD fit a 3.5 USD suite, the 4th and 5th do not
+    out = P.schedule(_runs(5), lambda r: {"runId": r["id"], "costUsd": 1.0}, P.Budget(3.5))
+    assert [o.started for o in out] == [True, True, True, False, False]
+    assert all("cannot hold" in o.skipped for o in out[3:])
+
+
+def test_scheduler_waits_for_a_run_to_end_before_starting_one_the_budget_frees():
+    # a 2 USD suite holds two 1 USD runs; the third starts once a cheap run gives back what it did not spend
+    starts = []
+
+    def execute(r):
+        starts.append(r["id"])
+        time.sleep(0.02)
+        return {"runId": r["id"], "costUsd": 0.1}
+    out = P.schedule(_runs(3), execute, P.Budget(2.0))
+    assert all(o.started for o in out) and starts[-1] == "r2"
+
+
+def test_a_run_that_raises_is_a_harness_error_and_frees_its_slot():
+    def execute(r):
+        if r["id"] == "r0":
+            raise RuntimeError("docker went away")
+        return {"runId": r["id"], "costUsd": 0.0}
+    b = P.Budget(3.0)
+    out = P.schedule(_runs(3), execute, b)
+    assert out[0].record["stopReason"] == "harness error" and "docker went away" in out[0].record["error"]
+    assert all(o.started for o in out)
+    assert b.spent == 1.0                       # the failed run's whole budget, the others nothing
+
+
+# ── the manifest ─────────────────────────────────────────────────────────────
+
+
+def _manifest(**kw):
+    args = dict(suite="L1-x", level="L1", seeds=[4], models=["qwen/qwen4-35b-a3b"], runs=5, ref="HEAD",
+                commit="0" * 40, suite_budget=5.0, run_budget=1.0, run_minutes=45, image="ah-run:x",
+                truth_sets={4: "L1-church-C1-s4"})
+    args.update(kw)
+    return P.manifest(**args)
+
+
+def test_manifest_names_every_run_with_its_caps_and_truth():
+    m = _manifest()
+    assert [r["id"] for r in m["runs"]] == [f"L1-s4-qwen4-35b-a3b-r{k}" for k in range(1, 6)]
+    assert all(r["budgetUsd"] == 1.0 and r["minutes"] == 45 and r["truthSet"] == "L1-church-C1-s4" for r in m["runs"])
+    assert m["budget"]["maxParallel"] == 2 and m["budget"]["suiteCapUsd"] == 10.0
+    assert P.validate_manifest(m) == []
+
+
+@pytest.mark.parametrize("seeds", [[0], [2, 4], [1]])
+def test_manifest_refuses_calibration_seeds(seeds):
+    with pytest.raises(P.PlanError):
+        _manifest(seeds=seeds, truth_sets={s: "x" for s in seeds})
+
+
+def test_manifest_refuses_a_run_budget_above_the_suites():
+    with pytest.raises(P.PlanError):
+        _manifest(suite_budget=1.0, run_budget=2.0)
+
+
+def test_validate_manifest_finds_what_was_changed_by_hand():
+    m = _manifest()
+    m["runs"].append(dict(m["runs"][0]))
+    m["budget"]["suiteUsd"] = 12
+    m["budget"]["maxParallel"] = 4
+    errs = " ".join(P.validate_manifest(m))
+    assert "twice" in errs and "above the cap" in errs and "at a time" in errs
+
+
+# ── the gate: allowlist and budget ───────────────────────────────────────────
+
+
+def test_the_shipped_policy_lets_through_openrouter_chat_only():
+    pol = G.load_policy()
+    assert pol["upstream"] == "openrouter.ai"
+    assert G.allowed(pol, "POST", "/api/v1/chat/completions")
+    assert G.allowed(pol, "GET", "/api/v1/models?x=1")
+    for method, path in [("POST", "/api/v1/keys"), ("GET", "/api/v1/credits"), ("DELETE", "/api/v1/chat/completions"),
+                         ("POST", "/api/v1/chat/completions/../../keys"), ("GET", "http://example.com/"),
+                         ("GET", "//example.com/api/v1/models"), ("POST", "/api/v1/chat/completionsX")]:
+        assert not G.allowed(pol, method, path), (method, path)
+
+
+@pytest.mark.parametrize("bad", [{"upstream": "https://openrouter.ai", "paths": ["/a"], "methods": ["GET"]},
+                                 {"upstream": "openrouter.ai", "paths": [], "methods": ["GET"]},
+                                 {"upstream": "openrouter.ai", "paths": ["a"], "methods": ["GET"]},
+                                 {"upstream": "openrouter.ai", "paths": ["/a"], "methods": ["CONNECT"]},
+                                 {"upstream": "localhost", "paths": ["/a"], "methods": ["GET"]}])
+def test_a_policy_that_does_not_hold_is_refused(tmp_path, bad):
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(bad))
+    with pytest.raises(ValueError):
+        G.load_policy(f)
+
+
+def test_reserve_counts_the_body_and_the_answer():
+    price = {"prompt": 1e-6, "completion": 2e-6}
+    assert G.reserve_usd(4000, 1000, price) == pytest.approx(1000 * 1e-6 + 1000 * 2e-6)
+    assert G.reserve_usd(0, None, price) == pytest.approx(G.DEFAULT_MAX_TOKENS * 2e-6)
+
+
+def test_ledger_refuses_past_the_budget_and_writes_the_stop(tmp_path):
+    led = G.Ledger(tmp_path, 1.0)
+    assert led.admit(0.4)
+    led.settle(0.4, {"costUsd": 0.7})
+    assert not led.admit(0.4)                   # 0.7 + 0.4 > 1
+    assert json.loads((tmp_path / "stop.json").read_text())["reason"] == "budget"
+    assert G.Ledger(tmp_path, 1.0).spent == pytest.approx(0.7)   # read back after a restart
+
+
+class _Upstream(BaseHTTPRequestHandler):
+    """A stand-in for OpenRouter: echoes what it got, with a usage that costs 0.3 USD."""
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _Upstream.seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        out = json.dumps({"id": "gen-1", "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.3}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def _serve(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_gate_end_to_end_key_model_allowlist_and_budget(tmp_path):
+    up = _serve(_Upstream)
+    pol = G.load_policy()
+    led = G.Ledger(tmp_path, 1.0)
+    cfg = {"model": "qwen/qwen4-35b-a3b", "price": {"prompt": 1e-8, "completion": 0.03}}  # a reserve near 0.3
+    gate = _serve(G.make_handler(cfg, pol, led, "sk-test-key",
+                                 connect=lambda: http.client.HTTPConnection("127.0.0.1", up.server_port)))
+
+    def post(path, body, auth="Bearer dummy"):
+        c = http.client.HTTPConnection("127.0.0.1", gate.server_port, timeout=10)
+        c.request("POST", path, body=json.dumps(body), headers={"Content-Type": "application/json",
+                                                                 "Authorization": auth, "Host": "example.com"})
+        r = c.getresponse()
+        return r.status, r.read()
+    try:
+        ok = {"model": "qwen/qwen4-35b-a3b", "messages": [], "max_tokens": 10}
+        assert post("/api/v1/chat/completions", ok)[0] == 200
+        sent = _Upstream.seen[-1]
+        assert sent["auth"] == "Bearer sk-test-key"            # the key is the gate's, never the caller's
+        assert sent["body"]["usage"] == {"include": True}
+        assert post("/api/v1/keys", ok)[0] == 403                # off the allowlist
+        assert post("/api/v1/chat/completions", {**ok, "model": "openai/gpt-9"})[0] == 403   # another model
+        for _ in range(2):
+            post("/api/v1/chat/completions", ok)                 # 0.3 USD each: 0.9 spent
+        status, body = post("/api/v1/chat/completions", ok)
+        assert status == 402 and b"budget" in body               # a fourth would pass 1 USD
+        assert (tmp_path / "stop.json").is_file()
+        assert len(_Upstream.seen) == 3
+        assert sum(json.loads(ln)["costUsd"] for ln in (tmp_path / "ledger.jsonl").read_text().splitlines()) \
+            == pytest.approx(0.9)
+        refused = [json.loads(ln)["code"] for ln in (tmp_path / "refused.jsonl").read_text().splitlines()]
+        assert refused == [403, 403, 402]
+    finally:
+        gate.shutdown()
+        up.shutdown()
+
+
+# ── the run's clock, as the gate tells it ────────────────────────────────────
+
+
+def test_clock_note_counts_then_nudges_then_orders_the_write():
+    early = G.clock_note(5 * 60, 45, "handoff/L1/result.json")
+    assert early.startswith("[run clock] 5 of 45 minutes used, 40 left.") and "result.json" not in early
+    half = G.clock_note(23 * 60, 45, "handoff/L1/result.json")
+    assert "If handoff/L1/result.json is not written yet" in half and "Stop exploring" not in half
+    late = G.clock_note(35 * 60, 45, "handoff/L1/result.json")
+    assert "10 left" in late and "Stop exploring now: write handoff/L1/result.json" in late
+    assert "0 left" in G.clock_note(50 * 60, 45, "r.json")      # past the wall: never negative
+
+
+def test_with_note_adds_to_the_last_user_message_or_appends_one():
+    tool_last = [{"role": "user", "content": "go"}, {"role": "tool", "tool_call_id": "a", "content": "x"}]
+    out = G.with_note(tool_last, "N")
+    assert out[-1] == {"role": "user", "content": "N"} and len(tool_last) == 2   # the input is not changed
+    assert G.with_note([{"role": "user", "content": "go"}], "N") == [{"role": "user", "content": "go\n\nN"}]
+    pic = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:"}}]}]
+    assert G.with_note(pic, "N")[-1]["content"][-1] == {"type": "text", "text": "N"}
+    assert G.with_note([], "N") == [{"role": "user", "content": "N"}]
+
+
+def test_gate_tells_the_clock_only_when_the_run_has_one(tmp_path):
+    up = _serve(_Upstream)
+    pol = G.load_policy()
+    base = {"model": "qwen/qwen4-35b-a3b", "price": {"prompt": 1e-8, "completion": 1e-8}}
+    timed = {**base, "minutes": 45, "deadlineEpoch": time.time() + 8 * 60, "resultPath": "handoff/L1/result.json"}
+    gates = [_serve(G.make_handler(c, pol, G.Ledger(tmp_path / str(i), 1.0), "k",
+                                   connect=lambda: http.client.HTTPConnection("127.0.0.1", up.server_port)))
+             for i, c in enumerate((base, timed))]
+    try:
+        for g in gates:
+            c = http.client.HTTPConnection("127.0.0.1", g.server_port, timeout=10)
+            c.request("POST", "/api/v1/chat/completions", headers={"Content-Type": "application/json"},
+                      body=json.dumps({"model": "qwen/qwen4-35b-a3b", "messages": [{"role": "user", "content": "go"}]}))
+            r = c.getresponse()
+            assert r.status == 200
+            r.read()
+        led = tmp_path / "1" / "ledger.jsonl"
+        for _ in range(100):                                      # the gate settles just after it answers
+            if led.is_file():
+                break
+            time.sleep(0.02)
+        untimed_sent, timed_sent = _Upstream.seen[-2:]
+        assert untimed_sent["body"]["messages"] == [{"role": "user", "content": "go"}]
+        note = timed_sent["body"]["messages"][-1]["content"]
+        assert "37 of 45 minutes used, 8 left" in note and "Stop exploring now" in note
+        rec = json.loads(led.read_text().splitlines()[-1])
+        assert rec["clockNote"] == "37 of 45 minutes used, 8 left"
+    finally:
+        for g in gates:
+            g.shutdown()
+        up.shutdown()
+
+
+def test_gate_config_carries_the_clock_for_a_level_run_only():
+    from tools.factortest.agent import run as R
+    m = {"id": "q/m", "priceUsdPerToken": {"prompt": 1e-7, "completion": 1e-7}}
+    assert "deadlineEpoch" not in R.gate_config(m, 1.0)
+    cfg = R.gate_config(m, 1.0, level="L1", minutes=45, deadline_epoch=1000.0)
+    assert cfg["resultPath"] == "handoff/L1/result.json" and cfg["minutes"] == 45 and cfg["warnMinutesLeft"] == 10
+
+
+def test_sse_usage_reads_the_last_chunk_with_a_usage():
+    lines = [b'data: {"id":"gen-9","choices":[]}', b'data: {"id":"gen-9","usage":{"cost":0.01}}', b"data: [DONE]"]
+    assert G.sse_usage(lines) == ({"cost": 0.01}, "gen-9")
+
+
+# ── models.json ──────────────────────────────────────────────────────────────
+
+
+def test_the_shipped_models_are_small_open_weight_vision_and_tools():
+    models = P.load_models()
+    assert len(models) == 5 and "google/gemma-4-26b-a4b-it" not in models
+    assert P.cheapest(models) == "qwen/qwen4-35b-a3b"
+
+
+def test_models_json_refuses_a_model_without_pictures_weights_or_price():
+    doc = json.loads(P.MODELS.read_text(encoding="utf-8"))
+    m = doc["models"][0]
+    for broken in ({**m, "input": ["text"]}, {**m, "huggingFace": None}, {**m, "tools": False},
+                   {**m, "priceUsdPerToken": {"prompt": 0, "completion": 1e-7}}, {**m, "id": "no-vendor"}):
+        assert P.validate_models({"models": [broken]}), broken
+    assert P.validate_models({"models": [m, m]})                # the same id twice
+
+
+# ── the brief ────────────────────────────────────────────────────────────────
+
+
+def test_the_brief_names_only_what_the_handoff_holds():
+    l1 = B.brief("L1", {"photos": [], "tape": {}})
+    assert "`tape`" in l1 and "`figure`" not in l1 and "`where`" not in l1
+    l3 = B.brief("L3", {"photos": [], "figure": {}, "where": {}, "when": {}})
+    assert "`figure`" in l3 and "`where`" in l3 and "`tape`" not in l3
+    assert "handoff/L3/result.json" in l3 and "datum open" in l3
+    with pytest.raises(ValueError):
+        B.brief("L8", {})
+
+
+def test_shim_marker_files_match_what_lite_step_reads():
+    import importlib.util
+
+    from tools.datum import locate
+    path = Path(P.HERE) / "image" / "shim.py"
+    spec = importlib.util.spec_from_file_location("ah_shim", path)
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    assert set(shim.MARKERS) >= {m.removeprefix("tools/") for m in locate.SOURCE_MARKERS if m.startswith("tools/")}
+    assert (path.parent / "Dockerfile").is_file()
+
+
+# ── where a run's time went ──────────────────────────────────────────────────
+
+
+def _ledger(rd, secs):
+    (rd / "gate").mkdir(parents=True, exist_ok=True)
+    (rd / "gate" / "ledger.jsonl").write_text("".join(json.dumps({"seconds": s}) + "\n" for s in secs))
+
+
+def test_tee_keeps_the_transcript_and_times_tool_calls_but_not_message_updates(tmp_path):
+    import io
+
+    from tools.factortest.agent import run as R
+    lines = ["[run] network {}\n", "[run] pi start 2026-12-13T17:57:07Z\n", '{"type":"message_update"}\n',
+             '{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"lite-step datum render"}}\n',
+             '{"type":"tool_execution_end","toolCallId":"a","toolName":"bash"}\n']
+    R._tee_transcript(io.StringIO("".join(lines)), tmp_path, time.monotonic())
+    assert (tmp_path / "transcript.jsonl").read_text() == "".join(lines)
+    tl = [json.loads(x) for x in (tmp_path / "timeline.jsonl").read_text().splitlines()]
+    assert [e["type"] for e in tl] == ["run:network", "run:pi", "tool_execution_start", "tool_execution_end"]
+    assert tl[2]["datum"] is True and tl[2]["tool"] == "bash" and tl[3]["call"] == "a"
+
+
+def test_timings_split_the_wall_into_startup_model_tools_and_rest(tmp_path):
+    from tools.factortest.agent import run as R
+    tl = [{"t": 10.0, "type": "run:pi"},
+          {"t": 20.0, "type": "tool_execution_start", "call": "a", "tool": "bash", "datum": True},
+          {"t": 50.0, "type": "tool_execution_end", "call": "a", "tool": "bash"},
+          {"t": 60.0, "type": "tool_execution_start", "call": "b", "tool": "read"},
+          {"t": 65.0, "type": "tool_execution_end", "call": "b", "tool": "read"},
+          {"t": 70.0, "type": "tool_execution_start", "call": "c", "tool": "bash"}]   # never ended: not counted
+    (tmp_path / "timeline.jsonl").write_text("".join(json.dumps(e) + "\n" for e in tl))
+    _ledger(tmp_path, [40.0, 20.5])
+    t = R.timings(tmp_path, {"wallS": 200.0, "firstResultS": 120.0})
+    assert t["approx"] is False and t["startupS"] == 10.0 and t["modelWaitS"] == 60.5 and t["requests"] == 2
+    assert t["toolS"] == 35.0 and t["datumToolS"] == 30.0 and t["toolByName"] == {"bash": 30.0, "read": 5.0}
+    assert t["restS"] == 200.0 - 10.0 - 60.5 - 35.0 and t["firstResultS"] == 120.0
+
+
+def test_timings_of_a_run_without_a_timeline_are_marked_approx(tmp_path):
+    from tools.factortest.agent import run as R
+    _ledger(tmp_path, [30.0])
+    (tmp_path / "transcript.jsonl").write_text("[run] pi start 2026-12-13T17:57:07Z\n")
+    began = 1797184610.0                                        # 2026-12-13T17:56:50Z
+    t = R.timings(tmp_path, {"wallS": 100.0, "containersStartedAt": began})
+    assert t["approx"] is True and t["toolS"] is None and t["startupS"] == 17.0
+    assert t["restS"] == 100.0 - 17.0 - 30.0
+
+
+# ── the result check the agent runs ──────────────────────────────────────────
+
+
+def _check_result_module(monkeypatch):
+    import importlib.util
+    import sys
+
+    from tools.factortest import score
+    monkeypatch.setitem(sys.modules, "factortest_contract", score)
+    path = Path(__file__).resolve().parents[2] / "tools" / "factortest" / "agent" / "image" / "check_result.py"
+    spec = importlib.util.spec_from_file_location("check_result", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+FIX = Path(__file__).resolve().parent / "fixtures" / "factortest-result"
+
+
+def test_check_result_takes_the_contracts_own_example(monkeypatch):
+    cr = _check_result_module(monkeypatch)
+    assert cr.problems(json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))) == []
+
+
+def test_check_result_refuses_a_point_called_corners_and_a_kind_off_the_list(monkeypatch):
+    cr = _check_result_module(monkeypatch)
+    doc = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    doc["shape"]["A0.corners"] = {"value": [1.0, 2.0, 0.0], "covariance": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+    doc["families"][0]["kind"] = "gauge"
+    errs = cr.problems(doc)
+    assert any(e.startswith("families[0].kind") for e in errs)
+    assert any(e.startswith("shape.A0.corners.value: one box's 8 corners") for e in errs)
+
+
+def test_the_clock_note_names_the_check():
+    assert "python /opt/harness/check_result.py handoff/L1/result.json" in G.clock_note(36 * 60, 45,
+                                                                                       "handoff/L1/result.json")
