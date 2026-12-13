@@ -102,16 +102,29 @@ class L5Tube(unittest.TestCase):
         def agent(p):            # true frame -> the agent's
             return sc * (np.asarray(p) @ Rg) + sh
         cams, est = [], {}
+        cov6 = {"order": ["rx", "ry", "rz", "cx", "cy", "cz"], "matrix": (np.eye(6) * 1e-6).tolist()}
         for i in range(5):
             c = np.array([300 * np.cos(i), 300 * np.sin(i), 2.0 + 50 * (i % 2)])
             R = se3.look_at(c, np.zeros(3))
             cams.append({"R_project_cam": R.tolist(), "centre": c.tolist()})
-            est[f"photo-{i + 1:02d}"] = {"R": (R.T @ Rg).tolist(), "c": agent(c).tolist()}
+            est[f"photo-{i + 1:02d}"] = {"R": (R.T @ Rg).tolist(), "centre": agent(c).tolist(), "covariance": cov6}
         heading = 50.0
         scene = {"tube": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in t.items()},
                  "spec": {"scaleFigure": {"at": [0.0, -120.0]}}, "geo": {"headingDeg": heading}}
         y_true = Rg @ np.array([0.0, 1.0, 0.0])
         given = (heading + np.degrees(np.arctan2(y_true[0], y_true[1]))) % 360
+        line = t["centreline"][::40]
+        n = len(line)
+        result = {"version": "1.0", "level": "L5", "frame": "the truth turned, halved and shifted, Z up, metres",
+                  "cameras": est,
+                  "shape": {"tube.centreline": {"value": agent(line).tolist(), "covariance": (np.eye(3 * n) * 0.01).tolist()},
+                            "tube.radius": {"value": (sc * t["radius"][::40]).tolist(),
+                                            "covariance": (np.eye(n) * 0.0025).tolist()}},
+                  "heading": {"bearingDeg": given, "sigmaDeg": 0.5},
+                  "scale": {"reference": "figure", "residual": 0.0, "unit": "m"},
+                  "solve": {"cost": 1.0, "iterations": 3, "converged": True},
+                  "families": [{"name": "outline_line", "kind": "measurement", "rowsBefore": 10, "rowsAfter": 5}],
+                  "unused": []}
 
         class Fake:
             def __init__(self, grow):
@@ -124,8 +137,7 @@ class L5Tube(unittest.TestCase):
             d = Path(d)
             (d / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
             (d / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
-            (d / "result.json").write_text(json.dumps({"estimates": est, "heading": {"bearingDeg": given}}),
-                                           encoding="utf-8")
+            (d / "result.json").write_text(json.dumps(result), encoding="utf-8")
             (d / "x.ifc").write_text("", encoding="utf-8")   # the model is the fake below; the file must exist
             with self.assertRaises(SystemExit):
                 SC.score(d, d / "result.json", d / "missing.ifc")
@@ -133,24 +145,24 @@ class L5Tube(unittest.TestCase):
                 good = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
             with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(1.0)):
                 fat = SC.score(d, d / "result.json", d / "x.ifc", spacing=0.5)
-            # the same result in the other layout agents write: cameras/centre and a flat headingDeg
-            flat = {k: {"R": v["R"], "centre": v["c"]} for k, v in est.items()}
-            (d / "flat.json").write_text(json.dumps({"cameras": flat, "headingDeg": given, "headingSigmaDeg": 0.5}),
-                                         encoding="utf-8")
-            with mock.patch("tools.survey.scene.Scene.from_ifc", return_value=Fake(0.0)):
-                other = SC.score(d, d / "flat.json", d / "x.ifc", spacing=0.5)
-        self.assertEqual(other["alignment"]["cameras"], len(cams))
-        self.assertLess(other["cameras"]["positionMaxM"], 1e-6)
-        self.assertAlmostEqual(other["heading"]["errorDeg"], 0.0, places=6)
-        self.assertEqual(other["heading"]["sigmaDeg"], 0.5)
+            # the layout run 4 wrote (cameras with c, no covariance, no families) is refused, with its reasons
+            (d / "old.json").write_text(json.dumps({"cameras": {k: {"R": v["R"], "c": v["centre"]} for k, v in est.items()},
+                                                    "headingDeg": given}), encoding="utf-8")
+            with self.assertRaises(SC.ResultError) as refused:
+                SC.score(d, d / "old.json", d / "x.ifc")
+        self.assertTrue(any("centre: required" in r for r in refused.exception.reasons))
         self.assertAlmostEqual(good["alignment"]["scale"], 2.0, places=6)
         self.assertLess(good["cameras"]["positionMaxM"], 1e-6)
         self.assertLess(good["cameras"]["rotationMaxDeg"], 1e-6)
-        self.assertLess(good["modelToTruth"]["p95M"], 0.03)
-        self.assertGreater(good["truthToModel"]["within0.5m"], 0.99)
-        self.assertAlmostEqual(good["heading"]["errorDeg"], 0.0, places=6)
-        self.assertAlmostEqual(fat["modelToTruth"]["meanSignedM"], 1.0, delta=0.05, msg="1 m fatter, outside")
-        self.assertLess(fat["truthToModel"]["within0.5m"], 0.05)
+        surface = good["shape"]["tube"]["surface"]
+        self.assertLess(surface["modelToTruth"]["p95M"], 0.03)
+        self.assertGreater(surface["truthToModel"]["within0.5m"], 0.99)
+        self.assertLess(good["shape"]["tube"]["tube"]["centrelineAcrossM"]["maxM"], 1e-6)
+        self.assertLess(good["shape"]["tube"]["tube"]["radiusM"]["maxM"], 1e-6)
+        self.assertAlmostEqual(good["heading"]["error"][0], 0.0, places=5)
+        fat_surface = fat["shape"]["tube"]["surface"]
+        self.assertAlmostEqual(fat_surface["modelToTruth"]["meanSignedM"], 1.0, delta=0.05, msg="1 m fatter, outside")
+        self.assertLess(fat_surface["truthToModel"]["within0.5m"], 0.05)
 
 
 if __name__ == "__main__":

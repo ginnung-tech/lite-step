@@ -262,12 +262,9 @@ has no corner, no plane and no fixed point on it: only its outline, its rings an
   0.47).
 - **The truth** (`scene.json` `tube`) is the control points, the centreline every 0.5 m, the radius there, the
   length and the band's place. The projection check uses the head's tip and the top of each hump.
-- **Scoring** a submitted model ([`score.py`](score.py), `cli.py score`):
-  - The agent's frame is aligned to the truth by its solved cameras (a similarity).
-  - Every modelled surface above the ground is scored by its signed distance to the true skin.
-  - The true skin is scored by its distance to the model; the share within 0.25, 0.5 and 1 m is how much of the
-    tube the model covers.
-  - Also reported: the cameras' errors, the alignment's scale, and the heading's error.
+- **Scoring**: as every level, below ([Scoring a result](#scoring-a-result)); with `--ifc` also the model's surface
+  against the true skin both ways (the share of the skin within 0.25, 0.5 and 1 m is how much of the tube the model
+  covers).
 
 C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The figure "1" is 8 m tall.
 
@@ -275,7 +272,7 @@ C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The fig
 python tools/factortest/cli.py render --level L5 --capture C1 --seeds 0
 python tools/factortest/cli.py handoff --level L5 --capture C1 --seed 0 --out <folder>
 python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level L5   # the copy an outside agent works in
-python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json --ifc <its model.ifc>
+python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json [--ifc <its model.ifc>]
 ```
 
 ## L6: the L5 tube again, traced and wriggled
@@ -301,6 +298,35 @@ as a hand would), so the flow is checked end to end without an agent.
 python tools/factortest/calibrate_snap.py <render set seed 0> <seed 1> <seed 2>   # writes tools/survey/snap_calibration.json
 python tools/factortest/simulate_trace.py <render set> --out <folder>
 ```
+
+## Scoring a result
+
+```bash
+python tools/factortest/cli.py score --truth <render set> --result <result.json> [--ifc <model.ifc>] [--out <score.json>]
+```
+
+Every level's run hands in one shape, `factortest-result` 1.0 (`infrastructure/contracts/factortest-result/`; the
+schema and fixtures are copied in `lite_step/tests/fixtures/factortest-result/`, and a test fails when the copy
+drifts). [`score.py`](score.py) checks it first and refuses it, with every reason, when it does not hold: cameras
+as a list, `c` for `centre`, a covariance of another order or side, and a family of factors without both
+`rowsBefore` and `rowsAfter` (spec C3). Then:
+
+- **Cameras**: `photo-NN` is the NN-th true camera. They are aligned to the true ones by a similarity, and every
+  place the run gives is moved by it. Each camera's 6-dof error is whitened by its own covariance.
+- **Boxes** (`<block>.corners`, `<block>.size`): corners after the alignment; sizes in the run's own metres (a wrong
+  scale shows there and in `alignment.scaleErrorOfTheRun`).
+- **Spheres** (`<sphere>.centre`, `<sphere>.radius`): the centre after the alignment; radius, crown and share above
+  the ground in the run's metres, from its z = 0; the distance between every two centres.
+- **The tube** (`<tube>.centreline`, `<tube>.radius`): each centreline point across the true line (along it is no
+  error) and the radius there.
+- **The figure** (`figure.at`), **heading** and **clock** (the true offset is the one the render applied).
+- **Lines kept against the snap** (spec A3): each stretch of the traces beside the result (`traces/`) marked
+  `"measure": "line"` is snapped with the fixed method, and the line and the snap are each measured against the
+  true outline: `keptLines` counts which was nearer.
+
+Every parameter and camera gets its **error over sigma**, `sqrt(chi2 / dof)`, and `honesty` the RMS over all of
+them: near 1 is honest. The solve's own variance factor is not the judge. The contract has no covariance between
+two parameters, so a figure made from two (the crown) takes them as independent.
 
 ## Metrics and pass criteria
 
@@ -409,7 +435,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
 | `scenes/L5.json`, `tube.py` | Test scene L5: the tube's spline, radius, skin, mesh (glb) and truth |
-| `score.py` | An outside agent's L5 result against the truth |
+| `score.py` | A run's result (`factortest-result` 1.0) against the truth, any level: error over sigma per parameter and camera |
 | `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
 | `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |

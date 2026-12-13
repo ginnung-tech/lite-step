@@ -1,0 +1,9 @@
+{
+ "cameras_as_list.json": "#",
+ "family_without_rows_before.json": "#",
+ "camera_c_not_centre.json": "#",
+ "unknown_shape_suffix.json": "#",
+ "parameter_without_covariance.json": "#",
+ "covariance_other_order.json": "#",
+ "no_unused.json": "#"
+}
