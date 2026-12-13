@@ -184,7 +184,8 @@ def photo_geo(sol: g.Solution, camera: str, heading: str = "heading", geo: str =
         cc = c + R @ x[3:6]
         la, lo, hh = from_project(cc, [o[0] + x[7], o[1] + x[8]], psi + x[6])
         # metres on the earth at the camera, in east, north, up
-        return np.array([np.radians(lo - lon) * 6378137.0 * np.cos(np.radians(lat)),
+        dlon = (lo - lon + 180.0) % 360.0 - 180.0     # across the antimeridian too
+        return np.array([np.radians(dlon) * 6378137.0 * np.cos(np.radians(lat)),
                          np.radians(la - lat) * 6378137.0, hh - h])
     J = _numeric(enu, np.zeros(9), 1e-6)
     Cg = J @ C @ J.T
