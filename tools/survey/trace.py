@@ -97,7 +97,14 @@ from . import sources as S
 from .outline import _normals, _resample
 
 #: The one snap method. Changing any of these is a new method: bump the name and calibrate again.
-SNAP_METHOD = "snap-1"
+#: snap-1b (2026-12-13): snap-1 found an ideal step 1.5 px off, always to the same side of the trace's normal,
+#: whatever the contrast: the colour map is clipped at its 99.5th percentile, so a strong edge is a flat plateau
+#: some 4 px wide, and the region term (texture only, alike on both sides of a plain step) tipped the path to the
+#: plateau's end. snap-1b keeps snap-1's path and then moves each point to the peak of the UNCLIPPED colour
+#: gradient within ``REFINE_PX`` of it (a parabola through the peak, so to a fraction of a pixel).
+SNAP_METHOD = "snap-1b"
+REFINE_PX = 3.0      # how far the peak of the unclipped gradient is looked for, either side of the path
+REFINE_STEP_PX = 1.0  # a pixel: a parabola through samples a pixel apart finds the peak between them
 BAND_PX = 12.0       # how far either side of the trace the edge is searched
 WINDOW_PX = 6.0      # the region change compares this many px either side
 STEP_PX = 2.0        # points along a stretch
@@ -298,6 +305,36 @@ def load(path: str | Path) -> dict:
 
 # -- the snap -----------------------------------------------------------------------------------------------------
 
+_RAW: dict = {"image": None, "gradient": None}
+
+
+def raw_gradient(image) -> np.ndarray:
+    """The colour gradient (Lab, Di Zenzo, sigma 1) NOT clipped, so its peak is where the edge is. The last
+    image's is kept (by identity, holding the image), since one photo's stretches are snapped one by one."""
+    if _RAW["image"] is not image:
+        lab = edges._lab(edges._read(image))
+        _RAW["gradient"] = edges._tensor_gradient([lab[..., 0] / 100.0, lab[..., 1] / 100.0, lab[..., 2] / 100.0], 1.0)
+        _RAW["image"] = image
+    return _RAW["gradient"]
+
+
+def refine(gradient: np.ndarray, P: np.ndarray, N: np.ndarray, path: np.ndarray) -> np.ndarray:
+    """``path`` (offsets along ``N`` from ``P``) moved to the gradient's peak within ``REFINE_PX``, to a fraction of
+    a pixel. A point whose peak lies at the window's end (the edge is not there) keeps its offset."""
+    ts = np.arange(-REFINE_PX, REFINE_PX + 1e-9, REFINE_STEP_PX)
+    at = (P + path[:, None] * N)[:, None, :] + ts[None, :, None] * N[:, None, :]
+    v = cv2.remap(gradient, at[..., 0].astype(np.float32), at[..., 1].astype(np.float32), cv2.INTER_LINEAR,
+                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    k = np.argmax(v, axis=1)
+    inside = (k > 0) & (k < len(ts) - 1)
+    kk = np.clip(k, 1, len(ts) - 2)
+    rows = np.arange(len(k))
+    a, b, c = v[rows, kk - 1], v[rows, kk], v[rows, kk + 1]
+    den = a - 2 * b + c
+    frac = np.where(den < 0, 0.5 * (a - c) / np.where(den < 0, den, -1.0), 0.0)
+    return np.where(inside, path + ts[kk] + frac * REFINE_STEP_PX, path)
+
+
 def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> dict:
     """One polyline snapped: ``{trace, normal, found, offset, evidence}`` (arrays, a point every ``STEP_PX``)."""
     P0 = _resample(np.asarray(pts, dtype=np.float64), STEP_PX, closed)
@@ -311,6 +348,7 @@ def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> di
         ts, scores = edges.evidence_profiles(image, P.tolist(), N.tolist(), band=band, window=WINDOW_PX,
                                              maps=maps, features=feats)
         path = edges.smooth_outline(ts, scores, max_jump_px=MAX_JUMP_PX, penalty=PENALTY, closed=closed)
+        path = refine(raw_gradient(image), P, N, path)
         found = P + path[:, None] * N
         ev = scores[np.arange(len(P)), np.argmin(np.abs(ts[None, :] - path[:, None]), axis=1)]
         nxt = _resample(_smooth(found, closed), STEP_PX, closed)

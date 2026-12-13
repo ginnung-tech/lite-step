@@ -170,7 +170,8 @@ class LineInTheGraph(unittest.TestCase):
         self.assertEqual((snap_line.sigma, snap_line.measurement["source"]), (2.5, "snap"))
         n = out["lines"][0]
         L = float(np.linalg.norm(np.diff(loop[:90], axis=0), axis=1).sum())
-        self.assertEqual(n["rowsAfter"], max(2, int(L // 20)), "snapped points: one row per 20 px")
+        snap_len = S.entry("snap", "sky")["correlationPx"]       # the snap's own, measured per kind
+        self.assertEqual(n["rowsAfter"], max(2, int(L // snap_len)), "snapped points: one row per its length")
         self.assertEqual(out["lines"][1]["rowsAfter"], max(2, int(float(np.linalg.norm(
             np.diff(loop[90:180], axis=0), axis=1).sum()) // 40)), "a person's line: one row per 40 px")
         self.assertIn("d.png", f["photo-01/s2"].derived_from)

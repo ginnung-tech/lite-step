@@ -405,8 +405,10 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   `contracts/survey-trace/`): every stretch names its `source` (`person` or `agent`; an old file without one is
   the agent's), an `id`, and for an agent optionally `by` (the model; no sigma is looked up by it). Labels and
   corner hints (`"kind": "corner"` with the two stretch ids of its `edges`) go in `features`. Typed input lives in
-  the trace record, never in a script. One method snaps every stretch to the photo's edge (`snap-1`: edge
-  evidence across the trace's normal, a smooth path through it, twice). The method's error per kind is measured,
+  the trace record, never in a script. One method snaps every stretch to the photo's edge (`snap-1b`: edge
+  evidence across the trace's normal, a smooth path through it, twice, each point then moved to the peak of the
+  unclipped colour gradient within 3 px, to a fraction of a pixel; `snap-1` without that step found an ideal step
+  1.5 px off, always to one side). The method's error per kind is measured,
   not chosen: `snap_calibration.json`, written by `tools/factortest/calibrate_snap.py` from scenes whose truth is
   known.
 - **Which source measures a stretch** (the A3 rule, `trace.py`'s docstring): where the snap is calibrated for the

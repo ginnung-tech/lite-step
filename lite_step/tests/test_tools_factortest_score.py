@@ -286,30 +286,42 @@ def test_a_line_kept_against_the_snap_is_counted_as_nearer_or_not(tmp_path):
         uv = np.c_[800 * X[:, 0] / X[:, 2] + 639.5, 800 * X[:, 1] / X[:, 2] + 479.5]
         cv2.fillPoly(mask, [np.round((uv + 0.5) * k - 0.5).astype(np.int32)], 255)
     img = np.where(cv2.resize(mask, (1280, 960), interpolation=cv2.INTER_AREA)[..., None] > 127, 60, 220)
+    img = img.astype(np.uint8)
+    # per column, the first row of the blocks (the true edge lies half a pixel above it)
+    dark = img[..., 0] < 127
+    tops = {int(x): int(np.argmax(dark[:, x])) for x in np.nonzero(dark.any(0))[0]}
+
+    def along(a, b):
+        return np.asarray([[x, tops[x] - 0.5] for x in range(a, b) if x in tops], float)
+
+    on, wrong = along(668, 719), along(565, 625)
+    assert len(on) >= 45 and len(wrong) >= 55
+    # where `wrong` runs, a wire crosses the sky 4 to 7 px above the blocks and the body there is nearly the sky's
+    # colour: the snap follows the wire, a person's eye (the line) the body
+    for x in range(560, 630):
+        img[tops[x] - 7:tops[x] - 4, x] = 0
+        img[tops[x]:tops[x] + 12, x] = 200
     run = tmp_path / "run"
     (run / "photos").mkdir(parents=True)
     (run / "traces").mkdir()
-    cv2.imwrite(str(run / "photos" / "photo-01.png"), np.repeat(img, 3, axis=2).astype(np.uint8))
-    # a stretch of the top outline: per column, the first row of the blocks (the edge lies half a pixel above it)
-    dark = img[..., 0] < 127
-    cols = np.nonzero(dark.any(0))[0]
-    x0 = int(cols[np.argmin([np.argmax(dark[:, x]) for x in cols])])
-    row = np.asarray([[x, np.argmax(dark[:, x]) - 0.5] for x in range(x0 - 25, x0 + 26) if dark[:, x].any()], float)
-    assert len(row) >= 30
-    line_off = row[::5] - [0.0, 8.0]                              # 8 px above the true edge
-    line_on = row[::5]
+    cv2.imwrite(str(run / "photos" / "photo-01.png"), np.repeat(img[..., :1], 3, axis=2))
+
+    def kept_line(sid, pts, why):
+        return {"id": sid, "kind": "sky", "source": "agent", "measure": "line", "reason": why,
+                "points": pts[::5].tolist()}
+
     trace = {"version": "2.0", "photo": "photo-01", "image": "photos/photo-01.png",
              "parts": [{"owner": "tower", "stretches": [
-                 {"id": "s1", "kind": "sky", "source": "agent", "measure": "line", "reason": "test: off the edge",
-                  "points": line_off.tolist()},
-                 {"id": "s2", "kind": "sky", "source": "agent", "measure": "line", "reason": "test: on the edge",
-                  "points": line_on.tolist()},
-                 {"id": "s3", "kind": "sky", "source": "agent", "points": line_on.tolist()}]}]}
+                 kept_line("s1", on - [0.0, 8.0], "test: the line 8 px off a clear edge"),
+                 kept_line("s2", on, "test: the line on a clear edge"),
+                 kept_line("s3", wrong, "test: the line on the body, a wire beside it"),
+                 {"id": "s4", "kind": "sky", "source": "agent", "points": on[::5].tolist()}]}]}
     (run / "traces" / "photo-01.json").write_text(json.dumps(trace), encoding="utf-8")
     fr = Frame()
     r = SC.score(truth, _write(run, _result(truth, fr, _box_shape(fr))))
     kept = {s["stretch"]: s for s in r["keptLines"]["stretches"]}
-    assert set(kept) == {"s1", "s2"}                                       # s3 was never kept as a line
-    assert kept["s1"]["nearer"] == "snap" and kept["s1"]["lineMedianPx"] > 4.0
-    assert kept["s2"]["lineMedianPx"] < 1.0 and kept["s2"]["nearer"] == "line"
-    assert (r["keptLines"]["snapNearer"], r["keptLines"]["lineNearer"]) == (1, 1)
+    assert set(kept) == {"s1", "s2", "s3"}                                 # s4 was never kept as a line
+    assert kept["s1"]["nearer"] == "snap" and kept["s1"]["lineMedianPx"] > 4.0 and kept["s1"]["snapMedianPx"] < 1.0
+    assert kept["s2"]["nearer"] == "tie" and kept["s2"]["lineMedianPx"] < 1.0 and kept["s2"]["snapMedianPx"] < 1.0
+    assert kept["s3"]["nearer"] == "line" and kept["s3"]["snapMedianPx"] > 4.0 and kept["s3"]["lineMedianPx"] < 1.0
+    assert (r["keptLines"]["snapNearer"], r["keptLines"]["tie"], r["keptLines"]["lineNearer"]) == (1, 1, 1)
