@@ -161,7 +161,9 @@ def find(solid: np.ndarray, owners: np.ndarray | None, rooms: list[tuple[dict, n
         elif not (air & outside).any():
             states.append({"space": space, "state": "tight"})
         elif (air & outside_sealed).any():
-            states.append({"space": space, "state": "open"})
+            # Open at its top when the outside reaches the room's highest layer of air: no roof or ceiling over it.
+            top = int(np.argwhere(air)[:, 2].max())
+            states.append({"space": space, "state": "open", "top": bool((air & outside_sealed)[:, :, top].any())})
         else:
             states.append({"space": space, "state": "leaks"})
             cores |= air & ~fat
@@ -269,6 +271,9 @@ def solve(run: Path) -> dict:
         text = {"tight": "is tight: no hole of {c:g} cm or more", "leaks": "leaks",
                 "open": "stands open to the outside: an opening wider than about {w:g} m, not a hole",
                 "no_air": "holds no air on this grid: it is thinner than two cells"}[r["state"]]
+        if r.get("top"):
+            text = text.replace("stands open to the outside", "stands open to the sky: nothing closes it above (no roof or "
+                                "ceiling), so it cannot be pressure-tested; it is")
         events.append({"t": 0.0, "kind": r["state"], "ref": r["space"]["ref"],
                        "text": f"{r['space']['ref']} {text.format(c=cell * 100, w=2 * probe * cell)}"})
     total = float(sum(flows))
