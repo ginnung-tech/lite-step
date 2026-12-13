@@ -1,0 +1,82 @@
+{
+ "method": "horizon-1",
+ "about": "horizon-1 (tools/survey/horizon.py) against the true cameras of factortest render sets, per kind of ground: the found line's offset (mean of its two ends) and tilt (half their difference), px, positive down. endless: the tube scene (L5), whose ground reaches the horizon. ends: the L1 and L3 scenes, whose 120 m ground ends, so the line is its far edge, some 28 px below the horizon. Calibrated on seeds 0 to 2; unchangedOn: the same tool on seeds it was not calibrated on. Written by python -m tools.survey horizon --calibrate.",
+ "grounds": {
+  "endless": {
+   "status": "measured",
+   "from": [
+    "C1-s0-f0cd944c9cb6-5d3e370e2b37",
+    "C1-s1-f0cd944c9cb6-5d3e370e2b37",
+    "C1-s2-f0cd944c9cb6-5d3e370e2b37"
+   ],
+   "photos": 21,
+   "noHorizon": 9,
+   "offsetBiasPx": -0.002,
+   "offsetSigmaPx": 0.05,
+   "offsetOutlierShare": 0.1905,
+   "tiltBiasPx": -0.008,
+   "tiltSigmaPx": 0.05,
+   "tiltOutlierShare": 0.2381,
+   "unchangedOn": {
+    "from": [
+     "C1-s3-f0cd944c9cb6-5d3e370e2b37",
+     "C1-s4-f0cd944c9cb6-5d3e370e2b37",
+     "C1-s5-f0cd944c9cb6-5d3e370e2b37"
+    ],
+    "photos": 26,
+    "noHorizon": 4,
+    "offsetBiasPx": -0.001,
+    "offsetSigmaPx": 0.05,
+    "offsetOutlierShare": 0.1923,
+    "tiltBiasPx": 0.001,
+    "tiltSigmaPx": 0.05,
+    "tiltOutlierShare": 0.1923
+   }
+  },
+  "ends": {
+   "status": "measured",
+   "from": [
+    "church-C1-s0-110659509ac7-5d3e370e2b37",
+    "church-C1-s1-110659509ac7-5d3e370e2b37",
+    "church-C1-s2-110659509ac7-5d3e370e2b37",
+    "textured-C1-s0-1cef844028ab-5d3e370e2b37",
+    "textured-C1-s1-1cef844028ab-5d3e370e2b37",
+    "textured-C1-s2-1cef844028ab-5d3e370e2b37"
+   ],
+   "photos": 48,
+   "noHorizon": 0,
+   "offsetBiasPx": 27.778,
+   "offsetSigmaPx": 3.383,
+   "offsetOutlierShare": 0.0208,
+   "tiltBiasPx": 0.141,
+   "tiltSigmaPx": 1.754,
+   "tiltOutlierShare": 0.0208,
+   "unchangedOn": {
+    "from": [
+     "church-C1-s3-110659509ac7-5d3e370e2b37",
+     "church-C1-s4-110659509ac7-5d3e370e2b37",
+     "church-C1-s5-110659509ac7-5d3e370e2b37",
+     "church-C1-s6-110659509ac7-5d3e370e2b37",
+     "church-C1-s7-110659509ac7-5d3e370e2b37",
+     "church-C1-s8-110659509ac7-5d3e370e2b37",
+     "church-C1-s9-110659509ac7-5d3e370e2b37",
+     "textured-C1-s3-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s4-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s5-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s6-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s7-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s8-1cef844028ab-5d3e370e2b37",
+     "textured-C1-s9-1cef844028ab-5d3e370e2b37"
+    ],
+    "photos": 112,
+    "noHorizon": 0,
+    "offsetBiasPx": 27.007,
+    "offsetSigmaPx": 3.54,
+    "offsetOutlierShare": 0.0179,
+    "tiltBiasPx": 0.112,
+    "tiltSigmaPx": 1.5,
+    "tiltOutlierShare": 0.0179
+   }
+  }
+ }
+}

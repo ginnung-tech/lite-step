@@ -220,6 +220,38 @@ def assign(part_values, R, c, K, blobs, *, dirs=None, refit: bool = True) -> lis
     return out
 
 
+#: How far (px) an edge point may lie from a part's predicted outline and still be given to it (spec B7, from the
+#: L7 run): a snapped or detected point 26 px, a drawn line's point (a person's or an agent's) 40 px.
+GATE_PX = {"snapped": 26.0, "drawn": 40.0}
+
+
+def assign_points(part_values: dict, R, c, K, points, *, kind: str = "sky", source: str = "snapped",
+                  owner: str | None = None, toward_sun=None, gate_px: float | None = None) -> dict:
+    """Which part each edge point of one photo belongs to (spec B7): the part whose predicted edge of that kind
+    (``edge_gap``: the outline, the ground ring, the cast shadow) is nearest, within the gate (``GATE_PX`` by
+    ``source``: ``snapped`` for a snapped or detected point, ``drawn`` for a person's or an agent's line). A
+    stretch's ``owner`` in the trace overrides the choice (the trace says which part is in front): every point
+    goes to it, and only the gate applies. ``part_values``: part name -> its 11 numbers, as they stand.
+
+    Returns ``{"owners": [name or None per point], "distancePx": [per point, to its part or to the nearest],
+    "unused": [{"index", "why": "far from every part", "distancePx"}]}``. A point beyond the gate is not
+    given to any part and says how far it was."""
+    pts = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    if source not in GATE_PX:
+        raise ValueError(f"source is one of {tuple(GATE_PX)} (the gate), not {source!r}")
+    gate = float(GATE_PX[source] if gate_px is None else gate_px)
+    names = [owner] if owner is not None else list(part_values)
+    if owner is not None and owner not in part_values:
+        raise ValueError(f"the owner {owner!r} is not one of the parts {sorted(part_values)}")
+    D = np.stack([np.abs(edge_gap(kind, part_values[n], R, c, K, pts, toward_sun=toward_sun)) for n in names], axis=1)
+    j = np.argmin(D, axis=1)
+    d = D[np.arange(len(pts)), j]
+    owners = [names[k] if dist <= gate else None for k, dist in zip(j, d)]
+    unused = [{"index": int(i), "why": "far from every part", "distancePx": round(float(dist), 1)}
+              for i, dist in enumerate(d) if dist > gate]
+    return {"owners": owners, "distancePx": [round(float(x), 2) for x in d], "unused": unused}
+
+
 def _numeric(err, vals, kinds) -> list:
     """Central-difference Jacobians of ``err(vals)`` (kept for scripts that called it; use
     ``tools.factorgraph.graph.numeric_factor``, which steps each node by its type)."""
