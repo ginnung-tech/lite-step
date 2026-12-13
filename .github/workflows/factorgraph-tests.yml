@@ -9,7 +9,8 @@ name: factorgraph-tests
 on:
   pull_request:
     paths: ["tools/factorgraph/**", "tools/factortest/**", "lite_step/tests/test_tools_factorgraph.py",
-            "lite_step/tests/test_tools_factortest_*.py", "lite_step/tests/fixtures/factortest-result/**",
+            "lite_step/tests/test_tools_factorgraph_registry.py", "lite_step/tests/test_tools_survey_parts.py",
+            "lite_step/tests/test_factorgraph_runs.py", "lite_step/tests/test_tools_factortest_*.py", "lite_step/tests/fixtures/factortest-result/**",
             "tools/duck/**", "tools/datum/**", "lite_step/tests/test_tools_duck.py", "lite_step/tests/test_tools_datum.py",
             "lite_step/tests/test_mesh_carves_mesh.py", "agents/dsl-reference.md", "output.py",
             "tools/survey/**", "lite_step/tests/test_tools_survey_sources.py", "lite_step/tests/test_tools_survey_lines.py", "lite_step/tests/test_tools_survey_corners.py", "lite_step/tests/fixtures/survey_trace/**",
@@ -56,4 +57,6 @@ jobs:
           lite_step/tests/test_tools_factortest_harness.py lite_step/tests/test_tools_survey_sources.py
           lite_step/tests/test_tools_duck.py lite_step/tests/test_tools_datum.py lite_step/tests/test_mesh_carves_mesh.py
           lite_step/tests/test_tools_survey_lines.py lite_step/tests/test_tools_survey_corners.py
+          lite_step/tests/test_tools_factorgraph_registry.py lite_step/tests/test_tools_survey_parts.py
+          lite_step/tests/test_factorgraph_runs.py
           -q -p no:cacheprovider

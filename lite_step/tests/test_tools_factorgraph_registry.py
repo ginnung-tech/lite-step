@@ -157,5 +157,55 @@ class Station(unittest.TestCase):
         self.assertEqual(next(r for r in sol.residuals if r["id"] == "prior")["kind"], "gauge")
 
 
+@unittest.skipUnless(HAVE, "scipy")
+class NumericFactor(unittest.TestCase):
+    """``graph.numeric_factor`` (spec "Pixel evidence by source", C4): each node steps by its type."""
+    WHEN = "2026-06-21T14:00:00+02:00"
+
+    def _vals(self):
+        return [np.array([12.0]), np.array([30.0]), np.array([55.6, 12.5]), np.array([1.0, 2.0, 5.0]),
+                np.array([3.0, -1.0, 0.0])]
+
+    def _err(self, v):
+        return G.sun_shadow_residual(v[0][0], v[1][0], v[2], v[3], v[4], self.WHEN)
+
+    def test_it_matches_the_built_in_sun_shadow_jacobians_clock_included(self):
+        f = G.Factor("s", "sun_shadow", ["h", "c", "g", "p", "q"], {"when": self.WHEN}, 0.01, "test")
+        _, analytic = G.factor_fn(f)(self._vals(), True)
+        _, numeric = G.numeric_factor(self._err, ["heading", "clock", "geo", "tie_point", "tie_point"])(self._vals(), True)
+        for a, b in zip(analytic, numeric):
+            np.testing.assert_allclose(b, a, atol=1e-9)
+        self.assertGreater(float(np.abs(numeric[1]).max()), 1e-6)
+
+    def test_a_clock_stepped_like_a_length_gives_no_derivative(self):
+        """The failure the step per type removes: 1e-5 s sits at the rounding limit of the day count."""
+        _, J = G.numeric_factor(self._err, ["vec"] * 5)(self._vals(), True)
+        self.assertLess(float(np.abs(J[1]).max()), 1e-6)
+
+    def test_a_camera_moves_on_its_tangent_and_a_new_type_takes_its_own_step(self):
+        G.register_node_type("test_scaled", 1, step=0.5)
+        self.assertEqual(G.step_of("test_scaled"), (0.5,))
+        self.assertEqual(G.step_of("camera_pose")[:3], (1e-6,) * 3)
+        with self.assertRaises(ValueError):
+            G.register_node_type("test_scaled", 1, step=0.25)
+        R = lm.so3_exp([0.1, -0.2, 0.3])
+        t = np.array([1.0, 2.0, 3.0])
+        p = np.array([0.5, 0.0, 9.0])
+        K = [[800.0, 0.0, 320.0], [0.0, 800.0, 240.0], [0.0, 0.0, 1.0]]
+        f = G.Factor("r", "reprojection", ["cam", "p"], [300.0, 200.0], 1.0, "test", K=K)
+        _, analytic = G.factor_fn(f)([(R, t), p], True)
+        num = G.numeric_factor(lambda v: G.project(K, v[0][0], v[0][1], v[1])[0] - [300.0, 200.0],
+                               ["camera_pose", "tie_point"])
+        _, J = num([(R, t), p], True)
+        np.testing.assert_allclose(J[0], analytic[0], atol=1e-4)
+        np.testing.assert_allclose(J[1], analytic[1], atol=1e-6)
+
+    def test_an_array_keeps_its_shape_in_the_saved_graph(self):
+        a = np.arange(6.0).reshape(2, 3) / 3
+        self.assertEqual(G._plain(a), [[0.0, 0.333333333, 0.666666667], [1.0, 1.333333333, 1.666666667]])
+        self.assertEqual(G._plain(np.array([1.0, 2.0])), [1.0, 2.0])
+        self.assertEqual(G._plain(np.float64(2.5)), 2.5)
+
+
 if __name__ == "__main__":
     unittest.main()

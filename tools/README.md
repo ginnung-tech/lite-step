@@ -339,6 +339,14 @@ g.add_factor(G.Factor("back@photo-03", "part_support", ["back", "photo-03"],
 sol = G.solve(g, marquardt=True)          # the outline's error is not smooth: damp per variable
 ```
 
+**A factor of your own** gets its Jacobians from `G.numeric_factor(err, node_types)`: `err(values)` returns the
+residual, `node_types` names each node's type in order, and each node steps by its type (`G.STEPS`: a camera
+1e-6 rad and 1e-5 m on its tangent, a clock 1 s, a heading or a place 1e-5 degrees, the built-in `sun_shadow`
+factor's steps; any other type 1e-5, or the `step=` it was registered with). A clock stepped like a length
+(1e-5 s) gives a zero derivative: the step sits at the rounding limit of the day count in `sun.position`.
+`register_factor_type(name, lambda f: G.numeric_factor(err_of(f), [...]), dim)`. The saved graph keeps an array
+measurement's shape (`G._plain`).
+
 `parts.support`, `parts.clearance` (a pixel's distance to the outline) and `parts.surface_gap` (a 3D point's
 distance to the skin) are exact for the balls: no rendering, no mesh. The sigma is yours to state: from a
 calibration of the tracing (`snap_calibration.json` per edge kind), or `kind="uncalibrated"`. The solve names

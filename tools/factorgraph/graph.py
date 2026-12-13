@@ -63,16 +63,32 @@ HUBER_K = 1.345  # in sigmas: 95% efficiency on Gaussian residuals
 KINDS = ("measurement", "prior", "gauge", "regulariser", "uncalibrated")
 _DEFAULT_KIND = {"gauge_prior": "gauge", "heading_prior": "prior", "clock_prior": "prior", "geo_prior": "prior"}
 
+#: The step a numeric derivative takes in each node type (``numeric_factor``), per number of the node: a camera
+#: turns by 1e-6 rad and moves by 1e-5 m; a clock steps by 1 s (a smaller step sits at the rounding limit of the
+#: day count inside ``sun.position``, and the derivative comes out zero or noise: L3 and L4 both hit it); a heading
+#: or a place by 1e-5 degrees (the built-in ``sun_shadow`` factor's steps). A type with none here steps by
+#: ``DEFAULT_STEP``; ``register_node_type(..., step=)`` names a new type's.
+STEPS = {"camera_pose": (1e-6,) * 3 + (1e-5,) * 3, "clock": (1.0,), "heading": (1e-5,), "geo": (1e-5, 1e-5)}
+DEFAULT_STEP = 1e-5
+
 # -- the registry: node and factor types added by tools (a contour, a station, a map) ---------------------------
 _FACTOR_REG: dict = {}
 
 
-def register_node_type(name: str, dof: int, *, point: bool = False) -> None:
+def register_node_type(name: str, dof: int, *, point: bool = False, step=None) -> None:
     """A new kind of unknown: ``dof`` numbers, held as a vector (``value["v"]``) or, with ``point``, as a place
-    (``value["p"]``, three numbers, counted among the points). Registering a name twice must agree."""
+    (``value["p"]``, three numbers, counted among the points). ``step``: the numeric derivative's step in it (one
+    number, or one per number; ``STEPS``). Registering a name twice must agree."""
     global NODE_TYPES, SCALAR_NODES
     if point and dof != 3:
         raise ValueError(f"node type {name}: a point has 3 numbers")
+    if step is not None:
+        st = tuple(float(x) for x in np.broadcast_to(np.asarray(step, dtype=np.float64), (int(dof),)))
+        if not all(x > 0 for x in st):
+            raise ValueError(f"node type {name}: a step is positive")
+        if name in STEPS and STEPS[name] != st:
+            raise ValueError(f"node type {name} is registered already with another step")
+        STEPS[name] = st
     if name in DOF:
         if DOF[name] != dof or (name in SCALAR_NODES) == point:
             raise ValueError(f"node type {name} is registered already, differently")
@@ -183,8 +199,13 @@ class Graph:
 
 
 def _plain(v):
+    """A measurement or sigma as plain JSON numbers, rounded to 1e-9, an array keeping its shape (a 2 x 3 array is
+    two lists of three; before 2026-12-13 it was flattened, so a graph holding arrays of two or more dimensions
+    hashes differently from then on)."""
     if isinstance(v, np.ndarray):
-        return [round(float(x), 9) for x in v.ravel()]
+        return np.round(v.astype(np.float64), 9).tolist() if v.ndim else round(float(v), 9)
+    if isinstance(v, np.generic):
+        return _plain(v.item())
     if isinstance(v, dict):
         return {k: _plain(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
@@ -192,6 +213,53 @@ def _plain(v):
     if isinstance(v, float):
         return round(v, 9)
     return v
+
+
+# -- numeric derivatives for a factor of your own --------------------------------------------------------------------
+
+def step_of(node_type: str) -> tuple:
+    """The numeric derivative's step per number of a node type (``STEPS``)."""
+    if node_type in STEPS:
+        return STEPS[node_type]
+    if node_type not in DOF:
+        raise ValueError(f"unknown node type {node_type!r}")
+    return (DEFAULT_STEP,) * DOF[node_type]
+
+
+def numeric_factor(err, node_types):
+    """A factor's error function from ``err(values) -> residual vector``: ``fn(values, with_jac)`` as
+    ``register_factor_type`` wants it, the Jacobians by central differences. ``node_types``: the type of each of
+    the factor's nodes, in order (``"camera_pose"``, ``"clock"``, ``"arc_part"``, ...). Each node moves by its
+    type's step (``step_of``): a camera on its tangent (turn, then move), every other node number by number. Use
+    it rather than writing the differences yourself; a clock stepped like a length gives a zero derivative.
+
+    ``"pose"`` and ``"vec"`` are still taken for ``camera_pose`` and a vector with ``DEFAULT_STEP``."""
+    from tools.factorgraph import lm
+    types = [{"pose": "camera_pose"}.get(t, t) for t in node_types]
+    steps = [None if t == "vec" else step_of(t) for t in types]
+    kinds = ["pose" if t == "camera_pose" else "vec" for t in types]
+
+    def jac(vals, e0):
+        out = []
+        for i, (v, kind, st) in enumerate(zip(vals, kinds, steps)):
+            n = lm.dim(kind, v)
+            st = st or (DEFAULT_STEP,) * n
+            if len(st) != n:
+                raise ValueError(f"node {i}: a {types[i]} has {len(st)} numbers, the value given has {n}")
+            J = np.zeros((len(e0), n))
+            for k in range(n):
+                d = np.zeros(n)
+                d[k] = st[k]
+                hi = [*vals[:i], lm.retract(kind, v, d), *vals[i + 1:]]
+                lo = [*vals[:i], lm.retract(kind, v, -d), *vals[i + 1:]]
+                J[:, k] = (np.asarray(err(hi), dtype=np.float64) - np.asarray(err(lo), dtype=np.float64)) / (2 * st[k])
+            out.append(J)
+        return out
+
+    def fn(vals, with_jac):
+        e = np.atleast_1d(np.asarray(err(vals), dtype=np.float64))
+        return e, (jac(vals, e) if with_jac else None)
+    return fn
 
 
 # -- each factor's error and its Jacobians (shared by lm.py and the GTSAM reference) -----------------------------
