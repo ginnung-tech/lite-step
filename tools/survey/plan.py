@@ -776,11 +776,12 @@ def check_rounds(prev: Plan | None, plan: Plan, *, round_n: int, request: str, m
         # 2026-11-27: a new request's round 1 said "the last step's check failed"; the step it meant was
         # another request's, and the person on this one never asked for it
         bad.append("this is the request's first round: no step of it has been built, so decision.previousCheck is "
-                   "not_checked")
-    if model_unchanged and d.get("previousCheck") != "not_checked":
-        # 2026-11-27: round 2 said the last check "failed" when Gróa had built nothing since round 1
+                   "not_checked (converged reports passed, with the check measured this round)")
+    if model_unchanged and d.get("previousCheck") != "not_checked" and d.get("kind") != "converged":
+        # 2026-11-27: round 2 said the last check "failed" when Gróa had built nothing since round 1.
+        # converged is the exception here as in round 1: it reports passed with the check measured this round
         bad.append("the model is the one the last round measured (no new version since), so decision.previousCheck "
-                   "is not_checked")
+                   "is not_checked (converged reports passed, with the check measured this round)")
     if round_n >= max_rounds and d.get("kind") == "instruct":
         bad.append(f"round {round_n} is the last of {max_rounds}: decide converged or ask (you may still write the "
                    "instruction you would give, for the person to decide)")
@@ -902,8 +903,11 @@ def round_rules(round_n: int, *, request: str, has_plan: bool, model_unchanged: 
         ("This is the last round: decide converged or ask." if last else
          "Decide converged, instruct (one instruction and its check) or ask (one question)."),
         *(["The model is the one the last round measured: nothing was built since, so decision.previousCheck is "
-           "not_checked."] if model_unchanged and round_n > 1 else []),
-        *(["This is the request's first round: decision.previousCheck is not_checked."] if round_n == 1 else []),
+           "not_checked, unless you decide converged."] if model_unchanged and round_n > 1 else []),
+        *(["This is the request's first round: decision.previousCheck is not_checked, unless you decide converged."]
+          if round_n == 1 else []),
+        ("converged reports decision.previousCheck passed, with the check measured this round (checkResult), in any "
+         "round: a model that already meets the plan converges at once."),
         "A check is a number measured on the person's own pictures, with checkSpec on an instruction and checkResult "
         "(the number, its lined-up sources, its file under survey/measure/ written this round) on a reported check "
         "and on converged.",

@@ -347,3 +347,30 @@ def test_a_pose_heimdals_script_solved_is_frozen_as_registration_only_through_th
     assert table(tmp_path, "cameras.json")["cameras"][1]["gate"] == "failed"
     assert main(argv[:5] + ["--camera", "survey/scripts/solved.json", "--seed", "../../outside.json",
                             "--model-version", "3", "--reason", "x"]) == 2  # nothing outside the workdir
+
+
+def test_a_path_written_from_the_folder_the_command_runs_in_is_read_once_not_joined_twice(tmp_path, monkeypatch):
+    from tools.survey.__main__ import given
+
+    wd = tmp_path / "handoff" / "L1"
+    (wd / "photos").mkdir(parents=True)
+    photo = wd / "photos" / "p.png"
+    photo.write_bytes(b"x")
+    monkeypatch.chdir(tmp_path)
+    assert given(wd, "handoff/L1/photos/p.png") == photo.resolve()  # not handoff/L1/handoff/L1/photos/p.png
+    assert given(wd, "photos/p.png") == photo.resolve()  # under the working directory, as before
+    with pytest.raises(IntakeError):
+        given(wd, "../elsewhere.png")
+    (tmp_path / "outside.png").write_bytes(b"x")
+    assert given(wd, "outside.png") == (wd / "outside.png").resolve()  # never the one outside it
+
+
+@pytest.mark.parametrize("live_flag", [False, True])
+def test_the_fixed_commands_probe_the_datum_port_only_when_asked(tmp_path, monkeypatch, live_flag):
+    from tools.survey import live
+
+    calls = []
+    monkeypatch.setattr(live, "start", lambda *a, **k: calls.append(a) or None)
+    argv = ["add", "--workdir", str(tmp_path), "--picture", "missing.png", "--kind", "photo", "--title", "t"]
+    assert main(argv + (["--live"] if live_flag else [])) == 2  # no picture: refused after the start
+    assert len(calls) == (1 if live_flag else 0)

@@ -168,6 +168,24 @@ def test_a_requests_first_round_reports_no_check():
     assert any("first round" in b for b in sp.check_rounds(None, plan, round_n=1, request=REQ))
 
 
+
+def test_a_model_that_already_meets_the_plan_converges_at_once_on_the_same_model():
+    # the docs said "not_checked" on an unchanged model while converged needs "passed": no unchanged model could
+    # converge. converged reports passed in round 1 and on the same model; any other kind still reports not_checked
+    conv = _load("plan_converged_1_5.json")
+    n, req = conv["decision"]["round"], conv["decision"]["request"]
+    assert conv["decision"]["previousCheck"] == "passed"
+    assert not any("model is the one" in b for b in sp.check_rounds(None, conv, round_n=n, request=req,
+                                                                       model_unchanged=True))
+    plan = _load("plan_1_5.json")
+    plan["decision"].update(round=n, request=req, previousCheck="failed",
+                            checkResult={"sources": ["photo-a-outside-wide"], "measured": 40, "expected": 0,
+                                         "tolerance": 15, "unit": "px", "output": "measure/round-1.json"})
+    assert any("model is the one" in b for b in sp.check_rounds(None, plan, round_n=n, request=req,
+                                                                 model_unchanged=True))
+    rules = " ".join(sp.round_rules(n, request=req, has_plan=True, model_unchanged=True))
+    assert "converged reports decision.previousCheck passed" in rules
+
 # -- survey 1.5: a check is a measurement on the person's pictures, with its evidence -------------------------
 #
 # 2026-11-27: a round converged on "the top beams are present in the model" while the person's photo had

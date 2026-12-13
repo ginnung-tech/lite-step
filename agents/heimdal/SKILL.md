@@ -559,7 +559,7 @@ through `look`, never `Raycaster` directly: `s = open_sensor("output.ifc")` (`to
 So a script and the fixed commands (`add`, `answer`, `camera`, `cameras`) see the same model through
 the same engine, and the gates (`intake`, `refine_perspective_silhouette`) take that sensor as their `scene`.
 **When the person has the Datum app open** (port 8765), `live.start()` (`tools.survey.live`; the fixed commands
-do it themselves) flies one drone per picture, labelled with its source id, to the newest camera you sensed for it
+do it with `--live`, never unasked) flies one drone per picture, labelled with its source id, to the newest camera you sensed for it
 (at most ten moves a second): the person watches the search and sees where each picture ended. Only for showing;
 with no app it returns None and nothing changes. Stop it in a `finally` so the last camera is sent:
 `view = live.start()`, `try: ... finally: live.stop(view)` (`stop` takes None). Label each look with the source id so the person can tell the drones apart. Datum is started over its standard input and
