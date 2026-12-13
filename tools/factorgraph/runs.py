@@ -26,7 +26,7 @@ import numpy as np
 
 from tools.factorgraph import graph as G
 from tools.factorgraph import lm
-from tools.survey.parts import _factor
+
 
 
 def tie_value(R, t, scale: float) -> list[float]:
@@ -59,12 +59,12 @@ def _member_fn(f):
         tie, (R, c) = vals
         Rp, cp = camera_on_site(tie, Rr, cr)
         return lm.pose_log(Rp.T @ R, Rp.T @ (c - cp))
-    return _factor(err, ("vec", "pose"))
+    return G.numeric_factor(err, ("run_tie", "camera_pose"))
 
 
 def _point_fn(f):
     p = np.asarray(f.measurement["p"], float)
-    return _factor(lambda vals: to_site(vals[0], p) - vals[1], ("vec", "vec"))
+    return G.numeric_factor(lambda vals: to_site(vals[0], p) - vals[1], ("run_tie", "vec"))
 
 
 def _prior_fn(f):
@@ -74,7 +74,7 @@ def _prior_fn(f):
     def err(vals):
         R, t, s = tie_parts(vals[0])
         return np.array([*lm.so3_log(Rm.T @ R), *(t - tm), np.log(s) - ls])
-    return _factor(err, ("vec",))
+    return G.numeric_factor(err, ("run_tie",))
 
 
 def register() -> None:

@@ -524,7 +524,11 @@ the model is a surface you write yourself, and its named numbers are the unknown
   flat stretches and has too few at the folds. Start with few; add one where the residual is worst and keep it
   only when chi-squared falls by more than twice what was added.
 - **Measure it in the picture**: the compiled model's outline against each photo's edge (`tools.survey outline`,
-  next), cameras and shape in one graph where you can (`register_factor_type` takes a factor of your own).
+  next), cameras and shape in one graph where you can: build it as a `Graph` and solve it with `graph.solve`
+  (that gives every fact its residual, its gate and the evidence hash). `register_factor_type` takes a factor of
+  your own, and `graph.numeric_factor(err, node_types)` gives its Jacobians, each node stepped by its type (a
+  clock by 1 s; your own differences on a clock come out zero). A body with corners is
+  `tools/factorgraph/observed.py`.
 - A part no picture shows stays plain, is named as not determined, and is not smoothed into a guess.
 
 **The model's own outline against a photo** (a check of the compiled geometry, for any curved model):

@@ -220,28 +220,17 @@ def assign(part_values, R, c, K, blobs, *, dirs=None, refit: bool = True) -> lis
     return out
 
 
-def _numeric(err, vals, kinds, steps=(1e-6, 1e-5)) -> list:
-    """Central-difference Jacobians of ``err(vals)``: a pose moves on its tangent (rad, m), a vector by entry."""
-    from tools.factorgraph import lm
-    out = []
-    for i, (v, kind) in enumerate(zip(vals, kinds)):
-        n = lm.dim(kind, v)
-        J = np.zeros((len(err(vals)), n))
-        for k in range(n):
-            d = np.zeros(n)
-            d[k] = steps[0] if kind == "pose" and k < 3 else steps[1]
-            hi = [*vals[:i], lm.retract(kind, v, d), *vals[i + 1:]]
-            lo = [*vals[:i], lm.retract(kind, v, -d), *vals[i + 1:]]
-            J[:, k] = (err(hi) - err(lo)) / (2 * d[k])
-        out.append(J)
-    return out
+def _numeric(err, vals, kinds) -> list:
+    """Central-difference Jacobians of ``err(vals)`` (kept for scripts that called it; use
+    ``tools.factorgraph.graph.numeric_factor``, which steps each node by its type)."""
+    from tools.factorgraph import graph as G
+    return G.numeric_factor(err, kinds)(vals, True)[1]
 
 
 def _factor(err, kinds):
-    def fn(vals, with_jac):
-        e = err(vals)
-        return e, (_numeric(err, vals, kinds) if with_jac else None)
-    return fn
+    """``tools.factorgraph.graph.numeric_factor`` (``kinds``: node types; ``"pose"``/``"vec"`` still taken)."""
+    from tools.factorgraph import graph as G
+    return G.numeric_factor(err, kinds)
 
 
 def _support_fn(f):
@@ -253,7 +242,7 @@ def _support_fn(f):
         part, (R, c) = vals
         e = support(part, R, c, f.K, dirs) - reach
         return np.where(np.isfinite(e), e, far)
-    return _factor(err, ("vec", "pose"))
+    return _factor(err, ("arc_part", "camera_pose"))
 
 
 def _outline_fn(f):
@@ -262,13 +251,13 @@ def _outline_fn(f):
     def err(vals):
         part, (R, c) = vals
         return clearance(part, R, c, f.K, pts)
-    return _factor(err, ("vec", "pose"))
+    return _factor(err, ("arc_part", "camera_pose"))
 
 
 def _horizon_fn(f):
     pts = np.asarray(f.measurement["points"], dtype=np.float64)
     earth = bool(f.measurement.get("earth", False))
-    return _factor(lambda vals: horizon_error(vals[0][0], vals[0][1], f.K, pts, earth=earth), ("pose",))
+    return _factor(lambda vals: horizon_error(vals[0][0], vals[0][1], f.K, pts, earth=earth), ("camera_pose",))
 
 
 def _line_fn(f):
@@ -277,7 +266,7 @@ def _line_fn(f):
     def err(vals):
         part, (R, c), off = vals
         return clearance(part, R, c, f.K, pts) - off[0]
-    return _factor(err, ("vec", "pose", "vec"))
+    return _factor(err, ("arc_part", "camera_pose", "line_offset"))
 
 
 def _line_prior_fn(f):
@@ -421,7 +410,7 @@ def _object_fn(f):
         q = (place(pose, template, height) - c) @ R
         pix = q[:, :2] / np.maximum(q[:, 2:], 1e-6) * [K[0, 0], K[1, 1]] + K[:2, 2]
         return (pix @ dirs.T).max(axis=0) - reach
-    return _factor(err, ("vec", "pose"))
+    return _factor(err, ("ground_pose", "camera_pose"))
 
 
 def _linear_fn(f):
