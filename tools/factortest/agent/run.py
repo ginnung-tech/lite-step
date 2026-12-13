@@ -164,7 +164,7 @@ def gate_config(model: dict, budget_usd: float, *, level: str | None = None, min
 
 def agent_env(model: dict, level: str) -> list[str]:
     p = model["priceUsdPerToken"]
-    env = {"AH_MODEL": model["id"], "AH_BRIEF": "BRIEF.md", "AH_GATE": f"http://gate:{GATE_PORT}/api/v1",
+    env = {"AH_MODEL": model["id"], "AH_BRIEF": "BRIEF.md", "AH_GATE": f"http://gate:{GATE_PORT}/api/v1",  # NOSONAR - the internal net
            "AH_MAX_OUT": str(min(model["maxOutputTokens"], 32768)),
            "AH_CONTEXT": str(min(model["contextTokens"], 262144)),
            "AH_PRICE_IN": f"{p['prompt'] * 1e6:.6f}", "AH_PRICE_OUT": f"{p['completion'] * 1e6:.6f}",

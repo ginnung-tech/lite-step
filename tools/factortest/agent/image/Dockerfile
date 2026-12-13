@@ -15,9 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libasound2t64 libpulse0 libudev1 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
     && rm -rf /var/lib/apt/lists/*
 # Node 24 LTS (pi needs >= 22.19), from nodejs.org, checked against its SHASUMS256
-RUN cd /tmp && curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt -o sums \
+RUN cd /tmp && curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt -o sums \
     && f="$(grep -o 'node-v24[.0-9]*-linux-x64.tar.xz$' sums | head -1)" \
-    && curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$f" && grep " $f$" sums | sha256sum -c - \
+    && curl --proto '=https' --tlsv1.2 -fsSLO "https://nodejs.org/dist/latest-v24.x/$f" && grep " $f$" sums | sha256sum -c - \
     && tar -xJf "$f" -C /usr/local --strip-components=1 && rm "$f" sums && node --version
 # pi, the same harness and version as Gróa's image (groa-worker docker/Dockerfile)
 RUN npm install -g @earendil-works/pi-coding-agent@1.3.0 && npm cache clean --force

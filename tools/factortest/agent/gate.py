@@ -83,6 +83,10 @@ def reserve_usd(body_chars: int, max_tokens: int | None, price: dict) -> float:
 
 
 CHECK = "python /opt/harness/check_result.py"
+#: what the agent is told when the gate refuses (the why, with the request's own text, goes to refused.jsonl)
+REFUSALS = {400: "refused by the run's gate: the body is not JSON",
+            402: "refused by the run's gate: the run's budget would be passed; the run stops",
+            403: "refused by the run's gate: not on its allowlist, or not this run's model"}
 
 
 def clock_note(elapsed_s: float, minutes: float, result_path: str, warn_left: float = 10.0) -> str:
@@ -208,8 +212,11 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
     warn_left = float(cfg.get("warnMinutesLeft", 10.0))
 
     def default_connect():
-        return http.client.HTTPSConnection(upstream, 443, timeout=cfg.get("timeoutS", 600),
-                                           context=ssl.create_default_context())
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        return http.client.HTTPSConnection(upstream, 443, timeout=cfg.get("timeoutS", 600), context=ctx)
     connect = connect or default_connect
 
     class Handler(BaseHTTPRequestHandler):
@@ -221,7 +228,9 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
         def _refuse(self, code: int, why: str) -> None:
             ledger.refuse({"method": self.command, "path": self.path, "host": self.headers.get("Host"), "code": code,
                            "why": why, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
-            body = json.dumps({"error": {"code": code, "message": f"refused by the run's gate: {why}"}}).encode()
+            # the answer names the refusal by its code only, never the request's own text; the why is in the ledger
+            body = json.dumps({"error": {"code": code, "message": REFUSALS.get(code, "refused by the run's gate")}}
+                              ).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -345,7 +354,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     policy = load_policy(Path(cfg["policy"]) if cfg.get("policy") else None)
     ledger = Ledger(Path(cfg["ledgerDir"]), cfg["budgetUsd"])
-    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg.get("port", 8080))), make_handler(cfg, policy, ledger, key))
+    # all interfaces of the gate's own container: the run's internal network, where only the agent is; plain HTTP
+    # there, TLS to the upstream
+    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg.get("port", 8080))),  # NOSONAR - the run's internal network
+                              make_handler(cfg, policy, ledger, key))
     print(f"[gate] {cfg['model']} -> https://{policy['upstream']} {policy['paths']}, budget {ledger.budget} USD "
           f"(spent {ledger.spent:.4f})", file=sys.stderr, flush=True)
     srv.serve_forever()
