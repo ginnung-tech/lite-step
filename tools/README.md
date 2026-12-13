@@ -431,6 +431,18 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   provisional (one person, a test seed). An agent's: 2.0 / 3.0 px, set. The snap's per-point figures are read from
   `snap_calibration.json`. `python tools/factortest/calibrate_sources.py <render sets> --lines <traces>` measures a
   source's lines against a render set's true outline and writes the file.
+- **A corner from two edges** (`corners.py`, method `corner-1`, spec B1): for each `corner` feature, along each of
+  its two stretches (leaving out 5 px at each end) the photo is read 6 px either side; the edge's colour change is
+  one direction in Lab along the whole edge, and each sample's transition is the peak of that change nearest the
+  trace (a body over its own shadow has two edges of one polarity). A line is fitted, dropping points beyond 5,
+  2, 1, then 0.8 px; the corner is where the two lines cross. Refused, with the reason: lines under 15 degrees
+  apart, an edge with under 18 px of support, or one whose fit keeps under 70% of its samples (not one line in
+  the strip). The corners of one photo share their edges' errors: one joint covariance, one `corner_group` factor
+  (`corners.add`; `corners.as_group` for `tools/factorgraph/observed.py`'s `groups`). A refused corner enters as
+  the typed hint (`parts.add_point`). `corner_calibration.json` (`python -m tools.survey corners --calibrate
+  <L1 render sets>`, seeds 0 to 2, a simulated rough trace): 0.20 px RMS over 147 corners, its covariance scaled
+  x 5.6 to make error over sigma 1; unchanged on seeds 3 to 9 (360 corners, 1.1% beyond 1 px, error over sigma
+  0.72) and on the run-4 L1 photos (0.23 px RMS).
 - **A person's drawing** (`person.py`): lines drawn on a copy of the photo (`photo-NN-outline.png`, same size)
   are read back as ordered lines, to go into the trace as stretches with `"source": "person"` (and the drawing in
   `drawing`). `person_sigma` measures a person's lines against the snapped edge where the snap is calibrated; with
@@ -447,7 +459,7 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   rubber-ducky review. The outline gate (`overlay.outline_agreement`) counts only the photo's outline within
   25 px of the model's: the horizon and a wide textured ground are not the model's to explain.
 
-Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
+Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_corners.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
 row of the A3 rule, the calibration's load rules).
 
 ### Corrections: a person's input from Datum

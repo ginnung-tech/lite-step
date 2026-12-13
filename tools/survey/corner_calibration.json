@@ -1,0 +1,61 @@
+{
+ "method": "corner-1",
+ "status": "measured",
+ "from": [
+  "church-C1-s0-110659509ac7-5d3e370e2b37",
+  "church-C1-s1-110659509ac7-5d3e370e2b37",
+  "church-C1-s2-110659509ac7-5d3e370e2b37"
+ ],
+ "simulatedTrace": {
+  "hintSdPx": 2.0,
+  "stretchEndSdPx": 2.0
+ },
+ "corners": 147,
+ "refused": 52,
+ "biasPx": [
+  0.0092,
+  0.0125
+ ],
+ "sigmaPx": 0.0579,
+ "rmsPx": 0.198,
+ "p95Px": 0.4887,
+ "outlierShare": 0.0,
+ "outlierPx": 1.0,
+ "errorOverSigmaRms": 2.36,
+ "covarianceScale": 5.57,
+ "about": "corner-1 (tools/survey/corners.py) against the true corners of L1 render sets (church, C1), seeds 0 to 2: a simulated rough agent trace per photo (a stretch per side of the true outline, its ends and the corner hints off by 2 px), every measured corner against its true pixel. covarianceScale multiplies the tool's own joint covariance so that error over sigma has an RMS of 1 (outliers beyond outlierPx left to the gate). unchangedOn: the same tool and scale, never tuned, on sets it was not calibrated on. Written by python -m tools.survey corners --calibrate.",
+ "unchangedOn": [
+  {
+   "on": "L1 seeds 3 to 9",
+   "from": [
+    "church-C1-s3-110659509ac7-5d3e370e2b37",
+    "church-C1-s4-110659509ac7-5d3e370e2b37",
+    "church-C1-s5-110659509ac7-5d3e370e2b37",
+    "church-C1-s6-110659509ac7-5d3e370e2b37",
+    "church-C1-s7-110659509ac7-5d3e370e2b37",
+    "church-C1-s8-110659509ac7-5d3e370e2b37",
+    "church-C1-s9-110659509ac7-5d3e370e2b37"
+   ],
+   "corners": 360,
+   "refused": 98,
+   "rmsPx": 0.6093,
+   "p95Px": 0.4824,
+   "outlierShare": 0.0111,
+   "sigmaPx": 0.0554,
+   "errorOverSigmaRms": 0.717
+  },
+  {
+   "on": "the run-4 L1 handoff photos (factortest-truth/L1)",
+   "from": [
+    "L1"
+   ],
+   "corners": 49,
+   "refused": 15,
+   "rmsPx": 0.2304,
+   "p95Px": 0.532,
+   "outlierShare": 0.0,
+   "sigmaPx": 0.0614,
+   "errorOverSigmaRms": 1.256
+  }
+ ]
+}
