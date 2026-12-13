@@ -581,8 +581,7 @@ def _driver_captions(monkeypatch, out_dir: Path) -> list:
     seen: list = []
 
     def fake_run(argv, **kw):
-        seen.append(json.loads(Path(argv[argv.index("--captions") + 1]).read_text(encoding="utf-8"))
-                    if "--captions" in argv else None)
+        seen.append(json.loads(kw["input"]) if "--captions" in argv else kw.get("input"))
         return _Reply(0, json.dumps({"ok": True, "files": [], "project": {}}))
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)

@@ -1,13 +1,13 @@
 """Draw a project's slides with a Datum engine of our own. Run by ``lite-step datum slides``, never imported.
 
     python slides_drive.py --datum <source> --godot <godot> --project <folder> --out <folder> --size WxH
-                           --python <builder python> [--captions <captions.json>] --views <view> [<view> ...]
+                           --python <builder python> [--captions] --views <view> [<view> ...]
 
 Like ``drive.py`` it runs in its own process (the Datum source owns ``tools`` here) and talks to the engine it
 starts over its standard input and output: no control port, so nothing is shared with the Datum a person or
 another agent has open, a closed window elsewhere cannot stop it, and a sandbox that refuses loopback sockets
 does not matter. The engine opens the project, shows each slide's view by name and captures it, then quits.
-With ``--captions`` (a JSON list, one ``{title, about?}`` or null per view) each capture draws its slide's words
+With ``--captions`` (a JSON list on standard input, one ``{title, about?}`` or null per view) each capture draws its slide's words
 over the picture (native-control 0.50 ``capture {caption}``); an engine older than 0.50 is refused before anything
 is drawn.
 
@@ -36,12 +36,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--size", default="1600x1000")
     ap.add_argument("--python", default=sys.executable)
-    ap.add_argument("--captions")
+    ap.add_argument("--captions", action="store_true", help="read the captions from stdin")
     ap.add_argument("--views", nargs="+", required=True)
     a = ap.parse_args(argv)
     captions = [None] * len(a.views)
     if a.captions:
-        captions = json.loads(Path(a.captions).read_text(encoding="utf-8"))
+        captions = json.loads(sys.stdin.read())
         if not isinstance(captions, list) or len(captions) != len(a.views):
             raise SystemExit(f"--captions must be a JSON list of {len(a.views)} (one per view)")
 

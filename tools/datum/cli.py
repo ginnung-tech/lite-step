@@ -37,7 +37,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -597,16 +596,14 @@ def _slides_cmd(a: argparse.Namespace) -> int:
 def _slides_own(d: Datum, root: Path, views: list[str], out: Path, a: argparse.Namespace,
                 captions: Optional[list] = None) -> int:
     """The slides drawn by an engine this command starts and stops itself, over pipes (``slides_drive.py``).
-    ``captions``, one per view (None for a slide drawn without one), go to the driver in a JSON file."""
+    ``captions``, one per view (None for a slide drawn without one), go to the driver as JSON on its stdin."""
     argv = [sys.executable, str(SLIDES_DRIVER), "--datum", str(d.path), "--godot", str(d.godot), "--project", str(root),
             "--out", str(out), "--size", a.size, "--python", sys.executable]
-    with tempfile.TemporaryDirectory(prefix="lite-step-captions-") as tmp:
-        if captions is not None:
-            f = Path(tmp) / "captions.json"
-            f.write_text(json.dumps(captions), encoding="utf-8")
-            argv += ["--captions", str(f)]
-        argv += ["--views", *views]
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True, env=datum_env(d))
+    if captions is not None:
+        argv.append("--captions")
+    argv += ["--views", *views]
+    proc = subprocess.run(argv, stdout=subprocess.PIPE, text=True, env=datum_env(d),
+                          input=json.dumps(captions) if captions is not None else None)
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     try:
         report = json.loads(lines[-1])
