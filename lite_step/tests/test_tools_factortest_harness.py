@@ -150,3 +150,27 @@ def test_the_shadow_check_measures_from_the_true_time(tmp_path, monkeypatch):
     assert seen and seen[0] == 40.0, "the first comparison is at the true time: stated + 40 s"
     assert r["appliedClockOffsetS"] == 40.0
     assert math.isfinite(r["bestClockS"])
+
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_the_readme_says_slides_start_an_engine_of_their_own():
+    """L1, L3: the README said `datum slides` captures in the Datum on 8765; it starts its own (no port), and only
+    `--shared` uses the window on 8765."""
+    text = " ".join((REPO / "tools/factortest/README.md").read_text(encoding="utf-8").split())
+    assert "captures each slide in the Datum on port 8765" not in text
+    assert "starts a Datum engine of its own" in text and "`--shared` captures in the Datum window on port 8765" in text
+
+
+def test_the_seed_output_py_passes_ruff_as_shipped():
+    """L1, L3: ruff flagged the seed's import order, its unused suppressions and `int(round(x))`."""
+    import subprocess
+    import sys
+    ruff = subprocess.run([sys.executable, "-m", "ruff", "--version"], capture_output=True, text=True, check=False)
+    if ruff.returncode != 0:
+        pytest.skip("ruff is not installed")
+    for extra in ([], ["--select", "E4,E7,E9,F,I,RUF"]):
+        run = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", *extra, "output.py"],
+                             cwd=REPO, capture_output=True, text=True, check=False)
+        assert run.returncode == 0, run.stdout + run.stderr

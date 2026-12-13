@@ -422,8 +422,9 @@ did not compile, over the test scene's true model ([`scenes/L0_model.py`](scenes
 `lite_step` importable to compile a model.
 
 Look at the slides as Datum draws them: `python -m lite_step datum slides <run>/review/deck --out <run>/review/datum`
-captures each slide in the Datum on port 8765 (the model, the photo and the slide's marks), as the person will see
-it. `review/slides/*.png` are the review's own drafts of the same pictures.
+starts a Datum engine of its own over its standard input and output (no port, so it works in a sandbox; never the
+Datum on 8765) and captures each slide in it (the model, the photo and the slide's marks), as the person will see
+it. `--shared` captures in the Datum window on port 8765 instead. `review/slides/*.png` are the review's own drafts of the same pictures.
 
 **Take one last look at every slide's picture before you accept a run.** Check that:
 

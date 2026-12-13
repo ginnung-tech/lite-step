@@ -13,6 +13,7 @@ client (``ginnung_native``) and its ``launch`` module are passed in.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -46,8 +47,9 @@ def start(gn: Any, launch: Any, *, out_dir: Path, log_dir: Path, model: Optional
     if model is not None:
         argv += ["--model", str(model)]
     argv += list(extra or [])                                # more engine flags (a project's builder)
+    env = engine_env(log_dir / "engine-home")
     with open(log_dir / "engine-stderr.log", "wb") as err:  # the child keeps its own handle
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env)
     try:
         # connect_stdio starts the process itself and loses it when the hello fails; the transport is
         # built here instead so a refused engine can still be stopped by its handle.
@@ -55,6 +57,46 @@ def start(gn: Any, launch: Any, *, out_dir: Path, log_dir: Path, model: Optional
     except BaseException:
         _end(proc)
         raise
+
+
+def engine_env(home: Path, environ: Optional[dict] = None, windows: bool = os.name == "nt") -> Optional[dict]:
+    """The environment for an engine of our own: None (this process's own) when the engine's default places can
+    be written, else a copy that moves the unwritable ones under ``home``.
+
+    The engine writes two places outside its work folder: Godot's user folder (``%APPDATA%\\Godot`` on Windows,
+    ``$XDG_DATA_HOME/godot`` elsewhere), where the project builder leaves its result and log, and the project
+    cache (``GINNUNG_NATIVE_CACHE``, else ``%LOCALAPPDATA%\\ginnung-native`` or ``$XDG_CACHE_HOME/ginnung-native``).
+    An agent's sandbox may refuse both (a Codex trial did, 2026-12-12: ``datum slides`` failed with "the project
+    builder exited 1 without a result"). The cache moved there is the run's own and is rebuilt next time."""
+    env = dict(os.environ if environ is None else environ)
+    home_dir = Path(env.get("USERPROFILE" if windows else "HOME") or home)  # no home known: ours
+    if windows:
+        user = ("APPDATA", Path(env.get("APPDATA") or home_dir / "AppData" / "Roaming"), "Godot")
+        cache = ("LOCALAPPDATA", Path(env.get("LOCALAPPDATA") or home_dir / "AppData" / "Local"), "ginnung-native")
+    else:
+        user = ("XDG_DATA_HOME", Path(env.get("XDG_DATA_HOME") or home_dir / ".local" / "share"), "godot")
+        cache = ("XDG_CACHE_HOME", Path(env.get("XDG_CACHE_HOME") or home_dir / ".cache"), "ginnung-native")
+    moved = False
+    if not _writable(user[1] / user[2]):
+        env[user[0]] = str(home / "data")
+        moved = True
+    if env.get("GINNUNG_NATIVE_CACHE"):
+        if not _writable(Path(env["GINNUNG_NATIVE_CACHE"])):
+            env["GINNUNG_NATIVE_CACHE"] = str(home / "cache")
+            moved = True
+    elif not _writable(cache[1] / cache[2]):
+        env["GINNUNG_NATIVE_CACHE"] = str(home / "cache")
+        moved = True
+    return env if moved else None
+
+
+def _writable(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        os.rmdir(tempfile.mkdtemp(dir=folder, prefix=".probe-"))
+        return True
+    except OSError:
+        return False
 
 
 def client(source: Path) -> tuple[Any, Any]:

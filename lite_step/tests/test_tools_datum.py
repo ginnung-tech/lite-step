@@ -380,6 +380,48 @@ def test_the_engine_is_started_over_stdio_and_a_refused_one_is_stopped(tmp_path,
     assert client._t.proc.poll() == 0  # it quit because its standard input closed
 
 
+def test_an_engine_whose_default_places_are_unwritable_gets_its_own(tmp_path, monkeypatch):
+    # A sandbox that refuses the user's AppData: a file stands where the folders would be, so nothing under it
+    # can be made. Without the move the builder failed with "exited 1 without a result".
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    home = tmp_path / "work" / "engine-home"
+    for windows, user_var in ((True, "APPDATA"), (False, "XDG_DATA_HOME")):
+        cache_var = "LOCALAPPDATA" if windows else "XDG_CACHE_HOME"
+        env = stdio_engine.engine_env(home, {user_var: str(blocker / "a"), cache_var: str(blocker / "b"),
+                                             "KEEP": "1"}, windows=windows)
+        assert env is not None and env["KEEP"] == "1"
+        assert env[user_var] == str(home / "data") and env["GINNUNG_NATIVE_CACHE"] == str(home / "cache")
+    ok = {"APPDATA": str(tmp_path / "a"), "LOCALAPPDATA": str(tmp_path / "b")}
+    assert stdio_engine.engine_env(home, ok, windows=True) is None  # writable: the engine keeps the user's own
+    given = stdio_engine.engine_env(home, {**ok, "GINNUNG_NATIVE_CACHE": str(blocker / "c")}, windows=True)
+    assert given["GINNUNG_NATIVE_CACHE"] == str(home / "cache") and given["APPDATA"] == ok["APPDATA"]
+
+    seen: list = []
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kw):
+        seen.append(kw.get("env"))
+        return real_popen([sys.executable, "-c", "import sys; sys.stdin.read()"], **{k: v for k, v in kw.items()
+                                                                                    if k != "env"})
+    monkeypatch.setattr(stdio_engine.subprocess, "Popen", popen)
+    monkeypatch.setattr(stdio_engine.os, "environ", {"APPDATA": str(blocker / "a"), "LOCALAPPDATA": str(blocker / "b"),
+                                                     "XDG_DATA_HOME": str(blocker / "a"),
+                                                     "XDG_CACHE_HOME": str(blocker / "b")})
+    launch = SimpleNamespace(ensure_imported=lambda: None, godot_bin=lambda: "godot", ENGINE_DIR=tmp_path / "engine",
+                             RENDERERS={"forward_plus": []})
+
+    class Ok:
+        def __init__(self, transport, *_a):
+            self._t = transport
+
+        def close(self):
+            self._t.proc.stdin.close()
+    client = stdio_engine.start(_FakeGn("0.27", Ok), launch, out_dir=tmp_path / "out", log_dir=tmp_path / "logs")
+    stdio_engine.stop(client)
+    assert seen[0]["GINNUNG_NATIVE_CACHE"] == str(tmp_path / "logs" / "engine-home" / "cache")
+
+
 def test_a_stale_source_is_named_before_an_engine_starts():
     assert stdio_engine.stale_source(_FakeGn("0.27", None), Path("x")) is None
     said = stdio_engine.stale_source(_FakeGn("0.25", None), Path("datum-src"))
