@@ -123,7 +123,8 @@ named `agent/{l}-modelling`. `handoff/` is not committed.
 Write `result.json` as soon as you have a first solve, and write it again after each better one: the run is
 stopped at its budget (money and time), and what is in `handoff/{L}/` then is what is scored. A `[run clock]`
 line at the end of your messages says how many minutes are used and left; when it says to write the result
-now, do that before anything else.
+now, do that before anything else. `python /opt/harness/check_result.py handoff/{L}/result.json` says whether
+the scorer takes the file (it knows the contract, not the answer); a file it refuses scores nothing.
 
 ## Rules
 

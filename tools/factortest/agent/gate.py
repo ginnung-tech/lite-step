@@ -82,6 +82,9 @@ def reserve_usd(body_chars: int, max_tokens: int | None, price: dict) -> float:
     return body_chars * TOKENS_PER_CHAR * float(price["prompt"]) + out * float(price["completion"])
 
 
+CHECK = "python /opt/harness/check_result.py"
+
+
 def clock_note(elapsed_s: float, minutes: float, result_path: str, warn_left: float = 10.0) -> str:
     """The line the agent is given about the run's clock, ``elapsed_s`` seconds into a run of ``minutes``.
     Before half time: minutes used and left. From half time: also to write ``result_path`` if it is not there.
@@ -91,11 +94,12 @@ def clock_note(elapsed_s: float, minutes: float, result_path: str, warn_left: fl
     head = f"[run clock] {used:.0f} of {minutes:.0f} minutes used, {left:.0f} left."
     if left <= warn_left:
         return (f"{head} The run is stopped in {left:.0f} minutes. Stop exploring now: write {result_path} from "
-                f"your best solve so far, even a rough one, before anything else; then improve it only if time is "
-                f"left. What is in that folder when the clock runs out is what is scored; nothing else counts.")
+                f"your best solve so far, even a rough one, before anything else, and run `{CHECK} {result_path}` "
+                f"until it says ok; then improve it only if time is left. What is in that folder when the clock "
+                f"runs out is what is scored; a file the check refuses scores nothing.")
     if used >= minutes / 2:
-        return (f"{head} If {result_path} is not written yet, write a first one from your current solve now, "
-                f"then improve it.")
+        return (f"{head} If {result_path} is not written yet, write a first one from your current solve now and "
+                f"run `{CHECK} {result_path}` until it says ok, then improve it.")
     return head
 
 

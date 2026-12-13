@@ -400,3 +400,42 @@ def test_timings_of_a_run_without_a_timeline_are_marked_approx(tmp_path):
     t = R.timings(tmp_path, {"wallS": 100.0, "containersStartedAt": began})
     assert t["approx"] is True and t["toolS"] is None and t["startupS"] == 17.0
     assert t["restS"] == 100.0 - 17.0 - 30.0
+
+
+# ── the result check the agent runs ──────────────────────────────────────────
+
+
+def _check_result_module(monkeypatch):
+    import importlib.util
+    import sys
+
+    from tools.factortest import score
+    monkeypatch.setitem(sys.modules, "factortest_contract", score)
+    path = Path(__file__).resolve().parents[2] / "tools" / "factortest" / "agent" / "image" / "check_result.py"
+    spec = importlib.util.spec_from_file_location("check_result", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+FIX = Path(__file__).resolve().parent / "fixtures" / "factortest-result"
+
+
+def test_check_result_takes_the_contracts_own_example(monkeypatch):
+    cr = _check_result_module(monkeypatch)
+    assert cr.problems(json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))) == []
+
+
+def test_check_result_refuses_a_point_called_corners_and_a_kind_off_the_list(monkeypatch):
+    cr = _check_result_module(monkeypatch)
+    doc = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    doc["shape"]["A0.corners"] = {"value": [1.0, 2.0, 0.0], "covariance": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+    doc["families"][0]["kind"] = "gauge"
+    errs = cr.problems(doc)
+    assert any(e.startswith("families[0].kind") for e in errs)
+    assert any(e.startswith("shape.A0.corners.value: one box's 8 corners") for e in errs)
+
+
+def test_the_clock_note_names_the_check():
+    assert "python /opt/harness/check_result.py handoff/L1/result.json" in G.clock_note(36 * 60, 45,
+                                                                                       "handoff/L1/result.json")
