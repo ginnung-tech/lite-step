@@ -1,0 +1,14 @@
+{
+  "about": "Made by make_fixtures.py from contract layers' and sim-solver's fixtures/invalid.json and its own EXTRA cases: each file is a valid file with one change, refused at exactly its path.",
+  "invalid": {
+    "no-project-id.json": "projectId",
+    "a-schemaversion-this-contract-does-not-know.json": "schemaVersion",
+    "a-project-id-that-is-not-one.json": "projectId",
+    "a-files-origin-with-a-path.json": "files.origin",
+    "a-resolver-that-is-not-ginnung-or-local.json": "resolver",
+    "an-unknown-key-title-is-name.json": "title",
+    "a-bcf-server-that-is-not-bcf-2-1.json": "bcf.baseUrl",
+    "a-plain-http-bcf-server-off-loopback.json": "bcf.baseUrl",
+    "an-ifc-schema-that-is-not-one.json": "ifcSchema"
+  }
+}

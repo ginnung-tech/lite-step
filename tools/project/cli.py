@@ -34,6 +34,88 @@ SECRET_ENV = "GINNUNG_GIT_SECRET"
 ATTRIBUTES = "project/** -text"
 
 
+# ginnung.json, as contract repo-files 1.8 ``ginnung.schema.json`` states it (from git-workspace's ``ginnungManifest``).
+# Checked here by hand, as ``survey layer|scene`` check theirs: the schema would only add a jsonschema dependency.
+# The contract's fixtures are vendored in lite_step/tests/fixtures/repo-files/ginnung and must be refused at their paths.
+_DESCRIPTOR_KEYS = {"schemaVersion", "projectId", "name", "ifcSchema", "bcf", "files", "git", "resolver", "upstream"}
+_DESCRIPTOR_ID = re.compile(r"^P[0-9]{4,6}$")
+_IFC_SCHEMAS = ("IFC4X3_ADD2", "IFC4X3", "IFC4", "IFC2X3")
+_BCF_URL = re.compile(r"^(?:https://[^?#@]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?(?:/[^?#@]*)?)/bcf/2\.1$")
+_FILES_ORIGIN = re.compile(r"^https://[^/?#@]+$")
+_SHA1 = re.compile(r"^[0-9a-f]{40}$")
+_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?$")
+
+
+def _str(v: object) -> bool:
+    return isinstance(v, str)
+
+
+def _object(v: object, path: str, required: tuple, allowed: set, out: list) -> bool:
+    """``v`` is an object with ``required`` keys and no keys outside ``allowed``; problems go to ``out``."""
+    if not isinstance(v, dict):
+        out.append((path or "(root)", "must be an object"))
+        return False
+    for k in sorted(set(v) - allowed):
+        out.append((f"{path}.{k}" if path else k, "is not a key this file takes"))
+    for k in required:
+        if k not in v:
+            out.append((f"{path}.{k}" if path else k, "is required"))
+    return True
+
+
+def descriptor_problems(doc: object) -> list[tuple[str, str]]:
+    """Every way ``doc`` breaks the ``ginnung.json`` schema, as ``(path, reason)``; empty when it is one."""
+    out: list[tuple[str, str]] = []
+    if not _object(doc, "", ("schemaVersion", "projectId"), _DESCRIPTOR_KEYS, out):
+        return out
+    if "schemaVersion" in doc and (doc["schemaVersion"] != 1 or isinstance(doc["schemaVersion"], bool)):
+        out.append(("schemaVersion", "must be 1"))
+    if "projectId" in doc and not (_str(doc["projectId"]) and _DESCRIPTOR_ID.fullmatch(doc["projectId"])):
+        out.append(("projectId", "must be P and 4 to 6 digits"))
+    if "name" in doc and not (_str(doc["name"]) and len(doc["name"]) <= 200):
+        out.append(("name", "must be text of at most 200 characters"))
+    if "ifcSchema" in doc and doc["ifcSchema"] not in _IFC_SCHEMAS:
+        out.append(("ifcSchema", f"must be one of {', '.join(_IFC_SCHEMAS)}"))
+    if "resolver" in doc and doc["resolver"] not in ("ginnung", "local"):
+        out.append(("resolver", "must be ginnung or local"))
+    bcf = doc.get("bcf")
+    if "bcf" in doc and _object(bcf, "bcf", ("baseUrl", "projectId"), {"baseUrl", "projectId"}, out):
+        if "baseUrl" in bcf and not (_str(bcf["baseUrl"]) and _BCF_URL.fullmatch(bcf["baseUrl"])):
+            out.append(("bcf.baseUrl", "must be an https URL, or http on loopback, ending in /bcf/2.1"))
+        if "projectId" in bcf and not (_str(bcf["projectId"]) and bcf["projectId"]):
+            out.append(("bcf.projectId", "must be non-empty text"))
+    files = doc.get("files")
+    if "files" in doc and _object(files, "files", ("origin",), {"origin"}, out):
+        if "origin" in files and not (_str(files["origin"]) and _FILES_ORIGIN.fullmatch(files["origin"])):
+            out.append(("files.origin", "must be https://<host>, with no path"))
+    git = doc.get("git")
+    if "git" in doc and _object(git, "git", (), {"hub", "upstreams"}, out):
+        if "hub" in git and not _str(git["hub"]):
+            out.append(("git.hub", "must be text"))
+        if "upstreams" in git:
+            if not isinstance(git["upstreams"], list):
+                out.append(("git.upstreams", "must be a list"))
+            else:
+                for i, u in enumerate(git["upstreams"]):
+                    p = f"git.upstreams[{i}]"
+                    if _object(u, p, ("name", "url"), {"name", "url"}, out):
+                        out.extend((f"{p}.{k}", "must be text") for k in ("name", "url") if k in u and not _str(u[k]))
+    up = doc.get("upstream")
+    if "upstream" in doc and _object(up, "upstream", ("tag", "commit", "litestepRuntimeVersion", "litestepMetaVersion"),
+                                     {"tag", "commit", "litestepRuntimeVersion", "litestepMetaVersion"}, out):
+        if "tag" in up and not (_str(up["tag"]) and len(up["tag"]) <= 64 and _TAG.fullmatch(up["tag"])):
+            out.append(("upstream.tag", "must be a release tag such as v1.2.3"))
+        if "commit" in up and not (_str(up["commit"]) and _SHA1.fullmatch(up["commit"])):
+            out.append(("upstream.commit", "must be a 40-character commit hash"))
+        rv = up.get("litestepRuntimeVersion")
+        if "litestepRuntimeVersion" in up and not (_str(rv) and 1 <= len(rv) <= 32):
+            out.append(("upstream.litestepRuntimeVersion", "must be text of 1 to 32 characters"))
+        mv = up.get("litestepMetaVersion")
+        if "litestepMetaVersion" in up and not (isinstance(mv, int) and not isinstance(mv, bool) and mv >= 1):
+            out.append(("upstream.litestepMetaVersion", "must be a whole number of at least 1"))
+    return out
+
+
 class ProjectError(Exception):
     def __init__(self, message: str, *, refused: bool = False):
         super().__init__(message)
@@ -201,6 +283,11 @@ def _descriptor(folder: Path, project: str, given: object) -> str:
     if not isinstance(given, dict) or given.get("schemaVersion") != 1 or given.get("projectId") != project:
         raise ProjectError(f"Ginnung's reply describes another project than {project}, or in a form this version "
                            "does not read: nothing was written (update lite-step, or report it)")
+    problems = descriptor_problems(given)
+    if problems:
+        said = "; ".join(f"{path} {why}" for path, why in problems[:10])
+        raise ProjectError(f"the ginnung.json in Ginnung's reply breaks its schema (contract repo-files, "
+                           f"ginnung.schema.json): {said}. Nothing was written (update lite-step, or report it)")
     path.write_bytes((json.dumps(given, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return "written"
 
