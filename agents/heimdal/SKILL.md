@@ -436,8 +436,18 @@ every photo, and their order along the body.
    (a camera moved 2 m sideways at 200 m shifts the outline almost as one turned 0.6 degrees does), so give each
    what it has: control points and markers (`reprojection`), a thing of known shape on the ground
    (`object_support`: the scale figure; start it at several yaws and keep the solve with the lowest chi-squared
-   per row, or it can settle turned round and take the scale with it), the `horizon`, a surveyed `station`, a
-   known eye height, shadows. The shape is only as good as the cameras: true cameras gave a median 0.18 m on the
+   per row, or it can settle turned round and take the scale with it), the horizon, a surveyed `station`, a
+   known eye height, shadows. **The scale figure is traced, not detected:** trace its outline in each photo's
+   trace record like any part (its own `owner`), snap it, and give the snapped pixels to
+   `parts.observed_support` for the `object_support` factor's `reach`. Write no finder for it (dark flat blobs
+   work on one figure in one renderer). **The horizon** comes from `python -m tools.survey horizon --image P
+   --out DIR` (`tools/survey/horizon.py`: where the ground begins at the picture's left and right margins);
+   `horizon.add(graph, found, camera=..., K=..., photo=..., ground=...)` puts it in as an offset and a tilt with
+   their calibrated bias and sigma. Say which ground the photo shows: `endless` (the line is the horizon) or
+   `ends` (the ground stops short of it: the L1 and L3 scenes, about 28 px below; there the tilt holds, the
+   offset is loose). Edge points of several parts go to their part with `parts.assign_points` (nearest predicted
+   edge within 26 px for snapped points, 40 px for a drawn line; a stretch's `owner` overrides it; beyond the
+   gate a point is unused, with its distance), never with a branch per photo. The shape is only as good as the cameras: true cameras gave a median 0.18 m on the
    test scene, cameras 0.3 degrees and 1.5 m off left it at 1 m.
 3. **First fit, from blobs** (`part_support`): for each photo, the pixels of each part's blob (a mask, a rough
    contour) and how far they reach in 16 directions. It needs no outline and pulls from far away. Solve with

@@ -462,6 +462,18 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   <L1 render sets>`, seeds 0 to 2, a simulated rough trace): 0.20 px RMS over 147 corners, its covariance scaled
   x 5.6 to make error over sigma 1; unchanged on seeds 3 to 9 (360 corners, 1.1% beyond 1 px, error over sigma
   0.72) and on the run-4 L1 photos (0.23 px RMS).
+- **The horizon** (`horizon.py`, method `horizon-1`, spec B3): in each column of the picture's left and right
+  12%, the first row where the grey picture changes by more than four times the sky's own change (at least 3 of
+  255); a line through them, columns beyond 6 px dropped. One `horizon_line` factor per photo (two rows: the
+  offset and the tilt, the calibrated bias taken off) through `parts.horizon_error`. `horizon_calibration.json`
+  per ground, seeds 0 to 2: `endless` (the tube scene: the line is the horizon; 0.05 px, 19% of photos off where a
+  body stands in a margin) and `ends` (L1, L3: a 120 m ground, its far edge 27.8 px below the horizon, offset
+  sigma 3.4 px, tilt 1.8 px). Unchanged on seeds 3 to 9: 27.0 / 3.5 / 1.5 px over 112 photos.
+- **Edge points to parts** (`parts.assign_points`, spec B7): each point to the part whose predicted edge of its
+  kind is nearest (`parts.edge_gap`), within `parts.GATE_PX` (26 px snapped or detected, 40 px drawn; L7's); a
+  stretch's `owner` overrides the choice; a point beyond the gate is unused with its distance.
+- **The scale figure** (B4) needs no code: trace it, snap it, `parts.observed_support` of the snapped pixels is the
+  `object_support` factor's reach.
 - **A person's drawing** (`person.py`): lines drawn on a copy of the photo (`photo-NN-outline.png`, same size)
   are read back as ordered lines, to go into the trace as stretches with `"source": "person"` (and the drawing in
   `drawing`). `person_sigma` measures a person's lines against the snapped edge where the snap is calibrated; with
@@ -478,7 +490,7 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   rubber-ducky review. The outline gate (`overlay.outline_agreement`) counts only the photo's outline within
   25 px of the model's: the horizon and a wide textured ground are not the model's to explain.
 
-Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_corners.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
+Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_corners.py`, `test_tools_survey_horizon_assign.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
 row of the A3 rule, the calibration's load rules).
 
 ### Corrections: a person's input from Datum

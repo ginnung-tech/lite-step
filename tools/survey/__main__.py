@@ -207,6 +207,12 @@ def main(argv: list[str] | None = None) -> int:
     trc.add_argument("--image", required=True)
     trc.add_argument("--trace", required=True, help="trace.json (see tools/survey/trace.py)")
     trc.add_argument("--out", required=True)
+    hor = sub.add_parser("horizon", help="the horizon: where the ground begins at the picture's margins (B3); "
+                                         "writes horizon.json and horizon-check.png. --calibrate: against render "
+                                         "sets' true cameras")
+    hor.add_argument("--image")
+    hor.add_argument("--out")
+    hor.add_argument("--calibrate", nargs="+", metavar="SET")
     crn = sub.add_parser("corners", help="each corner feature of a trace measured as the crossing of its two fitted "
                                          "edges (B1); writes corners.json and corners-check.png. --calibrate: the tool "
                                          "against L1 render sets' truth")
@@ -273,9 +279,28 @@ def _dispatch(args) -> int:
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
                 "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline,
-                "corners": _corners}
+                "corners": _corners, "horizon": _horizon}
     handler = handlers.get(args.cmd)
     return handler(args)
+
+
+def _horizon(args) -> int:
+    """Prints the line found (or that none was), or with --calibrate the calibration. Exit 0, 2 could not run."""
+    from . import horizon
+    if args.calibrate:
+        print(json.dumps(horizon.calibrate(args.calibrate), indent=1))
+        return 0
+    if not (args.image and args.out):
+        print("horizon: --image and --out (or --calibrate SET ...)")
+        return 2
+    res = horizon.run(args.image, args.out)
+    if res is None:
+        print("horizon: none found (too few margin columns show where the ground begins, or they scatter)")
+        return 0
+    (u0, v0), (u1, v1) = res["ends"]
+    print(f"horizon: ({u0:.1f}, {v0:.2f}) to ({u1:.1f}, {v1:.2f}), {res['kept']} of {res['columns']} columns, "
+          f"scatter {res['rmsPx']:.2f} px")
+    return 0
 
 
 def _corners(args) -> int:
