@@ -29,12 +29,13 @@ from tools.factorgraph import se3
 MAGNIFY = 20.0
 
 
-def _survey_camera(R, c, K, w, h) -> dict:
-    """A duck/survey perspective camera from an OpenCV pose (R_project_cam, centre) and K."""
-    fov_v = float(np.degrees(2 * np.arctan((h / 2.0) / K[1][1])))
-    return {"kind": "perspective", "viewPoint": [float(v) for v in c], "direction": [float(v) for v in R[:, 2]],
-            "upVector": [float(v) for v in -R[:, 1]], "fieldOfView": fov_v, "imageW": int(w), "imageH": int(h),
-            "principalPointPx": [float(K[0][2]), float(K[1][2])]}
+def _survey_camera(R_project_cam, c, K, w, h) -> dict:
+    """A duck/survey perspective camera from a solved ``camera_pose`` (``R_project_cam``: camera to project, OpenCV
+    axes, not a world-to-camera rotation), its centre and K: ``tools.duck.graph_camera``, which also moves K's
+    principal point half a pixel into the survey camera's pixel convention."""
+    from tools.duck import graph_camera
+
+    return graph_camera(np.asarray(R_project_cam), c, K, (w, h))
 
 
 TRACED = 4

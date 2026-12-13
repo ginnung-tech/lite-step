@@ -301,7 +301,13 @@ they know it was understood.
    survey/scripts/<id>-seed.json --model-version N --reason "..."` (method `registration`). A pose kept anywhere
    else (`survey/scripts/locked-poses.json`) is a draft: rounds, `measure`, `depth` and `shape` read
    `cameras.json` only, and only its passed cameras. A Codex trial (2026-12-06) refined seven photo poses in its
-   own file; none of them reached a round.
+   own file; none of them reached a round. The gate here is the model's own outline (`--edges snapped`, the default): the photo's
+   edge found along it (the `outline` command's path) must lie within `EDGE_GATE_PX` (1.5 px) at the median in the
+   outline's worst direction. With a trace, `--edges traced --trace survey/traces/<id>.json` gates on its sky,
+   ground, shadow and contact points instead. The structure mask (`--edges mask`) counts the ground as building: in
+   factor test run 4 it failed the best L3 camera and passed the worst. Passing says the camera agrees with the
+   model, not with the truth: an error shared by the camera and the model fitted to it passes (L3's worst, 147 mm,
+   1.2 of its sigma); its covariance, not the gate, says how far off it may be.
 5c. **When the model is a first build from this very picture, measure it instead of fitting to it.** Its
    sizes are Gróa's guesses, so even correctly labelled points disagree and the fit can only fail (a carport
    built from one photo, 2026-11-26: 150 mm posts on a 3 m grid against ~300 mm posts in the picture).

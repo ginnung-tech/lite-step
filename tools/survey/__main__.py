@@ -112,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
     cam.add_argument("--seed", required=True, help="the camera the solve started from (JSON)")
     cam.add_argument("--model-version", type=int, required=True, help="the model version it was solved against")
     cam.add_argument("--reason", required=True, help="how it was solved, in a sentence")
+    cam.add_argument("--edges", choices=("snapped", "traced", "mask"), default="snapped",
+                     help="the gate: the photo's edge snapped along the model's outline (default), the trace's outline "
+                          "points (--trace), or the old structure mask; a camera passes when the edge lies within "
+                          "EDGE_GATE_PX of the model's outline at the median")
+    cam.add_argument("--trace", help="the photo's trace (survey-trace), for --edges traced")
     cam.add_argument("--model", default="output.ifc")
     cam.add_argument("--sensor", choices=("auto", "datum", "raycast", "drone"), default="auto", help=SENSOR_HELP)
     cam.add_argument("--live", action="store_true", help=LIVE_HELP)
@@ -474,14 +479,19 @@ def _camera(args) -> int:
         wd = Path(args.workdir)
         camd = json.loads(given(wd, args.camera).read_text(encoding="utf-8"))
         seed = json.loads(given(wd, args.seed).read_text(encoding="utf-8"))
+        if args.edges == "traced" and not args.trace:
+            raise ValueError("--edges traced needs --trace")
+        trace_doc = json.loads(given(wd, args.trace).read_text(encoding="utf-8")) if args.trace else None
         with _eyes(args) as seeing:
             entry = gate_camera(wd, args.source, camd, seeing, method="registration", now=_now(),
-                                reason=args.reason, model_version=args.model_version, seed=seed)
+                                reason=args.reason, model_version=args.model_version, seed=seed,
+                                edges=args.edges, trace_doc=trace_doc)
     except (ValueError, OSError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
     print(json.dumps({"source": args.source, "cameraVersion": entry["version"], "fit": entry["gate"],
-                      "reason": entry["reason"], "overlay": entry["overlay"], "agreement": entry["agreement"]}))
+                      "reason": entry["reason"], "overlay": entry["overlay"], "agreement": entry["agreement"],
+                      **({"edgeGate": entry["edgeGate"]} if "edgeGate" in entry else {})}))
     return 0 if entry["gate"] == "passed" else 1
 
 
