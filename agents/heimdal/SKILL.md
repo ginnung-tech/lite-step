@@ -97,8 +97,10 @@ A person's material is short and incomplete: a one-line request, a photo or thre
    over your count.
 4. **Find the reference context**: what around the building does not repeat and will not move (a house wall,
    its openings and corner, a shed, a slab edge). Only it can place a camera on a repeating structure.
-5. **Find scale twice**: two independent known sizes (a door, a stepladder, a standard post, a size the person
-   gave). If they disagree, ask the person for one length; do not pick one.
+5. **Find scale, twice where the material allows**: two independent known sizes (a door, a stepladder, a standard
+   post, a size the person gave). If they disagree, ask the person for one length; do not pick one. Where only one
+   scale exists (the one tape you were given, the one stated size), say so in the plan and carry that scale's sigma
+   through to every size; a second scale you make up is no check.
 6. **Update the plan** (`plan.json`, below): the structure as you read it, the context to model (as existing,
    sizes as named numbers), the sizes with their source and spread, and what no source shows.
 7. **Ask only for what nothing on hand supplies**, one thing at a time.
@@ -165,6 +167,10 @@ Rules, checked in code after you finish (a plan that breaks one is handed back o
    before you read anything (it keeps what the round starts from and tells you the round and its rules),
    `python -m tools.survey plan check` once `plan.json` is written (fix what it lists, then check again), and
    `python -m tools.survey plan record` to append the round to `iterations.jsonl`. Never write that file yourself.
+   When you are the builder as well (a blind run, one agent doing both roles), keep the two apart all the same: a
+   round is `plan begin`, the plan and its one instruction, then the build that carries it out, then `plan check`
+   and `plan record` against that build. Record each round as it happens, not afterwards from memory: the log is
+   what shows which change answered which instruction.
 4. **One instruction per round**, small enough that its check can say it worked.
 5. **A check is a number measured on the person's own pictures**, never "the part is present in the model": the model
    is what is being checked, so it cannot also be the evidence. An instruction carries `checkSpec`: the person's
@@ -380,9 +386,11 @@ Hidden elements are not listed; a frame shows only what it sees.
 - **At least one duck run**: present the duckies (the duck method's slides) in Datum, look at every one yourself, say what you see, change the model
   or the evidence where a slide shows a fault, and present again. The first deck of the L6 test showed one photo
   16 px out; the cause (a crest given to the wrong part) was found by looking, and was the largest gain of the run.
-- **Measurements stay measurements**: a sigma comes from a stated source and is fixed before the solve (the
-  snap's calibration, a data sheet), or the factor says `kind="uncalibrated"`; a regulariser is `kind=
-  "regulariser"` and is never reported as agreement; a residual figure comes from
+- **Measurements stay measurements**: a sigma comes from a stated source and is fixed before the solve, the same
+  for every photo (`tools/survey/source_calibration.json` for a person's or your own line,
+  `snap_calibration.json` for the snap, a data sheet), or the factor says `kind="uncalibrated"`. There is no sigma
+  left for you to choose, and none to change between solves: a different sigma is a different evidence set. A
+  regulariser is `kind="regulariser"` and is never reported as agreement; a residual figure comes from
   `tools.factorgraph.review.residual_figure`, never drawn by hand.
 
 **An edge a detector found is a measurement with an error that depends on the edge.** Before any solve, look at
@@ -417,8 +425,9 @@ every photo, and their order along the body.
    camera fitted again. Take a best that stands clear of the second; where they are close, the mask is poor or
    the view is ambiguous: fix it or ask. No solve recovers from a wrong assignment.
 5. **Trace the outlines** for the fine fit (`tools.survey trace`, below; a person's drawings through
-   `tools.survey person`), each stretch with its owner and kind. Each snapped point is a row of a `part_outline`
-   factor with its kind's measured sigma. Solve again.
+   `tools.survey person`), each stretch with its owner and kind. Each stretch enters as one line
+   (`parts.add_snapped`): the source that measured it, that source's sigma, one row per correlation length and an
+   offset the whole line shares, so a long line does not count as many independent points. Solve again.
 6. **Read the solution before you believe it**: chi-squared per row of each family (far from 1: a wrong sigma or
    a wrong model, and it says which), the rows outside their gate, `notDetermined` (a buried end no photo holds:
    say it is unknown, keep the regulariser that tames it out of the evidence), and the cameras' own residuals.
@@ -428,38 +437,57 @@ every photo, and their order along the body.
    it), the traced edges in 3D coloured by their residual, and `residual_figure` with leaders to the worst places.
 
 **Tracing an outline: you see, the math measures.** Seeing where a body ends is easy for you (look at the photo,
-and at every 2D view of it: `edges`, below).
+and at every 2D view of it: `edges`, below). What you place by looking is evidence: it goes in the photo's trace
+record (`trace.json`, contract survey-trace 2.0), never in your code. No pixel, no "which vertex is which corner",
+no per-photo branch in a script; a check refuses them.
 
-- **Trace** each visible part roughly (a polyline within a few pixels, a vertex every 20 to 40 px), in
-  `trace.json`. For each stretch say what lies just outside it (`kind`): `sky`, `ground` (the body against the
-  ground beyond), `shadow`, `body` (in front of another part: the `owner` is the part in front), `contact` (where
-  the body meets the ground: that edge lies ON the ground) or `unsure`. Mark tips and junctions (`features`).
-  Then snap it and look at the check picture; fix the trace where the found edge is not the body's edge, and snap
-  again:
+- **Trace** each visible part roughly (a polyline within a few pixels, a vertex every 20 to 40 px). Give each
+  stretch an `id`, its `owner`, its `source` (`agent` for yours; `by` may name your model, and changes nothing
+  else) and what lies just outside it (`kind`): `sky`, `ground` (the body against the ground beyond), `shadow`,
+  `body` (in front of another part: the `owner` is the part in front), `contact` (where the body meets the ground:
+  that edge lies ON the ground) or `unsure`. Labels and hints go in `features`: tips, junctions, and corners
+  (`"kind": "corner"`, its `id` the model's name for that corner, its `edges` the two stretch ids that meet there).
+  Then snap it and look at the check picture:
 
 ```bash
 python -m tools.survey trace --image photos/photo-03.png --trace survey/trace/photo-03/trace.json --out survey/trace/photo-03
 ```
 
-  One fixed method snaps every stretch (`snap-1`; never tune it during a run, so every fit measures alike), and
-  each kind has a **measured** sigma: `tools/survey/snap_calibration.json` (the snap against the truth on
-  factortest renders: sky about 1.3 px, contact 0.9 px, ground 2 px; `shadow` and `body` edges the snap cannot
-  measure, so they stay out of the fit, drawn and looked at). Never choose a sigma to make a fit look consistent:
-  a shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape).
+- **Which source becomes the measurement** is fixed, one rule per case, and the tool applies it:
+
+| Case | What enters the graph | What is recorded |
+| --- | --- | --- |
+| The snap is calibrated for the kind (`sky`, `contact`, `ground`) and agrees with the line | the snapped edge, with the snap's sigma | the line's distance from the snap |
+| The snap cannot measure the kind (`shadow`, `body`) | the line itself, with its source's sigma | `measuredBy: person` or `agent` |
+| A person's line and the snap disagree (beyond three combined sigmas over a run of points) | the person's line, with the person's sigma | `disagrees`; the stretch drawn red |
+| Your line and the snap disagree | nothing, until you have looked at the check picture | `unused: awaiting look` |
+| Kind `unsure` | nothing | drawn, looked at |
+
+  After the look, either fix the trace (the snap was right) and snap again, or keep your line: mark the stretch
+  `"measure": "line"` with a `reason` that says what the picture showed (the snap took a shadow's edge, a stripe).
+  A kept line enters with your sigma, and every kept line is scored later against the truth, line or snap. One
+  stretch gives one measurement; the other source is only recorded as agreeing or not. The tool writes `unused`
+  (what did not enter, and why) into the trace; read it, never write it.
+- **Your own line is evidence with your sigma.** One `agent` source covers every model, and its sigma
+  (`tools/survey/source_calibration.json`) lies above a person's until a measurement says otherwise. The snap's
+  sigma per kind is measured (`snap_calibration.json`: sky about 1.3 px, contact 0.9 px, ground 2 px); a person's
+  (0.9 px along a line, 0.9 px about it) is provisional. Never choose a sigma to make a fit look consistent: a
+  shape error belongs in the residual (L5: an agent's chosen 3.2 px sigma hid a wrong shape). One fixed method
+  snaps every stretch (`snap-1`); never tune it during a run, so every fit measures alike.
 - **A person's drawn outlines are evidence too.** When the person has drawn on a photo (in `drawings/`, named
   after the photo: `photo-NN-outline.png`, `-2` for a second drawing of the same photo), read the drawing back and
-  put each line into your trace as a stretch with `"source": "person"`, with its owner and kind:
+  put each line into your trace as a stretch with `"source": "person"`, its owner and kind, and the drawing's file
+  in `drawing`:
 
 ```bash
 python -m tools.survey person --photo photos/photo-02.png --drawing drawings/photo-02-outline.png --out survey/person/photo-02
 ```
 
   `person-lines.png` numbers the lines on the photo. A person sees the hard edges code does not (a body over its
-  own shadow): on a kind the snap cannot measure, the person's line IS the measurement; on a calibrated kind the
-  snap measures and the person's line confirms. The person can be wrong: the snap keeps both pixels, measures the
-  person's sigma against itself where it can, and flags a line it contradicts (`disagrees`). A drawn line that
-  outlines nothing you can see is a note to ask about, never a measurement; say which lines you used, which you
-  did not, and why, and weigh them with everything else (the other photos, the cameras, the shadows).
+  own shadow) and, measured so far, is never far off: where a person's line and the snap disagree, the person's
+  line counts. The person can still be wrong: a drawn line that outlines nothing you can see is a note to ask
+  about, never a measurement. Say which lines you used, which you did not, and why, and weigh them with
+  everything else (the other photos, the cameras, the shadows).
 
 **One long body followed under the ground** (a pipe, a cable, a duct whose hidden run matters and is asked for):
 the tube tools. `tools.survey seed` makes a tube from the visual hull of the traces, `tools.survey wriggle` fits
@@ -616,7 +644,8 @@ Ginnung.
 ## Rules
 
 - Counts, sizes and positions come from geometry (the ID buffer, projection, fitted cameras), never from
-  looking at a picture.
+  looking at a picture alone. What you place by looking (a line, a corner hint, a label) is evidence with your
+  source's sigma, kept in the photo's trace record, never typed into a script.
 - No example numbers in what you ask a model or a person: they anchor the answer.
 - A fit, a dimension or a finding without its evidence (script, output, camera version) is not written.
 - Only a person's material is a source. Your own renders are illustrations.

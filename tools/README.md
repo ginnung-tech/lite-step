@@ -360,6 +360,29 @@ a Lite-STEP `Mesh` for the model script.
 
 Tests: `test_tools_survey_parts.py`.
 
+**A line in the graph** (spec A5). A drawn or traced stretch of outline is one line, and its points share an error:
+a node `line_offset` (px, how far the whole line sits off the edge), a factor `outline_line` on the part, the camera
+and that offset (one row per kept point, the point's clearance minus the offset, the source's `sigmaPointPx`; the
+rows of a line are one group, so the robust weight and the 99% gate act on the line), and `line_offset_prior` (the
+source's `biasPx` and `sigmaLinePx`). A line gives one row per `correlationPx` of its length (40 px drawn, 20 px
+snapped), never fewer than two. The figures come from `source_calibration.json`; a factor is `measurement` only
+when its source is measured, else `uncalibrated`. Every factor names its trace file, stretch id and drawing in
+`derived_from`.
+
+```python
+from tools.survey import parts, trace
+sn = trace.snap(image, trace_doc)                                      # the A3 rule picks each stretch's source
+out = parts.add_snapped(g, sn, parts={"hump-2": "hump2"}, camera="cam-03", K=K,
+                        trace_file="survey/traces/photo-03.json", far_px={"drawn": 40, "snapped": 26})
+out["lines"]     # per line: factor, offset node, rows before and after thinning
+out["unused"]    # lines far from every part, in the trace contract's shape
+parts.add_point(g, feature, camera="cam-03", point="tip", K=K, trace_file=...)  # a typed point no tool measures
+```
+
+Counted as independent points (the model before), a line shifted 2 px as a whole pulls the shape about six of its own
+sigmas off (a squared distance of 38 in its covariance) and doubling the points shrinks the stated covariance; as a line, the offset takes the shift up, the
+shape stays within its sigma and the covariance holds. Tests: `test_tools_survey_lines.py`.
+
 ### Curved bodies: trace, seed, wriggle
 
 A curved or freeform body has no corner to point at: only its outline. One long body followed through the
