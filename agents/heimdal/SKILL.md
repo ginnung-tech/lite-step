@@ -384,6 +384,13 @@ Hidden elements are not listed; a frame shows only what it sees.
   "point" lifted from an outline means nothing in another photo, and points you place on your own fitted curve
   measure nothing (L4: an agent's marks on its fitted circle all read about 1 px while the model sat 10 to 15 px
   inside the photo's ball). Fit a shape of few numbers to the outlines themselves, in the picture.
+  A curved part (`tools/survey/parts.py`, `arc_part`) meets each photo three ways, every one through its own
+  balls, so they work on a tube, a dome or a hill alike: its limb (a `sky`, `ground` or `body` stretch: an
+  `outline_line`), where it meets the ground (a `contact` stretch: a `ground_line`, read on z = 0) and the edge of
+  the shadow it casts on the ground (a `cast` stretch, survey-trace 2.1: a `shadow_line`, on the heading, clock
+  and place nodes, so the shadow gives north). `parts.add_line` picks the factor from the stretch's kind. A sphere
+  is the one-ball case: `parts.sphere(centre, radius)` and `parts.add_one_ball(graph, part)`; there is no sphere
+  type. A seed: `parts.cone_from_points(K, limb pixels)` per photo, then `parts.ball_seed(cones, cameras)`.
 
 **A curved body: what you owe, and a recipe.** How you get there is yours. Three things are not:
 
@@ -459,7 +466,8 @@ no per-photo branch in a script; a check refuses them.
   stretch an `id`, its `owner`, its `source` (`agent` for yours; `by` may name your model, and changes nothing
   else) and what lies just outside it (`kind`): `sky`, `ground` (the body against the ground beyond), `shadow`,
   `body` (in front of another part: the `owner` is the part in front), `contact` (where the body meets the ground:
-  that edge lies ON the ground) or `unsure`. Labels and hints go in `features`: tips, junctions, and corners
+  that edge lies ON the ground) or `unsure`; and `cast` for the edge of the shadow the owner casts on the ground
+  (with `"version": "2.1"`). Labels and hints go in `features`: tips, junctions, and corners
   (`"kind": "corner"`, its `id` the model's name for that corner, its `edges` the two stretch ids that meet there).
   Then snap it and look at the check picture:
 

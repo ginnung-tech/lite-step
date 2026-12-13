@@ -55,10 +55,10 @@ SIGMA_SOURCES = ("person", "agent", "detector", "snap")
 #: sources whose sigma must lie above a person's of the same kind (D4)
 ABOVE_PERSON = ("agent", "detector")
 #: what a sigma in the table applies to: a kind of edge, a typed point, or every kind
-SIGMA_KINDS = ("sky", "ground", "shadow", "body", "contact", "point", "any")
+SIGMA_KINDS = ("sky", "ground", "shadow", "body", "contact", "cast", "point", "any")
 SIGMA_FROM = ("calibration", "agent")
 #: the kinds of edge a source is calibrated for (``unsure`` is never measured)
-MEASURED_KINDS = ("sky", "ground", "shadow", "body", "contact")
+MEASURED_KINDS = ("sky", "ground", "shadow", "body", "contact", "cast")
 STATUSES = ("measured", "provisional", "set")
 FIELDS = ("biasPx", "sigmaLinePx", "sigmaPointPx", "correlationPx", "outlierShare", "points", "lines")
 OUTLIER_PX = 5.0

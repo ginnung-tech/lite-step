@@ -43,6 +43,18 @@ class Contract(unittest.TestCase):
         self.assertEqual([s["id"] for s in st], ["p0s0", "p0s1", "p0s2"])
         self.assertEqual([s["source"] for s in st], ["agent", "agent", "person"])
 
+    def test_a_2_1_trace_carries_the_cast_shadows_edge_and_2_0_refuses_it(self):
+        raw = json.loads((FIX / "trace_2_1.json").read_text(encoding="utf-8"))
+        tr = trace.read(raw)
+        self.assertEqual(tr["version"], "2.1")
+        self.assertIn("cast", [s["kind"] for p in tr["parts"] for s in p["stretches"]])
+        self.assertEqual(trace.read(tr), tr)
+        old = copy.deepcopy(raw)
+        old["version"] = "2.0"
+        with self.assertRaisesRegex(ValueError, "2.1"):
+            trace.read(old)
+        self.assertEqual(trace.read(json.loads((FIX / "trace_2_0.json").read_text(encoding="utf-8")))["version"], "2.0")
+
     def test_every_invalid_fixture_is_refused(self):
         names = json.loads((FIX / "invalid" / "index.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(names), 9)
