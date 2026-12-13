@@ -333,7 +333,7 @@ def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(t
     assert cam["viewPoint"] == [40.0, -50.0, 10.0]
     assert cam["direction"] == [0.0, 1.0, 0.0]
     assert cam["upVector"] == [0.0, 0.0, 1.0]
-    assert cam["principalPointPx"] == [150.0, 190.0]
+    assert cam["principalPointPx"] == [150.5, 190.5], "K's pixel centres are at integers, a survey camera's at halves"
     assert cam["fieldOfView"] == pytest.approx(np.degrees(2 * np.arctan(200 / 500.0)))
     view = _read(tmp_path / "repo/project/views/main-flight-000040.json")
     assert view["title"] == "Main flight, frame 000040"
@@ -430,3 +430,21 @@ def test_each_picture_is_an_item_of_its_own_so_looking_through_one_shows_no_othe
     assert [(i["id"], i["file"]) for i in items] == [("f1", "frames-1.json"), ("f2", "frames-2.json"), ("f3", "frames-3.json")]
     assert [[f["id"] for f in _read(project / f"layers/photos/{i['file']}")["items"]] for i in items] == [["v1"], ["v2"], ["v3"]]
     assert not (project / "layers/photos/frames.json").exists()
+
+
+def test_a_graph_camera_draws_a_point_on_the_pixel_the_factor_graph_puts_it():
+    """``graph_camera`` takes R camera to project (a camera_pose's R, not world to camera) and moves K's pixel
+    convention (the top-left pixel's centre at 0, 0) to the survey camera's (at 0.5, 0.5)."""
+    from tools.duck import graph_camera
+    from tools.factorgraph import se3
+    from tools.survey.camera import camera_from_contract
+
+    a = np.radians(25.0)
+    R_world_cam = np.array([[np.cos(a), np.sin(a), 0], [0, 0, -1], [-np.sin(a), np.cos(a), 0]])  # rows: camera axes
+    R = R_world_cam.T
+    c = np.array([4.0, -30.0, 2.0])
+    K = [[800.0, 0.0, 319.5], [0.0, 800.0, 237.25], [0.0, 0.0, 1.0]]
+    pts = np.array([[0.0, 0.0, 1.0], [3.0, 2.0, 5.0], [-4.0, 1.0, 0.5]])
+    uv, _ = se3.project_points(K, R, c, pts)
+    cam = camera_from_contract(graph_camera(R, c, K, (640, 480)))
+    assert cam.project(pts) == pytest.approx(uv + 0.5, abs=1e-6)

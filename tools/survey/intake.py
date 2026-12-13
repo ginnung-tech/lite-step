@@ -53,6 +53,20 @@ SKY_SHARE = 0.05
 MODEL_IN_SKY_GATE = 0.08
 #: or if the model apex protrudes more than this many pixels into clear sky above structure
 APEX_SKY_GAP_PX = 12.0
+#: C5 (factor test run 4, 2026-12-13): a camera passes the edge gate when the photo's own edge lies within this
+#: many pixels of the compiled model's outline at the median. The structure mask counts the ground as building
+#: (L3: the best camera, 30 mm off, failed it and the worst, 147 mm, passed); the model's own outline does not.
+#: The median is taken per outline direction, the worst one gated. Run 4's cameras, against their own models: L3's
+#: eight read 1.0 to 1.5 px; L7's read 1.0 to 1.5 px but for its two worst (4.97 m and 2.8 m off), 2.0 px.
+EDGE_GATE_PX = 1.5
+#: ... and the edge must be found along at least this many points of the outline (2 px apart): fewer is no test
+EDGE_MIN_POINTS = 20
+#: the median is taken per outline direction (normals in this many bins over 180 degrees), the worst one gated
+EDGE_BINS = 4
+#: which stretches of a trace lie on the model's outline (body is an inner edge, cast and unsure are not the body)
+EDGE_KINDS = ("sky", "ground", "shadow", "contact")
+#: how a camera is gated: the photo's edge snapped along the model's outline, a trace's points, or the old mask
+EDGE_MODES = ("snapped", "traced", "mask")
 
 #: a candidate camera farther from the model's bounding box than this many box diagonals is refused: at ten
 #: diagonals the whole model spans about 6 degrees of view, too small for control points to have been marked on it
@@ -973,18 +987,106 @@ def answer_align(workdir: str | Path, question_id: str, choice: str, *, now: str
     return out
 
 
+def traced_edge(trace_doc: dict, kinds: Iterable[str] = EDGE_KINDS) -> np.ndarray:
+    """The points (N, 2) of a trace's stretches that lie on the body's outline, in the trace's pixels (the
+    top-left pixel's centre at (0, 0))."""
+    from .trace import read as read_trace
+
+    tr = read_trace(trace_doc)
+    pts = [p for part in tr["parts"] for st in part["stretches"] if st["kind"] in tuple(kinds) for p in st["points"]]
+    return np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+
+
+def _sample(img: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Bilinear samples of a 2D array at points (x, y) where pixel (i, j)'s centre is (j, i)."""
+    h, w = img.shape
+    x = np.clip(pts[:, 0], 0, w - 1)
+    y = np.clip(pts[:, 1], 0, h - 1)
+    x0, y0 = np.minimum(np.floor(x).astype(int), w - 2), np.minimum(np.floor(y).astype(int), h - 2)
+    fx, fy = x - x0, y - y0
+    return ((1 - fx) * (1 - fy) * img[y0, x0] + fx * (1 - fy) * img[y0, x0 + 1] +
+            (1 - fx) * fy * img[y0 + 1, x0] + fx * fy * img[y0 + 1, x0 + 1])
+
+
+def _worst_direction(d: np.ndarray, normals: np.ndarray) -> tuple[float | None, list[dict]]:
+    """The median distance per outline direction (normals binned by ``EDGE_BINS``, a bin of ``EDGE_MIN_POINTS``
+    // 2 or more points counts), and the largest of them. A camera off sideways moves the model's vertical edges,
+    not its horizontal ones; a median over the whole outline would hide it when most of the outline is horizontal."""
+    ang = np.degrees(np.arctan2(normals[:, 1], normals[:, 0])) % 180.0
+    width = 180.0 / EDGE_BINS
+    b = ((ang + width / 2) // width).astype(int) % EDGE_BINS
+    rows = []
+    for k in range(EDGE_BINS):
+        sel = b == k
+        if sel.sum() >= max(1, EDGE_MIN_POINTS // 2):
+            rows.append({"normalDeg": round(k * width, 1), "points": int(sel.sum()),
+                         "medianPx": round(float(np.median(d[sel])), 2)})
+    return (max(r["medianPx"] for r in rows) if rows else None), rows
+
+
+def edge_distance(img: np.ndarray, frame, cam, *, edges: str = "snapped", trace_doc: dict | None = None) -> dict:
+    """How far the photo's edge lies from the compiled model's own outline as the camera draws it (C5).
+
+    ``snapped``: the photo's edge found along the silhouette of every element the camera sees, as one smooth path
+    (``outline.measure``, the ``outline`` command, points 2 px apart); a point's distance is its offset. The smooth
+    path holds back from a far edge (a model 9 px off reads about 2 px), so the tolerance is tight. ``traced``: the
+    trace's outline points (``EDGE_KINDS``); a point's distance is to the nearest boundary between the model's pixels
+    and the rest. Returns ``{edges, points, medianPx, p90Px, worstDirectionPx, directions}``; the gate reads ``worstDirectionPx``; ``points`` 0 when nothing was measured."""
+    import cv2
+
+    from . import outline
+
+    hit = np.asarray(frame.hit, dtype=bool)
+    if edges == "snapped":
+        targets = sorted({int(e) for e in np.unique(frame.element) if e >= 0})
+        found = outline.measure(img, frame.element, frame.depth, cam, targets)["points"] if targets else []
+        d = np.abs(np.asarray([r["offset"] for r in found], dtype=np.float64))
+        nrm = np.asarray([r["normal"] for r in found], dtype=np.float64).reshape(-1, 2)
+    elif edges == "traced":
+        if trace_doc is None:
+            raise IntakeError("a traced edge gate needs the photo's trace")
+        pts = traced_edge(trace_doc)
+        if not hit.any() or len(pts) == 0:
+            d, nrm = np.zeros(0), np.zeros((0, 2))
+        else:
+            u8 = hit.astype(np.uint8)
+            # Distance to the nearest model pixel outside it, to the nearest other pixel inside: the boundary lies
+            # half a pixel short of either. Its gradient is the outline's normal there.
+            field = np.where(hit, cv2.distanceTransform(u8, cv2.DIST_L2, 5),
+                             cv2.distanceTransform(1 - u8, cv2.DIST_L2, 5)).astype(np.float64)
+            d = np.maximum(_sample(field, pts) - 0.5, 0.0)
+            signed = np.where(hit, -field, field)
+            gy, gx = np.gradient(signed)
+            nrm = np.stack([_sample(gx, pts), _sample(gy, pts)], axis=1)
+    else:
+        raise IntakeError(f"edges must be snapped or traced, not {edges!r}")
+    if len(d) == 0:
+        return {"edges": edges, "points": 0, "medianPx": None, "p90Px": None, "worstDirectionPx": None,
+                "directions": []}
+    worst, rows = _worst_direction(d, nrm)
+    return {"edges": edges, "points": len(d), "medianPx": round(float(np.median(d)), 2),
+            "p90Px": round(float(np.percentile(d, 90)), 2), "worstDirectionPx": worst, "directions": rows}
+
+
 def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, method: str, now: str, reason: str,
-                model_version: int | None = None, seed: dict | None = None) -> dict:
+                model_version: int | None = None, seed: dict | None = None, edges: str = "mask",
+                trace_doc: dict | None = None) -> dict:
     """Freeze a camera that came with no control points (survey 1.8): the person's, set in Datum (`person`), or
     one Heimdal's own script solved (`registration`, from `seed`), through the same gate as any other camera.
 
-    The gate is the picture's. A photo (it has sky): its outline on the model's (`OUTLINE_GATE`) and the model not
-    in clear sky. Any other picture: the model's pixels on its structure (`VIEWER_GATE`) and the outline. The camera
-    is recorded passed or failed, with the gate it missed in `reason`; returns the camera entry."""
+    The gate is the picture's. ``edges="mask"`` (the default, the app's): a photo (it has sky) passes on its outline
+    on the model's (`OUTLINE_GATE`) and the model not in clear sky; any other picture on the model's pixels on its
+    structure (`VIEWER_GATE`). ``edges="snapped"`` or ``"traced"`` (C5, Heimdal's): the photo's edge, found along
+    the compiled model's outline or traced (``trace_doc``), lies within `EDGE_GATE_PX` of that outline at the
+    median (``edge_distance``), and a photo's model is not in clear sky; the structure mask is recorded, not
+    gated on. The camera is recorded passed or failed, with the gate it missed in `reason`; returns the camera
+    entry."""
     from .camera import camera_from_contract
     from .ink import sky_mask
     from .overlay import agreement, outline_agreement
 
+    if edges not in EDGE_MODES:
+        raise IntakeError(f"edges must be one of {EDGE_MODES}, not {edges!r}")
     if method not in ("person", "registration"):
         raise IntakeError(f"gate_camera freezes a person's or a solved camera, not {method!r}")
     if method == "registration" and (seed is None or model_version is None):
@@ -998,17 +1100,29 @@ def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, metho
     if int(camd.get("imageW", -1)) != w or int(camd.get("imageH", -1)) != h:
         raise IntakeError(f"{source_id}: the camera is {camd.get('imageW')}x{camd.get('imageH')}, the picture {w}x{h}")
     cam = camera_from_contract(camd)
-    hit = look(scene, cam, label=source_id).hit
+    frame = look(scene, cam, label=source_id)
+    hit = frame.hit
     structure = structure_mask(img)
     a = agreement(structure, hit, tol_px=TOL_PX)
     agree = {"tolPx": TOL_PX, "modelWithinPx": round(a.model_within_px, 4), "sourceWithinPx": round(a.source_within_px, 4),
              "outlineWithinPx": round(outline_agreement(structure, hit, TOL_PX), 4)}
     sky_info = None
+    edge = None
     missed: list[str] = []
     if not hit.any():
         missed.append("the camera sees none of the model")
     else:
-        if agree["outlineWithinPx"] < OUTLINE_GATE:
+        if edges != "mask":
+            edge = edge_distance(img, frame, cam, edges=edges, trace_doc=trace_doc)
+            edge["tolPx"] = EDGE_GATE_PX
+            if edge["points"] < EDGE_MIN_POINTS:
+                missed.append(f"the photo's edge was {edges} at {edge['points']} points of the model's outline, under "
+                              f"the {EDGE_MIN_POINTS} the edge gate needs")
+            elif edge["worstDirectionPx"] is None or edge["worstDirectionPx"] > EDGE_GATE_PX:
+                worst = "no direction" if edge["worstDirectionPx"] is None else f"{edge['worstDirectionPx']:.1f} px"
+                missed.append(f"the photo's {edges} edge lies {worst} from the model's outline at the median in its "
+                              f"worst direction, over the {EDGE_GATE_PX:.1f} px gate")
+        elif agree["outlineWithinPx"] < OUTLINE_GATE:
             missed.append(f"{agree['outlineWithinPx']:.0%} of the picture's outline lies on the model's, under the "
                           f"{OUTLINE_GATE:.0%} gate")
         if sky_mask(img).mean() >= SKY_SHARE:
@@ -1016,7 +1130,7 @@ def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, metho
             sky_info = {"modelInSky": round(in_sky, 4), "apexGapPx": round(apex_gap, 1)}
             if in_sky > MODEL_IN_SKY_GATE or apex_gap > APEX_SKY_GAP_PX:
                 missed.append(f"{in_sky:.0%} of the model lands in clear sky (apex gap {apex_gap:.0f} px)")
-        elif agree["modelWithinPx"] < VIEWER_GATE:
+        elif edges == "mask" and agree["modelWithinPx"] < VIEWER_GATE:
             missed.append(f"{agree['modelWithinPx']:.0%} of the model's pixels lie on the picture's structure, under "
                           f"the {VIEWER_GATE:.0%} gate")
     passed = not missed
@@ -1030,6 +1144,8 @@ def gate_camera(workdir: str | Path, source_id: str, camd: dict, scene, *, metho
     }
     if sky_info is not None:
         entry["skyOverlap"] = sky_info
+    if edge is not None:
+        entry["edgeGate"] = edge
     if method == "registration":
         entry["modelVersion"] = int(model_version)
         entry["seed"] = seed
