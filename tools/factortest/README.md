@@ -242,9 +242,9 @@ python tools/factortest/cli.py render --level L4 --variant textured --capture C1
 python tools/factortest/cli.py shadow-check --level L4 --variant textured
 ```
 
-## L5: a giant worm
+## L5: a giant tube
 
-One smooth freeform tube ([`scenes/L5.json`](scenes/L5.json), `worm`; [`worm.py`](worm.py)), 210 to 225 m long. It
+One smooth freeform tube ([`scenes/L5.json`](scenes/L5.json), `tube`; [`tube.py`](tube.py)), 210 to 225 m long. It
 has no corner, no plane and no fixed point on it: only its outline, its rings and its shadow.
 
 - **The centreline** is a centripetal Catmull-Rom spline through 17 points drawn per seed. It runs along a heading
@@ -256,17 +256,17 @@ has no corner, no plane and no fixed point on it: only its outline, its rings an
   (1.3) times its radius. A crest of height A and width W bends with radius W²/(2π²A). The resampled line is then
   smoothed until it holds everywhere. Without this rule a 7 m tube folds through itself at the crests.
 - **The radius** runs from 3 m at the tail to 7 m on the body and 5 m at the head, with a band 1.5 m thicker over
-  12 m (as an earthworm's saddle). The head ends in a half sphere.
+  12 m. The head ends in a half sphere.
 - **The skin** is grey with a dark ring every 1.5 m and spots between them (`pattern`).
 - **The mesh** is a binary glTF in Godot's world, which Datum draws with `stage.render` `meshes` (native-control
   0.47).
-- **The truth** (`scene.json` `worm`) is the control points, the centreline every 0.5 m, the radius there, the
+- **The truth** (`scene.json` `tube`) is the control points, the centreline every 0.5 m, the radius there, the
   length and the band's place. The projection check uses the head's tip and the top of each hump.
 - **Scoring** a submitted model ([`score.py`](score.py), `cli.py score`):
   - The agent's frame is aligned to the truth by its solved cameras (a similarity).
   - Every modelled surface above the ground is scored by its signed distance to the true skin.
   - The true skin is scored by its distance to the model; the share within 0.25, 0.5 and 1 m is how much of the
-    worm the model covers.
+    tube the model covers.
   - Also reported: the cameras' errors, the alignment's scale, and the heading's error.
 
 C1's ten photos are 180 to 260 m out, three of them from 80 to 200 m up. The figure "1" is 8 m tall.
@@ -278,7 +278,7 @@ python tools/factortest/blind_copy.py <empty folder> --handoff <folder> --level 
 python tools/factortest/cli.py score --truth <render set> --result <copy>/handoff/L5/result.json --ifc <its model.ifc>
 ```
 
-## L6: the L5 worm again, traced and wriggled
+## L6: the L5 tube again, traced and wriggled
 
 The same scene and photos as L5 (seed 3, C1), now through the curved-body flow of the survey tools: trace the
 outline on each photo, snap it with the calibrated method, seed a tube from the visual hull, wriggle it until its
@@ -408,7 +408,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 | `noise.py` | Noise tiers |
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
-| `scenes/L5.json`, `worm.py` | Test scene L5: the worm's spline, radius, skin, mesh (glb) and truth |
+| `scenes/L5.json`, `tube.py` | Test scene L5: the tube's spline, radius, skin, mesh (glb) and truth |
 | `score.py` | An outside agent's L5 result against the truth |
 | `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
 | `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
