@@ -154,7 +154,8 @@ def gate_config(model: dict, budget_usd: float, *, level: str | None = None, min
                 deadline_epoch: float | None = None) -> dict:
     """The gate's config. With ``minutes`` and ``deadline_epoch`` (when the harness stops the run, Unix time) the
     gate tells the agent the clock on each request and, in the last 10 minutes, to write its result now."""
-    cfg = {"model": model["id"], "price": model["priceUsdPerToken"], "budgetUsd": budget_usd, "port": GATE_PORT,
+    cfg = {"model": model["id"], "price": model["priceUsdPerToken"], "contextTokens": int(model["contextTokens"]),
+           "budgetUsd": budget_usd, "port": GATE_PORT,
            "ledgerDir": "/gate", "policy": "/opt/harness/netpolicy.json", "timeoutS": 600}
     if minutes and deadline_epoch:
         cfg.update({"minutes": float(minutes), "deadlineEpoch": float(deadline_epoch), "warnMinutesLeft": 10.0,
