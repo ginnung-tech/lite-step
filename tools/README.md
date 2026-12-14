@@ -465,6 +465,14 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   <L1 render sets>`, seeds 0 to 2, a simulated rough trace): 0.20 px RMS over 147 corners, its covariance scaled
   x 5.6 to make error over sigma 1; unchanged on seeds 3 to 9 (360 corners, 1.1% beyond 1 px, error over sigma
   0.72) and on the run-4 L1 photos (0.23 px RMS).
+- **A naming aid: edge-match** (`edgematch.py`, `python -m tools.survey edgematch`): when a photo cannot be named by
+  eye (which ledge is which level, which corner is which), a cross-entropy search for the cameras under which the
+  model's edges, drawn by Datum, lie on the photo's (crease mode), or under which the model's drawing fills what
+  the photo does not show as sky (sky mode, for a building on a clear sky: the cost is about the outline's mean
+  offset in pixels). It draws the model's named points over the photo through the best camera and says when two
+  far starts end nearly as well (`ambiguous`). Not evidence: the agent places what it sees in `trace.json`, and the
+  pose never enters the graph. On a busy city background, crease mode is biased in scale (a model shrunk into the
+  busiest edges, or grown over the city's with `boxPx`); prefer sky mode where the sky is clear.
 - **The horizon** (`horizon.py`, method `horizon-1`, spec B3): in each column of the picture's left and right
   12%, the first row where the grey picture changes by more than four times the sky's own change (at least 3 of
   255); a line through them, columns beyond 6 px dropped. One `horizon_line` factor per photo (two rows: the
@@ -493,7 +501,7 @@ python -m tools.survey wriggle-deck --wriggle DIR --evidence E.json --ifc M.ifc 
   rubber-ducky review. The outline gate (`overlay.outline_agreement`) counts only the photo's outline within
   25 px of the model's: the horizon and a wide textured ground are not the model's to explain.
 
-Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_corners.py`, `test_tools_survey_horizon_assign.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
+Tests: `test_tools_survey_trace_wriggle.py`, `test_tools_survey_corners.py`, `test_tools_survey_horizon_assign.py`, `test_tools_survey_edgematch.py`, `test_tools_survey_sources.py` (the contract's fixtures, one test per
 row of the A3 rule, the calibration's load rules).
 
 ### Corrections: a person's input from Datum
