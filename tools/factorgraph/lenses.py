@@ -64,11 +64,10 @@ def lens(exif: dict, orig, size) -> dict | None:
         f, rule = _num(exif["FocalLength"]) * px / mm, "spec-sheet"
         src = f"FocalLength {_num(exif['FocalLength']):g} mm, {model} sensor {mm} mm over {px} px (spec sheet)"
     elif "FocalLength" in exif and "FocalPlaneXResolution" in exif:
-        per = {2: 25.4, 3: 10.0}[int(exif.get("FocalPlaneResolutionUnit", 2))]
+        per, unit = {2: (25.4, "inch"), 3: (10.0, "cm")}[int(exif.get("FocalPlaneResolutionUnit", 2))]
         res = _num(exif["FocalPlaneXResolution"])
         f, rule = _num(exif["FocalLength"]) * res / per, "focal-plane-resolution"
-        src = f"FocalLength {_num(exif['FocalLength']):g} mm x FocalPlaneXResolution {res:.1f}/" + (
-            "inch" if per == 25.4 else "cm")
+        src = f"FocalLength {_num(exif['FocalLength']):g} mm x FocalPlaneXResolution {res:.1f}/{unit}"
     elif exif.get("FocalLengthIn35mmFilm"):
         f35 = _num(exif["FocalLengthIn35mmFilm"])
         f, rule = f35 / math.hypot(36, 24) * math.hypot(*orig), "35mm-equivalent"

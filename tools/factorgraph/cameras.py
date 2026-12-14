@@ -18,8 +18,10 @@ from typing import Any
 import numpy as np
 
 from tools.factorgraph import graph as G
+
+# place registers camera_geo and camera_height
 from tools.factorgraph import (
-    place,  # noqa: F401  (registers camera_geo, camera_height)
+    place,  # noqa: F401
     schema_lite,
 )
 

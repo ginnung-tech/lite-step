@@ -33,6 +33,17 @@ def _is(kind: str, v: Any) -> bool:
     raise ValueError(f"schema type {kind!r} is not known here")
 
 
+def _bounds(schema: dict, doc: float, path: str) -> list[str]:
+    out = []
+    if "exclusiveMinimum" in schema and doc <= schema["exclusiveMinimum"]:
+        out.append(f"{path}: above {schema['exclusiveMinimum']}, not {doc}")
+    if "minimum" in schema and doc < schema["minimum"]:
+        out.append(f"{path}: at least {schema['minimum']}, not {doc}")
+    if "maximum" in schema and doc > schema["maximum"]:
+        out.append(f"{path}: at most {schema['maximum']}, not {doc}")
+    return out
+
+
 def _scalar(schema: dict, doc: Any, path: str) -> list[str]:
     out = []
     if "const" in schema and doc != schema["const"]:
@@ -40,12 +51,7 @@ def _scalar(schema: dict, doc: Any, path: str) -> list[str]:
     if "enum" in schema and doc not in schema["enum"]:
         out.append(f"{path}: one of {schema['enum']}, not {doc!r}")
     if _is("number", doc):
-        if "exclusiveMinimum" in schema and doc <= schema["exclusiveMinimum"]:
-            out.append(f"{path}: above {schema['exclusiveMinimum']}, not {doc}")
-        if "minimum" in schema and doc < schema["minimum"]:
-            out.append(f"{path}: at least {schema['minimum']}, not {doc}")
-        if "maximum" in schema and doc > schema["maximum"]:
-            out.append(f"{path}: at most {schema['maximum']}, not {doc}")
+        out += _bounds(schema, doc, path)
     if isinstance(doc, str) and "minLength" in schema and len(doc) < schema["minLength"]:
         out.append(f"{path}: at least {schema['minLength']} characters")
     return out
