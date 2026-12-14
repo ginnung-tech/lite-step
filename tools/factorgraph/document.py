@@ -86,6 +86,47 @@ def to_document(graph: G.Graph, *, about: str | None = None) -> dict:
     return doc
 
 
+def _wanted(spec: list, count: int) -> list[str]:
+    """The node type each of a factor's ``count`` nodes must have (``*`` repeats the one before it)."""
+    if spec[-1] == "*":
+        return [spec[i] if i < len(spec) - 1 else spec[-2] for i in range(count)]
+    return [spec[min(i, len(spec) - 1)] for i in range(count)]
+
+
+def _fits(node_type: str, want: str) -> bool:
+    if want == "point":
+        return node_type in POINT_TYPES
+    if want == "any":
+        return node_type not in POINT_TYPES and node_type != "camera_pose"
+    return node_type == want
+
+
+def _factor_errors(f: dict, types: dict) -> list[str]:
+    missing = [n for n in f["nodes"] if n not in types]
+    if missing:
+        return [f"factor {f['id']}: nodes {missing} are not in the graph"]
+    errs = []
+    want = _wanted(TYPES["factors"][f["type"]]["nodes"], len(f["nodes"]))
+    for i, (nid, w) in enumerate(zip(f["nodes"], want)):
+        if not _fits(types[nid], w):
+            errs.append(f"factor {f['id']}: node {i} ({nid}) is a {types[nid]}, the type wants a {w}")
+    if isinstance(f["sigma"], list) and len(f["sigma"]) not in (1, _rows(f)):
+        errs.append(f"factor {f['id']}: {len(f['sigma'])} sigmas for {_rows(f)} rows")
+    if f["type"] == "corner_group":
+        errs += _corner_group_errors(f)
+    return errs
+
+
+def _corner_group_errors(f: dict) -> list[str]:
+    m, n = f["measurement"], len(f["nodes"]) - 1
+    errs = []
+    if len(m["corners"]) != n or len(m["px"]) != n:
+        errs.append(f"factor {f['id']}: {n} points, {len(m['corners'])} corners, {len(m['px'])} pixels")
+    if len(m["covariance"]) != 2 * n or any(len(r) != 2 * n for r in m["covariance"]):
+        errs.append(f"factor {f['id']}: the covariance is not {2 * n} x {2 * n}")
+    return errs
+
+
 def validate(doc: Any) -> list[str]:
     """Every way ``doc`` breaks factor-graph 1.0: the schema, then what it cannot check (ids, node types in order,
     a corner group's sizes)."""
@@ -97,32 +138,12 @@ def validate(doc: Any) -> list[str]:
         if n["id"] in types:
             errs.append(f"node {n['id']}: twice")
         types[n["id"]] = n["type"]
-    seen = set()
+    seen: set[str] = set()
     for f in doc["factors"]:
         if f["id"] in seen:
             errs.append(f"factor {f['id']}: twice")
         seen.add(f["id"])
-        missing = [n for n in f["nodes"] if n not in types]
-        if missing:
-            errs.append(f"factor {f['id']}: nodes {missing} are not in the graph")
-            continue
-        spec = TYPES["factors"][f["type"]]["nodes"]
-        want = [spec[min(i, len(spec) - 1)] if spec[-1] != "*" else (spec[i] if i < len(spec) - 1 else spec[-2])
-                for i in range(len(f["nodes"]))]
-        for i, (nid, w) in enumerate(zip(f["nodes"], want)):
-            t = types[nid]
-            ok = (t in POINT_TYPES) if w == "point" else (t not in POINT_TYPES and t != "camera_pose") if w == "any" \
-                else t == w
-            if not ok:
-                errs.append(f"factor {f['id']}: node {i} ({nid}) is a {t}, the type wants a {w}")
-        if isinstance(f["sigma"], list) and len(f["sigma"]) not in (1, _rows(f)):
-            errs.append(f"factor {f['id']}: {len(f['sigma'])} sigmas for {_rows(f)} rows")
-        if f["type"] == "corner_group":
-            m, n = f["measurement"], len(f["nodes"]) - 1
-            if len(m["corners"]) != n or len(m["px"]) != n:
-                errs.append(f"factor {f['id']}: {n} points, {len(m['corners'])} corners, {len(m['px'])} pixels")
-            if len(m["covariance"]) != 2 * n or any(len(r) != 2 * n for r in m["covariance"]):
-                errs.append(f"factor {f['id']}: the covariance is not {2 * n} x {2 * n}")
+        errs += _factor_errors(f, types)
     return errs
 
 

@@ -72,16 +72,15 @@ def test_every_registered_type_is_in_the_contract():
     assert document.unlisted_types() == {"nodes": [], "factors": []}
 
 
-def test_a_type_not_in_the_contract_is_refused_on_the_way_out():
+def test_a_type_not_in_the_contract_is_refused_on_the_way_out(monkeypatch):
+    # the registry is global: monkeypatch puts it back as the other tests expect it
+    monkeypatch.setattr(G, "_FACTOR_REG", dict(G._FACTOR_REG))
+    monkeypatch.setattr(G, "FACTOR_TYPES", G.FACTOR_TYPES)
     G.register_factor_type("test_unlisted_wish", lambda f: None, 1)
-    try:
-        g = document.from_document(next(_docs("factor-graph"))[1])
-        g.add_factor(G.Factor("wish", "test_unlisted_wish", ["heading"], 1.0, 1.0, "a test"))
-        with pytest.raises(ValueError, match="factor-graph 1.0"):
-            document.to_document(g)
-    finally:                                   # the registry is global: leave it as the other tests expect it
-        G._FACTOR_REG.pop("test_unlisted_wish", None)
-        G.FACTOR_TYPES = tuple(t for t in G.FACTOR_TYPES if t != "test_unlisted_wish")
+    g = document.from_document(next(_docs("factor-graph"))[1])
+    g.add_factor(G.Factor("wish", "test_unlisted_wish", ["heading"], 1.0, 1.0, "a test"))
+    with pytest.raises(ValueError, match="factor-graph 1.0"):
+        document.to_document(g)
 
 
 @pytest.mark.parametrize("name", ["graph_tower.json", "graph_parts.json"])
@@ -145,12 +144,15 @@ def test_camera_evidence_becomes_factors_and_says_what_it_left_out():
         g.add_node(G.Node(f"cam/{sid}", "camera_pose", ["test"], {"R": np.eye(3).tolist(), "c": [0.0, 0.0, 0.0]}))
         out = cameras.add(g, doc, sid, camera=f"cam/{sid}")
         if sid == "v01":
-            assert out["positions"] == ["station/v01"] and out["height"] == "height/v01"
+            assert out["positions"] == ["station/v01"]
+            assert out["height"] == "height/v01"
             assert out["unused"][0]["why"].startswith("the pin is on the building")
         if sid == "v12":
-            assert K[0][0] == 2422.0 and K[0][2] == 534.0
+            assert K[0][0] == pytest.approx(2422.0)
+            assert K[0][2] == pytest.approx(534.0)
     kinds = {f.id: f.kind for f in g.factors}
-    assert kinds["pin/v03"] == "uncalibrated" and kinds["height/v12"] == "prior"
+    assert kinds["pin/v03"] == "uncalibrated"
+    assert kinds["height/v12"] == "prior"
     assert cameras.intrinsics(doc, "v19") is None
     assert document.validate(document.to_document(g)) == []
 
@@ -159,17 +161,20 @@ def test_the_lens_rules():
     # a Canon body by its spec sheet, not its EXIF resolution
     canon = lenses.lens({"Model": "Canon EOS 600D", "FocalLength": "41/1", "FocalPlaneXResolution": "5184000/905",
                          "FocalPlaneResolutionUnit": 2}, [3456, 5184], [1067, 1600])
-    assert canon["rule"] == "spec-sheet" and canon["frame"] == "full"
+    assert canon["rule"] == "spec-sheet"
+    assert canon["frame"] == "full"
     assert canon["focalPx"] == pytest.approx(41 * 5184 / 22.3 * 1067 / 3456, abs=0.1)
     # one shrink factor: crop or resize, both focals given, read as a crop
     d600 = lenses.lens({"Model": "NIKON D600", "FocalLength": "500/10", "FocalPlaneXResolution": "54886891/32768",
                         "FocalPlaneResolutionUnit": 3}, [3693, 5532], [1068, 1600])
-    assert d600["frame"] == "crop-or-resize" and d600["read"] == "crop"
+    assert d600["frame"] == "crop-or-resize"
+    assert d600["read"] == "crop"
     assert d600["ifResizedFocalPx"] == pytest.approx(d600["focalPx"] * 3693 / 4016, abs=0.2)
     # a crop by a body with a spec sheet goes by rule 1, not the 35 mm equivalent over a cropped diagonal
     d750 = lenses.lens({"Model": "NIKON D750", "FocalLength": "600/10", "FocalLengthIn35mmFilm": 60},
                        [3924, 3344], [1000, 852])
-    assert d750["rule"] == "spec-sheet" and d750["frame"] == "crop"
+    assert d750["rule"] == "spec-sheet"
+    assert d750["frame"] == "crop"
     assert lenses.lens({"Model": "x"}, [100, 100], [100, 100]) is None
     for entry in (canon, d600, d750):
         doc = {"version": "1.0", "photos": {"p": {"image": {"file": "p.jpg", "size": [10, 10]}, "lens": entry}}}

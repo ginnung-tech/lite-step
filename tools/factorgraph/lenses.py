@@ -47,9 +47,9 @@ def frame(model: str, orig) -> tuple[str, float]:
     if model not in NATIVE or not orig:
         return "unknown", 1.0
     n, o = sorted(NATIVE[model], reverse=True), sorted(orig, reverse=True)
-    r = (o[0] / n[0], o[1] / n[1])
-    if r == (1.0, 1.0):
+    if [int(v) for v in o] == list(n):
         return "full", 1.0
+    r = (o[0] / n[0], o[1] / n[1])
     if abs(r[0] - r[1]) > 0.01:
         return "crop", 1.0
     return "crop-or-resize", r[0]

@@ -56,11 +56,11 @@ def add(graph: G.Graph, doc: dict, photo: str, *, camera: str, heading: str = "h
     """The photo's used positions and its height as factors on ``camera``. Returns what was added and skipped."""
     p = doc["photos"][photo]
     out: dict = {"positions": [], "unused": [], "height": None}
-    for i, pos in enumerate(p.get("positions", [])):
-        if not pos["use"]:
-            out["unused"].append({"grade": pos["grade"], "why": pos["unusedWhy"]})
-            continue
-        fid = f"{pos['grade']}/{photo}" + (f"/{i}" if i else "")
+    used = [q for q in p.get("positions", []) if q["use"]]
+    out["unused"] = [{"grade": q["grade"], "why": q["unusedWhy"]} for q in p.get("positions", []) if not q["use"]]
+    for i, pos in enumerate(used):
+        twice = sum(1 for q in used if q["grade"] == pos["grade"]) > 1     # an index only when a grade repeats
+        fid = f"{pos['grade']}/{photo}" + (f"/{i}" if twice else "")
         m = {"lat": pos["lat"], "lon": pos["lon"], **({"h": pos["zM"]} if "zM" in pos else {})}
         sz = pos.get("sigmaZM", NO_Z_SIGMA_M)
         graph.add_factor(G.Factor(fid, "camera_geo", [camera, heading, geo], m,
