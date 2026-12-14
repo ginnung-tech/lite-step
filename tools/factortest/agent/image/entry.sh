@@ -61,11 +61,23 @@ printf '{"kind": "source", "path": "/opt/datum", "godot": "/opt/datum/bin/godot"
 
 cd /work
 export PYTHONPATH=/work
-say "pi start $(date -u +%FT%TZ)"
-pi -p --mode json --provider gate --model "$AH_MODEL" --api-key dummy-token-held-by-the-gate \
-   --tools read,bash,edit,write,grep,find,ls --no-extensions --no-skills --no-prompt-templates --no-themes \
-   --no-approve --session-dir /work/.pi-session \
-   "${AH_PROMPT:-Read the brief in /work/${AH_BRIEF} and carry it out. Work only in /work.}" < /dev/null
-rc=$?
-say "pi exit $rc $(date -u +%FT%TZ)"
+# A provider error ("The model failed to generate a response") ends pi's turn without a retry
+# (willRetry false), which ended a run with most of its clock left. pi then resumes its own session
+# (--continue), at most AH_RESUMES times; the harness's wall clock still stops the run.
+prompt="${AH_PROMPT:-Read the brief in /work/${AH_BRIEF} and carry it out. Work only in /work.}"
+resumes=0
+cont=()
+while :; do
+  say "pi start $(date -u +%FT%TZ)${cont:+ (resume $resumes after a provider error)}"
+  pi -p --mode json --provider gate --model "$AH_MODEL" --api-key dummy-token-held-by-the-gate \
+     --tools read,bash,edit,write,grep,find,ls --no-extensions --no-skills --no-prompt-templates --no-themes \
+     --no-approve --session-dir /work/.pi-session "${cont[@]}" "$prompt" < /dev/null | tee /tmp/pi-out.jsonl
+  rc=${PIPESTATUS[0]}
+  say "pi exit $rc $(date -u +%FT%TZ)"
+  last=$(grep -o '"stopReason":"[a-zA-Z]*"' /tmp/pi-out.jsonl | tail -1)
+  [[ "$last" == '"stopReason":"error"' && $resumes -lt ${AH_RESUMES:-3} ]] || break
+  resumes=$((resumes + 1))
+  cont=(--continue)
+  prompt="The model provider failed on the last request; nothing of yours was lost. Continue where you left off."
+done
 exit $rc

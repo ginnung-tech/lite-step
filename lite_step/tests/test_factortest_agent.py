@@ -314,9 +314,10 @@ def test_sse_usage_reads_the_last_chunk_with_a_usage():
 # ── models.json ──────────────────────────────────────────────────────────────
 
 
-def test_the_shipped_models_are_small_open_weight_vision_and_tools():
+def test_the_shipped_models_are_small_vision_and_tools():
     models = P.load_models()
-    assert len(models) == 5 and "google/gemma-4-26b-a4b-it" not in models
+    assert len(models) == 6 and "google/gemma-4-26b-a4b-it" not in models
+    assert models["meta/muse-spark-1.3-contributor"]["weights"] == "closed"
     assert P.cheapest(models) == "qwen/qwen4-35b-a3b"
 
 
@@ -327,6 +328,15 @@ def test_models_json_refuses_a_model_without_pictures_weights_or_price():
                    {**m, "priceUsdPerToken": {"prompt": 0, "completion": 1e-7}}, {**m, "id": "no-vendor"}):
         assert P.validate_models({"models": [broken]}), broken
     assert P.validate_models({"models": [m, m]})                # the same id twice
+
+
+def test_a_closed_model_says_so_instead_of_a_hugging_face_id():
+    doc = json.loads(P.MODELS.read_text(encoding="utf-8"))
+    m = {k: v for k, v in doc["models"][0].items() if k != "huggingFace"}
+    assert not P.validate_models({"models": [{**m, "weights": "closed"}]})
+    assert P.validate_models({"models": [m]})                                   # neither
+    assert P.validate_models({"models": [{**doc["models"][0], "weights": "closed"}]})  # both
+    assert P.validate_models({"models": [{**m, "weights": "open"}]})            # a value it does not know
 
 
 # ── the brief ────────────────────────────────────────────────────────────────
