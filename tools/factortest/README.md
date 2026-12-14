@@ -484,7 +484,8 @@ python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qw
    container also on Docker's bridge. The gate holds the OpenRouter key (from this shell's `OPENROUTER_API_KEY`,
    handed to WSL by name through `WSLENV` and to the gate's container only), forwards to `openrouter.ai` only and only
    the paths in `agent/netpolicy.json`, refuses another model than the run's, and refuses (402) any request that could
-   take the run past its dollars; then it writes `gate/stop.json`. It logs every answer's tokens and cost
+   take the run past its dollars (the request's body as prompt tokens, at most the model's context, plus its answer
+  at `max_tokens`); then it writes `gate/stop.json`. It logs every answer's tokens and cost
    (`gate/ledger.jsonl`) and every refusal (`gate/refused.jsonl`). It also tells the agent the run's clock: each
    chat request gets a last user line, `[run clock] N of 45 minutes used, M left.`; from half time it adds to write
    `handoff/<L>/result.json` if it is not there yet, and in the last 10 minutes to stop exploring and write it now.

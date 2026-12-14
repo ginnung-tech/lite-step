@@ -75,11 +75,17 @@ def allowed(policy: dict, method: str, path: str) -> bool:
     return method in policy["methods"] and any(bare == p or bare.startswith(p.rstrip("/") + "/") for p in policy["paths"])
 
 
-def reserve_usd(body_chars: int, max_tokens: int | None, price: dict) -> float:
+def reserve_usd(body_chars: int, max_tokens: int | None, price: dict, context_tokens: int | None = None) -> float:
     """The most this request is taken to cost: its body's characters as prompt tokens, plus its answer at
-    ``max_tokens`` (``DEFAULT_MAX_TOKENS`` when none), at ``price`` (USD per token: ``prompt``, ``completion``)."""
+    ``max_tokens`` (``DEFAULT_MAX_TOKENS`` when none), at ``price`` (USD per token: ``prompt``, ``completion``).
+    The prompt is at most the model's ``context_tokens``: no request can hold more. Without that cap a session
+    that has looked at many pictures (base64, counted as text) was reserved 60 times its real prompt and refused
+    while far under budget (2026-12-14: 1.08 USD reserved for a 177k-token prompt that cost 0.0008)."""
     out = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else DEFAULT_MAX_TOKENS
-    return body_chars * TOKENS_PER_CHAR * float(price["prompt"]) + out * float(price["completion"])
+    prompt = body_chars * TOKENS_PER_CHAR
+    if isinstance(context_tokens, int) and context_tokens > 0:
+        prompt = min(prompt, context_tokens)
+    return prompt * float(price["prompt"]) + out * float(price["completion"])
 
 
 CHECK = "python /opt/harness/check_result.py"
@@ -206,6 +212,7 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
     upstream = policy["upstream"]
     model = cfg["model"]
     price = cfg["price"]
+    context_tokens = cfg.get("contextTokens")
     deadline = cfg.get("deadlineEpoch")
     minutes = cfg.get("minutes")
     result_path = cfg.get("resultPath") or "result.json"
@@ -275,7 +282,8 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
                 if stream:
                     doc["stream_options"] = {**(doc.get("stream_options") or {}), "include_usage": True}
                 body = json.dumps(doc).encode()
-                reserve = reserve_usd(len(body), doc.get("max_tokens") or doc.get("max_completion_tokens"), price)
+                reserve = reserve_usd(len(body), doc.get("max_tokens") or doc.get("max_completion_tokens"), price,
+                                      context_tokens)
                 if not ledger.admit(reserve):
                     return self._refuse(402, f"the run's budget of {ledger.budget:.2f} USD would be passed "
                                              f"(spent {ledger.spent:.4f}, this request up to {reserve:.4f})")

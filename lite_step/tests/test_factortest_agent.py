@@ -172,6 +172,19 @@ def test_reserve_counts_the_body_and_the_answer():
     assert G.reserve_usd(0, None, price) == pytest.approx(G.DEFAULT_MAX_TOKENS * 2e-6)
 
 
+def test_reserve_holds_the_prompt_to_the_models_context(tmp_path):
+    """A session full of pictures: 43 M characters of body (base64 counted as text) is 10.8 M tokens, more than any
+    request can hold; the reserve takes the model's context instead, and a run under budget is not refused."""
+    price = {"prompt": 1e-7, "completion": 2e-7}
+    assert G.reserve_usd(43_000_000, 1000, price) > 1.0  # uncapped: past a 1 USD budget
+    capped = G.reserve_usd(43_000_000, 1000, price, 1_048_576)
+    assert capped == pytest.approx(1_048_576 * 1e-7 + 1000 * 2e-7)
+    assert G.reserve_usd(4000, 1000, price, 1_048_576) == G.reserve_usd(4000, 1000, price)  # small: unchanged
+    led = G.Ledger(tmp_path, 1.0)
+    led.settle(0.0, {"costUsd": 0.0545})
+    assert led.admit(capped)
+
+
 def test_ledger_refuses_past_the_budget_and_writes_the_stop(tmp_path):
     led = G.Ledger(tmp_path, 1.0)
     assert led.admit(0.4)
@@ -300,8 +313,9 @@ def test_gate_tells_the_clock_only_when_the_run_has_one(tmp_path):
 
 def test_gate_config_carries_the_clock_for_a_level_run_only():
     from tools.factortest.agent import run as R
-    m = {"id": "q/m", "priceUsdPerToken": {"prompt": 1e-7, "completion": 1e-7}}
+    m = {"id": "q/m", "priceUsdPerToken": {"prompt": 1e-7, "completion": 1e-7}, "contextTokens": 262144}
     assert "deadlineEpoch" not in R.gate_config(m, 1.0)
+    assert R.gate_config(m, 1.0)["contextTokens"] == 262144  # the reserve's cap on a prompt
     cfg = R.gate_config(m, 1.0, level="L1", minutes=45, deadline_epoch=1000.0)
     assert cfg["resultPath"] == "handoff/L1/result.json" and cfg["minutes"] == 45 and cfg["warnMinutesLeft"] == 10
 
