@@ -24,7 +24,7 @@ def _tower() -> dict:
 def _page_data(page: Path) -> dict:
     m = re.search(r"const D = (\{.*?\});\n", page.read_text(encoding="utf-8"), re.S)
     assert m, "the page holds its data"
-    return json.loads(m.group(1).replace("<\\/", "</"))
+    return json.loads(m.group(1))
 
 
 def _with_pixel_rows(doc: dict, copies: int, noise_px: float) -> dict:
@@ -95,3 +95,19 @@ def test_pixels_that_fit_far_inside_their_sigma_are_named_and_honest_ones_are_no
     _, data = R.write(noisy, tmp_path / "b.html")
     assert data["usable"] is True
     assert not any(p.startswith("reprojection:") for p in data["problems"]), data["problems"]
+
+
+def test_a_photo_name_and_a_title_stay_what_they_are(tmp_path):
+    doc = _tower()
+    cam = next(n["id"] for n in doc["nodes"] if n["type"] == "camera_pose")
+    new = cam.rsplit("/", 1)[0] + "/v#1" if "/" in cam else "v#1"
+    text = json.dumps(doc).replace(json.dumps(cam), json.dumps(new))
+    (tmp_path / "g.json").write_text(text, encoding="utf-8")
+    (tmp_path / "ph").mkdir()
+    (tmp_path / "ph" / "v#1.png").write_bytes(b"\x89PNG")
+    page, data = R.write(tmp_path / "g.json", tmp_path / "out" / "p.html", photos=tmp_path / "ph",
+                         title="<!--<script>")
+    assert next(n["photo"] for n in data["nodes"] if n["id"] == new) == "../ph/v%231.png"
+    html = page.read_text(encoding="utf-8")
+    assert html.count("<script>") == 1 and "<!--<script>" not in html
+    assert _page_data(page)["title"] == "<!--<script>"

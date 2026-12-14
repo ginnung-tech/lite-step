@@ -105,6 +105,7 @@ if (!D.usable) {
 
 function render() {
 const FAMS = D.families, NODE = D.nodes, S = D.solve;
+const share = c => S.cost > 0 ? c / S.cost : 0;  // an exact fit has no cost to share
 const COLOR = {}; FAMS.forEach((f, i) => COLOR[f.name] = i < 8 ? `var(--s${i + 1})` : "var(--other)");
 const sw = name => `<span class="sw" style="background:${COLOR[name]}"></span>`;
 const bar = (share, name, label) => `<span class="bar" style="width:${Math.max(1, share * 170)}px;background:${COLOR[name] || "var(--ink)"}"></span> <span class="num">${label}</span>`;
@@ -183,7 +184,7 @@ function drawPanel() {
   if (state.sel.type === "node") {
     const n = NODE[state.sel.id], fs = D.factors.filter(f => f.nodes.includes(n.i)), by = {};
     fs.forEach(f => { const b = by[f.family] = by[f.family] || {n: 0, rows: 0, cost: 0}; b.n++; b.rows += f.rows; b.cost += f.cost; });
-    p.innerHTML = `<h3>${esc(n.id)}</h3><p class="src">${esc(n.type)} · ${fs.length} factors · ${n.rows} rows · cost ${fmt(n.cost, 1)} (${fmt(100 * n.cost / S.cost, 0)}%)</p>` +
+    p.innerHTML = `<h3>${esc(n.id)}</h3><p class="src">${esc(n.type)} · ${fs.length} factors · ${n.rows} rows · cost ${fmt(n.cost, 1)} (${fmt(100 * share(n.cost), 0)}%)</p>` +
       table(["Family", ">Factors", ">Rows", ">Cost"], FAMS.filter(f => by[f.name]).map(f => [sw(f.name) + " " + esc(f.name), by[f.name].n, by[f.name].rows, fmt(by[f.name].cost, 1)])) +
       table(["", ">Start", ">Solved", ">σ", ""], n.labels.map((l, i) => [l, fmt(n.start[i], 3), fmt(n.value[i], 3), sig(n.sigma && n.sigma[i]), n.units[i]])) +
       (n.photo ? `<a href="${esc(n.photo)}" target="_blank" rel="noopener"><img src="${esc(n.photo)}" alt="${esc(n.id)}"></a>` : "") +
@@ -193,7 +194,7 @@ function drawPanel() {
     p.innerHTML = `<h3>${sw(f.family)} ${esc(f.family)}</h3><p class="src"><code>${esc(f.id)}</code><br>${f.nodes.map(name).map(esc).join(" · ")}</p>` +
       table(["", ">Value"], [["kind", f.kind], ["rows", f.rows], ["σ", [...new Set(f.sigma)].map(sig).join(" / ") + " " + u], ["Huber k", f.huber == null ? "none" : f.huber],
         ["largest error", sig(Math.max(...e)) + " " + u], ["rms, σ", fmt(f.rms, 2)], ["rows beyond k", f.beyond], ["|w| > 3", f.over3], ["inside the gate", f.inlier ? "yes" : "no"],
-        ["cost", fmt(f.cost, 2) + " (" + fmt(100 * f.cost / S.cost, 1) + "%)"]]) + strip(f) +
+        ["cost", fmt(f.cost, 2) + " (" + fmt(100 * share(f.cost), 1) + "%)"]]) + strip(f) +
       `<p class="src">source: ${esc(f.source)}<br>measurement: <code>${esc(f.measurement)}</code></p>`;
   }
 }
@@ -275,10 +276,10 @@ $("famTable").innerHTML = table(["Family", "Kind", "Ties", ">Factors", ">Rows", 
 {
   const tot = S.cost;
   $("misfitFam").innerHTML = table(["Family", ">Rows", ">rms, σ", ">Cost", "Share of the cost"],
-    FAMS.slice().sort((a, b) => b.cost - a.cost).map(f => [sw(f.name) + " " + esc(f.name), f.rows, fmt(f.rms, 2), fmt(f.cost, 1), bar(f.cost / tot, f.name, fmt(100 * f.cost / tot, 1) + "%")]));
+    FAMS.slice().sort((a, b) => b.cost - a.cost).map(f => [sw(f.name) + " " + esc(f.name), f.rows, fmt(f.rms, 2), fmt(f.cost, 1), bar(share(f.cost), f.name, fmt(100 * share(f.cost), 1) + "%")]));
   $("misfitCam").innerHTML = cams.length ? table(["Camera", ">Factors", ">Rows", ">rms, σ", ">Cost", ""],
     cams.slice().sort((a, b) => b.cost - a.cost).map(n => { const fs = D.factors.filter(f => f.nodes.includes(n.i)), rows = fs.reduce((a, f) => a + f.rows, 0), chi = fs.reduce((a, f) => a + f.chi2, 0);
-      return [`<b>${esc(n.id)}</b>`, fs.length, rows, fmt(Math.sqrt(chi / Math.max(rows, 1)), 2), fmt(n.cost, 1), bar(n.cost / tot, null, fmt(100 * n.cost / tot, 1) + "%")]; }))
+      return [`<b>${esc(n.id)}</b>`, fs.length, rows, fmt(Math.sqrt(chi / Math.max(rows, 1)), 2), fmt(n.cost, 1), bar(share(n.cost), null, fmt(100 * share(n.cost), 1) + "%")]; }))
     : '<p class="src">No cameras.</p>';
 }
 

@@ -22,6 +22,7 @@ import json
 import math
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 
@@ -161,7 +162,8 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
         for nid in ids:
             p = files.get(nid.split("/")[-1])
             if p is not None and g.nodes[nid].type == "camera_pose":
-                photo_of[nid] = Path(os.path.relpath(p, out_dir)).as_posix() if out_dir else p.as_posix()
+                # a URL: a name with "#" or "?" in it is still the file
+                photo_of[nid] = quote(Path(os.path.relpath(p, out_dir)).as_posix()) if out_dir else p.resolve().as_uri()
 
     nodes = []
     for i, nid in enumerate(ids):
@@ -189,6 +191,8 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
 #: any measurement can: its numbers are most likely the solve's own prediction, not something measured
 FAKE_RMS = 0.05
 FAKE_MIN_ROWS = 8
+#: factor types on a camera that say where it stood, not what it saw
+PLACE_ONLY = {"camera_geo", "camera_height"}
 #: a variance factor above this: the stated sigmas are far smaller than the misfit
 VARIANCE_HIGH = 10.0
 
@@ -198,7 +202,7 @@ def find_graph(path: Path) -> Path:
     path = Path(path)
     if not path.is_dir():
         return path
-    found = sorted(p for p in path.rglob("graph.json") if "fixtures" not in p.parts)
+    found = sorted(p for p in path.rglob("graph.json") if "fixtures" not in p.relative_to(path).parts)
     if len(found) != 1:
         raise FileNotFoundError(f"{len(found)} graph.json files under {path.as_posix()}"
                                 + (": " + ", ".join(p.relative_to(path).as_posix() for p in found[:5]) if found else ""))
@@ -241,7 +245,7 @@ def findings(data: dict) -> list[str]:
         if n["factors"] == 0:
             out.append(f"{n['id']}: no enabled factor ties it")
         elif n["role"] == "camera" and not any(
-                f["kind"] != "prior" and n["i"] in f["nodes"] and f["family"] in UNITS and UNITS[f["family"]] == "px"
+                f["kind"] != "prior" and n["i"] in f["nodes"] and f["family"] not in PLACE_ONLY
                 for f in data["factors"]):
             out.append(f"{n['id']}: no pixel measurement on this camera")
     for f in data["families"]:
@@ -280,7 +284,7 @@ def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str
     title = title or f"Factor graph: {Path(graph_path).parent.name}/{Path(graph_path).name}"
     data["title"] = title
     page = page.replace("<!--TITLE-->", _html(title)).replace(
-        "/*DATA*/null", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+        "/*DATA*/null", json.dumps(data, separators=(",", ":")).replace("<", "\\u003c"))
     out.write_text(page, encoding="utf-8")
     return out, data
 
