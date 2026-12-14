@@ -345,6 +345,7 @@ def _corners(args) -> int:
 def _edgematch(args) -> int:
     """Prints the best camera's cost and whether the photo placed itself. Exit 0 written, 2 could not run."""
     from .edgematch import run
+    from .sensor import SensorError
 
     if bool(args.cameras) != bool(args.id):
         print(json.dumps({"error": "--cameras and --id go together"}))
@@ -352,7 +353,7 @@ def _edgematch(args) -> int:
     try:
         rec = run(args.ifc, args.photo, args.search, args.out, points=args.points, cameras=args.cameras,
                   photo_id=args.id, backend=args.backend)
-    except (ValueError, OSError, KeyError) as e:
+    except (ValueError, OSError, KeyError, SensorError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
     print(json.dumps({"cost": rec["best"]["cost"], "ambiguous": rec["ambiguous"], "runnerUp": rec["runnerUp"],

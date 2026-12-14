@@ -32,6 +32,7 @@ where Datum's drawing of the model and the photo's sky disagree (model drawn on 
 building), as an area over the length of the photo's sky outline: about the mean offset of the outline in pixels.
 Every candidate is drawn by Datum (``look_many``); no crease stands in for the outline. ``careTopShare`` counts
 only the top share of the rows (a street photo's foreground: other buildings, flags).
+Two starts that end apart are ``ambiguous`` within ``SKY_MARGIN_PX`` of each other (pixels at the search ``width``).
 
 Lens: the focal length and principal point come from the photo's camera evidence (contract ``camera-evidence``,
 ``--cameras``, ``--id``) or from the search file. Distortion is not modelled.
@@ -73,6 +74,7 @@ CREASE_DEG = 25.0
 SEEN_TOL = 0.005  # a named point is seen when its distance is within this share of the drawn depth (plus 0.3 m)
 MIN_EDGE_PX = 40
 MIN_ELEMENT_M = 6.0  # creases only from elements at least this long (large_only)
+SKY_MARGIN_PX = 0.25  # sky mode: a runner-up within this many pixels (at the search width) is as good
 SAMPLES = 64
 ELITE = 8
 
@@ -166,6 +168,8 @@ def creases(V: np.ndarray, T: np.ndarray, *, step_m: float = 0.5, crease_deg: fl
     n = np.cross(W[T[:, 1]] - W[T[:, 0]], W[T[:, 2]] - W[T[:, 0]])
     area = np.linalg.norm(n, axis=1)
     T, n = T[area > 1e-9], n[area > 1e-9] / area[area > 1e-9, None]
+    if not len(T):
+        return Creases(np.zeros((0, 3)), np.zeros((0, 3)))
     e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     f = np.tile(np.arange(len(T)), 3)
     e = np.sort(e, axis=1)
@@ -180,6 +184,8 @@ def creases(V: np.ndarray, T: np.ndarray, *, step_m: float = 0.5, crease_deg: fl
     cosang = np.abs(np.sum(n[f[first[two]]] * n[f[first[two] + 1]], axis=1))
     keep[two] = cosang < math.cos(math.radians(crease_deg))
     edges = e[first[keep]]
+    if not len(edges):
+        return Creases(np.zeros((0, 3)), np.zeros((0, 3)))
     p, q = W[edges[:, 0]], W[edges[:, 1]]
     length = np.linalg.norm(q - p, axis=1)
     k = np.maximum(1, np.ceil(length / step_m)).astype(int)
@@ -251,7 +257,8 @@ def cost(rc: np.ndarray, theta: np.ndarray, photo: PhotoEdges, *, tau_px: float,
         m = np.ones(photo.dist.shape, bool)
         m[rc[:, 0], rc[:, 1]] = False
         back = ndimage.distance_transform_edt(m)[photo.mask if care is None else photo.mask & care]
-        out += gamma * float(np.minimum(back, tau_px).mean() / tau_px)
+        # no photo edge in the region: nothing there for the model to explain, so the term costs its most
+        out += gamma * (float(np.minimum(back, tau_px).mean() / tau_px) if back.size else 1.0)
     return out
 
 
@@ -488,7 +495,9 @@ def _apart(a: Sequence[float], b: Sequence[float]) -> bool:
 
 
 def verdict(results: list[dict], margin: float = 0.03) -> dict:
-    """How clearly the best start won: the runner-up that ended elsewhere, and whether it came close."""
+    """How clearly the best start won: the runner-up that ended elsewhere, and whether it came close: within
+    ``margin`` in the search's own cost (0.03 for crease costs, which run 0 to 1 + beta + gamma; ``SKY_MARGIN_PX``
+    for sky costs, pixels at the search width)."""
     best = results[0]
     other = next((r for r in results[1:] if _apart(r["x"], best["x"])), None)
     if other is None:
@@ -560,27 +569,46 @@ def run(ifc: str | Path, photo: str | Path, search_file: str | Path, out: str | 
         raise ValueError(f"the photo is {img.shape[1]}x{img.shape[0]} but its lens is for {search.lens.size}")
     named_in = json.loads(Path(points).read_text(encoding="utf-8")) if points else {}
     cr = creases(*(mesh if mesh is not None else load_mesh(ifc, out / ".cache")))
-    with S.open_sensor(ifc, backend=backend) as seeing:
-        found = run_sky_search(seeing, img, search) if search.mode == "sky" else run_search(seeing, cr, img, search)
-        best = found["results"][0]
+    sky = search.mode == "sky"
+    if not sky and not len(cr.points):
+        raise ValueError("the model has no creases from elements of at least "
+                         f"{MIN_ELEMENT_M:g} m: crease mode cannot run (sky mode can)")
+    seeing = S.open_sensor(ifc, backend=backend)
+    try:
+        found = run_sky_search(seeing, img, search) if sky else run_search(seeing, cr, img, search)
+        results = [r for r in found["results"] if math.isfinite(r["cost"])]
+        if not results:
+            raise ValueError("no camera of the search could be scored (every start outside zRangeM, or the model "
+                             "out of the picture)")
+        best = results[0]
         vis, fr = visible_at(seeing, cr, best["x"], search, search.lens)
+    finally:
+        seeing.close()
     R, c = pose(search.target, best["x"])
     fs = math.exp(best["x"][6])
     f = search.lens.focal_px * fs
     rc, th, _ = project(cr, R, c, f, search.lens.principal_px, search.lens.size, only=vis)
     named = name_points(named_in, R, c, search.lens, fs, fr)
-    cv2.imwrite(str(out / "edgematch.png"), naming_picture(img, rc, named))
+    if not cv2.imwrite(str(out / "edgematch.png"), naming_picture(img, rc, named)):
+        raise OSError(f"could not write {out / 'edgematch.png'}")
     scale = search.lens.size[0] / search.width
+    if sky:
+        care = None
+        if search.care_top < 1.0:
+            care = np.zeros(fr.hit.shape, bool)
+            care[: round(search.care_top * fr.hit.shape[0])] = True
+        full = sky_cost(fr.hit, sky_mask(img), care)
+    else:
+        full = cost(rc, th, photo_edges(img), tau_px=search.tau_px * scale, beta=search.beta, gamma=search.gamma,
+                    care=box_mask(search, search.lens))
     rec = {
         "about": "a naming aid: not evidence. Place what you see in trace.json; this pose never enters the graph.",
-        "photo": str(photo), "ifc": str(ifc), "creaseSamples": len(cr.points),
-        "best": {"cost": best["cost"],
-                 "costFullSize": cost(rc, th, photo_edges(img), tau_px=search.tau_px * scale, beta=search.beta,
-                                    gamma=search.gamma, care=box_mask(search, search.lens)),
+        "photo": str(photo), "ifc": str(ifc), "mode": search.mode, "creaseSamples": len(cr.points),
+        "best": {"cost": best["cost"], "costFullSize": full,
                  "orbit": dict(zip(PARAMS, best["x"])), "R": R.tolist(), "c": c.tolist(), "focalPx": f,
                  "principalPx": list(search.lens.principal_px),
                  "camera": camera(R, c, search.lens, fs).to_contract()},
-        **verdict(found["results"]),
+        **verdict(results, SKY_MARGIN_PX if sky else 0.03),
         "starts": found["results"], "searchSize": found["searchSize"], "named": named,
         "picture": "edgematch.png",
     }

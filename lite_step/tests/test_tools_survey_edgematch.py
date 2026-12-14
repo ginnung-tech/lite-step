@@ -221,3 +221,83 @@ def test_the_search_file_reads_with_its_defaults(tmp_path):
     assert s.starts == [[90.0, 10.0, math.log(200.0), 0.0, 0.0, 0.0, 0.0]]
     assert s.spread == [20, 10, 0.3, 5, 5, 3, 0.0] and s.mode == "sky" and s.care_top == 0.8
     assert s.z_range == (-2, 10) and s.box_px is None
+
+
+# --- the review's edge cases --------------------------------------------------------------------------------------
+
+def test_a_model_without_creases_gives_an_empty_cloud():
+    assert len(E.creases(np.zeros((0, 3)), np.zeros((0, 3), int)).points) == 0
+    V, T = _box(0, 0, 0, 1, 1, 1)
+    assert len(E.creases(V, T[:0]).points) == 0  # large_only left no triangle
+
+
+def test_a_care_region_without_photo_edges_costs_the_most_not_nan():
+    photo = _line_photo()
+    col = int(np.flatnonzero(photo.mask[60])[0])
+    rows = np.arange(10, 110)
+    on = np.stack([rows, np.full_like(rows, col)], 1)
+    care = np.zeros(photo.mask.shape, bool)
+    care[:, :20] = True  # no photo edge there
+    c = E.cost(on, np.zeros(len(rows)), photo, tau_px=8, beta=0.5, gamma=0.5, care=care)
+    assert math.isfinite(c) and c == pytest.approx(E.cost(on, np.zeros(len(rows)), photo, tau_px=8, beta=0.5) + 0.5)
+
+
+def test_sky_starts_a_tenth_of_a_pixel_apart_are_ambiguous():
+    starts = [{"start": 0, "cost": 5.0, "x": [0, 0, 5]}, {"start": 1, "cost": 5.1, "x": [90, 0, 5]}]
+    assert E.verdict(starts, E.SKY_MARGIN_PX)["ambiguous"] is True
+
+
+class _Closing:
+    """The ray caster as a sensor with no context manager (as ``RaycastSensor``), that says when it was closed."""
+
+    def __init__(self, scene):
+        from tools.survey import sensor as S
+        self._s = S.RaycastSensor(scene)
+        self.backend, self.scene, self.closed = "raycast", scene, False
+
+    def render_many(self, cams):
+        return self._s.render_many(cams)
+
+    def close(self):
+        self.closed = True
+
+
+def _run_files(tmp_path, **search):
+    scene = _tower()
+    cv2.imwrite(str(tmp_path / "photo.png"), _rendered_photo(scene, TRUTH))
+    start = [TRUTH[0] + 12, TRUTH[1] - 6, 160.0 * 1.15]
+    body = {"target": TARGET, "focalPx": LENS.focal_px, "principalPx": list(LENS.principal_px),
+            "imageSize": list(LENS.size), "starts": [dict(zip(("azimuthDeg", "elevationDeg", "distanceM"), start))],
+            "spread": {"azimuthDeg": 15, "elevationDeg": 8, "distanceLog": 0.25, "panDeg": 2, "tiltDeg": 2,
+                       "rollDeg": 1}, "generations": 6, "width": 160, "mode": "sky", **search}
+    (tmp_path / "search.json").write_text(json.dumps(body), encoding="utf-8")
+    (tmp_path / "points.json").write_text(json.dumps({"mast top": [0, 0, 90]}), encoding="utf-8")
+    return scene
+
+
+def test_run_writes_the_naming_aid_in_sky_mode_and_closes_the_sensor(tmp_path, monkeypatch):
+    scene = _run_files(tmp_path)
+    sensor = _Closing(scene)
+    monkeypatch.setattr(E.S, "open_sensor", lambda ifc, backend="datum": sensor)
+    mesh = (np.asarray(scene.vertices, float), np.asarray(scene.triangles))
+    rec = E.run("model.ifc", tmp_path / "photo.png", tmp_path / "search.json", tmp_path / "out",
+                points=tmp_path / "points.json", mesh=mesh, backend="raycast")
+    assert sensor.closed
+    assert rec["mode"] == "sky" and (tmp_path / "out" / "edgematch.png").is_file()
+    assert json.loads((tmp_path / "out" / "edgematch.json").read_text(encoding="utf-8"))["named"] == rec["named"]
+    assert rec["best"]["costFullSize"] < 2.5  # the sky cost at full size: pixels, about twice the search's
+    assert rec["named"]["mast top"]["seen"] is True
+
+
+def test_run_refuses_a_search_with_no_camera_it_could_score(tmp_path, monkeypatch):
+    scene = _run_files(tmp_path, zRangeM=[5000, 6000])  # a band no camera of the search reaches
+    sensor = _Closing(scene)
+    monkeypatch.setattr(E.S, "open_sensor", lambda ifc, backend="datum": sensor)
+    mesh = (np.asarray(scene.vertices, float), np.asarray(scene.triangles))
+    with pytest.raises(ValueError, match="no camera of the search could be scored"):
+        E.run("model.ifc", tmp_path / "photo.png", tmp_path / "search.json", tmp_path / "out", mesh=mesh)
+    assert sensor.closed
+    with pytest.raises(ValueError, match="crease mode cannot run"):
+        _run_files(tmp_path, mode="creases")
+        E.run("model.ifc", tmp_path / "photo.png", tmp_path / "search.json", tmp_path / "out",
+              mesh=(mesh[0], mesh[1][:0]))
