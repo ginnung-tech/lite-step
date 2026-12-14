@@ -1,0 +1,261 @@
+{
+ "version": "1.0",
+ "about": "a tower's camera from typed corners, its place and a freed level (as ESB round 3)",
+ "nodes": [
+  {
+   "id": "heading",
+   "type": "heading",
+   "evidence": [
+    "place.json"
+   ],
+   "value": {
+    "v": [
+     28.9
+    ]
+   }
+  },
+  {
+   "id": "geo",
+   "type": "geo",
+   "evidence": [
+    "place.json"
+   ],
+   "value": {
+    "v": [
+     40.748441,
+     -73.985664
+    ]
+   }
+  },
+  {
+   "id": "cam/v12",
+   "type": "camera_pose",
+   "evidence": [
+    "PnP on trace/v12 corners"
+   ],
+   "value": {
+    "R": [
+     [
+      1.0,
+      0,
+      0
+     ],
+     [
+      0,
+      1.0,
+      0
+     ],
+     [
+      0,
+      0,
+      1.0
+     ]
+    ],
+    "c": [
+     -300.0,
+     200.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "level/298.17",
+   "type": "level_offset",
+   "evidence": [
+    "output.ifc"
+   ],
+   "value": {
+    "v": [
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "pt/tip",
+   "type": "tie_point",
+   "evidence": [
+    "output.ifc"
+   ],
+   "value": {
+    "p": [
+     0.0,
+     0.0,
+     443.18
+    ]
+   }
+  },
+  {
+   "id": "pt/z298.17:-x-y",
+   "type": "tie_point",
+   "evidence": [
+    "output.ifc"
+   ],
+   "value": {
+    "p": [
+     -25.4,
+     -19.4,
+     298.17
+    ]
+   }
+  }
+ ],
+ "factors": [
+  {
+   "id": "heading/grid",
+   "type": "heading_prior",
+   "nodes": [
+    "heading"
+   ],
+   "measurement": 28.9,
+   "sigma": 2.0,
+   "source": "place.json heading",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "geo/address",
+   "type": "geo_prior",
+   "nodes": [
+    "geo"
+   ],
+   "measurement": [
+    40.748441,
+    -73.985664
+   ],
+   "sigma": [
+    0.000225,
+    0.000297
+   ],
+   "source": "place.json origin",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "model/tip",
+   "type": "control_prior",
+   "nodes": [
+    "pt/tip"
+   ],
+   "measurement": [
+    0.0,
+    0.0,
+    443.18
+   ],
+   "sigma": 0.75,
+   "source": "the v1 model: the mast's top",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "model/level/298.17",
+   "type": "level_prior",
+   "nodes": [
+    "level/298.17"
+   ],
+   "measurement": 0.0,
+   "sigma": 10.0,
+   "source": "the v1 model's height of level 298.17, freed",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "model/z298.17:-x-y",
+   "type": "corner_on_level",
+   "nodes": [
+    "pt/z298.17:-x-y",
+    "level/298.17"
+   ],
+   "measurement": [
+    -25.4,
+    -19.4,
+    298.17
+   ],
+   "sigma": [
+    0.75,
+    0.75,
+    0.25
+   ],
+   "source": "the v1 model: footprint corner z298.17:-x-y, on level 298.17",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "tip@cam/v12",
+   "type": "reprojection",
+   "nodes": [
+    "cam/v12",
+    "pt/tip"
+   ],
+   "measurement": [
+    819.5,
+    31.0
+   ],
+   "sigma": 3.0,
+   "source": "source agent, a typed tip",
+   "kind": "uncalibrated",
+   "kernel": "none",
+   "enabled": true,
+   "K": [
+    [
+     2422.0,
+     0,
+     534.0
+    ],
+    [
+     0,
+     2422.0,
+     800.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ],
+   "derivedFrom": [
+    "trace/v12/trace.json",
+    "tip"
+   ]
+  },
+  {
+   "id": "height/v12",
+   "type": "camera_height",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": 0.0,
+   "sigma": 8.0,
+   "source": "cameras.json v12 height: a person in the street",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "station/v12",
+   "type": "camera_geo",
+   "nodes": [
+    "cam/v12",
+    "heading",
+    "geo"
+   ],
+   "measurement": {
+    "lat": 40.7508,
+    "lon": -73.9891,
+    "h": 0.0
+   },
+   "sigma": [
+    60.0,
+    60.0,
+    1000.0
+   ],
+   "source": "cameras.json v12 position (pin)",
+   "kind": "uncalibrated",
+   "kernel": "huber",
+   "enabled": true
+  }
+ ]
+}

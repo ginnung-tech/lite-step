@@ -1,0 +1,11 @@
+{
+ "unknown_factor_type.json": "#",
+ "factor_without_kind.json": "#",
+ "reprojection_without_K.json": "#",
+ "sigma_zero.json": "#",
+ "camera_geo_extra_key.json": "#",
+ "point_value_two_numbers.json": "#",
+ "reprojection_three_nodes.json": "#",
+ "version_2.json": "#",
+ "factor_unknown_field.json": "#"
+}

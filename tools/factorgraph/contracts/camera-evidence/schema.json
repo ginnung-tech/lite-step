@@ -1,0 +1,355 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ginnung.tech/contracts/camera-evidence/schema.json",
+  "title": "camera-evidence 1.0: where each photo was taken, how high, through which lens",
+  "$ref": "#/$defs/cameras",
+  "$defs": {
+    "px": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lat",
+        "lon",
+        "sigmaM",
+        "grade",
+        "kernel",
+        "source",
+        "use"
+      ],
+      "properties": {
+        "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "sigmaM": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "zM": {
+          "type": "number"
+        },
+        "sigmaZM": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "grade": {
+          "enum": [
+            "device",
+            "pin",
+            "station",
+            "reading"
+          ]
+        },
+        "kernel": {
+          "enum": [
+            "none",
+            "huber"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "use": {
+          "type": "boolean"
+        },
+        "unusedWhy": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "dependentRequired": {
+        "zM": [
+          "sigmaZM"
+        ],
+        "sigmaZM": [
+          "zM"
+        ]
+      },
+      "if": {
+        "properties": {
+          "use": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "unusedWhy"
+        ]
+      }
+    },
+    "height": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zM",
+        "sigmaM",
+        "source"
+      ],
+      "properties": {
+        "zM": {
+          "type": "number"
+        },
+        "sigmaM": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "lens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "focalPx",
+        "rule",
+        "source",
+        "frame"
+      ],
+      "properties": {
+        "focalPx": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sigmaPx": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "principalPx": {
+          "$ref": "#/$defs/px"
+        },
+        "rule": {
+          "enum": [
+            "spec-sheet",
+            "focal-plane-resolution",
+            "35mm-equivalent",
+            "calibration",
+            "agent"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "frame": {
+          "enum": [
+            "full",
+            "crop",
+            "crop-or-resize",
+            "unknown"
+          ]
+        },
+        "ifResizedFocalPx": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "read": {
+          "enum": [
+            "crop",
+            "resize"
+          ]
+        },
+        "decided": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "frame": {
+            "const": "crop-or-resize"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "ifResizedFocalPx",
+          "read"
+        ]
+      }
+    },
+    "photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image"
+      ],
+      "properties": {
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "size"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "size": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "originalSize": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "page": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "lens": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "focalPx",
+            "rule",
+            "source",
+            "frame"
+          ],
+          "properties": {
+            "focalPx": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "sigmaPx": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "principalPx": {
+              "$ref": "#/$defs/px"
+            },
+            "rule": {
+              "enum": [
+                "spec-sheet",
+                "focal-plane-resolution",
+                "35mm-equivalent",
+                "calibration",
+                "agent"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "frame": {
+              "enum": [
+                "full",
+                "crop",
+                "crop-or-resize",
+                "unknown"
+              ]
+            },
+            "ifResizedFocalPx": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "read": {
+              "enum": [
+                "crop",
+                "resize"
+              ]
+            },
+            "decided": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "if": {
+            "properties": {
+              "frame": {
+                "const": "crop-or-resize"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ifResizedFocalPx",
+              "read"
+            ]
+          }
+        },
+        "lensMissing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/position"
+          }
+        },
+        "height": {
+          "$ref": "#/$defs/height"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "lens"
+          ]
+        },
+        {
+          "required": [
+            "lensMissing"
+          ]
+        }
+      ]
+    },
+    "cameras": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "photos"
+      ],
+      "properties": {
+        "version": {
+          "const": "1.0"
+        },
+        "about": {
+          "type": "string",
+          "minLength": 1
+        },
+        "photos": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/photo"
+          }
+        }
+      }
+    }
+  }
+}

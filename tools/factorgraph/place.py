@@ -16,6 +16,9 @@ A survey of a landmark is made of photos taken years apart, by many people, from
   (``{"lat", "lon", "h"}``, degrees and metres above the project's z = 0) is where its centre is. A phone's GPS, a
   map pin on a photo's page, a named viewpoint. Such pins are often the object's place, not the camera's: use a
   Huber kernel, and the residual shows which.
+- ``camera_height`` (factor, 1 row, metres; node ``camera``): how high the camera stood, in project z (a deck's
+  published height, a riverbank, a person in the street). Crown corners alone barely fix a telephoto camera's
+  height: it trades against the tilt. Default kind ``prior``.
 
 The project's ``geo`` node is the latitude and longitude of the project's origin; ``heading`` is the compass
 bearing of its +Y. A place on the earth is turned into the project frame through WGS84 (geodetic to ECEF to local
@@ -156,10 +159,23 @@ def _camera_geo_fn(f):
     return fn
 
 
+# -- camera_height ------------------------------------------------------------------------------------------------
+
+def _camera_height_fn(f):
+    z0 = float(f.measurement)
+
+    def fn(vals, with_jac):
+        R, t = vals[0]
+        e = np.array([float(t[2]) - z0])
+        return e, ([np.hstack([np.zeros((1, 3)), np.asarray(R)[2:3, :]])] if with_jac else None)   # t + R v
+    return fn
+
+
 g.register_node_type("sun", 2)
 g.register_factor_type("sun_direction", _sun_direction_fn, 3)
 g.register_factor_type("sun_ephemeris", _sun_ephemeris_fn, 2)
 g.register_factor_type("camera_geo", _camera_geo_fn, 3)
+g.register_factor_type("camera_height", _camera_height_fn, 1, default_kind="prior")
 
 
 # -- reading a solution back -------------------------------------------------------------------------------------

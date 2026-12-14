@@ -1,0 +1,10 @@
+{
+ "crop_or_resize_without_read.json": "#",
+ "unused_without_why.json": "#",
+ "lens_and_lens_missing.json": "#",
+ "neither_lens_nor_missing.json": "#",
+ "z_without_sigma.json": "#",
+ "unknown_grade.json": "#",
+ "height_without_source.json": "#",
+ "unknown_rule.json": "#"
+}
