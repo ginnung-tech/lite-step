@@ -252,6 +252,17 @@ def main(argv: list[str] | None = None) -> int:
     wdk.add_argument("--refs", required=True, help="the tube element's name(s), comma-separated")
     wdk.add_argument("--deck", required=True)
     wdk.add_argument("--project-id", default="P9006")
+    edm = sub.add_parser("edgematch", help="a naming aid: the cameras under which the model's edges (or its outline on "
+                                           "a clear sky) lie on the photo's; writes edgematch.json and edgematch.png. "
+                                           "Not evidence: the pose never enters the graph")
+    edm.add_argument("--ifc", required=True)
+    edm.add_argument("--photo", required=True)
+    edm.add_argument("--search", required=True, help="search.json (see tools/survey/edgematch.py)")
+    edm.add_argument("--out", required=True)
+    edm.add_argument("--points", help="JSON {name: [x, y, z]}: the model points to name on the picture")
+    edm.add_argument("--cameras", help="camera evidence (contract camera-evidence): the photo's lens")
+    edm.add_argument("--id", help="the photo's id in --cameras")
+    edm.add_argument("--backend", default="datum", choices=("datum", "raycast", "auto"))
     par2 = sub.add_parser("parity", help="raycast vs Datum: render the same cameras with both and compare per pixel")
     par2.add_argument("--workdir", default=".", help="the model, cameras and report paths are inside it")
     par2.add_argument("--model", required=True)
@@ -284,7 +295,7 @@ def _dispatch(args) -> int:
                 "partials": _partials, "ink": _partials, "index": _index, "edges": _edges,
                 "outline": _outline, "person": _curved, "trace": _curved, "seed": _curved, "wriggle": _curved,
                 "wriggle-deck": _curved, "corrections": _corrections, "skyline": _skyline,
-                "corners": _corners, "horizon": _horizon}
+                "corners": _corners, "horizon": _horizon, "edgematch": _edgematch}
     handler = handlers.get(args.cmd)
     return handler(args)
 
@@ -328,6 +339,25 @@ def _corners(args) -> int:
               f"sigma {c['sigmaPx']:.3f} px")
     for r in res["refused"]:
         print(f"{r['id']}: refused, {r['why']} (enters as a typed point)")
+    return 0
+
+
+def _edgematch(args) -> int:
+    """Prints the best camera's cost and whether the photo placed itself. Exit 0 written, 2 could not run."""
+    from .edgematch import run
+    from .sensor import SensorError
+
+    if bool(args.cameras) != bool(args.id):
+        print(json.dumps({"error": "--cameras and --id go together"}))
+        return 2
+    try:
+        rec = run(args.ifc, args.photo, args.search, args.out, points=args.points, cameras=args.cameras,
+                  photo_id=args.id, backend=args.backend)
+    except (ValueError, OSError, KeyError, SensorError) as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    print(json.dumps({"cost": rec["best"]["cost"], "ambiguous": rec["ambiguous"], "runnerUp": rec["runnerUp"],
+                      "named": {k: v["seen"] for k, v in rec["named"].items()}, "picture": str(Path(args.out) / rec["picture"])}))
     return 0
 
 
