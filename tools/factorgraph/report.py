@@ -8,6 +8,12 @@ on the page is read from that solve: nothing is typed. ``--photos``: a folder wi
 the camera node's id ends (``cam/v05`` -> ``v05.png`` or ``v05.jpg``), shown when the pointer is over the camera.
 
 The page has no prose: the families are named by their factor type and their source strings, as the graph holds them.
+
+Before anything is drawn the input is checked (``check``): a file that is not a factor-graph document (an agent's
+``result.json`` is a summary, not a graph), one that breaks the contract, one with no factor to solve, or a solve
+that fails gives a page that says only that, with why. A graph that solves but is suspect (not converged, nodes no
+factor ties, a camera without a measurement, a family that fits far inside its sigma as a solve's own prediction
+would) is drawn, with those findings listed at the top. ``"usable"`` in the data says which.
 """
 from __future__ import annotations
 
@@ -26,10 +32,12 @@ HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "report_template.html"
 PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
-#: the unit of a family's rows, where the factor type says it; other families show none
+#: the unit of a family's rows, where the factor type's module says it; a family without one is weighed only against
+#: itself on the page
 UNITS = {"reprojection": "px", "corner_group": "px", "control_prior": "m", "marker_size": "m", "length": "m",
          "heading_prior": "deg", "clock_prior": "s", "geo_prior": "deg", "camera_height": "m",
-         "corner_on_level": "m", "level_prior": "m", "station": "m"}
+         "corner_on_level": "m", "level_prior": "m", "station": "m", "camera_geo": "m",
+         "sun_ephemeris": "deg", "sun_direction": "rad"}
 #: the unit of a scalar node's numbers
 NODE_UNITS = {"heading": "deg", "clock": "s", "geo": "deg", "level_offset": "m"}
 NODE_LABELS = {"geo": ["latitude", "longitude"], "heading": ["bearing"], "clock": ["clock adjustment"],
@@ -119,10 +127,11 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
 
     fam = {}
     for f in factors:
-        e = fam.setdefault(f["family"], {"name": f["family"], "kind": f["kind"], "unit": UNITS.get(f["family"], ""),
+        e = fam.setdefault(f["family"], {"name": f["family"], "kinds": set(), "unit": UNITS.get(f["family"], ""),
                                          "factors": 0, "rows": 0, "chi2": 0.0, "cost": 0.0, "beyond": 0,
                                          "over3": 0, "outsideGate": 0, "weight": 0.0, "huber": f["huber"],
                                          "sigmas": {}, "ties": set(), "sources": {}})
+        e["kinds"].add(f["kind"])
         e["factors"] += 1
         e["rows"] += f["rows"]
         e["chi2"] += f["chi2"]
@@ -138,7 +147,8 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
         src = f["source"].split(":")[0][:80]
         e["sources"][src] = e["sources"].get(src, 0) + 1
     families = []
-    for e in sorted(fam.values(), key=lambda e: (e["kind"] != "measurement", -e["rows"])):
+    for e in sorted(fam.values(), key=lambda e: ("prior" in e["kinds"], -e["rows"])):
+        e["kinds"] = sorted(e["kinds"])
         e["rms"] = math.sqrt(e["chi2"] / max(e["rows"], 1))
         e["sigmas"] = [{"sigma": float(s), "rows": n} for s, n in sorted(e["sigmas"].items(), key=lambda t: float(t[0]))]
         e["ties"] = sorted(e["ties"])
@@ -168,24 +178,111 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
                        "evidenceHash": sol.evidence_hash, "contract": doc.get("version")},
             "solve": {"cost": sol.cost, "start": start_cost, "iterations": sol.iterations,
                       "converged": sol.converged, "message": sol.message,
-                      "unknowns": int(sum(3 if n["role"] != "camera" else 6 for n in nodes if n["role"] != "global")
-                                      + sum(len(n["value"]) for n in nodes if n["role"] == "global")),
+                      "unknowns": sum(6 if n["role"] == "camera" else len(n["value"]) for n in nodes),
                       "rows": sum(f["rows"] for f in factors), "chi2": sum(f["chi2"] for f in factors),
                       "varianceFactor": sol.variance_factor, "gaugeFixed": s.get("gaugeFixed"),
                       "covarianceWhyNot": s.get("covarianceWhyNot"), "huberK": k},
             "nodes": nodes, "factors": factors, "families": families}
 
 
-def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str | None = None) -> Path:
+#: a measurement family fitting inside this many sigmas (rms, over at least FAKE_MIN_ROWS rows) fits better than
+#: any measurement can: its numbers are most likely the solve's own prediction, not something measured
+FAKE_RMS = 0.05
+FAKE_MIN_ROWS = 8
+#: a variance factor above this: the stated sigmas are far smaller than the misfit
+VARIANCE_HIGH = 10.0
+
+
+def find_graph(path: Path) -> Path:
+    """``path`` itself, or for a folder the one ``graph.json`` in it (test fixtures aside)."""
+    path = Path(path)
+    if not path.is_dir():
+        return path
+    found = sorted(p for p in path.rglob("graph.json") if "fixtures" not in p.parts)
+    if len(found) != 1:
+        raise FileNotFoundError(f"{len(found)} graph.json files under {path.as_posix()}"
+                                + (": " + ", ".join(p.relative_to(path).as_posix() for p in found[:5]) if found else ""))
+    return found[0]
+
+
+def check(path: Path) -> tuple[dict | None, list[str]]:
+    """The document, or None and why it cannot be drawn."""
+    try:
+        path = find_graph(path)
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return None, [f"not readable: {e}"]
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError as e:
+        return None, [f"{path.name} is not JSON: {e}"]
+    if not isinstance(doc, dict) or "nodes" not in doc or "factors" not in doc:
+        keys = ", ".join(list(doc)[:12]) if isinstance(doc, dict) else type(doc).__name__
+        return None, [f"{path.name} is not a factor-graph document (no nodes and factors); it holds: {keys}"]
+    try:
+        g = DOC.from_document(doc)
+    except (ValueError, KeyError, TypeError) as e:
+        return None, [f"{path.name} breaks the factor-graph contract: {e}"]
+    if not any(f.enabled for f in g.factors):
+        return None, [f"{path.name} has {len(g.factors)} factors and none is enabled: nothing to solve"]
+    return doc, []
+
+
+def findings(data: dict) -> list[str]:
+    """What is suspect in a graph that solved."""
+    out, sv = [], data["solve"]
+    if not sv["converged"]:
+        out.append(f"the solve did not converge: {sv['message']}")
+    if sv["covarianceWhyNot"]:
+        out.append(f"no sigmas on the results: {sv['covarianceWhyNot']}")
+    if sv["varianceFactor"] is not None and sv["varianceFactor"] > VARIANCE_HIGH:
+        out.append(f"variance factor {sv['varianceFactor']:.1f}: the misfit is far larger than the stated sigmas")
+    for n in data["nodes"]:
+        if n["factors"] == 0:
+            out.append(f"{n['id']}: no enabled factor ties it")
+        elif n["role"] == "camera" and not any(
+                f["kind"] != "prior" and n["i"] in f["nodes"] and f["family"] in UNITS and UNITS[f["family"]] == "px"
+                for f in data["factors"]):
+            out.append(f"{n['id']}: no pixel measurement on this camera")
+    for f in data["families"]:
+        if "prior" not in f["kinds"] and f["rows"] >= FAKE_MIN_ROWS and f["rms"] < FAKE_RMS:
+            out.append(f"{f['name']}: {f['rows']} rows fit to {f['rms']:.3f} sigma; a measurement does not fit that "
+                       "well, so these may be the solve's own prediction")
+    cams = [n for n in data["nodes"] if n["role"] == "camera"]
+    if data.get("photosAsked") and cams and not any(n["photo"] for n in cams):
+        out.append("no camera's id matched a picture in the photos folder")
+    return out
+
+
+def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str | None = None) -> tuple[Path, dict]:
+    """The page at ``out``, and its data (``usable`` and ``problems`` say whether it could be drawn and what is
+    suspect)."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    data = build(graph_path, photos, out.parent.resolve())
+    doc, problems = check(graph_path)
+    if doc is None:
+        data = {"usable": False, "problems": problems, "source": {"graph": Path(graph_path).as_posix()}}
+    else:
+        graph_path = find_graph(graph_path)
+        try:
+            data = build(graph_path, photos, out.parent.resolve())
+        except (ValueError, np.linalg.LinAlgError, FloatingPointError) as e:
+            data = {"usable": False, "problems": [f"the solve failed: {e}"], "source": {"graph": graph_path.as_posix()}}
+        else:
+            if not math.isfinite(data["solve"]["cost"]):
+                data = {"usable": False, "problems": ["the solve's cost is not finite"],
+                        "source": data["source"]}
+            else:
+                data["photosAsked"] = photos is not None
+                data["usable"] = True
+                data["problems"] = findings(data)
     page = TEMPLATE.read_text(encoding="utf-8")
     title = title or f"Factor graph: {Path(graph_path).parent.name}/{Path(graph_path).name}"
+    data["title"] = title
     page = page.replace("<!--TITLE-->", _html(title)).replace(
         "/*DATA*/null", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
     out.write_text(page, encoding="utf-8")
-    return out
+    return out, data
 
 
 def _html(s: str) -> str:
@@ -194,18 +291,18 @@ def _html(s: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tools.factorgraph.report", description=__doc__.split("\n\n")[0])
-    ap.add_argument("graph", help="a factor-graph 1.0 document (graph.json)")
+    ap.add_argument("graph", help="a factor-graph 1.0 document (graph.json), or a folder holding one")
     ap.add_argument("--out", required=True, help="the HTML page to write")
     ap.add_argument("--photos", help="a folder with a picture per camera, named as the camera node's id ends")
     ap.add_argument("--title")
     a = ap.parse_args(argv)
     try:
-        p = write(Path(a.graph), Path(a.out), photos=Path(a.photos) if a.photos else None, title=a.title)
+        p, data = write(Path(a.graph), Path(a.out), photos=Path(a.photos) if a.photos else None, title=a.title)
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
-    print(json.dumps({"page": str(p)}))
-    return 0
+    print(json.dumps({"page": str(p), "usable": data["usable"], "problems": data["problems"]}))
+    return 0 if data["usable"] else 1
 
 
 if __name__ == "__main__":

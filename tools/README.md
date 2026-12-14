@@ -551,6 +551,41 @@ and the model. `--as-trace` is for points read as a photo's true edge (a person'
 screen is a picture of the model and is never a trace. A file that breaks its contract is listed under `refused`
 with the place and the reason. Tests: `test_tools_survey_corrections.py`, against the contract's own fixtures.
 
+### A solved graph as a page
+
+```bash
+python -m tools.factorgraph.report handoff/ESB/round3/graph.json --photos handoff/ESB/round3/frames --out review/graph.html
+python -m tools.factorgraph.report handoff/ESB/round3 --out review/graph.html   # a folder holding one graph.json
+```
+
+`tools/factorgraph/report.py` solves a factor-graph 1.0 document and writes one HTML page of what the solve says,
+with no prose. The page holds:
+
+- the nodes, with solved values and sigmas;
+- the graph: model nodes on the left, cameras on the right, global nodes below, and the factors between them. Click
+  a node or factor for its rows; hover a camera for its photo (`--photos`, named as the camera id ends);
+- each family's rows, sigmas, Huber k and rms;
+- the weight of a row against the strongest in its unit;
+- what the robust kernel softened;
+- each prior's stated sigma against the solved one;
+- the misfit by family and by camera;
+- every value's move from its start, in sigmas.
+
+It is made when a person asks for it, not on every round.
+
+The input is checked first. When it cannot be drawn, the page says only that, with why, and the command exits 1.
+That happens for a file that is not a graph (an agent's `result.json` is a summary, not a graph), a graph that
+breaks the contract, a graph with no enabled factor, and a solve that fails. A graph that solves but is suspect
+is drawn with its findings listed at the top. Suspect means:
+
+- the solve did not converge, or gives no sigmas;
+- the variance factor is above 10;
+- a node is tied by no factor, or a camera has no pixel row;
+- a family of at least 8 non-prior rows fits within 0.05 sigma. No measurement fits that well; such rows are most
+  likely the solve's own reprojection.
+
+Test: `test_tools_factorgraph_report.py`.
+
 ### A video run in the graph: one tie for all its frames
 
 A SLAM or multi-view pass gives a run's cameras in a frame and scale of its own: close to each other, loosely
