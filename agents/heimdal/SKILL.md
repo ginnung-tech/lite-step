@@ -687,6 +687,11 @@ Datum can be used here (the person chose none, or has not set one up): say so in
 files in `survey/` are the result either way. On Gróa nothing is opened: the person sees the project in
 Ginnung.
 
+When the person asks for the factor graph's numbers (what each family weighs, where the misfit sits, how sure each
+value is), write the graph as a page: `python -m tools.factorgraph.report <graph.json or its folder> --photos
+<frames> --out <page.html>`. If it exits 1, the page says why the graph cannot be read; tell the person that instead
+of a page. Findings listed at the top of the page are yours to answer before you send it.
+
 ## Rules
 
 - Counts, sizes and positions come from geometry (the ID buffer, projection, fitted cameras), never from
