@@ -465,7 +465,7 @@ read from `evidence.json` and `solution.json`, never typed in.
 
 ## Agent runs
 
-Small open-weight models (`agent/models.json`) run the blind levels, each run in a Linux container of its own with a
+Small, cheap models (`agent/models.json`; open weights, or `"weights": "closed"` such as a contributor tier: Lite-STEP is MIT, so prompts leak nothing) run the blind levels, each run in a Linux container of its own with a
 headless Datum on the GPU, and are scored by `score.py` (spec `infrastructure/specs/agent-evaluation-framework.md`).
 
 ```bash

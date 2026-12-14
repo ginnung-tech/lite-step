@@ -33,8 +33,9 @@ class PlanError(ValueError):
 
 
 def validate_models(doc: object) -> list[str]:
-    """Every reason ``models.json`` does not hold; empty when it does. Each model is small, open-weight (it has a
-    Hugging Face id), takes pictures and calls tools, and states its price per token."""
+    """Every reason ``models.json`` does not hold; empty when it does. Each model is small, takes pictures and calls
+    tools, and states its price per token; it has open weights (a Hugging Face id) or says ``"weights": "closed"``,
+    one or the other, never both and never neither."""
     errs: list[str] = []
     if not isinstance(doc, dict) or not isinstance(doc.get("models"), list) or not doc["models"]:
         return ["models.json: an object with a non-empty list `models`"]
@@ -50,8 +51,14 @@ def validate_models(doc: object) -> list[str]:
         elif mid in seen:
             errs.append(f"{w}.id: {mid} twice")
         seen.add(mid)
-        if not isinstance(m.get("huggingFace"), str) or not _HF_ID.match(m["huggingFace"]):
-            errs.append(f"{w}.huggingFace: the open weights' Hugging Face id, got {m.get('huggingFace')!r}")
+        if m.get("weights") == "closed":
+            if "huggingFace" in m:
+                errs.append(f"{w}: closed weights with a Hugging Face id; one or the other")
+        elif "weights" in m:
+            errs.append(f"{w}.weights: only \"closed\" (open weights are shown by `huggingFace`), got {m['weights']!r}")
+        elif not isinstance(m.get("huggingFace"), str) or not _HF_ID.match(m["huggingFace"]):
+            errs.append(f"{w}.huggingFace: the open weights' Hugging Face id (or \"weights\": \"closed\"), "
+                        f"got {m.get('huggingFace')!r}")
         if not isinstance(m.get("input"), list) or not {"text", "image"} <= set(m["input"]):
             errs.append(f"{w}.input: must take text and image")
         if m.get("tools") is not True:
