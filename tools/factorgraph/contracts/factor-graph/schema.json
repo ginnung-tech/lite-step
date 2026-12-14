@@ -1,0 +1,1788 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ginnung.tech/contracts/factor-graph/schema.json",
+  "title": "factor-graph 1.0: the evidence a solve is made of",
+  "$ref": "#/$defs/graph",
+  "$defs": {
+    "px": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "evidence",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "camera_pose",
+            "tie_point",
+            "marker_point",
+            "control_point",
+            "heading",
+            "clock",
+            "geo",
+            "sun",
+            "run_tie",
+            "arc_part",
+            "ground_pose",
+            "line_offset",
+            "level_offset"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "value": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "camera_pose"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tie_point"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "p"
+                ],
+                "properties": {
+                  "p": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "marker_point"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "p"
+                ],
+                "properties": {
+                  "p": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "control_point"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "p"
+                ],
+                "properties": {
+                  "p": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "heading"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "clock"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "geo"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sun"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "run_tie"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 7,
+                    "maxItems": 7
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "arc_part"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 11,
+                    "maxItems": 11
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ground_pose"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 4,
+                    "maxItems": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "line_offset"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "level_offset"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "factor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "nodes",
+        "measurement",
+        "sigma",
+        "source",
+        "kind",
+        "kernel",
+        "enabled"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "reprojection",
+            "control_prior",
+            "gauge_prior",
+            "marker_size",
+            "length",
+            "heading_prior",
+            "clock_prior",
+            "geo_prior",
+            "sun_shadow",
+            "station",
+            "sun_direction",
+            "sun_ephemeris",
+            "camera_geo",
+            "camera_height",
+            "run_member",
+            "run_point",
+            "run_prior",
+            "corner_group",
+            "horizon_line",
+            "part_support",
+            "part_outline",
+            "horizon",
+            "part_prior",
+            "object_support",
+            "linear",
+            "outline_line",
+            "line_offset_prior",
+            "ground_line",
+            "shadow_line",
+            "level_prior",
+            "corner_on_level"
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "measurement": {},
+        "sigma": {
+          "oneOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "minItems": 1
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "measurement",
+            "prior",
+            "gauge",
+            "regulariser",
+            "uncalibrated"
+          ]
+        },
+        "kernel": {
+          "enum": [
+            "none",
+            "huber"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "switchable": {
+          "type": "boolean"
+        },
+        "K": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1
+        },
+        "derivedFrom": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "frame": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "reprojection"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "$ref": "#/$defs/px"
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "control_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gauge_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "marker_size"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "length"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "heading_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number"
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "clock_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number"
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "geo_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sun_shadow"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "when"
+                ],
+                "properties": {
+                  "when": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 5,
+                "maxItems": 5
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "station"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sun_direction"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {}
+              },
+              "nodes": {
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sun_ephemeris"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "when"
+                ],
+                "properties": {
+                  "when": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "camera_geo"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "lat",
+                  "lon"
+                ],
+                "properties": {
+                  "lat": {
+                    "type": "number"
+                  },
+                  "lon": {
+                    "type": "number"
+                  },
+                  "h": {
+                    "type": "number"
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "camera_height"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number"
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "run_member"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "run_point"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "p"
+                ],
+                "properties": {
+                  "p": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "run_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "t",
+                  "scale"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "t": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "scale": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "corner_group"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "corners",
+                  "px",
+                  "covariance",
+                  "method"
+                ],
+                "properties": {
+                  "corners": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1
+                  },
+                  "px": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "covariance": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2
+                    },
+                    "minItems": 2
+                  },
+                  "method": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "horizon_line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ends",
+                  "offsetBiasPx",
+                  "tiltBiasPx",
+                  "method",
+                  "sigmaFrom"
+                ],
+                "properties": {
+                  "ends": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "offsetBiasPx": {
+                    "type": "number"
+                  },
+                  "tiltBiasPx": {
+                    "type": "number"
+                  },
+                  "method": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sigmaFrom": {
+                    "enum": [
+                      "calibration",
+                      "agent"
+                    ]
+                  },
+                  "sigmaReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "part_support"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "dirs",
+                  "reach"
+                ],
+                "properties": {
+                  "dirs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "reach": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "part_outline"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "horizon"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points",
+                  "earth"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "earth": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "part_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "value"
+                ],
+                "properties": {
+                  "value": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 11,
+                    "maxItems": 11
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "object_support"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "template",
+                  "height",
+                  "dirs",
+                  "reach"
+                ],
+                "properties": {
+                  "template": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 1
+                  },
+                  "height": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "dirs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "reach": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "linear"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "A",
+                  "b"
+                ],
+                "properties": {
+                  "A": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 1
+                    },
+                    "minItems": 1
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "outline_line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points",
+                  "source",
+                  "edgeKind",
+                  "sigmaFrom"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "source": {
+                    "enum": [
+                      "person",
+                      "agent"
+                    ]
+                  },
+                  "edgeKind": {
+                    "enum": [
+                      "sky",
+                      "ground",
+                      "shadow",
+                      "body",
+                      "unsure"
+                    ]
+                  },
+                  "sigmaFrom": {
+                    "enum": [
+                      "calibration",
+                      "agent"
+                    ]
+                  },
+                  "sigmaReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "line_offset_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mean",
+                  "sigmaFrom"
+                ],
+                "properties": {
+                  "mean": {
+                    "type": "number"
+                  },
+                  "sigmaFrom": {
+                    "enum": [
+                      "calibration",
+                      "agent"
+                    ]
+                  },
+                  "sigmaReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ground_line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points",
+                  "source",
+                  "edgeKind",
+                  "sigmaFrom"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "source": {
+                    "enum": [
+                      "person",
+                      "agent"
+                    ]
+                  },
+                  "edgeKind": {
+                    "const": "contact"
+                  },
+                  "sigmaFrom": {
+                    "enum": [
+                      "calibration",
+                      "agent"
+                    ]
+                  },
+                  "sigmaReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "shadow_line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points",
+                  "source",
+                  "edgeKind",
+                  "when",
+                  "sigmaFrom"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "source": {
+                    "enum": [
+                      "person",
+                      "agent"
+                    ]
+                  },
+                  "edgeKind": {
+                    "const": "cast"
+                  },
+                  "when": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sigmaFrom": {
+                    "enum": [
+                      "calibration",
+                      "agent"
+                    ]
+                  },
+                  "sigmaReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 6,
+                "maxItems": 6
+              }
+            },
+            "required": [
+              "K"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "level_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number"
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "corner_on_level"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        }
+      ]
+    },
+    "graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "nodes",
+        "factors"
+      ],
+      "properties": {
+        "version": {
+          "const": "1.0"
+        },
+        "about": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "factors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/factor"
+          }
+        }
+      }
+    }
+  }
+}

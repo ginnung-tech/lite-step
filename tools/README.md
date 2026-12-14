@@ -569,6 +569,47 @@ Twenty frames are twenty views of the shape and one statement about where the ru
 `test_factorgraph_runs.py` (the frames move the one tie; they stay a run wherever it goes; one prior per run; a
 cloud's points follow the tie).
 
+### The graph as a file, and what a solve knows of each camera (contracts)
+
+Two contracts in infrastructure `contracts/` fix the shapes, with copies in `tools/factorgraph/contracts/`.
+
+- **`factor-graph` 1.0** (`tools/factorgraph/document.py`) lists every node and factor type the graph may hold,
+  with its shape, its nodes in order and whether it needs K. `to_document(graph)` writes it with every factor's
+  `kind` spelled out, and `from_document(doc)` reads it back with the same evidence hash. Write `graph.json`
+  beside each solve's result. A type registered in a script and not listed in the contract is refused on the way
+  out, and `document.unlisted_types()` names it. To add a type, add it to the contract first (a minor version,
+  with a fixture).
+- **`camera-evidence` 1.0** (`tools/factorgraph/cameras.py`) is one `cameras.json` per photo set. Per photo it
+  holds:
+  - `lens`, or `lensMissing` with why;
+  - `positions`, each graded `device`, `pin`, `station` or `reading`, with its source, and with `unusedWhy`
+    when not used;
+  - `height`, with its source.
+
+  `cameras.intrinsics(doc, photo)` gives K. `cameras.add(graph, doc, photo, camera=...)` adds a `camera_geo`
+  factor per used position (a `device` fix as a measurement, the rest uncalibrated) and a `camera_height` factor.
+- **`lenses.lens(exif, original_size, working_size)`** gives the `lens` entry by three rules: the body's spec
+  sheet, EXIF `FocalPlaneXResolution`, or the 35 mm equivalent. It also gives `frame`:
+  - `full`;
+  - `crop`;
+  - `crop-or-resize`: one shrink factor, so the size cannot tell. It also gives the resized focal; let evidence
+    decide which is right.
+- **`levels.py`** frees a model level's height. `levels.free(graph, level, sigma, source)` and
+  `levels.corner(graph, point, level, xyz, plan_sigma, source)` keep each corner's plan place and move the
+  level's corners together by one `level_offset`.
+
+```python
+from tools.factorgraph import cameras, document, levels
+doc = cameras.load("survey/cameras.json")
+K = cameras.intrinsics(doc, "v12")
+cameras.add(graph, doc, "v12", camera="cam/v12")
+document.write(graph, out / "graph.json", about="round 3")
+```
+
+Tests: `test_tools_factorgraph_contracts.py` (the fixtures both ways, the copies against an infrastructure
+checkout, every registered type listed, the round trip, a freed level found at 2 m, camera evidence as factors,
+the lens rules).
+
 ### A cloud as few honest samples
 
 `tools/survey/cloud.py`: `read_ply`, then `surface_samples(points, cell_m=...)` gives one row per plan cell: the

@@ -1,0 +1,313 @@
+{
+ "version": "1.0",
+ "about": "a part's outline line, its offset and prior, a corner group and a gauge",
+ "nodes": [
+  {
+   "id": "cam/p1",
+   "type": "camera_pose",
+   "evidence": [
+    "photo p1"
+   ],
+   "value": {
+    "R": [
+     [
+      1.0,
+      0,
+      0
+     ],
+     [
+      0,
+      1.0,
+      0
+     ],
+     [
+      0,
+      0,
+      1.0
+     ]
+    ],
+    "c": [
+     0.0,
+     -5.0,
+     1.6
+    ]
+   }
+  },
+  {
+   "id": "head",
+   "type": "arc_part",
+   "evidence": [
+    "trace p1"
+   ],
+   "value": {
+    "v": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "p1-s1/offset",
+   "type": "line_offset",
+   "evidence": [
+    "p1-s1"
+   ],
+   "value": {
+    "v": [
+     0.4
+    ]
+   }
+  },
+  {
+   "id": "c1",
+   "type": "tie_point",
+   "evidence": [
+    "trace p1"
+   ],
+   "value": {
+    "p": [
+     1.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "c2",
+   "type": "tie_point",
+   "evidence": [
+    "trace p1"
+   ],
+   "value": {
+    "p": [
+     1.0,
+     1.0,
+     0.0
+    ]
+   }
+  }
+ ],
+ "factors": [
+  {
+   "id": "p1-s1",
+   "type": "outline_line",
+   "nodes": [
+    "head",
+    "cam/p1",
+    "p1-s1/offset"
+   ],
+   "measurement": {
+    "points": [
+     [
+      653.1,
+      561.9
+     ],
+     [
+      651.4,
+      562.5
+     ]
+    ],
+    "source": "agent",
+    "edgeKind": "sky",
+    "sigmaFrom": "calibration"
+   },
+   "sigma": 1.2,
+   "source": "snap calibration; one row per 6 px",
+   "kind": "measurement",
+   "kernel": "huber",
+   "enabled": true,
+   "K": [
+    [
+     2422.0,
+     0,
+     534.0
+    ],
+    [
+     0,
+     2422.0,
+     800.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ],
+   "derivedFrom": [
+    "traces/p1.json",
+    "s1"
+   ]
+  },
+  {
+   "id": "p1-s1/prior",
+   "type": "line_offset_prior",
+   "nodes": [
+    "p1-s1/offset"
+   ],
+   "measurement": {
+    "mean": 0.4,
+    "sigmaFrom": "agent",
+    "sigmaReason": "blurred edge"
+   },
+   "sigma": 0.8,
+   "source": "agent",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "head/prior",
+   "type": "part_prior",
+   "nodes": [
+    "head"
+   ],
+   "measurement": {
+    "value": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sigma": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "source": "a weak shape prior",
+   "kind": "regulariser",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "head/one-ball",
+   "type": "linear",
+   "nodes": [
+    "head"
+   ],
+   "measurement": {
+    "A": [
+     [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "b": [
+     0.0
+    ]
+   },
+   "sigma": 1e-06,
+   "source": "the model: one ball",
+   "kind": "gauge",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "corners/p1",
+   "type": "corner_group",
+   "nodes": [
+    "cam/p1",
+    "c1",
+    "c2"
+   ],
+   "measurement": {
+    "corners": [
+     "c1",
+     "c2"
+    ],
+    "px": [
+     [
+      100.0,
+      200.0
+     ],
+     [
+      300.0,
+      210.0
+     ]
+    ],
+    "covariance": [
+     [
+      1,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      1
+     ]
+    ],
+    "method": "two lines crossed"
+   },
+   "sigma": 1.0,
+   "source": "two fitted edge lines crossed (not calibrated)",
+   "kind": "uncalibrated",
+   "kernel": "huber",
+   "enabled": true,
+   "K": [
+    [
+     2422.0,
+     0,
+     534.0
+    ],
+    [
+     0,
+     2422.0,
+     800.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ]
+  }
+ ]
+}
