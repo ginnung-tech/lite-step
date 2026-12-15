@@ -15,6 +15,27 @@ if HAVE:
     from tools.factorgraph import lm
 
 
+_SAVED = {}
+
+
+def setUpModule():
+    """The types these tests register are theirs alone: the registry is put back afterwards, so a test run later in
+    the same process (the contract's type list) sees only the tools' types."""
+    if HAVE:
+        _SAVED.update(DOF=dict(G.DOF), NODE_TYPES=G.NODE_TYPES, SCALAR_NODES=G.SCALAR_NODES, STEPS=dict(G.STEPS),
+                      FACTOR_TYPES=G.FACTOR_TYPES, _FACTOR_REG=dict(G._FACTOR_REG))
+
+
+def tearDownModule():
+    for name, v in _SAVED.items():
+        cur = getattr(G, name)
+        if isinstance(cur, dict):
+            cur.clear()
+            cur.update(v)
+        else:
+            setattr(G, name, v)
+
+
 def _line_factor_type():
     """A block factor for the tests: rows y_i - (a + b x_i) over a 2-number node, one group per sample."""
     def build(f):

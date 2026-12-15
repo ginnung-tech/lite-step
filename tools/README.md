@@ -728,6 +728,24 @@ solution.append_hypotheses(survey / "hypotheses.json", out.records)
   - `converged-point`: one point candidate with at least 95 % of the weight;
   - otherwise `converged-set`.
 
+Stage 3 (`tools/factorgraph/stage3.py`) tests a free calibration's unknowns beyond its focal length, in the
+order `principalPoint`, `aspect`, `distortion` (Brown-Conrady k1, k2). They are `graph.intrinsics[cal]`, solved as a
+second node, `intrinsics_id(cal)`. `align` runs it under the first assignment when the calibration's pixel rows fit
+worse than `ASKS` (2.0) chi-squared per row; `stage3_tests=True` always runs it, `False` never.
+
+An unknown is kept when both hold:
+
+- its BIC difference is below -2;
+- with 48 or more pixel rows, the picture's quadrants held out in turn cost less with it.
+
+Each test lands in the candidate's `cameraModel.tested`, and what is kept in `kept` and the solution's `calibration`.
+
+When the named unknowns leave the pixels still asking, `projective` is tried: the effective projective camera. A warp
+on a camera with free rotation and focal length is again a pinhole with an upper-triangular K (RQ), so it is 4
+identifiable numbers: the principal point, the aspect and the skew. It takes in a kept principal point and aspect.
+Its skew is written as a `warp` op on `imageGeometry`. The candidate marginalises the rotation and log f out
+(`alignment.split_free`), so they come back `free` with no range: which split is the physical one is not known.
+
 Not yet built:
 
 - a path split by a jump in the pose;
@@ -736,6 +754,13 @@ Not yet built:
 
 `line_of_sight` is slow under LM, since its error is not smooth: a camera escaping a cut crawls. Cap the iterations
 when a hypothesis only needs to fall away.
+
+Stage 3 runs on the evidence every hypothesis shares (no factor under a `when`), before the hypotheses are solved.
+A hypothesis turned away for a misfit the kept unknowns explain comes back when stages 1 and 2 run again.
+
+Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a perspective-corrected photo: the principal point kept,
+distortion turned away, the true deck back), test 21 (the same photo cropped), tests 9 and 22 (a general warp) and
+distortion.
 
 Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
 

@@ -411,6 +411,7 @@ cropped, a far or flat view, a caption naming two decks: put what is unsure in t
     - `inconsistent`: some evidence is wrong; its `conflicts` name it.
     - `non-converged`: a limit was hit; its `limit` names it.
   - Each candidate's `priorSensitivity` says what decided it.
+  - Each candidate's `cameraModel.tested` says what stage 3 tried beyond the focal length (principal point, aspect, distortion) and `kept` what paid. A perspective-corrected photo keeps a moved principal point: the solution's `calibration` holds it. Pass `stage3_tests=True` to test a photo that already fits. A photo warped by no named edit keeps `projective`: its centre is solved, its rotation and focal length come back free. Quote neither.
   - Each solution's `scale` says what its distances are in. Photos with no project and no stated length come
     back `unobservable`, in units of the baseline it names: say so, and quote no distance in metres until a length
     (a tape, a marker's size, a control point) is in the graph.
