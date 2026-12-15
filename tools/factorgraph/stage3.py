@@ -172,7 +172,9 @@ def run(graph: G.Graph, *, force: bool | None = None, max_iterations: int = 200)
     is not opened here: stage 1 decides that."""
     base = common(graph)
     act = G.active_factors(base)
-    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)]
+    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)
+            and base.camera_models[c][2]["projection"] == "pinhole"
+            and base.camera_models[c][2]["distortion"]["model"] == "none"]
     if force is False or not cals:
         return graph, {}
     sol = G.solve(base, max_iterations=max_iterations, marquardt=True)
@@ -196,7 +198,8 @@ def calibration(graph: G.Graph, cal: str, sol: G.Solution) -> dict:
     unknowns (the principal point moved, fy from the aspect, Brown-Conrady k1 and k2)."""
     c = copy.deepcopy(graph.camera_models[cal][2])
     if cal in sol.estimates:
-        c["focalPx"] = [float(v) for v in sol.estimates[cal]["focalPx"]]
+        key = G._scale_key(c)
+        c[key] = [float(v) for v in sol.estimates[cal][key]]
     e = sol.estimates.get(G.intrinsics_id(cal))
     if e is None:
         return c

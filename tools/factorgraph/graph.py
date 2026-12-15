@@ -624,8 +624,71 @@ def _intrinsics0(graph: Graph, cal: str) -> np.ndarray:
     return np.zeros(sum(INTRINSICS[n] for n in intrinsics_of(graph, cal)))
 
 
+def _scale_key(cal: dict) -> str:
+    """The calibration's number a free "focal length" scales: ``pixelsPerMetre`` for an orthographic camera (its
+    scale), ``focalPx`` for every other projection."""
+    return "pixelsPerMetre" if cal["projection"] == "orthographic" else "focalPx"
+
+
 def _focal0(graph: Graph, cid: str) -> float:
-    return float(graph.camera_models[cid][2]["focalPx"][0])
+    cal = graph.camera_models[cid][2]
+    return float(cal[_scale_key(cal)][0])
+
+
+def general_model(graph: Graph, cal: str, geo: str | None) -> bool:
+    """Whether a reprojection through ``cal`` and ``geo`` needs the full camera model (``tools/cameras/model``):
+    a projection other than the pinhole, distortion, or image operations other than crop and resize."""
+    c = graph.camera_models[cal][2]
+    if c["projection"] != "pinhole" or c["distortion"]["model"] != "none":
+        return True
+    ops = graph.camera_models[geo][2]["ops"] if geo in graph.camera_models else []
+    return any(op["op"] not in ("crop", "resize") for op in ops)
+
+
+_MODEL_CACHE: dict = {}
+
+
+def _sensor_to_working(graph: Graph, cal: str, geo: str | None) -> tuple:
+    from tools.cameras import model as cam_model
+
+    c = graph.camera_models[cal][2]
+    g = graph.camera_models[geo][2] if geo in graph.camera_models else {"ops": [], "sizePx": list(c["sensorPx"])}
+    A, size = np.eye(3), (int(c["sensorPx"][0]), int(c["sensorPx"][1]))
+    for op in g["ops"]:
+        M, size = cam_model.op_map(op, size)
+        A = M @ A
+    return A, size, g
+
+
+def _reprojection_model_fn(graph: Graph, cal: str, geo: str | None, uv, free: bool):
+    """A reprojection through the full camera model (fisheye, equirectangular, orthographic, distortion, turned,
+    mirrored or warped pictures), in the working picture's pixels; with ``free``, the calibration's focal length
+    (an orthographic camera's scale) is an unknown. A point the projection does not see is 2 focal lengths off; an
+    equirectangular picture's horizontal error is taken the short way round its seam."""
+    from tools.cameras import model as cam_model
+
+    c0 = graph.camera_models[cal][2]
+    key = _scale_key(c0)
+    f0 = np.asarray(c0[key], float)
+    A, size, g = _sensor_to_working(graph, cal, geo)
+    uv = np.asarray(uv, float)
+
+    def err(vals):
+        (R, t), p = vals[0], vals[1]
+        c = dict(c0)
+        if free:
+            c[key] = (f0 * float(vals[2][0]) / f0[0]).tolist()
+        cam = cam_model.Camera({"calibration": c, "imageGeometry": g}, A, size, np.asarray(R, float),
+                               np.asarray(t, float))
+        pred, seen = cam.project(np.asarray(p, float))
+        if not seen[0]:
+            return np.full(2, 2.0 * float(np.asarray(c[key])[0]) * (1.0 if key == "focalPx" else 100.0))
+        e = pred[0] - uv
+        if c0["projection"] == "equirectangular":     # 360 degrees across: the seam is no edge
+            turn = 2.0 * np.pi * float(c["focalPx"][0]) * float(A[0, 0])
+            e[0] = (e[0] + 0.5 * turn) % turn - 0.5 * turn
+        return e
+    return numeric_factor(err, ("camera_pose", "vec") + (("vec",) if free else ()))
 
 
 def _reprojection_free_fn(K, uv, fx0: float):
@@ -686,6 +749,13 @@ def built(graph: Graph, f: Factor, free) -> tuple:
     """A factor's error function and the nodes it reads, with a free calibration's focal length (and its stage 3
     unknowns) added."""
     cal = (f.camera or {}).get("calibration")
+    if f.type == "reprojection" and cal in graph.camera_models and (
+            f.K is None or general_model(graph, cal, f.camera.get("imageGeometry"))):
+        if intrinsics_of(graph, cal):
+            raise ValueError(f"calibration {cal}: stage 3's unknowns are for a pinhole; a "
+                             f"{graph.camera_models[cal][2]['projection']} keeps its stated numbers")
+        fn = _reprojection_model_fn(graph, cal, f.camera.get("imageGeometry"), f.measurement, cal in free)
+        return fn, [*f.nodes, cal] if cal in free else list(f.nodes)
     if cal in free:
         if f.type != "reprojection":
             raise ValueError(f"factor {f.id}: a {f.type} through calibration {cal}, whose focal length is free: only "
@@ -859,9 +929,10 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False,
                                             f"the regularisers are not counted: {e}")
     estimates, covariance, pids, point_joint = estimates_and_covariance(graph, vals, C, offs)
     for c in free:
-        fx0, fy0 = (float(v) for v in graph.camera_models[c][2]["focalPx"])
+        key = _scale_key(graph.camera_models[c][2])
+        fx0, fy0 = (float(v) for v in graph.camera_models[c][2][key])
         fv = float(vals[c][0])
-        estimates[c] = {"v": np.array([fv]), "focalPx": np.array([fv, fv * fy0 / fx0])}
+        estimates[c] = {"v": np.array([fv]), key: np.array([fv, fv * fy0 / fx0])}
         if C is not None:
             a, b = offs[c]
             covariance[c] = C[a:b, a:b]
