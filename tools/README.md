@@ -681,6 +681,69 @@ Test: `test_tools_factorgraph_staged.py` (the contracts' fixtures and gaps, each
 weighs little, line of sight cut and shaded, GPano angles, a viewer's frame solved from its saved cameras, a focal
 length 8 % off found in a deep scene, a solve per hypothesis).
 
+### Stage 1 and the answer: paths, candidates, hypotheses, the four outcomes
+
+`tools/factorgraph/alignment.py` decides what to solve and reads the answers. Every solve is `graph.solve`.
+
+```python
+path = alignment.focal_path(graph, "cam")                       # stage 1 for a pinhole: the fit along log f
+out = alignment.align(graph, round="round-3", solve_version=7, previous=old_records)
+out.solutions["cam"]        # a cameras 1.1 solution, validated: status, candidates, path, prior sensitivity
+solution.append_hypotheses(survey / "hypotheses.json", out.records)
+```
+
+- **Path:**
+  - Each sample pins the focal length with a tight `focal_prior`. The evidence's own focal priors are left out, since
+    EXIF shades a path and never cuts it; they become the path's `likely` stretches.
+  - Steps are 1 % in f, each starting from the last sample's answer.
+  - It starts at FOV 5–100° and widens while the fit is still significant.
+  - The path ends:
+    - at `evidence`, where the fit is half the 99.9 % chi-square quantile (one degree of freedom) above its minimum;
+    - at `computational`, at FOV 0.1° or 170°, or at 1000× the scene's size;
+    - at `infinite` with an `orthographic` asymptote, when the fit stays flat over a doubling of f and the distance
+      doubles with it.
+- **Hypotheses:**
+  - Every assignment of the choices that `when` factors name is solved whole.
+  - The log mass is log prior − cost − Σ log σ of its own factors + ½ log det C, a Laplace approximation over the
+    observed directions. A region prior is flat inside its region, so the masses compare only between hypotheses that
+    leave as many directions free; otherwise the weight is null and `support` (the cost difference) decides.
+  - A hypothesis below 1/1000 of the best, or past 32, is `dormant`. One whose cameras agree with an active one's
+    within their sigmas is `merged` into it.
+  - An id is a hash of the assignment and its `when` factors, so a hypothesis that comes back keeps its id. Its
+    earlier records are its history.
+- **Candidates:**
+  - A candidate is a `path` when its focal length's 95 % interval along the path is wider than log 1.1 or the path
+    does not end by evidence. Otherwise it is a `point`, or a `region` when free directions remain.
+  - Free and observable directions come from the camera's marginal information in rad, m and log f, against the
+    bounds 0.1 rad, 10 % of the scene and log 1.1.
+  - Each deciding prior (`focal_prior`, `place_region`, `rotation_prior`, `stated_pose`, `heading_prior`) is
+    re-solved without, and reported as `small`, `changed` or `unbounded`.
+- **Outcome**, checked in this order:
+  - `non-converged`: the solver's cap, a computational path end, or the hypothesis cap;
+  - `inconsistent`: the best hypothesis's chi-square above its 99.9 % quantile, naming the largest standardised
+    residuals;
+  - `converged-point`: one point candidate with at least 95 % of the weight;
+  - otherwise `converged-set`.
+
+Not yet built:
+
+- a path split by a jump in the pose;
+- fisheye and orthographic searches;
+- the `split` sensitivity.
+
+`line_of_sight` is slow under LM, since its error is not smooth: a camera escaping a cut crawls. Cap the iterations
+when a hypothesis only needs to fall away.
+
+Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
+
+- a deep scene's point;
+- a flat scene's path;
+- a head-on facade's infinite end;
+- inconsistent and non-converged;
+- coupled cameras giving two joint hypotheses, not four;
+- a dormant deck coming back with its id;
+- two readings merged.
+
 ### A cloud as few honest samples
 
 `tools/survey/cloud.py`: `read_ply`, then `surface_samples(points, cell_m=...)` gives one row per plan cell: the

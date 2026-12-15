@@ -1,0 +1,645 @@
+"""The staged alignment's stage 1 and its answer: paths over the focal length, candidates, hypotheses and the four
+outcomes (spec "Camera models and staged alignment", stage 1, "Convergence", "Results are sets of candidates").
+
+    path = alignment.focal_path(graph, "cam", assignment=None)     # stage 1: the fit along log f
+    out = alignment.align(graph, round="round-3", solve_version=7)  # every hypothesis, every camera
+    out.solutions["cam"]      # a cameras 1.1 ``solution`` (validated)
+    out.records               # hypothesis records for ``survey/hypotheses.json`` (``solution.append_hypotheses``)
+
+Every solve is ``graph.solve`` (``lm.py``); this module only decides what to solve and reads the answers:
+
+- **The path** pins the camera's focal length at each sample (a ``focal_prior`` a ten-thousandth of it wide) with
+  the evidence's own focal priors left out, since EXIF shades a path and never cuts it. Each sample starts from the
+  last one's answer. The path ends where the fit falls off (an evidence end), at a stated bound (a computational end),
+  or where the fit no longer changes and the distance grows with f (an infinite end, with an orthographic
+  asymptote).
+- **A hypothesis** is one assignment of the choices that ``when`` factors name; each is solved whole. Its log mass is
+  ``log prior - cost - sum(log sigma) of its own factors' rows + 0.5 log det C`` (Laplace; the constants every
+  hypothesis shares are left out). Below 1/1000 of the best, or past ``HYPOTHESIS_CAP``, it is dormant; two that agree
+  within their sigmas are merged.
+- **A candidate** is a camera's share of an active hypothesis: a path when its focal length's 95 % interval along
+  the path is wider than ``log 1.1`` or the path does not end by evidence, else a point (or a region when other
+  directions stay free). Its free and observable directions come from the camera's marginal information, in natural
+  units (rad, m, log f), against the stated bounds.
+
+What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, fisheye and
+orthographic searches, and the ``split`` outcome of a prior's sensitivity.
+"""
+
+from __future__ import annotations
+
+import copy
+import itertools
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.stats import chi2 as CHI2
+
+from tools.cameras import solution as SOL
+from tools.factorgraph import graph as G
+from tools.factorgraph import lm
+
+#: a sample's step along log f (spec: at most 1 % in f)
+PATH_STEP = 0.01
+#: the starting field of view of a pinhole's search, degrees (not limits: the search widens past them)
+FOV_START = (5.0, 100.0)
+#: the computational bounds: the narrowest and widest field of view searched, and the farthest distance in scenes
+FOV_LIMIT = (0.1, 170.0)
+DISTANCE_LIMIT = 1000.0
+#: the profile's 95 % interval: half the chi-square quantile of one degree of freedom
+PROFILE_95 = 0.5 * 3.841458820694124
+#: a path ends by evidence where the fit is this far above its minimum (half the 99.9 % quantile of one dof)
+PATH_END = 0.5 * 10.827566170662733
+#: the pin's width, relative to the focal length it holds
+PIN = 1e-4
+#: free when the 95 % interval is wider than: 0.1 rad, this share of the scene, log 1.1
+BOUND_ROT, BOUND_SCENE, BOUND_LOGF = 0.1, 0.1, math.log(1.1)
+#: active hypotheses per solve, and the share of the best's weight below which one is dormant
+HYPOTHESIS_CAP = 32
+DORMANT = 1e-3
+#: priors re-solved without (spec "What the priors decided")
+DECIDING = ("focal_prior", "place_region", "rotation_prior", "stated_pose", "heading_prior")
+#: the parameters of a candidate, in natural units
+PARAMETERS = ["rot.x", "rot.y", "rot.z", "centre.x", "centre.y", "centre.z"]
+
+
+# -- what a camera is seen through ---------------------------------------------------------------------------------
+
+def camera_model(graph: G.Graph, cam: str) -> tuple[str | None, str | None, list | None]:
+    """The calibration and image geometry a camera's reprojections name, and their K: ``(cal, geo, K)``.
+    ``(None, None, K)`` for a 1.0 graph whose reprojections carry K alone; all None for a camera seen by none."""
+    for f in graph.factors:
+        if f.type == "reprojection" and f.nodes[0] == cam:
+            cm = f.camera or {}
+            return cm.get("calibration"), cm.get("imageGeometry"), f.K
+    return None, None, None
+
+
+def scene_size(graph: G.Graph, cam: str) -> float:
+    """The size of what a camera sees: the diagonal of its reprojected points' box (10 m when it sees none)."""
+    ids = {f.nodes[1] for f in graph.factors if f.type == "reprojection" and f.nodes[0] == cam}
+    pts = [G.node_value(graph.nodes[i]) for i in ids if i in graph.nodes]
+    if len(pts) < 2:
+        return 10.0
+    P = np.asarray(pts, float)
+    return float(max(np.linalg.norm(P.max(0) - P.min(0)), 1e-3))
+
+
+def _fov_focal(width: float, fov_deg: float) -> float:
+    return 0.5 * width / math.tan(math.radians(fov_deg) / 2)
+
+
+# -- stage 1: the path ---------------------------------------------------------------------------------------------
+
+@dataclass
+class Path:
+    cal: str
+    samples: list           # [{"focalPx", "R", "centreM", "cost", "converged"}], by focal length
+    ends: list              # two pathEnd dicts: the short and the long end
+    best: int               # the sample with the least cost
+    interval: tuple         # the focal lengths whose fit is within PROFILE_95 of the best
+    likely: list = field(default_factory=list)
+
+    @property
+    def bounded(self) -> bool:
+        return all(e["kind"] == "evidence" for e in self.ends)
+
+    @property
+    def log_width(self) -> float:
+        return math.log(self.interval[1] / self.interval[0])
+
+    def doc(self) -> dict:
+        d = {"samples": [{k: s[k] for k in ("focalPx", "R", "centreM", "cost")} for s in self.samples],
+             "ends": self.ends}
+        if self.likely:
+            d["likely"] = self.likely
+        return d
+
+
+def _set_start(g: G.Graph, sol: G.Solution) -> None:
+    for nid, est in sol.estimates.items():
+        if nid in g.nodes:
+            g.nodes[nid].value = {k: np.asarray(v).tolist() for k, v in est.items()}
+        elif nid in g.camera_models:
+            g.focal_start[nid] = float(est["v"][0])
+
+
+def focal_path(graph: G.Graph, cam: str, *, assignment: dict | None = None, step: float = PATH_STEP,
+               fov_start: tuple = FOV_START, size: float | None = None, max_iterations: int = 100,
+               start: G.Solution | None = None) -> Path:
+    """Stage 1 for a pinhole camera: its pose at each focal length along log f, the fit at each, and how the path
+    ends. Starts at ``start``'s focal length (default the calibration's stated one) and walks both ways."""
+    cal, _, _ = camera_model(graph, cam)
+    if cal is None:
+        raise ValueError(f"{cam}: no reprojection through a camera model; a path needs its calibration")
+    model = graph.camera_models[cal][2]
+    if model["projection"] != "pinhole":
+        raise ValueError(f"{cal}: a {model['projection']} search is not built yet (pinhole only)")
+    width = float(model["sensorPx"][0])
+    size = size or scene_size(graph, cam)
+    centre = _scene_centre(graph, cam)
+    g = copy.deepcopy(graph)
+    lens = [f for f in g.factors if f.type == "focal_prior" and f.nodes[0] == cal]
+    g.factors = [f for f in g.factors if not (f.type == "focal_prior" and f.nodes[0] == cal)]
+    pin = G.Factor("path/pin", "focal_prior", [cal], 1.0, 1.0, "the path's focal length", kind="prior")
+    g.factors.append(pin)
+    f_lo, f_hi = _fov_focal(width, fov_start[1]), _fov_focal(width, fov_start[0])
+    f_min, f_max = _fov_focal(width, FOV_LIMIT[1]), _fov_focal(width, FOV_LIMIT[0])
+    f0 = float(start.estimates[cal]["v"][0]) if start is not None and cal in start.estimates else float(model["focalPx"][0])
+    f0 = min(max(f0, f_lo), f_hi)
+    if start is not None:
+        _set_start(g, start)
+
+    def at(f: float) -> dict:
+        pin.measurement, pin.sigma = f, PIN * f
+        g.focal_start[cal] = f
+        sol = G.solve(g, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+        _set_start(g, sol)
+        est = sol.estimates[cam]
+        return {"focalPx": f, "R": est["R"].tolist(), "centreM": est["c"].tolist(),
+                "cost": max(float(sol.cost), 0.0), "converged": bool(sol.converged),
+                "distance": float(np.linalg.norm(est["c"] - centre))}
+
+    first = at(f0)
+    snapshot = {n: copy.deepcopy(v.value) for n, v in g.nodes.items()}, dict(g.focal_start)
+    walks = {}
+    for sign in (+1, -1):
+        g_nodes, g_focal = snapshot
+        for n, v in g_nodes.items():
+            g.nodes[n].value = copy.deepcopy(v)
+        g.focal_start.update(g_focal)
+        out, f, best = [first], f0, first["cost"]
+        end = None
+        while end is None:
+            f = f * (1 + step) if sign > 0 else f / (1 + step)
+            s = at(f)
+            out.append(s)
+            best = min(best, s["cost"])
+            inside = f_lo <= f <= f_hi
+            if s["cost"] - best > PATH_END and (not inside or s["cost"] - best > 10 * PATH_END):
+                end = {"kind": "evidence", "focalPx": f}
+            elif sign > 0 and (f >= f_max or s["distance"] > DISTANCE_LIMIT * size):
+                end = {"kind": "computational", "focalPx": f}
+            elif sign < 0 and f <= f_min:
+                end = {"kind": "computational", "focalPx": f}
+            elif sign > 0 and _asymptote(out):
+                end = {"kind": "infinite", "focalPx": None, "asymptote": "orthographic"}
+        walks[sign] = (out, end)
+    samples = list(reversed(walks[-1][0][1:])) + walks[+1][0]
+    costs = np.array([s["cost"] for s in samples])
+    b = int(np.argmin(costs))
+    near = [s["focalPx"] for s, c in zip(samples, costs) if c - costs[b] <= PROFILE_95]
+    likely = []
+    for lf in lens:
+        lo, hi = lf.measurement - 2 * lf.sigma, lf.measurement + 2 * lf.sigma
+        likely.append({"focalPx": [max(lo, 1e-6), hi], "from": lf.source, "sigma": float(lf.sigma)})
+    return Path(cal, samples, [walks[-1][1], walks[+1][1]], b, (min(near), max(near)), likely)
+
+
+def _scene_centre(graph: G.Graph, cam: str) -> np.ndarray:
+    ids = {f.nodes[1] for f in graph.factors if f.type == "reprojection" and f.nodes[0] == cam}
+    pts = [G.node_value(graph.nodes[i]) for i in ids if i in graph.nodes]
+    return np.mean(np.asarray(pts, float), axis=0) if pts else np.zeros(3)
+
+
+def _asymptote(samples: list) -> bool:
+    """The fit has stopped changing over the last doubling of f, and the distance has doubled with it."""
+    last = samples[-1]
+    half = [s for s in samples if s["focalPx"] <= last["focalPx"] / 2]
+    if not half:
+        return False
+    h = half[-1]
+    ratio = last["distance"] / max(h["distance"], 1e-12)
+    flat = abs(last["cost"] - h["cost"]) < 0.01 * PROFILE_95
+    return flat and 1.8 < ratio * h["focalPx"] / last["focalPx"] * 2 < 2.2
+
+
+# -- a camera's directions -----------------------------------------------------------------------------------------
+
+def _values(p: G.Problem, sol: G.Solution) -> list:
+    out = []
+    for nid, kind in zip(p.ids, p.kinds):
+        est = sol.estimates[nid]
+        if kind == "pose":
+            out.append((np.asarray(est["R"], float), np.asarray(est["c"], float)))
+        elif "p" in est:
+            out.append(np.asarray(est["p"], float))
+        else:
+            out.append(np.asarray(est["v"], float))
+    return out
+
+
+def marginal_information(graph: G.Graph, sol: G.Solution, cam: str, *, assignment=None, leave_out=()) -> tuple:
+    """The camera's information (with its free calibration's focal length, as log f) from the evidence, the rest of
+    the unknowns marginalised: ``(H, parameters)`` in natural units (project-frame rotation, metres, log f).
+    ``leave_out``: factor ids not counted (a regulariser never is)."""
+    p = G.problem(graph, assignment)
+    keep = [i for i, f in enumerate(p.active) if f.kind != "regulariser" and f.id not in leave_out]
+    H, o = lm.information(p.kinds, _values(p, sol), [p.factors[i] for i in keep])
+    H = H.toarray() if hasattr(H, "toarray") else np.asarray(H, float)
+    pos = {nid: i for i, nid in enumerate(p.ids)}
+    cal, _, _ = camera_model(graph, cam)
+    ids = [cam] + ([cal] if cal in p.free else [])
+    idx = np.concatenate([np.arange(o[pos[n]], o[pos[n] + 1]) for n in ids])
+    rest = np.setdiff1d(np.arange(H.shape[0]), idx)
+    Hm = H[np.ix_(idx, idx)]
+    if rest.size:
+        Hm = Hm - H[np.ix_(idx, rest)] @ np.linalg.pinv(H[np.ix_(rest, rest)], hermitian=True) @ H[np.ix_(rest, idx)]
+    R = np.asarray(sol.estimates[cam]["R"], float)
+    J = np.zeros((len(idx), len(idx)))          # tangent -> natural
+    J[:3, :3], J[3:6, 3:6] = R, R
+    if len(ids) == 2:
+        J[6, 6] = 1.0 / float(sol.estimates[cal]["v"][0])
+    Ji = np.linalg.inv(J)
+    Hn = Ji.T @ Hm @ Ji
+    return 0.5 * (Hn + Hn.T), PARAMETERS + (["logFocal"] if len(ids) == 2 else [])
+
+
+def directions(H: np.ndarray, size: float) -> tuple[list, list, np.ndarray | None]:
+    """Observable and free directions of a natural-unit information ``H`` against the stated bounds, and the
+    covariance when every direction is observed."""
+    n = H.shape[0]
+    D = np.array([BOUND_ROT] * 3 + [BOUND_SCENE * size] * 3 + [BOUND_LOGF] * (n - 6))
+    Hs = D[:, None] * H * D[None, :]
+    mu, U = np.linalg.eigh(Hs)
+    top = max(float(mu.max()), 1e-300)
+    observable, free = [], []
+    for m, u in zip(mu, U.T):
+        v = D * u
+        norm = float(np.linalg.norm(v))
+        vec = (v / norm).tolist()
+        if m <= 1e-10 * top or m <= 1e-14:
+            free.append({"vector": vec, "range": None})
+            continue
+        sigma = norm / math.sqrt(m)
+        if 1.96 / math.sqrt(m) > 1.0:
+            free.append({"vector": vec, "sigma": sigma, "range": [-1.96 * sigma, 1.96 * sigma]})
+        else:
+            observable.append({"vector": vec, "sigma": sigma})
+    C = None
+    if not any(d["range"] is None for d in free):
+        try:
+            C = np.linalg.inv(H)
+        except np.linalg.LinAlgError:
+            C = None
+    return observable, free, C
+
+
+def _centre_sigma(H: np.ndarray) -> float | None:
+    try:
+        C = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return None
+    ev = np.linalg.eigvalsh(0.5 * (C[3:6, 3:6] + C[3:6, 3:6].T))
+    if not np.all(np.isfinite(ev)) or ev.min() < -1e-9 * max(abs(ev.max()), 1.0):
+        return None
+    return float(math.sqrt(max(ev.max(), 0.0)))
+
+
+# -- hypotheses ----------------------------------------------------------------------------------------------------
+
+@dataclass
+class Hypothesis:
+    id: str
+    assignment: dict
+    refs: list                      # the when-factors active under it: the evidence that defines it
+    solution: G.Solution
+    log_mass: float
+    nullity: int = 0
+    weight: float | None = None
+    support: float = 0.0
+    status: str = "active"
+    reason: str | None = None
+    into: str | None = None
+
+
+def assignments(graph: G.Graph) -> list[dict]:
+    """Every assignment of the choices the ``when`` factors name (one empty assignment when none do)."""
+    used = sorted({c for f in graph.factors for c in (f.when or {})})
+    for c in used:
+        if c not in graph.choices:
+            raise ValueError(f"a factor holds under choice {c!r}, which the graph does not hold")
+    values = [[v["id"] for v in graph.choices[c][1]["values"]] for c in used]
+    return [dict(zip(used, combo)) for combo in itertools.product(*values)] if used else [{}]
+
+
+def _prior(graph: G.Graph, a: dict) -> float:
+    lp = 0.0
+    for c, v in a.items():
+        lp += math.log(next(x["prior"] for x in graph.choices[c][1]["values"] if x["id"] == v))
+    return lp
+
+
+def _information(graph: G.Graph, a: dict, sol: G.Solution) -> np.ndarray:
+    p = G.problem(graph, a or None)
+    keep = [lf for lf, f in zip(p.factors, p.active) if f.kind != "regulariser"]
+    H, _ = lm.information(p.kinds, _values(p, sol), keep)
+    return H.toarray() if hasattr(H, "toarray") else np.asarray(H, float)
+
+
+def _log_mass(graph: G.Graph, a: dict, sol: G.Solution) -> tuple[float, int]:
+    """The hypothesis's log mass (Laplace), and how many directions its evidence leaves free. A region prior is
+    flat inside its region, so a camera placed only by regions has free directions; the determinant is then taken
+    over the observed ones (masses compare only between hypotheses with as many free directions)."""
+    ev = np.linalg.eigvalsh(_information(graph, a, sol))
+    top = max(float(ev.max()), 1e-300)
+    seen = ev[ev > 1e-9 * top]
+    norm = 0.0
+    for f in G.active_factors(graph, a or None):
+        if f.when:
+            sig = np.broadcast_to(np.asarray(G.row_sigma(f), float), (G._dim(f),))
+            norm += float(np.log(sig).sum())
+    return _prior(graph, a) - float(sol.cost) - norm - 0.5 * float(np.log(seen).sum()), int(ev.size - seen.size)
+
+
+def _agree(graph: G.Graph, x: Hypothesis, y: Hypothesis) -> bool:
+    """Two hypotheses whose cameras (and free focal lengths) agree within their sigmas."""
+    for nid, node in graph.nodes.items():
+        if node.type != "camera_pose":
+            continue
+        cx, cy = x.solution.covariance.get(nid), y.solution.covariance.get(nid)
+        if cx is None or cy is None:
+            return False
+        sig_c = max(math.sqrt(max(np.linalg.eigvalsh(c[3:, 3:]).max(), 0.0)) for c in (cx, cy))
+        sig_r = max(math.sqrt(max(np.linalg.eigvalsh(c[:3, :3]).max(), 0.0)) for c in (cx, cy))
+        ex, ey = x.solution.estimates[nid], y.solution.estimates[nid]
+        if np.linalg.norm(ex["c"] - ey["c"]) > max(sig_c, 1e-9):
+            return False
+        if np.linalg.norm(lm.so3_log(ex["R"].T @ ey["R"])) > max(sig_r, 1e-12):
+            return False
+    for cid in x.solution.estimates:
+        if cid in graph.camera_models and cid in y.solution.estimates:
+            fx, fy = float(x.solution.estimates[cid]["v"][0]), float(y.solution.estimates[cid]["v"][0])
+            s = max(math.sqrt(float(x.solution.covariance.get(cid, np.zeros((1, 1)))[0, 0])),
+                    math.sqrt(float(y.solution.covariance.get(cid, np.zeros((1, 1)))[0, 0])))
+            if abs(fx - fy) > max(s, 1e-9):
+                return False
+    return True
+
+
+def solve_hypotheses(graph: G.Graph, *, max_iterations: int = 200, cap: int = HYPOTHESIS_CAP) -> list[Hypothesis]:
+    """Each assignment solved whole, weighed, and given its status (active, dormant, merged)."""
+    hs = []
+    for a in assignments(graph):
+        sol = G.solve(graph, max_iterations=max_iterations, marquardt=True, assignment=a or None)
+        refs = sorted(f.id for f in G.active_factors(graph, a or None) if f.when)
+        mass, nullity = _log_mass(graph, a, sol)
+        hs.append(Hypothesis(SOL.hypothesis_id(a, refs), a, refs, sol, mass, nullity))
+    # masses compare between hypotheses leaving as many directions free; which those are is judged among the ones
+    # the fit alone does not already turn away
+    fit = [_prior(graph, h.assignment) - float(h.solution.cost) for h in hs]
+    standing = [h for h, s in zip(hs, fit) if s - max(fit) >= math.log(DORMANT)]
+    comparable = len({h.nullity for h in standing}) == 1
+    score = [h.log_mass if comparable and h.nullity == standing[0].nullity else s for h, s in zip(hs, fit)]
+    if comparable:
+        best = max(s for h, s in zip(hs, score) if h.nullity == standing[0].nullity)
+        z = sum(math.exp(s - best) for h, s in zip(hs, score) if h.nullity == standing[0].nullity)
+        for h, s in zip(hs, score):
+            h.weight = math.exp(s - best) / z if h.nullity == standing[0].nullity else None
+            h.support = min(s - best, 0.0) if h.nullity == standing[0].nullity else min(s - max(fit), 0.0)
+    else:
+        for h, s in zip(hs, fit):
+            h.support = min(s - max(fit), 0.0)
+    order = sorted(range(len(hs)), key=lambda i: (-hs[i].support, hs[i].id))
+    active = []
+    for rank, i in enumerate(order):
+        h = hs[i]
+        if h.support < math.log(DORMANT):
+            h.status, h.reason = "dormant", (f"its support {h.support:.3g} is below 1/1000 of the best's "
+                                             f"(log {math.log(DORMANT):.3g})")
+            continue
+        twin = next((k for k in active if _agree(graph, k, h)), None)
+        if twin is not None:
+            h.status, h.into = "merged", twin.id
+            h.reason = f"its cameras agree with {twin.id}'s within their sigmas"
+            if twin.weight is not None and h.weight is not None:
+                twin.weight = min(twin.weight + h.weight, 1.0)
+            continue
+        if len(active) >= cap:
+            h.status, h.reason = "dormant", f"beyond the cap of {cap} active hypotheses"
+            continue
+        active.append(h)
+    return hs
+
+
+# -- candidates, solutions -----------------------------------------------------------------------------------------
+
+def _rows_for(graph: G.Graph, cam: str, cal: str | None, a: dict) -> tuple[list, list]:
+    """The factors that kept a candidate (on the camera or its calibration, under ``a``), and those of other
+    assignments that turned the others away."""
+    on = {cam} | ({cal} if cal else set())
+    kept = [f.id for f in G.active_factors(graph, a or None) if on & set(f.nodes)]
+    away = [f.id for f in graph.factors if f.when and on & set(f.nodes) and f.id not in kept]
+    return kept, away
+
+
+def prior_sensitivity(graph: G.Graph, cam: str, h: Hypothesis, size: float, *, max_iterations: int = 200) -> list:
+    """Per deciding prior on the camera or its calibration: the camera solved again without it."""
+    cal, _, _ = camera_model(graph, cam)
+    on = {cam} | ({cal} if cal else set())
+    Hw, _ = marginal_information(graph, h.solution, cam, assignment=h.assignment or None)
+    s_with = _centre_sigma(Hw)
+    out = []
+    for f in G.active_factors(graph, h.assignment or None):
+        if f.type not in DECIDING or not (on & set(f.nodes)):
+            continue
+        g = copy.deepcopy(graph)
+        next(x for x in g.factors if x.id == f.id).enabled = False
+        if f.type == "focal_prior":
+            g.free_focal.add(f.nodes[0])        # without its prior the focal length stays an unknown, not fixed
+        _set_start(g, h.solution)
+        try:
+            sol = G.solve(g, max_iterations=max_iterations, marquardt=True, assignment=h.assignment or None)
+            Hn, _ = marginal_information(g, sol, cam, assignment=h.assignment or None) if cam in sol.estimates else (None, None)
+        except ValueError:
+            sol, Hn = None, None
+        s_without = _centre_sigma(Hn) if Hn is not None else None
+        rec = {"prior": f.id, "sigmaWithM": s_with if s_with is not None else 0.0}
+        if sol is None or s_without is None or s_without > DISTANCE_LIMIT * size:
+            rec.update(outcome="unbounded", centreShiftM=None, sigmaWithoutM=None,
+                       about=f"without {f.id} the camera is not determined: {f.id} decided it")
+        else:
+            shift = float(np.linalg.norm(sol.estimates[cam]["c"] - h.solution.estimates[cam]["c"]))
+            base = max(s_with or 0.0, 1e-9)
+            # the prior decided when the data alone are much less sure, or put the camera elsewhere
+            big = s_without > 1.5 * base or shift > 2 * max(s_without, 1e-9)
+            rec.update(outcome="changed" if big else "small", centreShiftM=shift, sigmaWithoutM=s_without,
+                       about=(f"without {f.id} the centre moves {shift:.3g} m and its sigma goes from "
+                              f"{base:.3g} m to {s_without:.3g} m"))
+        out.append(rec)
+    return out
+
+
+def _calibration(graph: G.Graph, cam: str, sol: G.Solution) -> tuple[dict, dict]:
+    cal, geo, K = camera_model(graph, cam)
+    if cal is not None:
+        c = copy.deepcopy(graph.camera_models[cal][2])
+        if cal in sol.estimates:
+            c["focalPx"] = [float(v) for v in sol.estimates[cal]["focalPx"]]
+        ig = copy.deepcopy(graph.camera_models[geo][2]) if geo in graph.camera_models else {
+            "ops": [], "sizePx": list(c["sensorPx"])}
+        return c, ig
+    K = np.asarray(K, float)
+    size = [int(round(2 * K[0, 2])), int(round(2 * K[1, 2]))]
+    return ({"id": cam, "projection": "pinhole", "sensorPx": size, "principalPx": [float(K[0, 2]), float(K[1, 2])],
+             "distortion": {"model": "none", "coeffs": []}, "focalPx": [float(K[0, 0]), float(K[1, 1])]},
+            {"ops": [], "sizePx": size})
+
+
+def _pose(sol: G.Solution, cam: str) -> dict:
+    e = sol.estimates[cam]
+    return {"frame": {"kind": "project"}, "R": np.asarray(e["R"], float).tolist(),
+            "centreM": np.asarray(e["c"], float).tolist()}
+
+
+def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = None, path: bool = True,
+              max_iterations: int = 200) -> tuple[dict, Path | None]:
+    """A camera's share of a hypothesis, as a cameras 1.1 ``candidate``, and its path when one was walked."""
+    size = size or scene_size(graph, cam)
+    cal, _, _ = camera_model(graph, cam)
+    walk = None
+    if path and cal is not None and graph.camera_models[cal][2]["projection"] == "pinhole":
+        walk = focal_path(graph, cam, assignment=h.assignment or None, size=size, max_iterations=max_iterations,
+                          start=h.solution if cal in h.solution.estimates else None)
+    free_cal = cal in h.solution.estimates
+    lens = [f.id for f in graph.factors if f.type == "focal_prior" and cal and f.nodes[0] == cal]
+    on_path = walk is not None and (not walk.bounded or walk.log_width > 2 * BOUND_LOGF)
+    if on_path and free_cal:
+        H, params = marginal_information(graph, h.solution, cam, assignment=h.assignment or None, leave_out=lens)
+    else:
+        H, params = marginal_information(graph, h.solution, cam, assignment=h.assignment or None)
+    observable, free, C = directions(H, size)
+    if on_path and walk is not None and not free_cal:
+        params = params + ["logFocal"]          # the path walked a focal length the solve held fixed
+        observable = [{**d, "vector": d["vector"] + [0.0]} for d in observable]
+        free = [{**d, "vector": d["vector"] + [0.0]} for d in free] + [{"vector": [0.0] * 6 + [1.0], "range": None}]
+        C = None
+    rep = "path" if on_path else ("region" if free else "point")
+    kept, away = _rows_for(graph, cam, cal, h.assignment)
+    c = {"id": SOL.candidate_id(rep, [*kept, f"camera:{cam}", h.id]), "hypotheses": [h.id], "representation": rep,
+         "pose": _pose(h.solution, cam), "parameters": params, "observable": observable, "free": free,
+         "cameraModel": {"calibration": _calibration(graph, cam, h.solution)[0],
+                         "imageGeometry": _calibration(graph, cam, h.solution)[1], "kept": [], "tested": []},
+         "stage": 2 if any(f.type in ("place_region", "line_of_sight") and cam in f.nodes
+                           for f in G.active_factors(graph, h.assignment or None)) else 1 if walk else 0,
+         "evidence": {"kept": kept, "turnedAway": away},
+         "priorSensitivity": prior_sensitivity(graph, cam, h, size, max_iterations=max_iterations),
+         "weight": h.weight}
+    if h.weight is None:
+        c["weightReason"] = ("the hypotheses' masses cannot be compared: their evidence leaves different numbers of "
+                             "directions free")
+    if rep != "path" and C is not None:
+        c["covariance"] = C.tolist()
+    if rep == "point" and "covariance" not in c:
+        c["representation"] = "region"
+    if walk is not None and rep == "path":
+        c["path"] = walk.doc()
+    return c, walk
+
+
+@dataclass
+class Alignment:
+    hypotheses: list
+    records: list
+    solutions: dict
+    paths: dict
+
+
+def _chi2(sol: G.Solution) -> tuple[float, int] | None:
+    rows = [r for r in sol.residuals if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated")]
+    value = float(sum(r["chi2"] for r in rows))
+    if not sol.variance_factor:
+        return None
+    dof = int(round(value / sol.variance_factor))
+    return (value, dof) if dof >= 1 else None
+
+
+def _conflicts(sol: G.Solution) -> list:
+    rows = [r for r in sol.residuals if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated")]
+    z = sorted(((r["id"], math.sqrt(r["chi2"] / max(r["dof"], 1))) for r in rows), key=lambda x: -x[1])
+    big = [{"factor": i, "standardisedResidual": s} for i, s in z if s > 3.0]
+    return big[:10] or [{"factor": z[0][0], "standardisedResidual": z[0][1]}]
+
+
+def camera_status(graph: G.Graph, cam: str, active: list, cands: list, paths: list, hs: list, *,
+                  max_iterations: int) -> dict:
+    """The camera's outcome and, for the two that stop, where and why."""
+    best = active[0]
+    for h in active:
+        if not h.solution.converged:
+            kind = "iterations" if h.solution.iterations >= max_iterations else "no-descent"
+            return {"status": "non-converged", "stoppedAt": {"stage": 1, "why": f"{h.id}: {h.solution.message}"},
+                    "limit": {"kind": kind, "about": f"the solve under {h.id} stopped after "
+                                                    f"{h.solution.iterations} of {max_iterations} iterations"}}
+    for p in paths:
+        if p is not None and any(e["kind"] == "computational" for e in p.ends):
+            e = next(e for e in p.ends if e["kind"] == "computational")
+            return {"status": "non-converged", "stoppedAt": {"stage": 1, "why": "the path reached a stated bound"},
+                    "limit": {"kind": "search-bound", "about": f"the focal length search stopped at {e['focalPx']:.4g} px "
+                                                              "with the fit still significant"}}
+    capped = [h for h in hs if h.status == "dormant" and h.reason and h.reason.startswith("beyond the cap")]
+    if capped:
+        return {"status": "non-converged", "stoppedAt": {"stage": 2, "why": "too many hypotheses stay active"},
+                "limit": {"kind": "hypothesis-cap", "about": f"{len(capped)} hypotheses within the threshold were "
+                                                             f"left dormant by the cap of {HYPOTHESIS_CAP}"}}
+    c2 = _chi2(best.solution)
+    if c2 is not None:
+        value, dof = c2
+        q = float(CHI2.ppf(0.999, dof))
+        if value > q:
+            return {"status": "inconsistent",
+                    "stoppedAt": {"stage": max(c["stage"] for c in cands), "why": "the best hypothesis misfits "
+                                  "beyond its noise"},
+                    "chi2": {"value": value, "dof": dof, "quantile999": q}, "conflicts": _conflicts(best.solution)}
+    weights = [c["weight"] for c in cands]
+    top = cands[0]
+    alone = len(cands) == 1
+    held = alone or (top["weight"] is not None and top["weight"] >= SOL.POINT_WEIGHT)
+    if held and not top["free"] and top["representation"] == "point" and (alone or weights[0] is not None):
+        return {"status": "converged-point"}
+    return {"status": "converged-set"}
+
+
+def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | None = None,
+          path: bool = True, max_iterations: int = 200, previous: list | None = None,
+          cap: int = HYPOTHESIS_CAP) -> Alignment:
+    """Every hypothesis solved and weighed; every camera's candidates and outcome, as cameras 1.1 solutions; and the
+    hypothesis records to append (a record that comes back keeps its id; its earlier records are its history)."""
+    hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
+    active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
+    before = SOL.current(previous or [])
+    records = []
+    for h in hs:
+        ref = {"round": round, "solveVersion": solve_version, "hypothesis": h.id}
+        rec = {"id": h.id, "parents": list(before[h.id]["parents"]) if h.id in before else [],
+               "assignments": dict(h.assignment), "status": h.status, "weight": h.weight, "support": h.support,
+               "solveVersion": solve_version, "solutionRef": ref, "evidenceRefs": list(h.refs), "reason": h.reason}
+        if h.into:
+            rec["into"] = h.into
+        records.append(rec)
+    if cameras is None:
+        cameras = [n for n, node in graph.nodes.items() if node.type == "camera_pose"
+                   and camera_model(graph, n)[2] is not None]
+    solutions, paths = {}, {}
+    for cam in cameras:
+        size = scene_size(graph, cam)
+        cands, walks = [], []
+        for h in active:
+            c, w = candidate(graph, cam, h, size=size, path=path, max_iterations=max_iterations)
+            cands.append(c)
+            walks.append(w)
+        st = camera_status(graph, cam, active, cands, walks, hs, max_iterations=max_iterations)
+        calib, ig = _calibration(graph, cam, active[0].solution)
+        doc = {"version": "1.1", "picture": cam, **st,
+               "solutionRef": {"round": round, "solveVersion": solve_version, "hypothesis": active[0].id,
+                               "candidate": cands[0]["id"]},
+               "camera": {"version": "1.0", "calibration": calib, "imageGeometry": ig, "pose": cands[0]["pose"]},
+               "set": st["status"] != "converged-point", "candidates": cands}
+        doc = SOL._plain(doc)
+        errs = SOL.validate(doc)
+        if errs:
+            raise ValueError(f"{cam}: the solution breaks contract cameras 1.1:\n  " + "\n  ".join(errs[:10]))
+        solutions[cam] = doc
+        paths[cam] = walks[0]
+    return Alignment(hs, SOL._plain(records), solutions, paths)
