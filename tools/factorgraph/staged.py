@@ -14,6 +14,8 @@ Factor types registered here:
 - ``rotation_prior``: a camera's heading, pitch and roll (XMP GPano's angles of the view axis), in degrees.
 - ``stated_pose``: a camera stated whole in a viewer's frame, through a ``source_frame`` node (7 numbers, as a
   ``run_tie``: ``project = exp(s) R(w) p + t``).
+- ``scale_gauge``: a relative frame's unit, the distance between two cameras' centres (kind ``gauge``); added by
+  ``alignment.relative_scale`` when no evidence states a length.
 
 ``focal_prior`` (a camera calibration's focal length) is solved in ``graph.solve``: a calibration it names is a
 free unknown there, and the reprojections through that calibration follow it.
@@ -464,6 +466,13 @@ def _stated_pose_sigma(f):
     return np.array([rot] * 3 + [pos] * 3)
 
 
+def _scale_gauge_fn(f):
+    def err(vals):
+        (_, a), (_, b) = vals
+        return np.array([float(np.linalg.norm(np.asarray(b, float) - np.asarray(a, float))) - float(f.measurement)])
+    return G.numeric_factor(err, ("camera_pose", "camera_pose"))
+
+
 def register() -> None:
     """Add the staged alignment's types to the factor graph (safe to call again)."""
     G.register_node_type("source_frame", 7)
@@ -472,6 +481,7 @@ def register() -> None:
     G.register_factor_type("rotation_prior", _rotation_prior_fn,
                            lambda f: sum(a in f.measurement for a in ANGLES), default_kind="prior")
     G.register_factor_type("stated_pose", _stated_pose_fn, 6, sigma=_stated_pose_sigma)
+    G.register_factor_type("scale_gauge", _scale_gauge_fn, 1, default_kind="gauge")
 
 
 register()

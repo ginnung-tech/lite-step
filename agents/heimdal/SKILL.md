@@ -411,6 +411,9 @@ cropped, a far or flat view, a caption naming two decks: put what is unsure in t
     - `inconsistent`: some evidence is wrong; its `conflicts` name it.
     - `non-converged`: a limit was hit; its `limit` names it.
   - Each candidate's `priorSensitivity` says what decided it.
+  - Each solution's `scale` says what its distances are in. Photos with no project and no stated length come
+    back `unobservable`, in units of the baseline it names: say so, and quote no distance in metres until a length
+    (a tape, a marker's size, a control point) is in the graph.
 - Present the set as a set: a path is drawn as focal length against distance, never as one point.
 - Write `alignment.add_to_result(result, out, names=...)` (factortest-result 1.2).
 - Append `out.records` with `solution.append_hypotheses(survey/hypotheses.json, ...)`.

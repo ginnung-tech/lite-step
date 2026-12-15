@@ -310,13 +310,14 @@
       "additionalProperties": false,
       "required": ["version", "picture", "status", "solutionRef", "camera", "set", "candidates"],
       "properties": {
-        "version": {"const": "1.1"},
+        "version": {"enum": ["1.1", "1.2"]},
         "picture": {"type": "string", "minLength": 1},
         "status": {"enum": ["converged-point", "converged-set", "inconsistent", "non-converged"]},
         "solutionRef": {"$ref": "#/$defs/solutionRef"},
         "camera": {"$ref": "#/$defs/camera"},
         "set": {"type": "boolean"},
         "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+        "scale": {"$ref": "#/$defs/scale"},
         "stoppedAt": {
           "type": "object",
           "additionalProperties": false,
@@ -358,7 +359,23 @@
           "if": {"properties": {"status": {"const": "inconsistent"}}},
           "then": {"required": ["stoppedAt", "chi2", "conflicts"]}
         },
-        {"if": {"properties": {"status": {"const": "non-converged"}}}, "then": {"required": ["stoppedAt", "limit"]}}
+        {"if": {"properties": {"status": {"const": "non-converged"}}}, "then": {"required": ["stoppedAt", "limit"]}},
+        {"if": {"properties": {"version": {"const": "1.1"}}}, "then": {"not": {"required": ["scale"]}}},
+        {"if": {"properties": {"version": {"const": "1.2"}}}, "then": {"required": ["scale"]}}
+      ]
+    },
+    "scale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["metres", "unobservable"]},
+        "baseline": {"oneOf": [{"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 2, "maxItems": 2}, {"type": "null"}]},
+        "why": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "unobservable"}}}, "then": {"required": ["baseline", "why"]}},
+        {"if": {"properties": {"kind": {"const": "metres"}}}, "then": {"not": {"required": ["baseline"]}}}
       ]
     },
     "hypothesis": {

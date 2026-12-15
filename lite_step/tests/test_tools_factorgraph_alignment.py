@@ -1,9 +1,10 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1, 2, 20, 23, 27, 29, 31)."""
+alignment", tests 1, 2, 4 (its relative frame), 20, 23, 25, 27, 29, 31)."""
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -400,3 +401,72 @@ def test_evidence_added_one_piece_at_a_time_never_grows_the_set_and_keeps_the_tr
         sizes.append(size)
     assert all(b <= a + 1e-6 for a, b in zip(sizes, sizes[1:])), sizes
     assert sizes[2] < sizes[1] / 4 and sizes[3] < 6.0, sizes
+
+
+# -- the scale of a relative frame (test 25, and test 4's relative frame) -------------------------------------------
+
+def _relative(*, length: bool, centres=((0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (8.0, 1.0, 0.0)), start_scale=1.3):
+    """Photos with no project: tie points seen by three cameras, the first camera's pose fixed by a gauge, and at
+    most one stated length. Every start is the truth scaled by ``start_scale`` (a relative start is in no unit)."""
+    rng = np.random.default_rng(7)
+    pts = rng.uniform([-6, 25, -3], [14, 45, 6], (24, 3))
+    K = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
+    g = G.Graph()
+    for i, c in enumerate(centres):
+        R, c = _look(0.0), np.asarray(c, float)
+        g.add_node(G.Node(f"v{i}", "camera_pose", ["start"], {"R": R.tolist(), "c": (start_scale * c).tolist()}))
+        for j, p in enumerate(pts):
+            if i == 0:
+                g.add_node(G.Node(f"t{j}", "tie_point", ["start"], {"p": (start_scale * p).tolist()}))
+            uv, _ = G.project(K, R, c, p)
+            g.add_factor(G.Factor(f"r{i}-{j}", "reprojection", [f"v{i}", f"t{j}"], uv.tolist(), 0.5, "test", K=K))
+    g.add_factor(G.Factor("gauge/v0", "gauge_prior", ["v0"], {"R": _look(0.0).tolist(), "c": [0.0, 0.0, 0.0]}, 1e-6,
+                          "gauge: the first photo's pose"))
+    if length:
+        g.add_factor(G.Factor("tape", "length", ["t0", "t1"], float(np.linalg.norm(pts[0] - pts[1])), 1e-3,
+                              "a tape between two marks"))
+    return g, np.asarray(centres, float)
+
+
+def test_a_stated_length_puts_a_relative_frame_in_metres():
+    g, truth = _relative(length=True)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    sol = out.solutions["v2"]
+    assert SOL.validate(sol) == [] and sol["version"] == "1.2"
+    assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "relative"}
+    assert sol["camera"]["pose"]["centreM"] == pytest.approx(truth[2].tolist(), abs=1e-3)
+
+
+def test_removing_the_only_length_makes_the_scale_unobservable_and_publishes_no_metres():
+    """Test 25: the same photos without their one stated length. The scale says unobservable and names the baseline
+    that is the unit; the cameras are where the truth is in those units, not in metres."""
+    g, truth = _relative(length=False)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    unit = float(np.linalg.norm(truth[1] - truth[0]))
+    for cam, i in (("v1", 1), ("v2", 2)):
+        sol = out.solutions[cam]
+        assert SOL.validate(sol) == []
+        assert sol["scale"]["kind"] == "unobservable" and sol["scale"]["baseline"] == ["v0", "v1"]
+        assert "length" in sol["scale"]["why"]
+        assert {sol["camera"]["pose"]["frame"]["kind"]} | {c["pose"]["frame"]["kind"] for c in sol["candidates"]} \
+            == {"relative"}
+        assert sol["camera"]["pose"]["centreM"] == pytest.approx((truth[i] / unit).tolist(), abs=1e-4)
+        assert sol["status"] == "converged-point"       # in baseline units nothing is free
+    assert not any(f.type == "scale_gauge" for f in g.factors)     # the caller's graph is not changed
+    # the same solution claiming metres for an unobservable scale is refused by the reader
+    bad = copy.deepcopy(out.solutions["v2"])
+    for pose in (bad["camera"]["pose"], *(c["pose"] for c in bad["candidates"])):
+        pose["frame"] = {"kind": "project"}
+    assert any("relative frame" in e for e in SOL.validate(bad))
+
+
+def test_photos_from_one_place_have_no_clear_baseline_and_say_the_depths_are_unobservable():
+    g, _ = _relative(length=False, centres=((0.0, 0.0, 0.0), (0.001, 0.0, 0.0), (0.0, 0.002, 0.0)))
+    graph, scale, frame = A.relative_scale(g)
+    assert frame == "relative" and graph is g
+    assert scale["kind"] == "unobservable" and scale["baseline"] is None and "depths" in scale["why"]
+
+
+def test_a_project_frame_keeps_metres_and_writes_its_scale():
+    sol = A.align(_scene(_deep()), round="r1", solve_version=1, path=False).solutions["cam"]
+    assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "project"}

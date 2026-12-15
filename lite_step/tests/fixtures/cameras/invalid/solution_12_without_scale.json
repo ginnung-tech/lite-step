@@ -1,0 +1,242 @@
+{
+ "version": "1.2",
+ "picture": "v03",
+ "status": "converged-point",
+ "solutionRef": {
+  "round": "round-3",
+  "solveVersion": 7,
+  "hypothesis": "h-3f9a1c",
+  "candidate": "c-91e2a0"
+ },
+ "camera": {
+  "version": "1.0",
+  "calibration": {
+   "id": "d750-35mm",
+   "projection": "pinhole",
+   "sensorPx": [
+    6016,
+    4016
+   ],
+   "principalPx": [
+    3008.0,
+    2008.0
+   ],
+   "distortion": {
+    "model": "none",
+    "coeffs": []
+   },
+   "focalPx": [
+    5965.7,
+    5965.7
+   ]
+  },
+  "imageGeometry": {
+   "ops": [],
+   "sizePx": [
+    6016,
+    4016
+   ]
+  },
+  "pose": {
+   "frame": {
+    "kind": "relative"
+   },
+   "R": [
+    [
+     0.924678098474716,
+     0.04523937824367064,
+     0.37805265884174066
+    ],
+    [
+     -0.38074980525429486,
+     0.10986706144891441,
+     0.918127885758513
+    ],
+    [
+     0.0,
+     -0.9929162237896543,
+     0.11881654992168993
+    ]
+   ],
+   "centreM": [
+    0.62,
+    -0.79,
+    0.04
+   ]
+  }
+ },
+ "set": false,
+ "candidates": [
+  {
+   "id": "c-91e2a0",
+   "hypotheses": [
+    "h-3f9a1c"
+   ],
+   "representation": "point",
+   "pose": {
+    "frame": {
+     "kind": "relative"
+    },
+    "R": [
+     [
+      0.924678098474716,
+      0.04523937824367064,
+      0.37805265884174066
+     ],
+     [
+      -0.38074980525429486,
+      0.10986706144891441,
+      0.918127885758513
+     ],
+     [
+      0.0,
+      -0.9929162237896543,
+      0.11881654992168993
+     ]
+    ],
+    "centreM": [
+     0.62,
+     -0.79,
+     0.04
+    ]
+   },
+   "parameters": [
+    "rot.x",
+    "rot.y",
+    "rot.z",
+    "centre.x",
+    "centre.y",
+    "centre.z",
+    "logFocal"
+   ],
+   "covariance": [
+    [
+     4e-06,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     4e-06,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1e-06,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     0.0004,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0004,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0001,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0001
+    ]
+   ],
+   "observable": [
+    {
+     "vector": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+     ],
+     "sigma": 0.01
+    }
+   ],
+   "free": [],
+   "cameraModel": {
+    "calibration": {
+     "id": "d750-35mm",
+     "projection": "pinhole",
+     "sensorPx": [
+      6016,
+      4016
+     ],
+     "principalPx": [
+      3008.0,
+      2008.0
+     ],
+     "distortion": {
+      "model": "none",
+      "coeffs": []
+     },
+     "focalPx": [
+      5965.7,
+      5965.7
+     ]
+    },
+    "imageGeometry": {
+     "ops": [],
+     "sizePx": [
+      6016,
+      4016
+     ]
+    },
+    "kept": [],
+    "tested": [
+     {
+      "unknown": "principalPoint",
+      "kept": false,
+      "test": "bic",
+      "deltaBic": 3.1
+     }
+    ]
+   },
+   "stage": 2,
+   "evidence": {
+    "kept": [
+     "r-v03-p01",
+     "r-v03-p02"
+    ],
+    "turnedAway": []
+   },
+   "priorSensitivity": [],
+   "weight": 0.97
+  }
+ ]
+}

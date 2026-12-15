@@ -18,5 +18,9 @@
  "candidate_weight_null_without_reason.json": "solution",
  "hypothesis_merged_without_into.json": "hypotheses",
  "hypothesis_dormant_without_reason.json": "hypotheses",
- "hypothesis_positive_support.json": "hypotheses"
+ "hypothesis_positive_support.json": "hypotheses",
+ "solution_12_without_scale.json": "solution",
+ "solution_11_with_scale.json": "solution",
+ "solution_unobservable_without_baseline.json": "solution",
+ "solution_metres_with_baseline.json": "solution"
 }

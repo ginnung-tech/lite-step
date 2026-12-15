@@ -3,5 +3,6 @@
  "direction_wrong_length.json": "solution",
  "converged_point_with_free_direction.json": "solution",
  "converged_point_two_heavy_candidates.json": "solution",
- "hypothesis_into_unknown.json": "hypotheses"
+ "hypothesis_into_unknown.json": "hypotheses",
+ "unobservable_scale_in_project_frame.json": "solution"
 }

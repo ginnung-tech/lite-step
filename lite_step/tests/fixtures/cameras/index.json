@@ -21,5 +21,6 @@
  "solution_path.json": "solution",
  "solution_inconsistent.json": "solution",
  "solution_non_converged.json": "solution",
- "hypotheses.json": "hypotheses"
+ "hypotheses.json": "hypotheses",
+ "solution_relative.json": "solution"
 }

@@ -479,6 +479,20 @@
    "kind": "measurement",
    "kernel": "none",
    "enabled": true
+  },
+  {
+   "id": "gauge/scale",
+   "type": "scale_gauge",
+   "nodes": [
+    "cam/v12",
+    "cam/shot"
+   ],
+   "measurement": 1.0,
+   "sigma": 1e-06,
+   "source": "the relative frame's unit: the baseline from cam/v12 to cam/shot is 1",
+   "kind": "gauge",
+   "kernel": "none",
+   "enabled": true
   }
  ]
 }

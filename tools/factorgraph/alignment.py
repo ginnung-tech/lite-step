@@ -3,7 +3,7 @@ outcomes (spec "Camera models and staged alignment", stage 1, "Convergence", "Re
 
     path = alignment.focal_path(graph, "cam", assignment=None)     # stage 1: the fit along log f
     out = alignment.align(graph, round="round-3", solve_version=7)  # every hypothesis, every camera
-    out.solutions["cam"]      # a cameras 1.1 ``solution`` (validated)
+    out.solutions["cam"]      # a cameras 1.2 ``solution`` (validated)
     out.records               # hypothesis records for ``survey/hypotheses.json`` (``solution.append_hypotheses``)
 
 Every solve is ``graph.solve`` (``lm.py``); this module only decides what to solve and reads the answers:
@@ -22,6 +22,11 @@ Every solve is ``graph.solve`` (``lm.py``); this module only decides what to sol
   directions stay free). Its free and observable directions come from the camera's marginal information, in natural
   units (rad, m, log f), against the stated bounds.
 
+- **The scale** of a relative frame (one fixed by a ``gauge_prior``, before a project exists) is in metres when
+  evidence states a length; when none does, it is unobservable, and the solve's unit becomes the baseline between
+  the gauge's camera and the first other camera with a clear one (a ``scale_gauge``), so distances come out in
+  baseline units and the solutions say so (contract ``cameras`` 1.2 ``scale``), never as metres.
+
 What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, fisheye and
 orthographic searches, and the ``split`` outcome of a prior's sensitivity.
 """
@@ -38,7 +43,7 @@ from scipy.stats import chi2 as CHI2
 
 from tools.cameras import solution as SOL
 from tools.factorgraph import graph as G
-from tools.factorgraph import lm
+from tools.factorgraph import lm, staged  # noqa: F401  (registers scale_gauge)
 
 #: a sample's step along log f (spec: at most 1 % in f)
 PATH_STEP = 0.01
@@ -62,6 +67,87 @@ DORMANT = 1e-3
 DECIDING = ("focal_prior", "place_region", "rotation_prior", "stated_pose", "heading_prior", "camera_geo", "camera_height")
 #: the parameters of a candidate, in natural units
 PARAMETERS = ["rot.x", "rot.y", "rot.z", "centre.x", "centre.y", "centre.z"]
+#: factor types that state metres: any one makes a relative frame's scale observable. A ``place_region`` gives no
+#: derivative inside its region, so the numerical test (``scale_information``) alone would miss it
+METRIC_TYPES = ("length", "marker_size", "control_prior", "station", "camera_geo", "camera_height", "place_region",
+                "line_of_sight")
+#: the nodes a change of scale moves (with every camera centre)
+POINT_TYPES = ("tie_point", "marker_point", "control_point")
+#: a baseline shorter than this share of the scene's depth is no clear one (a hand's shake in a panorama): the spec's
+#: "its 95 % interval excludes 0", read from where the solve starts
+CLEAR_BASELINE = 0.01
+
+
+# -- the scale of a relative frame ---------------------------------------------------------------------------------
+
+def _scaled(graph: G.Graph, p: G.Problem, vals: list, origin: np.ndarray, s: float) -> list:
+    out = []
+    for nid, kind, v in zip(p.ids, p.kinds, vals):
+        if kind == "pose":
+            out.append((v[0], origin + s * (np.asarray(v[1], float) - origin)))
+        elif nid in graph.nodes and graph.nodes[nid].type in POINT_TYPES:
+            out.append(origin + s * (np.asarray(v, float) - origin))
+        else:
+            out.append(v)
+    return out
+
+
+def scale_information(graph: G.Graph, assignment: dict | None = None, *, origin=None) -> float:
+    """The evidence's information on the log of the scene's scale (cameras and points moved together about
+    ``origin``, the first camera's centre by default), at where the solve starts. A gauge and a regulariser are no
+    evidence and are left out. Reprojections never change under it; a length, a control point or a place does."""
+    p = G.problem(graph, assignment)
+    if origin is None:
+        origin = next(np.asarray(v[1], float) for v, k in zip(p.values, p.kinds) if k == "pose")
+    keep = [lf for f, lf in zip(p.active, p.factors) if f.kind not in ("gauge", "regulariser")]
+    eps = 1e-5
+    up, down = (_scaled(graph, p, p.values, origin, math.exp(e)) for e in (eps, -eps))
+    info = 0.0
+    for lf in keep:
+        d = (lm._whitened(lf, up, False)[0] - lm._whitened(lf, down, False)[0]) / (2 * eps)
+        info += float(d @ d)
+    return info
+
+
+def relative_scale(graph: G.Graph, assignment: dict | None = None) -> tuple[G.Graph, dict, str]:
+    """The solve's frame and its scale: ``(graph to solve, cameras 1.2 scale, frame kind)``. A frame fixed by a
+    ``gauge_prior`` is ``relative``; its scale is ``metres`` when evidence states a length. When none does, the graph
+    returned is a copy with every camera and point moved so that the baseline from the gauge's camera to the first
+    other camera with a clear one is 1, held there by a ``scale_gauge``; with no clear baseline (every picture from
+    one place) nothing is added and the scale says why."""
+    p = G.problem(graph, assignment)
+    gauges = [f for f in p.active if f.type == "gauge_prior"]
+    if not gauges:
+        return graph, {"kind": "metres"}, "project"
+    if any(f.type in METRIC_TYPES for f in p.active):
+        return graph, {"kind": "metres"}, "relative"
+    cam0 = gauges[0].nodes[0]
+    c0 = np.asarray(graph.nodes[cam0].value["c"], float)
+    info = scale_information(graph, assignment, origin=c0)
+    if info > 0 and 1.96 / math.sqrt(info) <= BOUND_LOGF:
+        return graph, {"kind": "metres"}, "relative"
+    seen = {f.nodes[1] for f in p.active if f.type == "reprojection" and f.nodes[0] == cam0}
+    pts = [G.node_value(graph.nodes[n]) for n in seen if n in graph.nodes and graph.nodes[n].type in POINT_TYPES]
+    depth = float(np.median([np.linalg.norm(np.asarray(q, float) - c0) for q in pts])) if pts else 0.0
+    cams = [n for n, node in graph.nodes.items() if node.type == "camera_pose" and n != cam0]
+    clear = [n for n in cams if depth and np.linalg.norm(np.asarray(graph.nodes[n].value["c"], float) - c0)
+             > CLEAR_BASELINE * depth]
+    if not clear:
+        return graph, {"kind": "unobservable", "baseline": None,
+                       "why": "no evidence states a length, and no camera has a clear baseline from "
+                              f"{cam0}: the points' depths are unobservable"}, "relative"
+    cam1 = clear[0]
+    s = 1.0 / float(np.linalg.norm(np.asarray(graph.nodes[cam1].value["c"], float) - c0))
+    g = copy.deepcopy(graph)
+    for node in g.nodes.values():
+        if node.type == "camera_pose":
+            node.value = {**node.value, "c": (c0 + s * (np.asarray(node.value["c"], float) - c0)).tolist()}
+        elif node.type in POINT_TYPES:
+            node.value = {**node.value, "p": (c0 + s * (np.asarray(node.value["p"], float) - c0)).tolist()}
+    g.add_factor(G.Factor("gauge/scale", "scale_gauge", [cam0, cam1], 1.0, 1e-6,
+                          f"the relative frame's unit: the baseline from {cam0} to {cam1} is 1", kind="gauge"))
+    return g, {"kind": "unobservable", "baseline": [cam0, cam1],
+               "why": f"no evidence states a length: distances are in units of the {cam0}-{cam1} baseline"}, "relative"
 
 
 # -- what a camera is seen through ---------------------------------------------------------------------------------
@@ -487,14 +573,14 @@ def _calibration(graph: G.Graph, cam: str, sol: G.Solution) -> tuple[dict, dict]
             {"ops": [], "sizePx": size})
 
 
-def _pose(sol: G.Solution, cam: str) -> dict:
+def _pose(sol: G.Solution, cam: str, frame: str = "project") -> dict:
     e = sol.estimates[cam]
-    return {"frame": {"kind": "project"}, "R": np.asarray(e["R"], float).tolist(),
+    return {"frame": {"kind": frame}, "R": np.asarray(e["R"], float).tolist(),
             "centreM": np.asarray(e["c"], float).tolist()}
 
 
 def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = None, path: bool = True,
-              max_iterations: int = 200) -> tuple[dict, Path | None]:
+              max_iterations: int = 200, frame: str = "project") -> tuple[dict, Path | None]:
     """A camera's share of a hypothesis, as a cameras 1.1 ``candidate``, and its path when one was walked."""
     size = size or scene_size(graph, cam)
     cal, _, _ = camera_model(graph, cam)
@@ -518,7 +604,7 @@ def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = N
     rep = "path" if on_path else ("region" if free else "point")
     kept, away = _rows_for(graph, cam, cal, h.assignment)
     c = {"id": SOL.candidate_id(rep, [*kept, f"camera:{cam}", h.id]), "hypotheses": [h.id], "representation": rep,
-         "pose": _pose(h.solution, cam), "parameters": params, "observable": observable, "free": free,
+         "pose": _pose(h.solution, cam, frame), "parameters": params, "observable": observable, "free": free,
          "cameraModel": {"calibration": _calibration(graph, cam, h.solution)[0],
                          "imageGeometry": _calibration(graph, cam, h.solution)[1], "kept": [], "tested": []},
          "stage": 2 if any(f.type in ("place_region", "line_of_sight") and cam in f.nodes
@@ -605,7 +691,9 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
           path: bool = True, max_iterations: int = 200, previous: list | None = None,
           cap: int = HYPOTHESIS_CAP) -> Alignment:
     """Every hypothesis solved and weighed; every camera's candidates and outcome, as cameras 1.1 solutions; and the
-    hypothesis records to append (a record that comes back keeps its id; its earlier records are its history)."""
+    hypothesis records to append (a record that comes back keeps its id; its earlier records are its history).
+    A relative frame with no stated length is solved in baseline units (``relative_scale``)."""
+    graph, scale, frame = relative_scale(graph, assignments(graph)[0] or None)
     hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
     active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
     before = SOL.current(previous or [])
@@ -626,20 +714,20 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
         size = scene_size(graph, cam)
         cands, walks = [], []
         for h in active:
-            c, w = candidate(graph, cam, h, size=size, path=path, max_iterations=max_iterations)
+            c, w = candidate(graph, cam, h, size=size, path=path, max_iterations=max_iterations, frame=frame)
             cands.append(c)
             walks.append(w)
         st = camera_status(graph, cam, active, cands, walks, hs, max_iterations=max_iterations)
         calib, ig = _calibration(graph, cam, active[0].solution)
-        doc = {"version": "1.1", "picture": cam, **st,
+        doc = {"version": "1.2", "picture": cam, **st,
                "solutionRef": {"round": round, "solveVersion": solve_version, "hypothesis": active[0].id,
                                "candidate": cands[0]["id"]},
                "camera": {"version": "1.0", "calibration": calib, "imageGeometry": ig, "pose": cands[0]["pose"]},
-               "set": st["status"] != "converged-point", "candidates": cands}
+               "set": st["status"] != "converged-point", "candidates": cands, "scale": scale}
         doc = SOL._plain(doc)
         errs = SOL.validate(doc)
         if errs:
-            raise ValueError(f"{cam}: the solution breaks contract cameras 1.1:\n  " + "\n  ".join(errs[:10]))
+            raise ValueError(f"{cam}: the solution breaks contract cameras 1.2:\n  " + "\n  ".join(errs[:10]))
         solutions[cam] = doc
         paths[cam] = walks[0]
     return Alignment(hs, SOL._plain(records), solutions, paths)

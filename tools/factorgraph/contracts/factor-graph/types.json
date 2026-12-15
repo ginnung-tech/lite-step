@@ -281,6 +281,13 @@
     "source_frame"
    ],
    "K": false
+  },
+  "scale_gauge": {
+   "nodes": [
+    "camera_pose",
+    "camera_pose"
+   ],
+   "K": false
   }
  },
  "pointTypes": [
@@ -300,7 +307,8 @@
    "place_region",
    "line_of_sight",
    "rotation_prior",
-   "stated_pose"
+   "stated_pose",
+   "scale_gauge"
   ],
   "fields": [
    "camera",
