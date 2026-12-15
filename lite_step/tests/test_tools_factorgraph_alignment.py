@@ -321,3 +321,82 @@ def test_the_scorer_asks_whether_the_truth_is_inside_the_set():
     assert sets["status"] == "converged-point" and sets["statusRight"] is False
     assert sets["perPhoto"][0]["truthInside"] and sets["activeHypotheses"] == 1
     assert S.score_sets(_fixture("factortest-result", "result_spheres_1_1.json"), truth, {}, al) is None
+
+
+# -- the report page's camera section ------------------------------------------------------------------------------
+
+def test_the_report_page_draws_each_cameras_set_and_its_path(tmp_path):
+    """The camera section: status, candidates, what decided them, and the path as distance and fit against f."""
+    from tools.factorgraph import report
+    pts = np.random.default_rng(5).uniform([-20, 400, -8], [20, 400.5, 12], (30, 3))
+    g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=2.0)
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(g)), encoding="utf-8")
+    sols = A.align(DOC.read(src), round="r1", solve_version=1).solutions
+    page, data = report.write(src, tmp_path / "graph.html", solutions=sols)
+    assert data["usable"]
+    (cam,) = data["cameras"]
+    assert cam["camera"] == "cam" and cam["status"] == sols["cam"]["status"]
+    (cand,) = cam["candidates"]
+    assert cand["representation"] == "path" and len(cand["path"]["samples"]) > 10
+    ds = [s["d"] for s in cand["path"]["samples"]]
+    assert ds == sorted(ds)                         # farther as the focal length grows: the dolly line
+    assert [p["prior"] for p in cand["priorSensitivity"]] == ["lens"]
+    html = page.read_text(encoding="utf-8")
+    assert 'id="cameras"' in html and "drawCameras" in html
+    _, bad = report.write(src, tmp_path / "x.html", solutions={"nobody": sols["cam"]})
+    assert not bad["usable"] and "no node of the graph" in bad["problems"][0]
+
+
+def test_a_report_without_solutions_has_no_camera_section(tmp_path):
+    from tools.factorgraph import report
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(_scene(_deep()))), encoding="utf-8")
+    _, data = report.write(src, tmp_path / "graph.html")
+    assert data["usable"] and data["cameras"] is None
+
+
+def test_the_report_takes_solutions_only_from_its_own_folders(tmp_path, monkeypatch):
+    from tools.factorgraph import report
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(_scene(_deep()))), encoding="utf-8")
+    sols = tmp_path / "solutions.json"
+    sols.write_text(json.dumps(A.align(DOC.read(src), round="r1", solve_version=1, path=False).solutions), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert report.main([str(src), "--out", str(tmp_path / "p.html"), "--solutions", str(sols)]) == 0
+    other = tmp_path.parent / f"{tmp_path.name}-elsewhere.json"
+    other.write_text("{}", encoding="utf-8")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    assert report.main([str(src), "--out", str(tmp_path / "q.html"), "--solutions", str(other)]) == 2
+    other.unlink()
+
+
+def _stretch(path) -> tuple[float, float, list]:
+    """The set a path leaves: the samples within the profile's 95 % of its best, as their centres' spread along the
+    view (m), and how far the nearest of them is from the true camera (at the origin)."""
+    best = path.samples[path.best]["cost"]
+    near = [s for s in path.samples if s["cost"] - best <= A.PROFILE_95]
+    y = [s["centreM"][1] for s in near]
+    miss = min(float(np.linalg.norm(s["centreM"])) for s in near)
+    return max(y) - min(y), miss, near
+
+
+def test_evidence_added_one_piece_at_a_time_never_grows_the_set_and_keeps_the_truth():
+    """Test 28: the flat far scene, then the lens rule, a street stretch, and "I stood here": the set never grows and
+    the truth stays inside it."""
+    pts = np.random.default_rng(5).uniform([-20, 400, -8], [20, 400.5, 12], (30, 3))
+    street = G.Factor("street", "place_region", ["cam"], {"shape": "polygon", "provenance": "caption: on 5th Avenue",
+                      "z": [-1.0, 3.0], "outline": [[-6, -40], [6, -40], [6, 40], [-6, 40]]}, 1.0, "the caption")
+    stood = G.Factor("stood", "place_region", ["cam"], {"shape": "sphere", "centre": [0.5, 1.0, 0.0], "radius": 2.0,
+                     "provenance": "the person in Datum"}, 0.5, "I stood here")
+    steps = [[], [], [street], [street, stood]]
+    sizes = []
+    for k, extra in enumerate(steps):
+        g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=2.0, prior_sigma=None if k == 0 else 30.0, extra=extra)
+        size, miss, near = _stretch(A.focal_path(g, "cam", size=40.0))
+        assert miss < 2.0, (k, miss)                  # the truth stays inside
+        sizes.append(size)
+    assert all(b <= a + 1e-6 for a, b in zip(sizes, sizes[1:])), sizes
+    assert sizes[2] < sizes[1] / 4 and sizes[3] < 6.0, sizes

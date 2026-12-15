@@ -717,7 +717,7 @@ solution.append_hypotheses(survey / "hypotheses.json", out.records)
   - Free and observable directions come from the camera's marginal information in rad, m and log f, against the
     bounds 0.1 rad, 10 % of the scene and log 1.1.
   - Each deciding prior (`focal_prior`, `place_region`, `rotation_prior`, `stated_pose`, `heading_prior`) is
-    re-solved without, and reported as `small`, `changed` or `unbounded`.
+    re-solved without, and reported as `small`, `changed` or `unbounded`; so are `camera_geo` and `camera_height`.
 - **Outcome**, checked in this order:
   - `non-converged`: the solver's cap, a computational path end, or the hypothesis cap;
   - `inconsistent`: the best hypothesis's chi-square above its 99.9 % quantile, naming the largest standardised

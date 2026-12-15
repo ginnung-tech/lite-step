@@ -9,6 +9,11 @@ the camera node's id ends (``cam/v05`` -> ``v05.png`` or ``v05.jpg``), shown whe
 
 The page has no prose: the families are named by their factor type and their source strings, as the graph holds them.
 
+``--solutions FILE`` (``{camera node id: cameras 1.1 solution}``, as ``alignment.align`` gives them) or ``--align``
+(the solutions made here, ``alignment.align``) adds the camera section: each camera's status, its candidates with
+their stage, weight and what decided them, and a path drawn as the camera's distance from what it sees against its
+focal length, with the fit along it below on the same focal axis.
+
 Before anything is drawn the input is checked (``check``): a file that is not a factor-graph document (an agent's
 ``result.json`` is a summary, not a graph), one that breaks the contract, one with no factor to solve, or a solve
 that fails gives a page that says only that, with why. A graph that solves but is suspect (not converged, nodes no
@@ -40,9 +45,9 @@ UNITS = {"reprojection": "px", "corner_group": "px", "control_prior": "m", "mark
          "corner_on_level": "m", "level_prior": "m", "station": "m", "camera_geo": "m",
          "sun_ephemeris": "deg", "sun_direction": "rad"}
 #: the unit of a scalar node's numbers
-NODE_UNITS = {"heading": "deg", "clock": "s", "geo": "deg", "level_offset": "m"}
+NODE_UNITS = {"heading": "deg", "clock": "s", "geo": "deg", "level_offset": "m", "camera_calibration": "px"}
 NODE_LABELS = {"geo": ["latitude", "longitude"], "heading": ["bearing"], "clock": ["clock adjustment"],
-               "level_offset": ["offset"]}
+               "level_offset": ["offset"], "camera_calibration": ["focal length"]}
 
 
 def _f(x) -> float | None:
@@ -62,6 +67,10 @@ def _factor_cost(row: dict, k: float | None) -> tuple[float, int]:
         else:
             cost += 0.5 * e * e
     return cost, beyond
+
+
+def _type(g: G.Graph, nid: str) -> str:
+    return g.nodes[nid].type if nid in g.nodes else g.camera_models[nid][0]
 
 
 def _node_numbers(node_type: str, est: dict, cov: np.ndarray | None) -> dict:
@@ -90,7 +99,42 @@ def _short(m) -> str:
     return s if len(s) <= 120 else s[:117] + "..."
 
 
+def camera_section(g: G.Graph, solutions: dict) -> list[dict]:
+    """Per camera with a solution: its status and candidates, each path as focal length against the distance from
+    the centre of what the camera sees (``alignment``'s scene centre), with the fit along it."""
+    from tools.factorgraph import alignment as AL
+
+    out = []
+    for cam, sol in solutions.items():
+        if cam not in g.nodes:
+            raise ValueError(f"a solution for {cam!r}, which is no node of the graph")
+        centre = AL._scene_centre(g, cam)
+        cands = []
+        for c in sol["candidates"]:
+            e = {k: c[k] for k in ("id", "representation", "weight", "stage", "hypotheses", "priorSensitivity")}
+            e["free"] = len(c["free"])
+            e["centreM"] = c["pose"]["centreM"]
+            e["distanceM"] = float(np.linalg.norm(np.asarray(c["pose"]["centreM"], float) - centre))
+            if "path" in c:
+                e["path"] = {"samples": [{"f": s["focalPx"], "d": float(np.linalg.norm(np.asarray(s["centreM"], float) - centre)),
+                                          "cost": s["cost"]} for s in c["path"]["samples"]],
+                             "ends": c["path"]["ends"], "likely": c["path"].get("likely", [])}
+            cands.append(e)
+        entry = {"camera": cam, "status": sol["status"], "set": sol["set"], "candidates": cands,
+                 "focalPx": sol["camera"]["calibration"].get("focalPx")}
+        for k in ("limit", "stoppedAt", "chi2", "conflicts"):
+            if k in sol:
+                entry[k] = sol[k]
+        out.append(entry)
+    return out
+
+
 def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = None) -> dict:
+    return build_with(graph_path, photos, out_dir)
+
+
+def build_with(graph_path: Path, photos: Path | None = None, out_dir: Path | None = None, *,
+               solutions: dict | None = None, align: bool = False) -> dict:
     """The page's data: the graph read from ``graph_path``, solved, and taken apart."""
     graph_path = Path(graph_path)
     doc = json.loads(graph_path.read_text(encoding="utf-8"))
@@ -99,7 +143,9 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
     start_rows = G.residual_rows(g, {nid: G.node_value(n) for nid, n in g.nodes.items()})
     k = sol.settings.get("huberK")
     kernel_of = {f.id: f.kernel for f in g.factors}
-    ids = list(g.nodes)
+    # a calibration whose focal length the solve freed is an unknown like a node: it is drawn as one
+    free = [c for c in sol.estimates if c in g.camera_models]
+    ids = list(g.nodes) + free
     index = {nid: i for i, nid in enumerate(ids)}
 
     start_cost = sum(_factor_cost(r, k if kernel_of[r["id"]] == "huber" else None)[0]
@@ -144,7 +190,7 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
         for s in f["sigma"]:
             key = f"{s:.6g}"
             e["sigmas"][key] = e["sigmas"].get(key, 0) + 1
-        e["ties"].add(" + ".join(g.nodes[ids[n]].type for n in f["nodes"]))
+        e["ties"].add(" + ".join(_type(g, ids[n]) for n in f["nodes"]))
         src = f["source"].split(":")[0][:80]
         e["sources"][src] = e["sources"].get(src, 0) + 1
     families = []
@@ -161,12 +207,19 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
         files = {p.stem: p for p in Path(photos).iterdir() if p.suffix.lower() in PHOTO_SUFFIXES}
         for nid in ids:
             p = files.get(nid.split("/")[-1])
-            if p is not None and g.nodes[nid].type == "camera_pose":
+            if p is not None and nid in g.nodes and g.nodes[nid].type == "camera_pose":
                 # a URL: a name with "#" or "?" in it is still the file
                 photo_of[nid] = quote(Path(os.path.relpath(p, out_dir)).as_posix()) if out_dir else p.resolve().as_uri()
 
     nodes = []
     for i, nid in enumerate(ids):
+        if nid in g.camera_models:
+            f0 = float(g.camera_models[nid][2]["focalPx"][0])
+            nums = _node_numbers("camera_calibration", sol.estimates[nid], sol.covariance.get(nid))
+            nodes.append({"i": i, "id": nid, "type": "camera_calibration", "role": "global",
+                          "evidence": list(g.camera_models[nid][1]), "start": [f0], **nums, **per_node[i],
+                          "photo": None})
+            continue
         n = g.nodes[nid]
         start = _node_numbers(n.type, {"R": n.value["R"], "c": n.value["c"]} if n.type == "camera_pose"
                               else n.value, None)
@@ -175,8 +228,14 @@ def build(graph_path: Path, photos: Path | None = None, out_dir: Path | None = N
                       "global" if n.type in G.SCALAR_NODES else "model", "evidence": list(n.evidence),
                       "start": start["value"], **nums, **per_node[i], "photo": photo_of.get(nid)})
 
+    cameras = None
+    if align:
+        from tools.factorgraph import alignment as AL
+        solutions = AL.align(g, round="report", solve_version=0).solutions
+    if solutions is not None:
+        cameras = camera_section(g, solutions)
     s = sol.settings
-    return {"source": {"graph": graph_path.as_posix(), "about": doc.get("about"), "version": sol.version,
+    return {"cameras": cameras, "source": {"graph": graph_path.as_posix(), "about": doc.get("about"), "version": sol.version,
                        "evidenceHash": sol.evidence_hash, "contract": doc.get("version")},
             "solve": {"cost": sol.cost, "start": start_cost, "iterations": sol.iterations,
                       "converged": sol.converged, "message": sol.message,
@@ -258,7 +317,8 @@ def findings(data: dict) -> list[str]:
     return out
 
 
-def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str | None = None) -> tuple[Path, dict]:
+def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str | None = None,
+          solutions: dict | None = None, align: bool = False) -> tuple[Path, dict]:
     """The page at ``out``, and its data (``usable`` and ``problems`` say whether it could be drawn and what is
     suspect)."""
     out = Path(out)
@@ -269,9 +329,9 @@ def write(graph_path: Path, out: Path, *, photos: Path | None = None, title: str
     else:
         graph_path = find_graph(graph_path)
         try:
-            data = build(graph_path, photos, out.parent.resolve())
+            data = build_with(graph_path, photos, out.parent.resolve(), solutions=solutions, align=align)
         except (ValueError, np.linalg.LinAlgError, FloatingPointError) as e:
-            data = {"usable": False, "problems": [f"the solve failed: {e}"], "source": {"graph": graph_path.as_posix()}}
+            data = {"usable": False, "problems": [f"the solve or its camera section failed: {e}"], "source": {"graph": graph_path.as_posix()}}
         else:
             if not math.isfinite(data["solve"]["cost"]):
                 data = {"usable": False, "problems": ["the solve's cost is not finite"],
@@ -293,15 +353,30 @@ def _html(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _solutions_file(given: str, graph: str) -> Path:
+    """The ``--solutions`` file: a JSON file under the working folder or the graph's own folder, nowhere else."""
+    p = Path(given).resolve()
+    roots = [Path.cwd().resolve(), Path(graph).resolve().parent if Path(graph).suffix else Path(graph).resolve()]
+    if p.suffix.lower() != ".json" or not p.is_file():
+        raise ValueError(f"--solutions {given}: not a JSON file")
+    if not any(p.is_relative_to(r) for r in roots):
+        raise ValueError(f"--solutions {given}: outside the working folder and the graph's folder")
+    return p
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tools.factorgraph.report", description=__doc__.split("\n\n")[0])
     ap.add_argument("graph", help="a factor-graph 1.0 document (graph.json), or a folder holding one")
     ap.add_argument("--out", required=True, help="the HTML page to write")
     ap.add_argument("--photos", help="a folder with a picture per camera, named as the camera node's id ends")
     ap.add_argument("--title")
+    ap.add_argument("--solutions", help="cameras 1.1 solutions, {camera node id: solution}: the camera section")
+    ap.add_argument("--align", action="store_true", help="make the camera section here (alignment.align)")
     a = ap.parse_args(argv)
     try:
-        p, data = write(Path(a.graph), Path(a.out), photos=Path(a.photos) if a.photos else None, title=a.title)
+        sols = json.loads(_solutions_file(a.solutions, a.graph).read_text(encoding="utf-8")) if a.solutions else None
+        p, data = write(Path(a.graph), Path(a.out), photos=Path(a.photos) if a.photos else None, title=a.title,
+                        solutions=sols, align=a.align)
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"error": str(e)}))
         return 2

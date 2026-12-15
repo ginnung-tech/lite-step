@@ -616,7 +616,11 @@ def built(graph: Graph, f: Factor, free) -> tuple:
 
 def residual_rows(graph: Graph, values: dict, *, assignment: dict | None = None) -> list:
     rows = []
-    active = {id(f) for f in active_factors(graph, assignment)}
+    act = active_factors(graph, assignment)
+    active = {id(f) for f in act}
+    # a free calibration missing from ``values`` (rows at the start, before a solve) is at where a solve starts it
+    values = {**{c: np.array([float(graph.focal_start.get(c, _focal0(graph, c)))])
+                 for c in free_calibrations(graph, act)}, **values}
     free = [c for c in graph.camera_models if c in values]
     for f in graph.factors:
         if id(f) not in active:
