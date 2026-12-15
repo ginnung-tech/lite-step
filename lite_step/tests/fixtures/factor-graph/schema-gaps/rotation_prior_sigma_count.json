@@ -1,0 +1,483 @@
+{
+ "version": "1.1",
+ "pixels": "corner",
+ "about": "Staged alignment evidence: a lens prior, placing regions under a place choice, line of sight, a compass direction, a viewer's stated camera",
+ "nodes": [
+  {
+   "id": "cam/v12",
+   "type": "camera_pose",
+   "evidence": [
+    "stage 1 path, its most likely point"
+   ],
+   "value": {
+    "R": [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      1
+     ]
+    ],
+    "c": [
+     -300.0,
+     200.0,
+     1.6
+    ]
+   }
+  },
+  {
+   "id": "cam/shot",
+   "type": "camera_pose",
+   "evidence": [
+    "viewer saved camera"
+   ],
+   "value": {
+    "R": [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      1
+     ]
+    ],
+    "c": [
+     10.0,
+     -40.0,
+     30.0
+    ]
+   }
+  },
+  {
+   "id": "pt/a",
+   "type": "tie_point",
+   "evidence": [
+    "output.ifc corner"
+   ],
+   "value": {
+    "p": [
+     0.0,
+     0.0,
+     10.0
+    ]
+   }
+  },
+  {
+   "id": "pt/b",
+   "type": "tie_point",
+   "evidence": [
+    "output.ifc corner"
+   ],
+   "value": {
+    "p": [
+     20.0,
+     0.0,
+     10.0
+    ]
+   }
+  },
+  {
+   "id": "heading",
+   "type": "heading",
+   "evidence": [
+    "place.json"
+   ],
+   "value": {
+    "v": [
+     28.9
+    ]
+   }
+  },
+  {
+   "id": "geo",
+   "type": "geo",
+   "evidence": [
+    "place.json"
+   ],
+   "value": {
+    "v": [
+     40.748441,
+     -73.985664
+    ]
+   }
+  },
+  {
+   "id": "cal/d750",
+   "type": "camera_calibration",
+   "evidence": [
+    "EXIF FocalLength 35 mm, NIKON D750 spec sheet"
+   ],
+   "value": {
+    "id": "d750-35mm",
+    "projection": "pinhole",
+    "sensorPx": [
+     6016,
+     4016
+    ],
+    "principalPx": [
+     3008.0,
+     2008.0
+    ],
+    "distortion": {
+     "model": "none",
+     "coeffs": []
+    },
+    "focalPx": [
+     5965.7,
+     5965.7
+    ]
+   }
+  },
+  {
+   "id": "geo/v12",
+   "type": "image_geometry",
+   "evidence": [
+    "EXIF reading: a centred crop of 3924 x 2620"
+   ],
+   "value": {
+    "ops": [
+     {
+      "op": "crop",
+      "originPx": [
+       1046,
+       698
+      ],
+      "sizePx": [
+       3924,
+       2620
+      ]
+     }
+    ],
+    "sizePx": [
+     3924,
+     2620
+    ]
+   }
+  },
+  {
+   "id": "choice/place-v12",
+   "type": "choice",
+   "evidence": [
+    "caption names two decks on the path"
+   ],
+   "value": {
+    "kind": "place",
+    "per": "cam/v12",
+    "values": [
+     {
+      "id": "deck-upper",
+      "prior": 0.45
+     },
+     {
+      "id": "deck-lower",
+      "prior": 0.45
+     },
+     {
+      "id": "elsewhere",
+      "prior": 0.1
+     }
+    ]
+   }
+  },
+  {
+   "id": "frame/viewer",
+   "type": "source_frame",
+   "evidence": [
+    "viewer origin, not the project's"
+   ],
+   "value": {
+    "v": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  }
+ ],
+ "factors": [
+  {
+   "id": "lens@cal/d750",
+   "type": "focal_prior",
+   "nodes": [
+    "cal/d750"
+   ],
+   "measurement": 5965.7,
+   "sigma": 180.0,
+   "source": "EXIF FocalLength 35 mm on a D750 sensor; the lens rule's sigma, 3 %",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "gps@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12",
+    "heading",
+    "geo"
+   ],
+   "measurement": {
+    "shape": "sphere",
+    "provenance": "exif-gps:v12",
+    "centre": [
+     40.759,
+     -73.9794
+    ],
+    "radius": 15.0
+   },
+   "sigma": 5.0,
+   "source": "EXIF GPS, horizontal accuracy 15 m",
+   "kind": "prior",
+   "kernel": "huber",
+   "enabled": true,
+   "frame": "geo"
+  },
+  {
+   "id": "eye@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": {
+    "shape": "z_band",
+    "provenance": "carrier:person",
+    "z": [
+     258.0,
+     262.0
+    ]
+   },
+   "sigma": 0.3,
+   "source": "a person's eye height on the deck level",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "deck-upper@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": {
+    "shape": "polygon",
+    "provenance": "caption:v12",
+    "outline": [
+     [
+      -310.0,
+      190.0
+     ],
+     [
+      -290.0,
+      190.0
+     ],
+     [
+      -290.0,
+      210.0
+     ],
+     [
+      -310.0,
+      210.0
+     ]
+    ],
+    "z": [
+     258.0,
+     262.0
+    ]
+   },
+   "sigma": 1.0,
+   "source": "caption 'from the upper deck', its map polygon",
+   "kind": "prior",
+   "kernel": "huber",
+   "enabled": true,
+   "when": {
+    "choice/place-v12": "deck-upper"
+   }
+  },
+  {
+   "id": "deck-lower@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": {
+    "shape": "polygon",
+    "provenance": "caption:v12",
+    "outline": [
+     [
+      -410.0,
+      260.0
+     ],
+     [
+      -390.0,
+      260.0
+     ],
+     [
+      -390.0,
+      280.0
+     ],
+     [
+      -410.0,
+      280.0
+     ]
+    ],
+    "z": [
+     200.0,
+     204.0
+    ]
+   },
+   "sigma": 1.0,
+   "source": "caption 'from the deck', the lower deck's map polygon",
+   "kind": "prior",
+   "kernel": "huber",
+   "enabled": true,
+   "when": {
+    "choice/place-v12": "deck-lower"
+   }
+  },
+  {
+   "id": "walk@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": {
+    "shape": "surface",
+    "provenance": "standing:site",
+    "layer": "layers/standing.json",
+    "surfaces": [
+     "street/5th-ave",
+     "roof/deck-upper"
+    ],
+    "band": [
+     1.2,
+     1.9
+    ]
+   },
+   "sigma": 0.5,
+   "source": "where a person can stand, lifted by a person's eye height",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "solid@cam/v12",
+   "type": "place_region",
+   "nodes": [
+    "cam/v12"
+   ],
+   "measurement": {
+    "shape": "excluded",
+    "provenance": "standing:site",
+    "layer": "layers/standing.json",
+    "solids": [
+     "terrain",
+     "building/tower-a"
+    ]
+   },
+   "sigma": 0.5,
+   "source": "under the terrain and inside a verified solid",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "sight@cam/v12",
+   "type": "line_of_sight",
+   "nodes": [
+    "cam/v12",
+    "pt/a",
+    "pt/b"
+   ],
+   "measurement": {
+    "layer": "layers/standing.json",
+    "date": "2019-06-02"
+   },
+   "sigma": 1.0,
+   "source": "the measured points seen past verified, complete, standing geometry only",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "compass@cam/v12",
+   "type": "rotation_prior",
+   "nodes": [
+    "cam/v12",
+    "heading"
+   ],
+   "measurement": {
+    "heading": 205.0,
+    "pitch": 4.0
+   },
+   "sigma": [
+    15.0
+   ],
+   "source": "EXIF GPSImgDirection 205 deg (true), and a level horizon",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true,
+   "frame": "geo"
+  },
+  {
+   "id": "saved@cam/shot",
+   "type": "stated_pose",
+   "nodes": [
+    "cam/shot",
+    "frame/viewer"
+   ],
+   "measurement": {
+    "R": [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      1
+     ]
+    ],
+    "c": [
+     10.0,
+     -40.0,
+     30.0
+    ]
+   },
+   "sigma": [
+    0.001,
+    0.01
+   ],
+   "source": "the viewer's saved camera, in its own frame",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true
+  }
+ ]
+}

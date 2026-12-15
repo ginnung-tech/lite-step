@@ -1,0 +1,56 @@
+{
+  "layers": "1.7",
+  "id": "box-standing",
+  "title": "Where a camera can stand around the 2 m box",
+  "source": {
+    "kind": "other",
+    "tool": "make_fixtures.py",
+    "by": "heimdal",
+    "created": "2026-12-15T12:00:00Z",
+    "inputs": []
+  },
+  "transform": {
+    "scale": 1.0,
+    "rotation": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "translation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "to": "ifc",
+    "units": "m"
+  },
+  "alignment": {
+    "method": "identity",
+    "gate": {
+      "passed": true,
+      "rmsMm": 0,
+      "limitMm": 100
+    },
+    "points": []
+  },
+  "modelCommit": null,
+  "items": [
+    {
+      "id": "standing",
+      "kind": "standing",
+      "file": "standing.json"
+    }
+  ]
+}

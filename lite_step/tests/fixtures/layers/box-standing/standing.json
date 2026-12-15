@@ -1,0 +1,215 @@
+{
+  "standing": "1.0",
+  "area": {
+    "outline": [
+      [
+        -50.0,
+        -50.0
+      ],
+      [
+        50.0,
+        -50.0
+      ],
+      [
+        50.0,
+        50.0
+      ],
+      [
+        -50.0,
+        50.0
+      ]
+    ],
+    "source": "the site model's extent"
+  },
+  "surfaces": [
+    {
+      "id": "terrain",
+      "use": "terrain",
+      "geometry": {
+        "polygon": [
+          [
+            -50.0,
+            -50.0,
+            0.0
+          ],
+          [
+            50.0,
+            -50.0,
+            0.0
+          ],
+          [
+            50.0,
+            50.0,
+            0.0
+          ],
+          [
+            -50.0,
+            50.0,
+            0.0
+          ]
+        ]
+      },
+      "source": "site terrain, output.ifc",
+      "accuracyM": 0.2,
+      "complete": true,
+      "from": null,
+      "to": null,
+      "sight": "opaque"
+    },
+    {
+      "id": "street/north",
+      "use": "street",
+      "geometry": {
+        "polygon": [
+          [
+            -50.0,
+            30.0,
+            0.0
+          ],
+          [
+            50.0,
+            30.0,
+            0.0
+          ],
+          [
+            50.0,
+            40.0,
+            0.0
+          ],
+          [
+            -50.0,
+            40.0,
+            0.0
+          ]
+        ]
+      },
+      "source": "map data: street area",
+      "accuracyM": 1.0,
+      "complete": true,
+      "from": null,
+      "to": null,
+      "sight": "transparent"
+    },
+    {
+      "id": "roof/deck",
+      "use": "deck",
+      "geometry": {
+        "polygon": [
+          [
+            9.0,
+            19.0,
+            2.0
+          ],
+          [
+            11.0,
+            19.0,
+            2.0
+          ],
+          [
+            11.0,
+            21.0,
+            2.0
+          ],
+          [
+            9.0,
+            21.0,
+            2.0
+          ]
+        ]
+      },
+      "source": "the box's roof in output.ifc, open to visitors",
+      "accuracyM": 0.05,
+      "complete": true,
+      "from": "2026-01-01",
+      "to": null,
+      "sight": "opaque"
+    }
+  ],
+  "solids": [
+    {
+      "id": "below-terrain",
+      "geometry": {
+        "below": "terrain"
+      },
+      "source": "under the site terrain",
+      "accuracyM": 0.2,
+      "complete": true,
+      "from": null,
+      "to": null,
+      "sight": "opaque",
+      "verified": true
+    },
+    {
+      "id": "building/box",
+      "geometry": {
+        "prism": {
+          "outline": [
+            [
+              9.0,
+              19.0
+            ],
+            [
+              11.0,
+              19.0
+            ],
+            [
+              11.0,
+              21.0
+            ],
+            [
+              9.0,
+              21.0
+            ]
+          ],
+          "z": [
+            0.0,
+            2.0
+          ]
+        }
+      },
+      "source": "output.ifc, the 2 m box",
+      "accuracyM": 0.05,
+      "complete": true,
+      "from": "2026-01-01",
+      "to": null,
+      "sight": "opaque",
+      "verified": true
+    },
+    {
+      "id": "building/map-west",
+      "geometry": {
+        "prism": {
+          "outline": [
+            [
+              -30.0,
+              0.0
+            ],
+            [
+              -20.0,
+              0.0
+            ],
+            [
+              -20.0,
+              10.0
+            ],
+            [
+              -30.0,
+              10.0
+            ]
+          ],
+          "z": [
+            0.0,
+            25.0
+          ]
+        }
+      },
+      "source": "map data: a building outline with a height tag, not checked",
+      "accuracyM": 2.0,
+      "complete": false,
+      "from": null,
+      "to": null,
+      "sight": "unknown",
+      "verified": false
+    }
+  ]
+}

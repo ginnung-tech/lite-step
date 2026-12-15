@@ -1,0 +1,75 @@
+{
+ "version": "1.1",
+ "records": [
+  {
+   "id": "h-77b2e0",
+   "parents": [],
+   "assignments": {
+    "projection/cal-d750": "pinhole"
+   },
+   "status": "superseded",
+   "weight": null,
+   "support": 0.0,
+   "solveVersion": 6,
+   "solutionRef": {
+    "round": "round-3",
+    "solveVersion": 6
+   },
+   "evidenceRefs": [
+    "f12"
+   ],
+   "reason": "split by the place choice for v12",
+   "into": "h-3f9a1c"
+  },
+  {
+   "id": "h-3f9a1c",
+   "parents": [
+    "h-77b2e0"
+   ],
+   "assignments": {
+    "projection/cal-d750": "pinhole",
+    "place/v12": "deck-upper"
+   },
+   "status": "active",
+   "weight": 0.97,
+   "support": 0.0,
+   "solveVersion": 7,
+   "solutionRef": {
+    "round": "round-3",
+    "solveVersion": 7,
+    "hypothesis": "h-3f9a1c"
+   },
+   "evidenceRefs": [
+    "f12",
+    "f38",
+    "f91"
+   ],
+   "reason": null
+  },
+  {
+   "id": "h-c40d18",
+   "parents": [
+    "h-77b2e0"
+   ],
+   "assignments": {
+    "projection/cal-d750": "pinhole",
+    "place/v12": "deck-lower"
+   },
+   "status": "dormant",
+   "weight": 0.0009,
+   "support": -7.0,
+   "solveVersion": 7,
+   "solutionRef": {
+    "round": "round-3",
+    "solveVersion": 7,
+    "hypothesis": "h-c40d18"
+   },
+   "evidenceRefs": [
+    "f12",
+    "f38",
+    "f92"
+   ],
+   "reason": null
+  }
+ ]
+}

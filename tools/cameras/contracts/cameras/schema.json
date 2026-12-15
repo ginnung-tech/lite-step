@@ -151,6 +151,257 @@
         {"required": ["effectivePinhole"]},
         {"required": ["effectivePinholeMissing"]}
       ]
+    },
+    "solutionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "solveVersion"],
+      "properties": {
+        "round": {"type": "string", "minLength": 1},
+        "solveVersion": {"type": "integer", "minimum": 0},
+        "hypothesis": {"type": "string", "minLength": 1},
+        "candidate": {"type": "string", "minLength": 1}
+      }
+    },
+    "parameterVector": {"type": "array", "items": {"type": "number"}, "minItems": 1},
+    "direction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vector"],
+      "properties": {
+        "vector": {"$ref": "#/$defs/parameterVector"},
+        "sigma": {"type": "number", "exclusiveMinimum": 0},
+        "range": {"oneOf": [{"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, {"type": "null"}]}
+      }
+    },
+    "pathEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["evidence", "computational", "infinite"]},
+        "focalPx": {"oneOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
+        "asymptote": {"enum": ["orthographic"]}
+      }
+    },
+    "pathSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["focalPx", "R", "centreM", "cost"],
+      "properties": {
+        "focalPx": {"type": "number", "exclusiveMinimum": 0},
+        "R": {"$ref": "#/$defs/m3"},
+        "centreM": {"$ref": "#/$defs/xyz"},
+        "cost": {"type": "number", "minimum": 0}
+      }
+    },
+    "path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["samples", "ends"],
+      "properties": {
+        "samples": {"type": "array", "items": {"$ref": "#/$defs/pathSample"}, "minItems": 2},
+        "ends": {"type": "array", "items": {"$ref": "#/$defs/pathEnd"}, "minItems": 2, "maxItems": 2},
+        "likely": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["focalPx", "from"],
+            "properties": {
+              "focalPx": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+              "from": {"type": "string", "minLength": 1},
+              "sigma": {"type": "number", "exclusiveMinimum": 0}
+            }
+          }
+        }
+      }
+    },
+    "priorSensitivity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior", "outcome"],
+      "properties": {
+        "prior": {"type": "string", "minLength": 1},
+        "outcome": {"enum": ["small", "changed", "unbounded", "split"]},
+        "centreShiftM": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "sigmaWithM": {"type": "number", "minimum": 0},
+        "sigmaWithoutM": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "about": {"type": "string", "minLength": 1}
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "hypotheses",
+        "representation",
+        "pose",
+        "parameters",
+        "observable",
+        "free",
+        "cameraModel",
+        "stage",
+        "evidence",
+        "priorSensitivity",
+        "weight"
+      ],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "hypotheses": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+        "representation": {"enum": ["point", "path", "region"]},
+        "pose": {"$ref": "#/$defs/pose"},
+        "parameters": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 6},
+        "covariance": {"type": "array", "items": {"$ref": "#/$defs/parameterVector"}},
+        "observable": {"type": "array", "items": {"$ref": "#/$defs/direction"}},
+        "free": {"type": "array", "items": {"$ref": "#/$defs/direction"}},
+        "path": {"$ref": "#/$defs/path"},
+        "cameraModel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["calibration", "imageGeometry", "kept", "tested"],
+          "properties": {
+            "calibration": {"$ref": "#/$defs/calibration"},
+            "imageGeometry": {"$ref": "#/$defs/imageGeometry"},
+            "kept": {
+              "type": "array",
+              "items": {"enum": ["principalPoint", "aspect", "distortion", "perspective", "rotation", "projective"]}
+            },
+            "tested": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["unknown", "kept", "test"],
+                "properties": {
+                  "unknown": {"enum": ["principalPoint", "aspect", "distortion", "perspective", "rotation", "projective"]},
+                  "kept": {"type": "boolean"},
+                  "test": {"enum": ["bic", "held-out"]},
+                  "deltaBic": {"type": "number"},
+                  "heldOutCost": {"type": "number", "minimum": 0}
+                }
+              }
+            }
+          }
+        },
+        "stage": {"type": "integer", "minimum": 0, "maximum": 3},
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kept", "turnedAway"],
+          "properties": {
+            "kept": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "turnedAway": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "priorSensitivity": {"type": "array", "items": {"$ref": "#/$defs/priorSensitivity"}},
+        "weight": {"oneOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "weightReason": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"representation": {"const": "path"}}}, "then": {"required": ["path"]}},
+        {"if": {"properties": {"representation": {"const": "point"}}}, "then": {"required": ["covariance"]}},
+        {"if": {"properties": {"weight": {"type": "null"}}}, "then": {"required": ["weightReason"]}}
+      ]
+    },
+    "solution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "picture", "status", "solutionRef", "camera", "set", "candidates"],
+      "properties": {
+        "version": {"const": "1.1"},
+        "picture": {"type": "string", "minLength": 1},
+        "status": {"enum": ["converged-point", "converged-set", "inconsistent", "non-converged"]},
+        "solutionRef": {"$ref": "#/$defs/solutionRef"},
+        "camera": {"$ref": "#/$defs/camera"},
+        "set": {"type": "boolean"},
+        "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+        "stoppedAt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stage", "why"],
+          "properties": {"stage": {"type": "integer", "minimum": 0, "maximum": 3}, "why": {"type": "string", "minLength": 1}}
+        },
+        "limit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "about"],
+          "properties": {
+            "kind": {"enum": ["iterations", "no-descent", "reopenings", "hypothesis-cap", "search-bound"]},
+            "about": {"type": "string", "minLength": 1}
+          }
+        },
+        "chi2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "dof", "quantile999"],
+          "properties": {
+            "value": {"type": "number", "minimum": 0},
+            "dof": {"type": "integer", "minimum": 1},
+            "quantile999": {"type": "number", "minimum": 0}
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["factor", "standardisedResidual"],
+            "properties": {"factor": {"type": "string", "minLength": 1}, "standardisedResidual": {"type": "number", "minimum": 0}}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "inconsistent"}}},
+          "then": {"required": ["stoppedAt", "chi2", "conflicts"]}
+        },
+        {"if": {"properties": {"status": {"const": "non-converged"}}}, "then": {"required": ["stoppedAt", "limit"]}}
+      ]
+    },
+    "hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "parents",
+        "assignments",
+        "status",
+        "weight",
+        "support",
+        "solveVersion",
+        "solutionRef",
+        "evidenceRefs",
+        "reason"
+      ],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "parents": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "assignments": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "status": {"enum": ["active", "dormant", "excluded", "merged", "superseded"]},
+        "weight": {"oneOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "support": {"type": "number", "maximum": 0},
+        "solveVersion": {"type": "integer", "minimum": 0},
+        "solutionRef": {"$ref": "#/$defs/solutionRef"},
+        "evidenceRefs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "reason": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "into": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["dormant", "excluded", "merged", "superseded"]}}},
+          "then": {"properties": {"reason": {"type": "string", "minLength": 1}}}
+        },
+        {"if": {"properties": {"status": {"enum": ["merged", "superseded"]}}}, "then": {"required": ["into"]}}
+      ]
+    },
+    "hypotheses": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "records"],
+      "properties": {"version": {"const": "1.1"}, "records": {"type": "array", "items": {"$ref": "#/$defs/hypothesis"}}}
     }
   }
 }

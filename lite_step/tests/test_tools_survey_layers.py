@@ -15,13 +15,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tools.factorgraph import staged
 from tools.survey import layers as L
 from tools.survey.__main__ import main as survey_main
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "layers"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKS = {"layer.json": L.check_layer, "points.json": L.check_points, "frames.json": L.check_frames,
-          "scene.json": L.check_scene}
+          "scene.json": L.check_scene, "standing.json": staged.check_standing}
 COMMIT = "3f9c0a1b2c3d4e5f60718293a4b5c6d7e8f90123"
 
 
@@ -58,7 +59,7 @@ def test_the_contracts_records_are_accepted(rel):
     assert CHECKS[Path(rel).name](_load(rel)) is None
 
 
-LATER_LAYERS = ("1.1", "1.2", "1.3", "1.4", "1.5")
+LATER_LAYERS = ("1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7")
 
 
 def _not_read_here(case: dict) -> str | None:

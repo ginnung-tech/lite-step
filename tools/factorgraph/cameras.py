@@ -1,4 +1,4 @@
-"""What a solve knows of each camera before it looks: contract ``camera-evidence`` 1.0 (``camera-evidence.json``).
+"""What a solve knows of each camera before it looks: contract ``camera-evidence`` 1.1 (``camera-evidence.json``).
 
     doc = cameras.load(path)                       # a file, or a folder holding one; refuses a broken file
     K = cameras.intrinsics(doc, "v12")             # 3 x 3, or None with lensMissing
@@ -7,6 +7,8 @@
 ``add`` puts every used position in as a ``camera_geo`` factor (nodes camera, heading, geo) and the height as a
 ``camera_height`` factor. The grade sets the kind: a ``device`` fix is a measurement, a ``pin``, ``station`` or
 ``reading`` is uncalibrated (its sigma is someone's estimate). A position with ``use: false`` is listed, never added.
+A ``direction`` (1.1) becomes a ``rotation_prior``: from true north through the heading node, or in the project's
+frame; one from magnetic north is listed as skipped (the declination is not held).
 """
 
 from __future__ import annotations
@@ -23,9 +25,10 @@ from tools.factorgraph import graph as G
 from tools.factorgraph import (
     place,  # noqa: F401
     schema_lite,
+    staged,  # noqa: F401
 )
 
-VERSION = "1.0"
+VERSION = "1.1"
 SCHEMA = json.loads((Path(__file__).resolve().parent / "contracts" / "camera-evidence" / "schema.json")
                     .read_text(encoding="utf-8"))
 #: the z sigma of a position with no stated height: it says nothing of z
@@ -58,7 +61,7 @@ def find(folder: Path) -> Path:
         if isinstance(doc, dict) and "photos" in doc:
             import warnings
             warnings.warn(f"{old}: camera evidence under its old name; rename it {FILE} (the old name is read until "
-                          "camera-evidence 1.1)", FutureWarning, stacklevel=2)
+                          "camera-evidence 1.2)", FutureWarning, stacklevel=2)
             return old
     raise FileNotFoundError(f"no {FILE} in {folder}" + (f" ({OLD_FILE} there holds published cameras, not evidence)"
                                                           if old.is_file() else ""))
@@ -71,7 +74,7 @@ def load(path: Path) -> dict:
     doc = json.loads(path.read_text(encoding="utf-8"))
     errs = validate(doc)
     if errs:
-        raise ValueError(f"{path}: not a camera-evidence 1.0 file:\n  " + "\n  ".join(errs[:20]))
+        raise ValueError(f"{path}: not a camera-evidence 1.0 or 1.1 file:\n  " + "\n  ".join(errs[:20]))
     return doc
 
 
@@ -88,7 +91,7 @@ def intrinsics(doc: dict, photo: str) -> np.ndarray | None:
 def add(graph: G.Graph, doc: dict, photo: str, *, camera: str, heading: str = "heading", geo: str = "geo") -> dict:
     """The photo's used positions and its height as factors on ``camera``. Returns what was added and skipped."""
     p = doc["photos"][photo]
-    out: dict = {"positions": [], "unused": [], "height": None}
+    out: dict = {"positions": [], "unused": [], "height": None, "direction": None, "skipped": []}
     used = [q for q in p.get("positions", []) if q["use"]]
     out["unused"] = [{"grade": q["grade"], "why": q["unusedWhy"]} for q in p.get("positions", []) if not q["use"]]
     for i, pos in enumerate(used):
@@ -106,4 +109,20 @@ def add(graph: G.Graph, doc: dict, photo: str, *, camera: str, heading: str = "h
         graph.add_factor(G.Factor(fid, "camera_height", [camera], h["zM"], h["sigmaM"],
                                   f"cameras.json {photo} height: {h['source']}", kind="prior"))
         out["height"] = fid
+    if "direction" in p:
+        d = p["direction"]
+        names = [a for a in ("heading", "pitch", "roll") if a + "Deg" in d]
+        given = {a: d[a + "Deg"] for a in names}
+        sigma = dict(zip(names, d["sigmaDeg"]))
+        if d["reference"] == "magnetic-north" and "heading" in given:
+            given.pop("heading")
+            out["skipped"].append({"what": f"direction/{photo} heading", "why": "a heading from magnetic north: the "
+                                   "declination is not held"})
+        if given:
+            fid = f"direction/{photo}"
+            geo_frame = d["reference"] == "true-north" and "heading" in given
+            graph.add_factor(G.Factor(fid, "rotation_prior", [camera, heading] if geo_frame else [camera], given,
+                                      [sigma[a] for a in given], f"camera-evidence {photo} direction: {d['source']}",
+                                      kind="prior", frame="geo" if geo_frame else None))
+            out["direction"] = fid
     return out

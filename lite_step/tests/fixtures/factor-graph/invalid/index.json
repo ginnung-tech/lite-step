@@ -10,5 +10,13 @@
  "factor_unknown_field.json": "#",
  "v11_without_pixels.json": "#",
  "camera_model_without_geometry.json": "#",
- "pixels_opencv.json": "#"
+ "pixels_opencv.json": "#",
+ "place_region_unknown_shape.json": "#",
+ "place_region_sphere_with_z.json": "#",
+ "place_region_without_provenance.json": "#",
+ "choice_one_value.json": "#",
+ "when_not_an_object.json": "#",
+ "stated_pose_one_sigma.json": "#",
+ "rotation_prior_empty.json": "#",
+ "focal_prior_negative.json": "#"
 }

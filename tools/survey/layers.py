@@ -393,8 +393,9 @@ def check_transform(t: Any, path: str = "transform") -> Optional[dict]:
     bad = _vec3(t["translation"], f"{path}.translation")
     if bad:
         return bad
-    if any(abs(float(v)) > TRANSLATION_MAX_M for v in t["translation"]):
-        return _no(f"{path}.translation", f"each component is within +-{TRANSLATION_MAX_M:,.0f} m")
+    for i, v in enumerate(t["translation"]):        # the component is named (layers 1.2)
+        if abs(float(v)) > TRANSLATION_MAX_M:
+            return _no(f"{path}.translation[{i}]", f"each component is within +-{TRANSLATION_MAX_M:,.0f} m")
     if t["to"] != "ifc":
         return _no(f"{path}.to", "must be 'ifc'")
     if t["units"] != "m":

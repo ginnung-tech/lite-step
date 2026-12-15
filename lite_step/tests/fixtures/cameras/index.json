@@ -16,5 +16,10 @@
  "golden_equirectangular.json": "golden",
  "golden_viewer-frame.json": "golden",
  "golden_colmap.json": "golden",
- "camera_pinhole.json": "#"
+ "camera_pinhole.json": "#",
+ "solution_point.json": "solution",
+ "solution_path.json": "solution",
+ "solution_inconsistent.json": "solution",
+ "solution_non_converged.json": "solution",
+ "hypotheses.json": "hypotheses"
 }

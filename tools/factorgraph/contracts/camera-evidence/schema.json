@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ginnung.tech/contracts/camera-evidence/schema.json",
-  "title": "camera-evidence 1.0: where each photo was taken, how high, through which lens",
+  "title": "camera-evidence 1.1: where each photo was taken, how high, through which lens",
   "$ref": "#/$defs/cameras",
   "$defs": {
     "px": {
@@ -170,6 +170,10 @@
         "decided": {
           "type": "string",
           "minLength": 1
+        },
+        "sigmaRule": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "if": {
@@ -183,6 +187,11 @@
         "required": [
           "ifResizedFocalPx",
           "read"
+        ]
+      },
+      "dependentRequired": {
+        "sigmaPx": [
+          "sigmaRule"
         ]
       }
     },
@@ -284,6 +293,10 @@
             "decided": {
               "type": "string",
               "minLength": 1
+            },
+            "sigmaRule": {
+              "type": "string",
+              "minLength": 1
             }
           },
           "if": {
@@ -297,6 +310,11 @@
             "required": [
               "ifResizedFocalPx",
               "read"
+            ]
+          },
+          "dependentRequired": {
+            "sigmaPx": [
+              "sigmaRule"
             ]
           }
         },
@@ -312,6 +330,130 @@
         },
         "height": {
           "$ref": "#/$defs/height"
+        },
+        "projections": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "projection",
+              "from",
+              "kept"
+            ],
+            "properties": {
+              "projection": {
+                "enum": [
+                  "pinhole",
+                  "orthographic",
+                  "fisheye-equidistant",
+                  "fisheye-equisolid",
+                  "fisheye-stereographic",
+                  "fisheye-orthographic",
+                  "equirectangular",
+                  "cylindrical",
+                  "cubemap"
+                ]
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kept": {
+                "type": "boolean"
+              },
+              "misfit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "cost",
+                  "edges",
+                  "unknowns"
+                ],
+                "properties": {
+                  "cost": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "edges": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unknowns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "pictureArea": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "polygonPx",
+            "source"
+          ],
+          "properties": {
+            "polygonPx": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/px"
+              },
+              "minItems": 3
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "direction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sigmaDeg",
+            "reference",
+            "source"
+          ],
+          "minProperties": 4,
+          "properties": {
+            "headingDeg": {
+              "type": "number"
+            },
+            "pitchDeg": {
+              "type": "number"
+            },
+            "rollDeg": {
+              "type": "number"
+            },
+            "sigmaDeg": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "minItems": 1,
+              "maxItems": 3
+            },
+            "reference": {
+              "enum": [
+                "true-north",
+                "magnetic-north",
+                "project"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "oneOf": [
@@ -336,7 +478,10 @@
       ],
       "properties": {
         "version": {
-          "const": "1.0"
+          "enum": [
+            "1.0",
+            "1.1"
+          ]
         },
         "about": {
           "type": "string",
@@ -348,8 +493,27 @@
           "additionalProperties": {
             "$ref": "#/$defs/photo"
           }
+        },
+        "pixels": {
+          "const": "corner"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version": {
+                "const": "1.1"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pixels"
+            ]
+          }
+        }
+      ]
     }
   }
 }

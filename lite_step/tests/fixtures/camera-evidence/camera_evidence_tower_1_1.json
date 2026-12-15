@@ -1,0 +1,173 @@
+{
+ "version": "1.1",
+ "about": "four photos of one tower: a station, a pin-grade GPS, a decided crop, no lens",
+ "photos": {
+  "v01": {
+   "image": {
+    "file": "sources/v01.jpg",
+    "size": [
+     1600,
+     1067
+    ],
+    "originalSize": [
+     5184,
+     3456
+    ]
+   },
+   "lens": {
+    "focalPx": 2941.7,
+    "rule": "spec-sheet",
+    "frame": "full",
+    "source": "FocalLength 41 mm, Canon EOS REBEL T3i sensor 22.3 mm over 5184 px (spec sheet)",
+    "sigmaPx": 88.3,
+    "sigmaRule": "spec-sheet: 3 % (the body's published sensor width and a rounded FocalLength)"
+   },
+   "positions": [
+    {
+     "lat": 40.7592,
+     "lon": -73.9797,
+     "sigmaM": 60.0,
+     "grade": "station",
+     "kernel": "huber",
+     "use": true,
+     "source": "agent: the title says Top of the Rock; 30 Rockefeller Plaza's coordinates; deck unknown"
+    },
+    {
+     "lat": 40.74802,
+     "lon": -73.98599,
+     "sigmaM": 60.0,
+     "grade": "pin",
+     "kernel": "huber",
+     "use": false,
+     "source": "the file page's camera location, placed by the uploader",
+     "unusedWhy": "the pin is on the building itself: the object's place, not the camera's"
+    }
+   ],
+   "height": {
+    "zM": 255.0,
+    "sigmaM": 12.0,
+    "source": "agent: Top of the Rock's decks, about 259 m above the street"
+   },
+   "projections": [
+    {
+     "projection": "pinhole",
+     "from": "straight edges stay straight as rays in a plane",
+     "kept": true,
+     "misfit": {
+      "cost": 11.2,
+      "edges": 6,
+      "unknowns": 1
+     }
+    },
+    {
+     "projection": "fisheye-equidistant",
+     "from": "tested: no circle at the edge",
+     "kept": false,
+     "misfit": {
+      "cost": 54.0,
+      "edges": 6,
+      "unknowns": 1
+     },
+     "why": "the edges curve under it"
+    }
+   ],
+   "pictureArea": {
+    "polygonPx": [
+     [
+      0,
+      0
+     ],
+     [
+      1600,
+      0
+     ],
+     [
+      1600,
+      1067
+     ],
+     [
+      0,
+      1067
+     ]
+    ],
+    "source": "the whole frame: no border, no vignette"
+   },
+   "direction": {
+    "headingDeg": 205.0,
+    "sigmaDeg": [
+     15.0
+    ],
+    "reference": "true-north",
+    "source": "EXIF GPSImgDirection 205, GPSImgDirectionRef T"
+   }
+  },
+  "v03": {
+   "image": {
+    "file": "sources/v03.jpg",
+    "size": [
+     1067,
+     1600
+    ],
+    "originalSize": [
+     3456,
+     5184
+    ]
+   },
+   "lens": {
+    "focalPx": 2942.6,
+    "rule": "spec-sheet",
+    "frame": "full",
+    "source": "FocalLength 41 mm, Canon EOS 600D sensor 22.3 mm over 5184 px (spec sheet)"
+   },
+   "positions": [
+    {
+     "lat": 40.759242,
+     "lon": -73.979439,
+     "sigmaM": 60.0,
+     "grade": "pin",
+     "kernel": "huber",
+     "use": true,
+     "source": "EXIF GPS; the body has no receiver, so written afterwards: pin-grade"
+    }
+   ]
+  },
+  "v12": {
+   "image": {
+    "file": "sources/v12.jpg",
+    "size": [
+     1068,
+     1600
+    ],
+    "originalSize": [
+     3693,
+     5532
+    ]
+   },
+   "lens": {
+    "focalPx": 2422.0,
+    "rule": "focal-plane-resolution",
+    "frame": "crop-or-resize",
+    "ifResizedFocalPx": 2227.2,
+    "read": "crop",
+    "decided": "the crop reading fits the corners better and puts the camera at the title's place",
+    "source": "FocalLength 50 mm x FocalPlaneXResolution 1675.0/cm"
+   },
+   "height": {
+    "zM": 0.0,
+    "sigmaM": 8.0,
+    "source": "agent: a person in the street at Herald Square"
+   }
+  },
+  "v19": {
+   "image": {
+    "file": "sources/v19.jpg",
+    "size": [
+     1068,
+     1600
+    ]
+   },
+   "lensMissing": "no FocalLength in the original's EXIF"
+  }
+ },
+ "pixels": "corner"
+}

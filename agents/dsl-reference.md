@@ -199,12 +199,12 @@ solve_path(cost_matrix, start_costs=None)     # vectorized shortest Hamiltonian 
 #   ifc classes -> lite_step/models/elements.py  (ELEMENT_IFC_CLASS_WHITELIST)
 #   colours     -> lite_step/ifc/colors.py       (ELEMENT_TYPE_COLORS)
 
-# material keys (29) — for Material(key=…) and every LayerSet layer:
+# material keys (30) — for Material(key=…) and every LayerSet layer:
 #   Brick_Red_DK, Cavity_Unventilated, Cavity_Ventilated, Chipboard_P6,
 #   ClayTile_Black_Engobed, Concrete_C25-30, Concrete_C30-37, EPS_S250,
 #   Glass_Monolithic, Glass_VIG, Glulam_GL24h, Glulam_GL28h,
 #   Gravel_16-32, Gypsum_Fiber, Gypsum_Standard, MineralWool_Acoustic37,
-#   MineralWool_Facade34, MineralWool_Roof38, Mortar_KC50-50-700,
+#   MineralWool_Facade34, MineralWool_Roof38, Moss_Chinking, Mortar_KC50-50-700,
 #   PE_VapourBarrier, RadonBarrier, Steel_B500B, Steel_S250GD_Z275,
 #   Steel_Stainless_304, Timber_C24, Timber_Log_Pine,
 #   Underlay_Membrane, WoodWool_Acoustic, Zinc_Titanium_EN988

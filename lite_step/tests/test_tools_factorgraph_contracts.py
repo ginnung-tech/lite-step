@@ -188,7 +188,10 @@ def test_every_schema_gap_is_refused_by_the_reader():
     names = list(_docs("factor-graph", "schema-gaps"))
     assert names
     for name, doc in names:
-        assert any("K rule" in e for e in document.validate(doc)), name
+        errs = document.validate(doc)
+        assert errs, name                     # each gap's own reason: test_tools_factorgraph_staged.py
+        if name.startswith("K_"):
+            assert any("K rule" in e for e in errs), name
 
 
 def test_a_camera_model_gives_the_factor_its_effective_K():

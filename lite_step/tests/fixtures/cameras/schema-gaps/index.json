@@ -1,0 +1,7 @@
+{
+ "candidate_covariance_wrong_size.json": "solution",
+ "direction_wrong_length.json": "solution",
+ "converged_point_with_free_direction.json": "solution",
+ "converged_point_two_heavy_candidates.json": "solution",
+ "hypothesis_into_unknown.json": "hypotheses"
+}

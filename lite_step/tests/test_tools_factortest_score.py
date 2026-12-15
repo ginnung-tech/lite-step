@@ -44,7 +44,10 @@ def test_every_invalid_fixture_is_refused_with_its_reason():
             "camera_c_not_centre.json": "centre: required", "unknown_shape_suffix.json": "sphere.diameter",
             "parameter_without_covariance.json": "covariance: required",
             "covariance_other_order.json": "covariance.order", "no_unused.json": "unused: required",
-            "agent_sigma_without_reason.json": "carries its reason", "v1_1_without_sigmas.json": "sigmas: required"}
+            "agent_sigma_without_reason.json": "carries its reason", "v1_1_without_sigmas.json": "sigmas: required",
+            "v1_2_without_status.json": "status: required in 1.2",
+            "v1_2_camera_without_solution.json": "solution: required",
+            "inconsistent_without_why.json": "statusWhy: required", "status_unsolved.json": "not 'unsolved'"}
     names = json.loads((CONTRACT / "invalid" / "index.json").read_text(encoding="utf-8"))
     assert sorted(names) == sorted(want)
     for name in names:
@@ -65,6 +68,22 @@ def test_a_1_0_result_is_still_taken_and_sigmas_belong_to_1_1_only():
     bad = copy.deepcopy(doc)
     bad["sigmas"][0]["source"] = "camera"
     assert any("sigmas[0].source" in e for e in SC.validate(bad))
+
+
+def test_a_1_2_result_carries_its_status_hypotheses_and_solutions():
+    doc = json.loads((CONTRACT / "result_spheres_1_2.json").read_text(encoding="utf-8"))
+    assert doc["version"] == "1.2" and SC.validate(doc) == []
+    v11 = {k: v for k, v in doc.items() if k not in ("status", "hypotheses")} | {"version": "1.1"}
+    v11["cameras"] = {k: {kk: vv for kk, vv in c.items() if kk != "solution"} for k, c in doc["cameras"].items()}
+    assert SC.validate(v11) == []
+    assert any("a field of 1.2" in e for e in SC.validate(v11 | {"status": "converged-set"}))
+    bad = copy.deepcopy(doc)
+    first = next(iter(bad["cameras"].values()))
+    first["solution"]["candidates"][0]["covariance"] = [[1.0]]          # the cameras contract's gap
+    assert any("solution: candidates[0]: its covariance" in e for e in SC.validate(bad))
+    bad = copy.deepcopy(doc)
+    bad["hypotheses"][0]["status"] = "lost"
+    assert any(e.startswith("hypotheses:") for e in SC.validate(bad))
 
 
 def test_a_covariance_of_the_wrong_side_and_a_boolean_for_a_number_are_refused():

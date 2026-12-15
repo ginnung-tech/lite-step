@@ -42,7 +42,9 @@
             "line_offset",
             "level_offset",
             "camera_calibration",
-            "image_geometry"
+            "image_geometry",
+            "choice",
+            "source_frame"
           ]
         },
         "evidence": {
@@ -494,6 +496,96 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "choice"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "per",
+                  "values"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "projection",
+                      "interpretation",
+                      "unknowns",
+                      "place",
+                      "clock"
+                    ]
+                  },
+                  "per": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "values": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "prior"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "prior": {
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "source_frame"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 7,
+                    "maxItems": 7
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -548,7 +640,12 @@
             "ground_line",
             "shadow_line",
             "level_prior",
-            "corner_on_level"
+            "corner_on_level",
+            "focal_prior",
+            "place_region",
+            "line_of_sight",
+            "rotation_prior",
+            "stated_pose"
           ]
         },
         "nodes": {
@@ -645,6 +742,14 @@
               "type": "string",
               "minLength": 1
             }
+          }
+        },
+        "when": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -1930,6 +2035,353 @@
                 "maxItems": 3
               },
               "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "focal_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "sigma": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "place_region"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "shape",
+                      "provenance",
+                      "centre",
+                      "radius"
+                    ],
+                    "properties": {
+                      "shape": {
+                        "const": "sphere"
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "centre": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 3
+                      },
+                      "radius": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "shape",
+                      "provenance",
+                      "z"
+                    ],
+                    "properties": {
+                      "shape": {
+                        "const": "z_band"
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "z": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "[low, high]"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "shape",
+                      "provenance",
+                      "outline",
+                      "z"
+                    ],
+                    "properties": {
+                      "shape": {
+                        "const": "polygon"
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "outline": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "minItems": 3
+                      },
+                      "z": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "[low, high]"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "shape",
+                      "provenance",
+                      "layer",
+                      "surfaces",
+                      "band"
+                    ],
+                    "properties": {
+                      "shape": {
+                        "const": "surface"
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "layer": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "surfaces": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 1
+                      },
+                      "band": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "[low, high]"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "shape",
+                      "provenance",
+                      "layer",
+                      "solids"
+                    ],
+                    "properties": {
+                      "shape": {
+                        "const": "excluded"
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "layer": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "solids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 3
+              },
+              "sigma": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "line_of_sight"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "layer"
+                ],
+                "properties": {
+                  "layer": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "date": {
+                    "type": "string",
+                    "minLength": 10
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2
+              },
+              "sigma": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rotation_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "heading": {
+                    "type": "number"
+                  },
+                  "pitch": {
+                    "type": "number"
+                  },
+                  "roll": {
+                    "type": "number"
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stated_pose"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "sigma": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
                 "minItems": 2,
                 "maxItems": 2
               }
