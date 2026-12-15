@@ -48,6 +48,61 @@ def _scene(*, shift=(0.0, 0.0), k1=0.0, noise=0.3):
     return g
 
 
+def _corrected(pitch_deg=15.0, seed=4):
+    """Test 8's photo: tilted up 15 degrees at a facade, its verticals straightened (a level camera whose principal
+    point sits f tan(15) below the picture's centre), stood on the lower of two decks a caption names."""
+    rng = np.random.default_rng(seed)
+    pts = rng.uniform([-10, 25, 0], [10, 40, 30], (30, 3))
+    c, R = np.array([0.0, 0.0, 1.5]), _look(0.0)
+    cy = 600.0 + 1000.0 * np.tan(np.radians(pitch_deg))
+    g = G.Graph()
+    g.camera_models["cal/lens"] = ("camera_calibration", ["EXIF"], {
+        "id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+        "distortion": {"model": "none", "coeffs": []}, "focalPx": [1050.0, 1050.0]})
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    g.choices["choice/place"] = (["caption names two decks"], {"kind": "place", "per": "cam", "values": [
+        {"id": "upper", "prior": 0.5}, {"id": "lower", "prior": 0.5}]})
+    K = [[1050.0, 0, 800.0], [0, 1050.0, 600.0], [0, 0, 1]]
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": R.tolist(), "c": [0.5, 0.5, 4.0]}))
+    for i, p in enumerate(pts):
+        q = R.T @ (p - c)
+        uv = np.array([1000.0 * q[0] / q[2] + 800.0, 1000.0 * q[1] / q[2] + cy]) + rng.normal(0, 0.5, 2)
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], p.tolist(), 0.02, "test"))
+        g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], uv.tolist(), 1.0, "test", K=K,
+                              camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"}))
+    g.add_factor(G.Factor("lens", "focal_prior", ["cal/lens"], 1050.0, 100.0, "EXIF"))
+    sq = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    for name, z in (("upper", [5.9, 6.1]), ("lower", [1.4, 1.6])):
+        g.add_factor(G.Factor(f"deck-{name}", "place_region", ["cam"], {
+            "shape": "polygon", "provenance": "caption", "z": z, "outline": sq}, 0.05, "test",
+            when={"choice/place": name}))
+    return g
+
+
+def test_a_perspective_corrected_photo_keeps_the_principal_point_and_gets_its_deck_back():
+    """Test 8: without stage 3 the straightened photo's pose bends to the upper deck and the lower, true one is
+    turned away; stage 3 (on the evidence both decks share) keeps the principal point and turns distortion away,
+    and stages 1 and 2 run again bring the lower deck back as the one point."""
+    from tools.factorgraph import alignment as A
+
+    before = A.align(_corrected(), round="r1", solve_version=1, stage3_tests=False)
+    status = {h.assignment["choice/place"]: h.status for h in before.hypotheses}
+    assert status == {"upper": "active", "lower": "dormant"} and before.solutions["cam"]["status"] == "inconsistent"
+    out = A.align(_corrected(), round="r1", solve_version=1)
+    status = {h.assignment["choice/place"]: h.status for h in out.hypotheses}
+    assert status == {"upper": "dormant", "lower": "active"}
+    sol = out.solutions["cam"]
+    assert sol["status"] == "converged-point"
+    model = sol["candidates"][0]["cameraModel"]
+    assert model["kept"] == ["principalPoint"]
+    assert {t["unknown"]: t["kept"] for t in model["tested"]} == {"principalPoint": True, "aspect": False,
+                                                                  "distortion": False}
+    assert np.linalg.norm(np.array(sol["camera"]["pose"]["centreM"]) - [0.0, 0.0, 1.5]) < 0.3
+    assert sol["camera"]["calibration"]["principalPx"][1] == pytest.approx(600.0 + 1000.0 * np.tan(np.radians(15)),
+                                                                           rel=0.02)
+
+
 def test_a_clean_picture_keeps_no_unknown_beyond_the_focal_length():
     kept, tested, _ = S3.test_unknowns(_scene(), "cal/lens")
     assert kept == []

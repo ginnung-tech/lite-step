@@ -770,10 +770,10 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
     hypothesis records to append (a record that comes back keeps its id; its earlier records are its history).
     A relative frame with no stated length is solved in baseline units (``relative_scale``). Stage 3 tests the
     unknowns beyond a free focal length where the residuals ask (``stage3.run``; ``stage3_tests`` True: always,
-    False: never), under the first assignment; what it keeps is free in every hypothesis."""
+    False: never), on the evidence every hypothesis shares; what it keeps is free in every hypothesis, so stages
+    1 and 2 run again with it."""
     graph, scale, frame = relative_scale(graph, assignments(graph)[0] or None)
-    graph, model_tests = stage3.run(graph, assignment=assignments(graph)[0] or None, force=stage3_tests,
-                                    max_iterations=max_iterations)
+    graph, model_tests = stage3.run(graph, force=stage3_tests, max_iterations=max_iterations)
     hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
     active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
     if not active:

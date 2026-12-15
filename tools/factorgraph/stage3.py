@@ -134,23 +134,40 @@ def asks(graph: G.Graph, cal: str, sol: G.Solution) -> float:
     return sum(r["chi2"] for r in rows) / n if n else 0.0
 
 
-def run(graph: G.Graph, *, assignment=None, force: bool | None = None, max_iterations: int = 200) -> tuple:
-    """Stage 3 over every free calibration that pixels are seen through: ``(graph with the kept unknowns free,
-    {cal: {"kept", "tested", "asked"}})``. ``force``: True tests every one, False none, None those whose residuals
-    ask (``ASKS``). A calibration with its focal length fixed is not opened here: stage 1 decides that."""
-    act = G.active_factors(graph, assignment)
-    cals = [c for c in G.free_calibrations(graph, act) if pixel_factors(graph, c, assignment)]
+def common(graph: G.Graph) -> G.Graph:
+    """The graph with only the evidence that holds under every hypothesis (no factor under a ``when``): what the
+    picture's model is tested on, so no one hypothesis's placing bends it, and a hypothesis turned away for a
+    misfit the model explains comes back when the stages run again (spec "Reopening")."""
+    g = copy.copy(graph)
+    g.factors = [f for f in graph.factors if not f.when]
+    g.choices = {}
+    return g
+
+
+def run(graph: G.Graph, *, force: bool | None = None, max_iterations: int = 200) -> tuple:
+    """Stage 3 over every free calibration that pixels are seen through, on the evidence common to every hypothesis
+    (``common``): ``(graph with the kept unknowns free, {cal: {"kept", "tested", "asked"}})``. ``force``: True
+    tests every one, False none, None those whose residuals ask (``ASKS``). A calibration with its focal length fixed
+    is not opened here: stage 1 decides that."""
+    base = common(graph)
+    act = G.active_factors(base)
+    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)]
     if force is False or not cals:
         return graph, {}
-    sol = G.solve(graph, max_iterations=max_iterations, marquardt=True, assignment=assignment)
-    out, g = {}, graph
+    sol = G.solve(base, max_iterations=max_iterations, marquardt=True)
+    out, g = {}, base
     for cal in cals:
-        asked = asks(graph, cal, sol)
+        asked = asks(base, cal, sol)
         if force is None and asked <= ASKS:
             continue
-        kept, tested, g = test_unknowns(g, cal, assignment=assignment, max_iterations=max_iterations)
+        kept, tested, g = test_unknowns(g, cal, max_iterations=max_iterations)
         out[cal] = {"kept": kept, "tested": tested, "asked": round(asked, 6)}
-    return g, out
+    if not out:
+        return graph, {}
+    full = copy.copy(graph)
+    full.intrinsics = dict(g.intrinsics)
+    full.free_focal = set(graph.free_focal) | set(out)
+    return full, out
 
 
 def calibration(graph: G.Graph, cal: str, sol: G.Solution) -> dict:

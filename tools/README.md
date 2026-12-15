@@ -750,7 +750,11 @@ Not yet built:
 `line_of_sight` is slow under LM, since its error is not smooth: a camera escaping a cut crawls. Cap the iterations
 when a hypothesis only needs to fall away.
 
-Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a moved principal point) and distortion.
+Stage 3 runs on the evidence every hypothesis shares (no factor under a `when`), before the hypotheses are solved.
+A hypothesis turned away for a misfit the kept unknowns explain comes back when stages 1 and 2 run again.
+
+Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a perspective-corrected photo: the principal point kept,
+distortion turned away, the true deck back) and distortion.
 
 Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
 
