@@ -936,11 +936,36 @@ def result_fields(out: Alignment, names: dict | None = None) -> dict:
     return fields
 
 
+#: factor types measured in a picture's pixels: the families the self-prediction check reads
+PIXEL_TYPES = ("reprojection", "outline_line", "part_outline", "corner_group", "horizon_line", "horizon",
+               "ground_line", "shadow_line", "line_samples")
+
+
+def predicted_families(sol: G.Solution) -> list[str]:
+    """Pixel families that fit better than any measurement can (the report page's ``FAKE_RMS`` over at least
+    ``FAKE_MIN_ROWS`` rows): they are most likely the solve's own reprojection, not something measured."""
+    from tools.factorgraph.report import FAKE_MIN_ROWS, FAKE_RMS
+
+    fams: dict = {}
+    for r in sol.residuals:
+        if r.get("enabled") and r["kind"] == "measurement" and r["type"] in PIXEL_TYPES:
+            n, c2 = fams.get(r["type"], (0, 0.0))
+            fams[r["type"]] = (n + int(r["dof"]), c2 + float(r["chi2"]))
+    return [f"{t}: {n} rows fit to {math.sqrt(c2 / n):.3g} sigma rms; a measurement does not fit that well, so these "
+            "are most likely the solve's own prediction" for t, (n, c2) in sorted(fams.items())
+            if n >= FAKE_MIN_ROWS and math.sqrt(c2 / n) < FAKE_RMS]
+
+
 def add_to_result(result: dict, out: Alignment, names: dict | None = None) -> dict:
     """A factortest result (1.0 or 1.1) raised to 1.2 with the alignment's fields; refused, every reason, when the
-    result then breaks the contract (``score.validate``)."""
+    result then breaks the contract (``score.validate``), or when its best hypothesis's pixels are its own
+    prediction (``predicted_families``)."""
     from tools.factortest import score
 
+    best = next((h for h in out.hypotheses if h.status == "active"), None)
+    predicted = predicted_families(best.solution) if best is not None else []
+    if predicted:
+        raise score.ResultError(["self-predicted: " + p for p in predicted])
     f = result_fields(out, names)
     doc = copy.deepcopy(result)
     doc["version"] = "1.2"

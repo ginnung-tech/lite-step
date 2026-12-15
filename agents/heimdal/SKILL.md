@@ -418,7 +418,8 @@ cropped, a far or flat view, a caption naming two decks: put what is unsure in t
     `alignment.register(out, {point id: project xyz})`: one similarity moves the solutions into the project, in
     metres; the evidence stays as it is.
 - Present the set as a set: a path is drawn as focal length against distance, never as one point.
-- Write `alignment.add_to_result(result, out, names=...)` (factortest-result 1.2).
+- Write `alignment.add_to_result(result, out, names=...)` (factortest-result 1.2). It refuses pixels that fit
+  to under 0.05 sigma: those are the solve's own reprojection, not something measured. Measure them in the photo.
 - Append `out.records` with `solution.append_hypotheses(survey/hypotheses.json, ...)`.
 
 **A curved body: what you owe, and a recipe.** How you get there is yours. Three things are not:

@@ -32,9 +32,10 @@ def _look(heading_deg: float, pitch_deg: float = 0.0) -> np.ndarray:
 
 
 def _scene(pts, *, f_true=1000.0, f_stated=1080.0, prior_sigma=100.0, c_true=(0.0, 0.0, 0.0), start=(0.2, -0.5, 0.1),
-           px_sigma=0.5, extra=()):
+           px_sigma=0.5, extra=(), noise=0.0):
     """One camera looking along +y at ``pts`` (control points), reprojected at the true focal length, through a
-    calibration that states another."""
+    calibration that states another; ``noise``: pixel noise (px, a fixed seed), as a measurement has."""
+    rng = np.random.default_rng(17)
     R, c = _look(0.0), np.asarray(c_true, float)
     g = G.Graph()
     cal = {"id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
@@ -48,6 +49,7 @@ def _scene(pts, *, f_true=1000.0, f_stated=1080.0, prior_sigma=100.0, c_true=(0.
         g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": list(map(float, p))}))
         g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], list(map(float, p)), 1e-3, "test"))
         uv, _ = G.project(K_true, R, c, np.asarray(p, float))
+        uv = uv + rng.normal(0.0, noise, 2) if noise else uv
         g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], uv.tolist(), px_sigma, "test", K=K_stated,
                               camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"}))
     if prior_sigma:
@@ -503,7 +505,7 @@ def _fixture(*parts):
 
 def test_an_alignment_raises_a_1_1_result_to_1_2_with_its_status_hypotheses_and_solutions():
     from tools.factortest import score as S
-    out = A.align(_scene(_deep()), round="r1", solve_version=1)
+    out = A.align(_scene(_deep(), noise=0.5), round="r1", solve_version=1)
     res = _fixture("factortest-result", "result_spheres_1_1.json")
     with pytest.raises(ValueError, match=r"every camera; the alignment gives none for \['photo-02'\]"):
         A.add_to_result(res, out, names={"cam": "photo-01"})
@@ -514,6 +516,19 @@ def test_an_alignment_raises_a_1_1_result_to_1_2_with_its_status_hypotheses_and_
     assert S.validate(doc) == [] and res["version"] == "1.1"          # the given result is not changed
     with pytest.raises(ValueError, match="no camera"):
         A.add_to_result(res, out, names={"cam": "photo-99"})
+
+
+def test_a_result_whose_pixels_are_its_own_reprojection_is_refused():
+    """Pixels reprojected from the solve's own answer fit to nothing: the result check refuses them, naming the
+    family; the same scene measured (half a pixel of noise) is taken."""
+    from tools.factortest import score as S
+    res = _fixture("factortest-result", "result_spheres_1_1.json")
+    del res["cameras"]["photo-02"]
+    out = A.align(_scene(_deep()), round="r1", solve_version=1, path=False)
+    with pytest.raises(S.ResultError, match="self-predicted: reprojection: 80 rows fit to"):
+        A.add_to_result(res, out, names={"cam": "photo-01"})
+    out = A.align(_scene(_deep(), noise=0.5), round="r1", solve_version=1, path=False)
+    assert A.add_to_result(res, out, names={"cam": "photo-01"})["version"] == "1.2"
 
 
 def test_a_stopped_alignment_says_why_in_the_result():
