@@ -1,0 +1,270 @@
+"""The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
+candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
+alignment", tests 1, 2, 20, 23, 27, 29, 31)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tools.cameras import solution as SOL
+from tools.factorgraph import alignment as A
+from tools.factorgraph import document as DOC
+from tools.factorgraph import graph as G
+from tools.factorgraph import staged
+
+DOC.register_all()
+
+STANDING = Path(__file__).resolve().parent / "fixtures" / "layers" / "box-standing" / "standing.json"
+
+
+def _look(heading_deg: float, pitch_deg: float = 0.0) -> np.ndarray:
+    """A level camera's R (camera to frame, OpenCV axes) looking at ``heading`` clockwise from +y, tilted up."""
+    h, p = np.radians(heading_deg), np.radians(pitch_deg)
+    z = np.array([np.sin(h) * np.cos(p), np.cos(h) * np.cos(p), np.sin(p)])
+    x = np.array([np.cos(h), -np.sin(h), 0.0])
+    return np.column_stack([x, np.cross(z, x), z])
+
+
+def _scene(pts, *, f_true=1000.0, f_stated=1080.0, prior_sigma=100.0, c_true=(0.0, 0.0, 0.0), start=(0.2, -0.5, 0.1),
+           px_sigma=0.5, extra=()):
+    """One camera looking along +y at ``pts`` (control points), reprojected at the true focal length, through a
+    calibration that states another."""
+    R, c = _look(0.0), np.asarray(c_true, float)
+    g = G.Graph()
+    cal = {"id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+           "distortion": {"model": "none", "coeffs": []}, "focalPx": [f_stated, f_stated]}
+    g.camera_models["cal/lens"] = ("camera_calibration", ["EXIF"], cal)
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    K_true = [[f_true, 0, 800.0], [0, f_true, 600.0], [0, 0, 1]]
+    K_stated = [[f_stated, 0, 800.0], [0, f_stated, 600.0], [0, 0, 1]]
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": R.tolist(), "c": list(start)}))
+    for i, p in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": list(map(float, p))}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], list(map(float, p)), 1e-3, "test"))
+        uv, _ = G.project(K_true, R, c, np.asarray(p, float))
+        g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], uv.tolist(), px_sigma, "test", K=K_stated,
+                              camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"}))
+    if prior_sigma:
+        g.add_factor(G.Factor("lens", "focal_prior", ["cal/lens"], f_stated, prior_sigma, "EXIF through the lens rule"))
+    for f in extra:
+        g.add_factor(f)
+    return g
+
+
+def _deep():
+    return np.random.default_rng(3).uniform([-5, 20, -3], [5, 60, 6], (40, 3))
+
+
+def _facade(y=40.0, n=6):
+    """An exactly planar facade, seen head on."""
+    xs, zs = np.meshgrid(np.linspace(-8, 8, n), np.linspace(-4, 6, n))
+    return np.column_stack([xs.ravel(), np.full(xs.size, y), zs.ravel()])
+
+
+# -- stage 1: the path ---------------------------------------------------------------------------------------------
+
+def test_a_deep_scene_gives_the_path_a_clear_minimum_and_the_camera_a_point():
+    """Test 1: EXIF 8 % off in a deep scene. The minimum is at the truth, the candidate is a point, the lens prior's
+    sensitivity is small."""
+    g = _scene(_deep())
+    path = A.focal_path(g, "cam")
+    assert path.bounded and path.samples[path.best]["focalPx"] == pytest.approx(1000.0, rel=0.011)
+    assert path.interval[0] < 1000.0 * 1.011 and path.interval[1] > 1000.0 / 1.011
+    out = A.align(g, round="r1", solve_version=1)
+    sol = out.solutions["cam"]
+    assert SOL.validate(sol) == []
+    assert sol["status"] == "converged-point" and not sol["set"]
+    (cand,) = sol["candidates"]
+    assert cand["representation"] == "point" and cand["free"] == [] and cand["weight"] == 1.0
+    assert cand["parameters"][-1] == "logFocal"
+    f = sol["camera"]["calibration"]["focalPx"][0]
+    sigma_logf = math.sqrt(cand["covariance"][6][6])
+    assert abs(math.log(f / 1000.0)) < 3 * sigma_logf + 1e-4
+    assert np.linalg.norm(np.array(cand["pose"]["centreM"])) < 3 * math.sqrt(cand["covariance"][4][4]) + 1e-3
+    (lens,) = [s for s in cand["priorSensitivity"] if s["prior"] == "lens"]
+    assert lens["outcome"] == "small"
+
+
+def test_a_flat_far_scene_is_a_path_holding_the_truth_and_the_lens_prior_decides_its_point():
+    """Test 2: a flat, far scene. A path containing the truth; nothing claims a point; the lens prior decided."""
+    pts = np.random.default_rng(5).uniform([-20, 400, -8], [20, 400.5, 12], (30, 3))
+    g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=2.0)
+    sol = A.align(g, round="r1", solve_version=1).solutions["cam"]
+    assert sol["status"] in ("converged-set", "non-converged") and sol["set"]
+    (cand,) = sol["candidates"]
+    assert cand["representation"] == "path"
+    fs = [s["focalPx"] for s in cand["path"]["samples"]]
+    assert min(fs) < 1000.0 < max(fs)
+    near = min(cand["path"]["samples"], key=lambda s: abs(math.log(s["focalPx"] / 1000.0)))
+    assert np.linalg.norm(np.array(near["centreM"])) < 5.0          # the path runs through the true camera
+    assert cand["path"]["likely"][0]["from"] == "EXIF through the lens rule"
+    (lens,) = [s for s in cand["priorSensitivity"] if s["prior"] == "lens"]
+    assert lens["outcome"] in ("changed", "unbounded")
+
+
+def test_an_exactly_planar_facade_head_on_is_unbounded_with_an_orthographic_asymptote():
+    """Test 20: the path's long end is infinite (its asymptote an orthographic camera) and the search ends."""
+    g = _scene(_facade(), start=(0.1, -0.3, 0.1))
+    path = A.focal_path(g, "cam")
+    assert path.ends[1] == {"kind": "infinite", "focalPx": None, "asymptote": "orthographic"}
+    assert path.ends[0]["kind"] in ("evidence", "computational")
+    far = path.samples[-1]
+    assert far["focalPx"] > 2 * 1080.0          # it walked a doubling of f past where it started
+    sol = A.align(g, round="r1", solve_version=1).solutions["cam"]
+    assert sol["candidates"][0]["representation"] == "path"
+    assert sol["candidates"][0]["path"]["ends"][1]["kind"] == "infinite"
+
+
+# -- the four outcomes ---------------------------------------------------------------------------------------------
+
+def test_a_surveyed_position_far_from_where_the_points_put_the_camera_is_inconsistent():
+    """Test 27: a station 200 m off, with a tight sigma: inconsistent, the station named among the conflicts."""
+    station = G.Factor("station", "place_region", ["cam"], {"shape": "sphere", "centre": [200.0, 0.0, 0.0],
+                       "radius": 0.0, "provenance": "survey"}, 0.5, "a surveyed camera position", kernel="huber")
+    g = _scene(_deep(), extra=[station])
+    sol = A.align(g, round="r1", solve_version=1, path=False).solutions["cam"]
+    assert sol["status"] == "inconsistent"
+    assert sol["chi2"]["value"] > sol["chi2"]["quantile999"]
+    named = [c["factor"] for c in sol["conflicts"]]
+    assert "station" in named
+
+
+def test_a_solve_stopped_by_its_iteration_cap_is_non_converged_and_names_the_cap():
+    g = _scene(_deep(), start=(3.0, -8.0, 2.0))
+    sol = A.align(g, round="r1", solve_version=1, path=False, max_iterations=1).solutions["cam"]
+    assert sol["status"] == "non-converged" and sol["limit"]["kind"] == "iterations"
+    assert "1 of 1" in sol["limit"]["about"]
+
+
+# -- hypotheses ----------------------------------------------------------------------------------------------------
+
+def _decks(layer: str | None):
+    """A camera on one of two decks over the box-standing site, looking north at a point behind the box."""
+    g = G.Graph()
+    g.choices["choice/place"] = (["caption names two decks"], {"kind": "place", "per": "cam", "values": [
+        {"id": "upper", "prior": 0.5}, {"id": "lower", "prior": 0.5}]})
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": _look(0.0).tolist(), "c": [10.0, 14.5, 5.0]}))
+    g.add_node(G.Node("target", "control_point", ["model"], {"p": [10.0, 30.0, 1.0]}))
+    g.add_factor(G.Factor("target/at", "control_prior", ["target"], [10.0, 30.0, 1.0], 1e-3, "test"))
+    g.add_factor(G.Factor("dir", "rotation_prior", ["cam"], {"heading": 0.0, "pitch": 0.0, "roll": 0.0},
+                          [0.5, 0.5, 0.5], "test", kind="prior"))
+    sq = [[9.5, 14.0], [10.5, 14.0], [10.5, 15.0], [9.5, 15.0]]
+    for name, z in (("upper", [9.9, 10.1]), ("lower", [0.9, 1.1])):
+        g.add_factor(G.Factor(f"deck-{name}", "place_region", ["cam"], {
+            "shape": "polygon", "provenance": "caption", "z": z, "outline": sq}, 0.05, "test",
+            when={"choice/place": name}))
+    if layer:
+        g.add_factor(G.Factor("sight", "line_of_sight", ["cam", "target"], {"layer": layer, "date": "2026-06-01"},
+                              0.05, "the photo sees the target"))
+    return g
+
+
+@pytest.fixture
+def standing_layers():
+    doc = json.loads(STANDING.read_text(encoding="utf-8"))
+    staged.use_standing("site", staged.parse_standing(doc, "site"))
+    for s in doc["solids"]:
+        if s["id"] == "building/box":
+            s["complete"] = False
+    staged.use_standing("site-box-incomplete", staged.parse_standing(doc, "site-box-incomplete"))
+    return "site", "site-box-incomplete"
+
+
+def test_a_dormant_hypothesis_comes_back_with_its_id_and_its_history(standing_layers, tmp_path):
+    """Test 29: line of sight through the box turns the lower deck away; marked incomplete, the box only shades,
+    and the lower deck's hypothesis is active again under its old id, its dormant record kept."""
+    out1 = A.align(_decks("site"), round="r1", solve_version=1, max_iterations=30)
+    by = {h.assignment["choice/place"]: h for h in out1.hypotheses}
+    assert by["upper"].status == "active" and by["lower"].status == "dormant"
+    assert "below 1/1000" in by["lower"].reason
+    f = tmp_path / "hypotheses.json"
+    SOL.append_hypotheses(f, out1.records)
+    out2 = A.align(_decks("site-box-incomplete"), round="r2", solve_version=2, max_iterations=30,
+                   previous=json.loads(f.read_text())["records"])
+    SOL.append_hypotheses(f, out2.records)
+    recs = json.loads(f.read_text())["records"]
+    lower = [r for r in recs if r["assignments"] == {"choice/place": "lower"}]
+    assert [r["status"] for r in lower] == ["dormant", "active"] and len({r["id"] for r in lower}) == 1
+    assert lower[0]["reason"] and lower[1]["reason"] is None
+    assert SOL.current(recs)[lower[0]["id"]]["solveVersion"] == 2
+
+
+def _pair():
+    """Two cameras sharing tie points, each with two places; only the combinations their shared points allow fit."""
+    rng = np.random.default_rng(11)
+    pts = rng.uniform([-6, 25, -2], [16, 45, 8], (24, 3))
+    K = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
+    g = G.Graph()
+    cams = {"a": np.array([0.0, 0.0, 1.5]), "b": np.array([10.0, 0.0, 1.5])}
+    g.choices["choice/a"] = (["caption"], {"kind": "place", "per": "a", "values": [{"id": "west", "prior": 0.5},
+                                                                                {"id": "east", "prior": 0.5}]})
+    g.choices["choice/b"] = (["caption"], {"kind": "place", "per": "b", "values": [{"id": "west", "prior": 0.5},
+                                                                                {"id": "east", "prior": 0.5}]})
+    for n, c in cams.items():
+        g.add_node(G.Node(n, "camera_pose", ["start"], {"R": _look(0.0).tolist(), "c": (c + [0.3, -0.2, 0.1]).tolist()}))
+        g.add_factor(G.Factor(f"{n}/dir", "rotation_prior", [n], {"heading": 0.0, "pitch": 0.0, "roll": 0.0},
+                              [0.2, 0.2, 0.2], "test", kind="prior"))
+    for i, p in enumerate(pts):
+        g.add_node(G.Node(f"t{i}", "tie_point", ["start"], {"p": (p + 0.2).tolist()}))
+        for n, c in cams.items():
+            uv, _ = G.project(K, _look(0.0), c, p)
+            g.add_factor(G.Factor(f"{n}/r{i}", "reprojection", [n, f"t{i}"], uv.tolist(), 0.5, "test", K=K))
+    g.add_factor(G.Factor("scale", "length", ["t0", "t1"], float(np.linalg.norm(pts[0] - pts[1])), 0.01, "tape"))
+    # a's places: x 0 (west, true) or x 100; b's: x 10 (west, true) or x 110. The shared points fix b - a = 10 m.
+    for n, xs in (("a", (0.0, 100.0)), ("b", (10.0, 110.0))):
+        for v, x in zip(("west", "east"), xs):
+            g.add_factor(G.Factor(f"{n}/{v}", "place_region", [n], {"shape": "sphere", "centre": [x, 0.0, 1.5],
+                                  "radius": 0.5, "provenance": "caption"}, 0.5, "test", when={f"choice/{n}": v}))
+    return g
+
+
+def test_two_cameras_with_coupled_places_give_two_joint_hypotheses_not_four():
+    """Test 23: the shared points allow (west, west) and (east, east); the crossed ones fall dormant."""
+    hs = A.solve_hypotheses(_pair())
+    active = sorted(tuple(h.assignment.values()) for h in hs if h.status == "active")
+    assert active == [("east", "east"), ("west", "west")]
+    assert all(h.status == "dormant" for h in hs if len(set(h.assignment.values())) == 2)
+    out = A.align(_pair(), round="r1", solve_version=1, path=False)
+    for cam in ("a", "b"):
+        sol = out.solutions[cam]
+        assert sol["status"] == "converged-set" and len(sol["candidates"]) == 2
+        assert {tuple(c["hypotheses"]) for c in sol["candidates"]} == {(h.id,) for h in hs if h.status == "active"}
+        assert sum(c["weight"] for c in sol["candidates"]) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_two_readings_that_predict_the_same_camera_are_merged():
+    """Test 31: a centred crop read as a crop and as a longer lens gives one effective K: one hypothesis, the other
+    merged into it, with both weights."""
+    g = _scene(_deep(), prior_sigma=None)
+    g.choices["choice/reading"] = (["EXIF"], {"kind": "interpretation", "per": "v1", "values": [
+        {"id": "cropped", "prior": 0.5}, {"id": "longer-lens", "prior": 0.5}]})
+    reps = [f for f in g.factors if f.type == "reprojection"]
+    for f in reps:
+        f.when = {"choice/reading": "cropped"}
+        twin = G.Factor(f.id + "/lens", f.type, list(f.nodes), list(f.measurement), f.sigma, "test", K=f.K,
+                        camera=dict(f.camera), when={"choice/reading": "longer-lens"})
+        g.factors.append(twin)
+    hs = A.solve_hypotheses(g)
+    status = sorted(h.status for h in hs)
+    assert status == ["active", "merged"]
+    act = next(h for h in hs if h.status == "active")
+    merged = next(h for h in hs if h.status == "merged")
+    assert merged.into == act.id and act.weight == pytest.approx(1.0)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    rec = {r["id"]: r for r in out.records}
+    assert rec[merged.id]["into"] == act.id and SOL.validate({"version": "1.1", "records": out.records},
+                                                             "hypotheses") == []
+
+
+def test_hypothesis_ids_hold_across_recomputation_and_reordering():
+    g = _pair()
+    ids1 = sorted(h.id for h in A.solve_hypotheses(g))
+    g2 = _pair()
+    g2.factors.reverse()
+    ids2 = sorted(h.id for h in A.solve_hypotheses(g2))
+    assert ids1 == ids2 and len(set(ids1)) == 4

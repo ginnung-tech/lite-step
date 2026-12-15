@@ -189,6 +189,9 @@ class Graph:
     choices: dict = field(default_factory=dict)
     #: calibrations whose focal length is free even without a ``focal_prior`` naming them
     free_focal: set = field(default_factory=set)
+    #: where a solve starts a free focal length (calibration id -> px), when not at its stated one; a start, not
+    #: evidence (not in the hash)
+    focal_start: dict = field(default_factory=dict)
 
     def add_node(self, node: Node) -> None:
         if node.id in self.nodes:
@@ -691,6 +694,37 @@ def _version(graph: Graph, settings: dict) -> tuple[str, str]:
     return ev, hashlib.sha256((ev + json.dumps(settings, sort_keys=True)).encode()).hexdigest()[:16]
 
 
+@dataclass
+class Problem:
+    """What ``solve`` hands the optimiser: the factors under the assignment, the free calibrations, the unknowns
+    (ids, kinds, start values) and the optimiser's factors."""
+    active: list
+    free: list
+    ids: list
+    kinds: list
+    values: list
+    factors: list
+
+
+def problem(graph: Graph, assignment: dict | None = None) -> Problem:
+    from tools.factorgraph import lm
+
+    active = active_factors(graph, assignment)
+    if not active:
+        raise ValueError("the graph has no enabled factor" + (" under this assignment" if assignment else ""))
+    free = free_calibrations(graph, active)
+    ids = [*graph.nodes, *free]
+    pos = {nid: i for i, nid in enumerate(ids)}
+    kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type == "camera_pose" else "vec" for nid in ids]
+    values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([float(graph.focal_start.get(c, _focal0(graph, c)))]) for c in free]
+    factors = []
+    for f in active:
+        fn, nodes = built(graph, f, free)
+        factors.append(lm.Factor([pos[n] for n in nodes], fn, row_sigma(f),
+                                 HUBER_K if f.kernel == "huber" else None, _groups(f)))
+    return Problem(active, free, ids, kinds, values, factors)
+
+
 def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False,
           assignment: dict | None = None) -> Solution:
     """Batch Levenberg-Marquardt over the whole graph, the authoritative solve (spec "Solving"): ``lm.py``, in
@@ -701,19 +735,8 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False,
     focal length, in its sensor's pixels."""
     from tools.factorgraph import lm
 
-    active = active_factors(graph, assignment)
-    if not active:
-        raise ValueError("the graph has no enabled factor" + (" under this assignment" if assignment else ""))
-    free = free_calibrations(graph, active)
-    ids = [*graph.nodes, *free]
-    pos = {nid: i for i, nid in enumerate(ids)}
-    kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type == "camera_pose" else "vec" for nid in ids]
-    values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([_focal0(graph, c)]) for c in free]
-    factors = []
-    for f in active:
-        fn, nodes = built(graph, f, free)
-        factors.append(lm.Factor([pos[n] for n in nodes], fn, row_sigma(f),
-                                 HUBER_K if f.kernel == "huber" else None, _groups(f)))
+    p = problem(graph, assignment)
+    active, free, ids, kinds, values, factors = p.active, p.free, p.ids, p.kinds, p.values, p.factors
     res = lm.optimize(kinds, values, factors, max_iterations=max_iterations, marquardt=marquardt)
     settings = {"solver": "lite-step lm (numpy/scipy) LevenbergMarquardt",
                 "kernel": "huber" if any(f.kernel == "huber" for f in active) else "none", "huberK": HUBER_K,
