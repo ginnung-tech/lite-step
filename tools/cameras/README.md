@@ -19,3 +19,18 @@ cam.effective_pinhole()             # (K, R, centre), or why no plain pinhole ho
 - OpenCV pixels (centres at integers) enter through `from_opencv_pixels` (+0.5), at the edge, never inside the solver.
 
 Tests: `lite_step/tests/test_tools_cameras.py` checks every golden camera of the contract (written by a separate generator in infrastructure) to 1e-6 px and 1e-9 rad. Copy `schema.json` and the fixtures again when the contract changes; the test says when they drift.
+
+## Stage 0: the projection and the picture area
+
+`stage0.py` covers stage 0 of the staged alignment spec.
+
+- `projections(candidates, edges, sigma_px)` gives camera-evidence 1.1 `projections`. Each candidate is a cameras 1.0 camera plus where it came from (EXIF, `LensModel`, a guess).
+  - Each candidate is tested on the same edges by the **straight-edge test on rays**: each edge's pixels become rays through the candidate's own numbers, and each ray's angle to the best plane through the centre is whitened by the pixel sigma carried through the projection.
+  - An edge needs at least 3 samples, because two rays always lie in a plane.
+  - An `orthographic` candidate is tested on its pixels against their best line.
+  - A candidate is kept while the chi-square of its edges is within the 99.9 % quantile. The candidates that are not kept stay listed, with their misfit and why.
+- `picture_area(image)` gives camera-evidence 1.1 `pictureArea`: the convex hull, in corner pixels, of the pixels that differ from the border's single colour (black bars, a mat, a rotated crop's corners). It is the whole frame when no such border exists.
+
+Fitting a fisheye's own numbers before the test is P3's work; here each candidate is tested at the numbers it is given.
+
+Test: `test_tools_cameras_stage0.py`.
