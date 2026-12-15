@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ginnung.tech/contracts/cameras/schema.json",
+  "title": "cameras 1.0: a camera as calibration, image geometry and pose, in the canonical conventions",
+  "$ref": "#/$defs/camera",
+  "$defs": {
+    "xy": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "sizePx": {"type": "array", "items": {"type": "integer", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+    "positive2": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+    "m3": {"type": "array", "items": {"$ref": "#/$defs/xyz"}, "minItems": 3, "maxItems": 3},
+    "distortion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "coeffs"],
+      "properties": {
+        "model": {"enum": ["none", "brown-conrady", "kannala-brandt"]},
+        "coeffs": {"type": "array", "items": {"type": "number"}}
+      },
+      "allOf": [
+        {"if": {"properties": {"model": {"const": "none"}}}, "then": {"properties": {"coeffs": {"maxItems": 0}}}},
+        {"if": {"properties": {"model": {"const": "brown-conrady"}}}, "then": {"properties": {"coeffs": {"minItems": 5, "maxItems": 5}}}},
+        {"if": {"properties": {"model": {"const": "kannala-brandt"}}}, "then": {"properties": {"coeffs": {"minItems": 4, "maxItems": 4}}}}
+      ]
+    },
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "projection", "sensorPx", "principalPx", "distortion"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "projection": {"enum": ["pinhole", "orthographic", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular"]},
+        "sensorPx": {"$ref": "#/$defs/sizePx"},
+        "focalPx": {"$ref": "#/$defs/positive2"},
+        "pixelsPerMetre": {"$ref": "#/$defs/positive2"},
+        "principalPx": {"$ref": "#/$defs/xy"},
+        "distortion": {"$ref": "#/$defs/distortion"}
+      },
+      "allOf": [
+        {"if": {"properties": {"projection": {"const": "orthographic"}}}, "then": {"required": ["pixelsPerMetre"]}},
+        {"if": {"properties": {"projection": {"enum": ["pinhole", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular"]}}}, "then": {"required": ["focalPx"]}},
+        {"if": {"properties": {"distortion": {"properties": {"model": {"const": "brown-conrady"}}}}}, "then": {"properties": {"projection": {"const": "pinhole"}}}},
+        {"if": {"properties": {"distortion": {"properties": {"model": {"const": "kannala-brandt"}}}}}, "then": {"properties": {"projection": {"const": "fisheye-equidistant"}}}}
+      ]
+    },
+    "op": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["op", "originPx", "sizePx"],
+         "properties": {"op": {"const": "crop"}, "originPx": {"$ref": "#/$defs/xy"}, "sizePx": {"$ref": "#/$defs/sizePx"}}},
+        {"type": "object", "additionalProperties": false, "required": ["op", "sizePx"],
+         "properties": {"op": {"const": "resize"}, "sizePx": {"$ref": "#/$defs/sizePx"}}},
+        {"type": "object", "additionalProperties": false, "required": ["op", "quarterTurnsClockwise"],
+         "properties": {"op": {"const": "rotate"}, "quarterTurnsClockwise": {"enum": [1, 2, 3]}}},
+        {"type": "object", "additionalProperties": false, "required": ["op", "axis"],
+         "properties": {"op": {"const": "mirror"}, "axis": {"enum": ["left-right", "top-bottom"]}}},
+        {"type": "object", "additionalProperties": false, "required": ["op", "H", "sizePx"],
+         "properties": {"op": {"const": "warp"}, "H": {"$ref": "#/$defs/m3"}, "sizePx": {"$ref": "#/$defs/sizePx"}}}
+      ]
+    },
+    "imageGeometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ops", "sizePx"],
+      "properties": {
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/op"}},
+        "sizePx": {"$ref": "#/$defs/sizePx"},
+        "maskPx": {"type": "array", "items": {"$ref": "#/$defs/xy"}, "minItems": 3}
+      }
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["project", "relative", "source"]},
+        "id": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "source"}}}, "then": {"required": ["id"]}}
+      ]
+    },
+    "pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frame", "R", "centreM"],
+      "properties": {
+        "frame": {"$ref": "#/$defs/frame"},
+        "R": {"$ref": "#/$defs/m3"},
+        "centreM": {"$ref": "#/$defs/xyz"}
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "calibration", "imageGeometry", "pose"],
+      "properties": {
+        "version": {"const": "1.0"},
+        "calibration": {"$ref": "#/$defs/calibration"},
+        "imageGeometry": {"$ref": "#/$defs/imageGeometry"},
+        "pose": {"$ref": "#/$defs/pose"}
+      }
+    },
+    "ray": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["originM", "direction"],
+      "properties": {"originM": {"$ref": "#/$defs/xyz"}, "direction": {"$ref": "#/$defs/xyz"}}
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["worldM", "pixel", "inPicture", "ray"],
+      "properties": {
+        "worldM": {"$ref": "#/$defs/xyz"},
+        "pixel": {"$ref": "#/$defs/xy"},
+        "inPicture": {"type": "boolean"},
+        "ray": {"$ref": "#/$defs/ray"}
+      }
+    },
+    "pinhole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["K", "R", "centreM"],
+      "properties": {"K": {"$ref": "#/$defs/m3"}, "R": {"$ref": "#/$defs/m3"}, "centreM": {"$ref": "#/$defs/xyz"}}
+    },
+    "colmapText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cameras", "images", "points3D"],
+      "properties": {
+        "cameras": {"type": "string", "minLength": 1},
+        "images": {"type": "string", "minLength": 1},
+        "points3D": {"type": "string", "minLength": 1}
+      }
+    },
+    "golden": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "name", "about", "camera", "points"],
+      "properties": {
+        "version": {"const": "1.0"},
+        "name": {"type": "string", "minLength": 1},
+        "about": {"type": "string", "minLength": 1},
+        "camera": {"$ref": "#/$defs/camera"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/point"}, "minItems": 4},
+        "effectivePinhole": {"$ref": "#/$defs/pinhole"},
+        "effectivePinholeMissing": {"type": "string", "minLength": 1},
+        "colmapText": {"$ref": "#/$defs/colmapText"}
+      },
+      "oneOf": [
+        {"required": ["effectivePinhole"]},
+        {"required": ["effectivePinholeMissing"]}
+      ]
+    }
+  }
+}
