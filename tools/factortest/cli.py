@@ -172,9 +172,9 @@ def _conventions_check(spec: dict, set_dir: Path) -> dict:
     for cam in rs["cameras"]:
         uv, z = se3.project_points(cam["K"], cam["R_project_cam"], cam["centre"], P)
         g = np.asarray(cam["checkPixelsGodot"], dtype=float)
-        errs.extend(np.linalg.norm(uv + 0.5 - g, axis=1).tolist())
-        inside &= bool((z > 0).all() and (uv[:, 0] >= 0).all() and (uv[:, 0] <= w - 1).all()
-                       and (uv[:, 1] >= 0).all() and (uv[:, 1] <= h - 1).all())
+        errs.extend(np.linalg.norm(uv - g, axis=1).tolist())
+        inside &= bool((z > 0).all() and (uv[:, 0] >= 0).all() and (uv[:, 0] <= w).all()
+                       and (uv[:, 1] >= 0).all() and (uv[:, 1] <= h).all())
     worst = max(errs)
     return {"pass": worst <= PC.LIMIT_PX and inside, "conventionsMaxPx": worst, "corners": len(P),
             "photos": len(rs["cameras"]), "allInside": inside}
@@ -269,7 +269,7 @@ def write_handoff(spec: dict, cameras: list[dict], seed: int, photos: dict[str, 
                           "distortion": None, "size": c["size"]})
     truth = S.scene_truth(spec, 1.0, seed)
     ev = {
-        "about": spec["handoff"]["about"] + " K is OpenCV's (the centre of the top-left pixel is (0, 0)); no lens "
+        "about": spec["handoff"]["about"] + " Pixels and K count from the picture's top-left corner (the top-left pixel's centre is (0.5, 0.5)); no lens "
                  "distortion. Nothing else is known: no camera poses, no GPS, no survey.",
         "photos": ev_photos,
     }

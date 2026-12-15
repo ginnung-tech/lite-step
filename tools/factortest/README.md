@@ -541,7 +541,7 @@ From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTR
 |---|---|
 | `scenes/L0.json`, `scenes/L0_model.py` | Test scene L0: its spec (board, ground, sun, captures, control points, noise) and its original model |
 | `scene.py` | The board picture, the true marker corners, the control points |
-| `capture.py` | Where the photos are taken from, and K (OpenCV pixels: the centre of the top-left pixel is (0, 0)) |
+| `capture.py` | Where the photos are taken from, and K (corner convention: the top-left pixel's centre is (0.5, 0.5)) |
 | `render.py` | Writes the job and has Datum draw it (`stage.render`: the scene built, every photo rendered, Datum's own camera transforms and `unproject_position` reported). Writes `cameras.json` (K, `T_project_cam` in OpenCV's camera frame) and `scene.json` (`T_project_godot`) |
 | `projection.py` | The projection check |
 | `noise.py` | Noise tiers |
@@ -567,9 +567,10 @@ From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTR
   `R = [[1,0,0],[0,0,-1],[0,1,0]]`. Godot's -Z is the project's +Y.
 - **Camera frame**: OpenCV's, with x right, y down and z forward. Godot's camera has y up and looks along -Z, so
   `R_cv = R_godot @ diag(1, -1, -1)`.
-- **Pixels**: OpenCV's convention throughout, with the centre of the top-left pixel at (0, 0), so
-  `cx = (w - 1) / 2`. Godot's `unproject_position` puts that centre at (0.5, 0.5). The spec writes `cx = w/2`,
-  which is Godot's convention.
+- **Pixels**: the corner convention throughout (contract `cameras`), with the top-left corner at (0, 0) and the
+  centre of the top-left pixel at (0.5, 0.5), so `cx = w / 2`. Godot's `unproject_position` uses the same
+  convention. OpenCV's detectors and `cv2.remap` count pixel centres from (0, 0): their pixels get +0.5 on the way
+  in, and a sample at a point is taken at the point -0.5 (changed 2026-12-15; before, the graph was OpenCV's).
 - The board's picture is 2048 x 1024 texels, with every marker edge on a multiple of 64 texels. Each mipmap level
   halves the texture, rounding down, so a size that is not a power of two shifts edges by up to half a texel per
   level. Keep this in mind for every textured test scene.

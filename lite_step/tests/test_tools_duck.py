@@ -333,7 +333,7 @@ def test_a_video_run_gives_one_step_per_chosen_frame_through_its_solved_camera(t
     assert cam["viewPoint"] == [40.0, -50.0, 10.0]
     assert cam["direction"] == [0.0, 1.0, 0.0]
     assert cam["upVector"] == [0.0, 0.0, 1.0]
-    assert cam["principalPointPx"] == [150.5, 190.5], "K's pixel centres are at integers, a survey camera's at halves"
+    assert cam["principalPointPx"] == [150.0, 190.0], "K and a survey camera count pixels alike (corner convention)"
     assert cam["fieldOfView"] == pytest.approx(np.degrees(2 * np.arctan(200 / 500.0)))
     view = _read(tmp_path / "repo/project/views/main-flight-000040.json")
     assert view["title"] == "Main flight, frame 000040"
@@ -447,4 +447,4 @@ def test_a_graph_camera_draws_a_point_on_the_pixel_the_factor_graph_puts_it():
     pts = np.array([[0.0, 0.0, 1.0], [3.0, 2.0, 5.0], [-4.0, 1.0, 0.5]])
     uv, _ = se3.project_points(K, R, c, pts)
     cam = camera_from_contract(graph_camera(R, c, K, (640, 480)))
-    assert cam.project(pts) == pytest.approx(uv + 0.5, abs=1e-6)
+    assert cam.project(pts) == pytest.approx(uv, abs=1e-6)

@@ -97,7 +97,7 @@ BOXES = [{"id": "hall", "min": [0.0, -2.0, 0.0], "max": [8.0, 2.0, 4.0]},
          {"id": "tower", "min": [8.0, 0.0, 0.0], "max": [12.0, 4.0, 8.0]}]
 SPHERES = [{"id": "dome", "centre": [0.0, 0.0, -1.0], "radius": 3.0, "visibleFraction": 1 / 3},
            {"id": "ball", "centre": [5.0, 1.0, 0.5], "radius": 1.5, "visibleFraction": 2 / 3}]
-K = [[800.0, 0.0, 639.5], [0.0, 800.0, 479.5], [0.0, 0.0, 1.0]]
+K = [[800.0, 0.0, 640.0], [0.0, 800.0, 480.0], [0.0, 0.0, 1.0]]
 
 
 def _truth(tmp: Path, *, boxes=(), spheres=(), tube=None, figure=None, clock=0.0, n=5, middle=(6.0, 1.0)) -> Path:
@@ -299,16 +299,16 @@ def test_a_line_kept_against_the_snap_is_counted_as_nearer_or_not(tmp_path):
     R, c = np.asarray(cam["R_project_cam"]).T, np.asarray(cam["centre"])
     for t in tris:
         X = (t - c) @ R.T
-        uv = np.c_[800 * X[:, 0] / X[:, 2] + 639.5, 800 * X[:, 1] / X[:, 2] + 479.5]
-        cv2.fillPoly(mask, [np.round((uv + 0.5) * k - 0.5).astype(np.int32)], 255)
+        uv = np.c_[800 * X[:, 0] / X[:, 2] + 640.0, 800 * X[:, 1] / X[:, 2] + 480.0]
+        cv2.fillPoly(mask, [np.round(uv * k - 0.5).astype(np.int32)], 255)
     img = np.where(cv2.resize(mask, (1280, 960), interpolation=cv2.INTER_AREA)[..., None] > 127, 60, 220)
     img = img.astype(np.uint8)
-    # per column, the first row of the blocks (the true edge lies half a pixel above it)
+    # per column, the first row of the blocks (the true edge is that row's top: its index, corner convention)
     dark = img[..., 0] < 127
     tops = {int(x): int(np.argmax(dark[:, x])) for x in np.nonzero(dark.any(0))[0]}
 
     def along(a, b):
-        return np.asarray([[x, tops[x] - 0.5] for x in range(a, b) if x in tops], float)
+        return np.asarray([[x + 0.5, float(tops[x])] for x in range(a, b) if x in tops], float)
 
     on, wrong = along(668, 719), along(565, 625)
     assert len(on) >= 45 and len(wrong) >= 55

@@ -103,7 +103,7 @@ def skyline(img) -> dict:
         seg = step[r: min(r + 8, hh - 1), x]      # the flood stops a few pixels before the edge: go to the step
         if len(seg):
             r = r + int(np.argmax(seg))
-            first[x] = r + 0.5
+            first[x] = r + 1.0                    # between rows r and r + 1 (corner convention)
         above, below = lab[max(0, r - 4): max(1, r), x], lab[min(hh - 1, r + 1): min(hh, r + 5), x]
         d = float(np.linalg.norm(above.mean(0) - below.mean(0)))
         definition[x] = _word(d)
@@ -261,7 +261,7 @@ def run(image, out, *, model=None, eye=(1.2, 3.0)) -> dict:
     img = read(image)
     sk = skyline(img)
     h, w = img.shape[:2]
-    cols = np.linspace(0, w - 1, len(sk["v"]))
+    cols = (np.arange(len(sk["v"])) + 0.5) * w / len(sk["v"])          # column centres, corner convention
     res = {"image": str(image), "size": [w, h], "separable": sk["separable"], "leaked": sk["leaked"],
            "topSkyShare": round(sk["topSkyShare"], 3),
            "shares": {k: round(v, 3) for k, v in sk["shares"].items()},
@@ -279,7 +279,8 @@ def run(image, out, *, model=None, eye=(1.2, 3.0)) -> dict:
         V, T = np.asarray(sc.vertices, float), np.asarray(sc.triangles)
         V = V / 1000.0 if np.abs(V).max() > 5000 else V
         size = (FIT_W, max(8, round(h * FIT_W / w)))
-        xs = np.linspace(0, len(sk["v"]) - 1, FIT_W).round().astype(int)
+        n_sk = len(sk["v"])
+        xs = np.clip(((np.arange(FIT_W) + 0.5) * n_sk / FIT_W - 0.5).round(), 0, n_sk - 1).astype(int)
         photo_v = sk["v"][xs] * FIT_W / w
         if not sk["separable"]:
             res["camera"] = None

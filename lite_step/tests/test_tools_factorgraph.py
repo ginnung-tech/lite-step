@@ -61,10 +61,10 @@ class Frames(unittest.TestCase):
         np.testing.assert_allclose(R2, R, atol=1e-9)
         np.testing.assert_allclose(t, [0.5, -1.0, 2.0], atol=1e-9)
 
-    def test_k_uses_opencv_pixel_centres(self):
+    def test_k_uses_the_corner_convention(self):
         from tools.factortest import capture
         Kc = capture.intrinsics({"width": 1280, "height": 960, "fovY": 50.0})
-        self.assertEqual((Kc[0, 2], Kc[1, 2]), (639.5, 479.5))
+        self.assertEqual((Kc[0, 2], Kc[1, 2]), (640.0, 480.0))   # the picture's centre: corner convention
         self.assertAlmostEqual(Kc[1, 1], 480 / np.tan(np.radians(25)), places=9)
 
 
@@ -258,7 +258,7 @@ class ProjectionCheck(unittest.TestCase):
         W = H = 200
         true = np.array([[70.3, 68.6], [132.1, 73.4], [128.7, 135.2], [67.9, 130.8]])
         hi = np.ones((H * S, W * S), np.float64)
-        cv2.fillPoly(hi, [np.round(true * S + (S - 1) / 2.0).astype(np.int32)], 0.02)
+        cv2.fillPoly(hi, [np.round(true * S - 0.5).astype(np.int32)], 0.02)   # corner-convention truth on the fine grid
         lin = hi.reshape(H, S, W, S).mean(axis=(1, 3))
         lin = cv2.GaussianBlur(lin, (0, 0), 0.6)
         srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)

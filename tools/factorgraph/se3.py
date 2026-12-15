@@ -66,7 +66,7 @@ def project_to_godot(p) -> np.ndarray:
 
 
 def project_points(K, R_project_cam, centre, points) -> tuple[np.ndarray, np.ndarray]:
-    """Pixels (OpenCV: x right, y down, the centre of the top-left pixel at (0, 0)) and depths of project-frame
+    """Pixels (corner convention, contract ``cameras``: x right, y down, the top-left pixel's centre at (0.5, 0.5)) and depths of project-frame
     points seen by a camera with pose ``(R_project_cam, centre)``. No distortion."""
     P = np.asarray(points, dtype=np.float64).reshape(-1, 3)
     Xc = (P - np.asarray(centre)) @ np.asarray(R_project_cam)  # = R^T (p - c), row-wise

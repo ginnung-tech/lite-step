@@ -164,11 +164,11 @@ def search(maps: dict[str, np.ndarray], points, normals, band: float = 20.0, ste
                "maps": {}, "best": None}
         for name, m in maps.items():
             h, w = m.shape
-            ok = (xy[:, 0] >= 0) & (xy[:, 0] <= w - 1) & (xy[:, 1] >= 0) & (xy[:, 1] <= h - 1)
+            ok = (xy[:, 0] >= 0.5) & (xy[:, 0] <= w - 0.5) & (xy[:, 1] >= 0.5) & (xy[:, 1] <= h - 0.5)
             if ok.sum() < 3:
                 row["maps"][name] = None
                 continue
-            vals = cv2.remap(m, xy[:, 0].astype(np.float32).reshape(1, -1), xy[:, 1].astype(np.float32).reshape(1, -1),
+            vals = cv2.remap(m, (xy[:, 0] - 0.5).astype(np.float32).reshape(1, -1), (xy[:, 1] - 0.5).astype(np.float32).reshape(1, -1),
                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0).ravel()
             vals[~ok] = 0
             i = int(np.argmax(vals))
@@ -214,7 +214,7 @@ def step_search(features: list[np.ndarray], points, normals, band: float = 20.0,
     h, w = features[0].shape
     out = []
     for p, n in zip(pts, nrm):
-        xy = (p[None, :] + ts[:, None] * n[None, :]).astype(np.float32)
+        xy = (p[None, :] - 0.5 + ts[:, None] * n[None, :]).astype(np.float32)   # corner point -> OpenCV sample
         ok = (xy[:, 0] >= 0) & (xy[:, 0] <= w - 1) & (xy[:, 1] >= 0) & (xy[:, 1] <= h - 1)
         row = {"px": [round(float(p[0]), 2), round(float(p[1]), 2)], "normal": [round(float(n[0]), 4), round(float(n[1]), 4)],
                "offset": None, "contrast": None}
@@ -269,12 +269,12 @@ def evidence_profiles(image, points, normals, band: float = 20.0, step: float = 
     grad = np.zeros((len(pts), len(ts)), np.float32)
     region = np.zeros_like(grad)
     for j, (p, n) in enumerate(zip(pts, nrm)):
-        xy = (p[None, :] + ts[:, None] * n[None, :]).astype(np.float32)
+        xy = (p[None, :] - 0.5 + ts[:, None] * n[None, :]).astype(np.float32)   # corner point -> OpenCV sample
         g = cv2.remap(maps["colour"], xy[:, 0].reshape(1, -1), xy[:, 1].reshape(1, -1), cv2.INTER_LINEAR,
                       borderMode=cv2.BORDER_CONSTANT, borderValue=0).ravel()
         grad[j] = g
         ext = np.arange(-band - window, band + window + 1e-9, step)
-        xe = (p[None, :] + ext[:, None] * n[None, :]).astype(np.float32)
+        xe = (p[None, :] - 0.5 + ext[:, None] * n[None, :]).astype(np.float32)
         prof = np.stack([cv2.remap(f, xe[:, 0].reshape(1, -1), xe[:, 1].reshape(1, -1), cv2.INTER_LINEAR,
                                    borderMode=cv2.BORDER_REPLICATE).ravel() for f in features], axis=1)
         cs = np.vstack([np.zeros((1, prof.shape[1])), np.cumsum(prof, 0)])

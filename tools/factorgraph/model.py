@@ -2,7 +2,7 @@
 
 The evidence is what a person on site would hand over, as one JSON file (``evidence.json``):
 
-    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, OpenCV pixels), "distortion": null}],
+    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, corner-convention pixels), "distortion": null}],
      "markers":  {"dictionary": "DICT_4X4_50", "size": metres, "sizeSigma": metres},
      "control":  [{"point": "m<marker>c<corner>", "p": [x, y, z] project frame, "sigma": metres}],   (optional)
      "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)

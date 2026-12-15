@@ -3,8 +3,9 @@
 Detects ArUco markers, then re-measures every corner from the marker's four sides in linear light (``refine``):
 ArUco's own sub-pixel corners are found on the sRGB picture, where a blurred black-to-white edge reads about half
 a pixel into the black, so every marker came out about 1.5% small and the printed-size factors scaled the whole
-solve up by about 1%. A detection is one marker in one photo: its id and its four corners in OpenCV pixels (the
-centre of the top-left pixel at (0, 0)), in ArUco's order.
+solve up by about 1%. A detection is one marker in one photo: its id and its four corners in the corner convention
+(the top-left pixel's centre at (0.5, 0.5), contract ``cameras``), in ArUco's order. ArUco and ``refine`` work in
+OpenCV's pixels (centres at integers); the half pixel is added once, at ``detect``'s output.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ def detect(image_path: Path, dictionary: str, det=None) -> dict[int, np.ndarray]
         i = int(i)
         if i in out:
             dup.add(i)
-        out[i] = refine(lin, c.reshape(4, 2).astype(np.float64))
+        out[i] = refine(lin, c.reshape(4, 2).astype(np.float64)) + 0.5   # OpenCV pixels -> corner convention
     for i in dup:
         del out[i]
     return out

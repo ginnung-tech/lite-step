@@ -103,7 +103,7 @@ def measure_edge(lab: np.ndarray, a, b) -> dict:
     s = np.arange(END_PX, length - END_PX + 1e-9, ALONG_STEP_PX)
     ts = np.arange(-STRIP_PX - 1.0, STRIP_PX + 1.0 + 1e-9, SAMPLE_STEP_PX)
     at = a + s[:, None, None] * t + ts[None, :, None] * n0                       # S x T x 2
-    mx, my = at[..., 0].astype(np.float32), at[..., 1].astype(np.float32)
+    mx, my = (at[..., 0] - 0.5).astype(np.float32), (at[..., 1] - 0.5).astype(np.float32)   # corner -> OpenCV sample
     prof = np.stack([cv2.remap(np.ascontiguousarray(lab[..., k]), mx, my, cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_REPLICATE) for k in range(3)], axis=-1)  # S x T x 3
     D = np.gradient(prof, SAMPLE_STEP_PX, axis=1)                               # change across the edge
@@ -405,10 +405,10 @@ def box_silhouette(boxes, K, R, c, size, *, scale: int = 4) -> np.ndarray:
         q = (_box_corners(b) - c) @ R
         pix = q[:, :2] / q[:, 2:] * [K[0][0], K[1][1]] + [K[0][2], K[1][2]]
         for face in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)):
-            cv2.fillPoly(m, [np.round((pix[list(face)] + 0.5) * scale - 0.5).astype(np.int32)], 1)
+            cv2.fillPoly(m, [np.round(pix[list(face)] * scale - 0.5).astype(np.int32)], 1)
     cs = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
     poly = cv2.approxPolyDP(max(cs, key=cv2.contourArea), 1.5 * scale, True).reshape(-1, 2)
-    return (poly + 0.5) / scale - 0.5
+    return (poly + 0.5) / scale
 
 
 def simulated_trace(photo: str, poly: np.ndarray, truth: dict, rng, *, match_px: float = 3.0) -> tuple[dict, dict]:

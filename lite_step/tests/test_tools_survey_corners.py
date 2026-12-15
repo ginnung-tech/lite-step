@@ -22,7 +22,7 @@ def picture(polys, size=(400, 300), body=(40, 45, 50), sky=(200, 170, 150), nois
     big = np.empty((h * SCALE, w * SCALE, 3), np.uint8)
     big[:] = sky
     for p in polys:
-        cv2.fillPoly(big, [np.round((np.asarray(p, float) + 0.5) * SCALE - 0.5).astype(np.int32)], body)
+        cv2.fillPoly(big, [np.round(np.asarray(p, float) * SCALE - 0.5).astype(np.int32)], body)
     img = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA).astype(np.float64)
     if noise:
         img += np.random.default_rng(seed).normal(0, noise, img.shape)
@@ -84,7 +84,7 @@ class OnAKnownPicture(unittest.TestCase):
         big = np.empty((h * SCALE, w * SCALE, 3), np.uint8)
         big[:] = (230, 230, 230)
         for p, col in ((shadow, (120, 120, 120)), (quad, (70, 70, 70))):
-            cv2.fillPoly(big, [np.round((np.asarray(p) + 0.5) * SCALE - 0.5).astype(np.int32)], col)
+            cv2.fillPoly(big, [np.round(np.asarray(p, float) * SCALE - 0.5).astype(np.int32)], col)
         img = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
         res = C.measure(img, trace_of(quad, np.random.default_rng(5), sd=1.5))
         got = {c["id"]: c["px"] for c in res["corners"]}

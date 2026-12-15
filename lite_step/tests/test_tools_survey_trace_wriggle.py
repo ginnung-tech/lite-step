@@ -19,7 +19,7 @@ def look(eye, target, f=1000.0, size=(1280, 960)):
     right = np.cross(fwd, [0, 0, 1.0])
     right /= np.linalg.norm(right)
     down = np.cross(fwd, right)
-    K = np.array([[f, 0, size[0] / 2 - 0.5], [0, f, size[1] / 2 - 0.5], [0, 0, 1.0]])
+    K = np.array([[f, 0, size[0] / 2], [0, f, size[1] / 2], [0, 0, 1.0]])   # corner convention
     return K, np.stack([right, down, fwd]), eye
 
 
@@ -95,18 +95,18 @@ class Snap(unittest.TestCase):
         from tools.survey import edges
         for lo, hi in ((40, 200), (120, 140)):
             img = np.full((300, 400, 3), lo, np.uint8)
-            img[:, 200:] = hi                      # pixel 199 dark, 200 bright: the edge at x = 199.5
+            img[:, 200:] = hi                      # pixel 199 dark, 200 bright: the edge at x = 200 (corner convention)
             maps, feats = edges.edge_maps(img), edges.feature_stack(img)
             for pts in ([[195, 50], [195, 250]], [[195, 250], [195, 50]], [[204, 50], [204, 250]], [[204, 250], [204, 50]]):
                 res = trace.snap_points(maps, feats, img, np.array(pts, float))
                 x = float(np.median(res["found"][:, 0]))
-                self.assertAlmostEqual(x, 199.5, delta=0.2, msg=f"contrast {lo}-{hi}, trace {pts}: found {x}")
+                self.assertAlmostEqual(x, 200.0, delta=0.2, msg=f"contrast {lo}-{hi}, trace {pts}: found {x}")
         # an edge between pixel centres (anti-aliased at 199.8), and one slanted across the rows
-        cov = np.clip(np.arange(400) + 0.5 - 199.8, 0, 1)
+        cov = np.clip(np.arange(400) + 1.0 - 199.8, 0, 1)   # pixel k covers [k, k + 1]: corner convention
         img = np.repeat(np.repeat((40 + 160 * cov)[None, :, None], 300, 0), 3, 2).round().astype(np.uint8)
         res = trace.snap_points(edges.edge_maps(img), edges.feature_stack(img), img, np.array([[195, 50], [195, 250]], float))
         self.assertAlmostEqual(float(np.median(res["found"][:, 0])), 199.8, delta=0.2)
-        yy, xx = np.mgrid[0:300, 0:400].astype(np.float32)
+        yy, xx = np.mgrid[0:300, 0:400].astype(np.float32) + 0.5   # pixel centres, corner convention
         d = (xx - (150 + 0.3 * yy)) / math.hypot(1, 0.3)
         img = np.repeat((40 + 160 * np.clip(d + 0.5, 0, 1))[..., None], 3, 2).round().astype(np.uint8)
         res = trace.snap_points(edges.edge_maps(img), edges.feature_stack(img), img,

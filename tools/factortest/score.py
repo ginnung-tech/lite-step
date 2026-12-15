@@ -717,7 +717,7 @@ def outline_distance(tris: np.ndarray, cam: dict) -> np.ndarray:
     for P in polys:
         uv, z = proj(P)
         if (z > 0.01).all():
-            batch.append(np.round((uv + 0.5) * k - 0.5).astype(np.int32))
+            batch.append(np.round(uv * k - 0.5).astype(np.int32))
         if len(batch) >= 5000:
             cv2.fillPoly(mask, batch, 255)
             batch = []
@@ -729,7 +729,7 @@ def outline_distance(tris: np.ndarray, cam: dict) -> np.ndarray:
 
 def _at(dist: np.ndarray, pts: np.ndarray) -> np.ndarray:
     k = SUPERSAMPLE
-    q = np.round((np.asarray(pts, float) + 0.5) * k - 0.5).astype(int)
+    q = np.round(np.asarray(pts, float) * k - 0.5).astype(int)
     ok = (q[:, 0] >= 0) & (q[:, 1] >= 0) & (q[:, 0] < dist.shape[1]) & (q[:, 1] < dist.shape[0])
     out = np.full(len(q), np.nan)
     out[ok] = dist[q[ok, 1], q[ok, 0]]

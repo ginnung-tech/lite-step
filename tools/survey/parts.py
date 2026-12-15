@@ -618,7 +618,7 @@ def cone_vote(image, K, radius_px, *, step_px: float = 3.0, keep: float = 1.3) -
     y, x = np.where(cv2.Canny(b, 30, 65) > 0)
     if len(x) < 25:
         return None
-    p = np.c_[x, y].astype(np.float64)
+    p = np.c_[x, y].astype(np.float64) + 0.5                       # pixel centres, corner convention
     gx, gy = cv2.Sobel(b, cv2.CV_32F, 1, 0)[y, x], cv2.Sobel(b, cv2.CV_32F, 0, 1)[y, x]
     g = np.c_[gx, gy] / np.maximum(np.hypot(gx, gy), 1e-9)[:, None]
     h_img, w_img = grey.shape
