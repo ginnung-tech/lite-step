@@ -358,7 +358,8 @@ def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> di
         N = _normals(P, closed)
         ts, scores = edges.evidence_profiles(image, P.tolist(), N.tolist(), band=band, window=WINDOW_PX,
                                              maps=maps, features=feats)
-        path = edges.smooth_outline(ts, scores, max_jump_px=MAX_JUMP_PX, penalty=PENALTY, closed=closed)
+        path = edges.smooth_outline(ts, scores, max_jump_px=MAX_JUMP_PX, penalty=PENALTY, closed=closed,
+                                    breaks=edges.corners(N))
         path = refine(raw_gradient(image), P, N, path)
         found = P + path[:, None] * N
         ev = scores[np.arange(len(P)), np.argmin(np.abs(ts[None, :] - path[:, None]), axis=1)]
