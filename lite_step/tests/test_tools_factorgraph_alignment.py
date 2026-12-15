@@ -268,3 +268,56 @@ def test_hypothesis_ids_hold_across_recomputation_and_reordering():
     g2.factors.reverse()
     ids2 = sorted(h.id for h in A.solve_hypotheses(g2))
     assert ids1 == ids2 and len(set(ids1)) == 4
+
+
+# -- the result and the scorer -------------------------------------------------------------------------------------
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+
+
+def _fixture(*parts):
+    return json.loads(FIX.joinpath(*parts).read_text(encoding="utf-8"))
+
+
+def test_an_alignment_raises_a_1_1_result_to_1_2_with_its_status_hypotheses_and_solutions():
+    from tools.factortest import score as S
+    out = A.align(_scene(_deep()), round="r1", solve_version=1)
+    res = _fixture("factortest-result", "result_spheres_1_1.json")
+    with pytest.raises(ValueError, match=r"every camera; the alignment gives none for \['photo-02'\]"):
+        A.add_to_result(res, out, names={"cam": "photo-01"})
+    del res["cameras"]["photo-02"]
+    doc = A.add_to_result(res, out, names={"cam": "photo-01"})
+    assert doc["version"] == "1.2" and doc["status"] == "converged-point" and "statusWhy" not in doc
+    assert doc["cameras"]["photo-01"]["solution"]["picture"] == "photo-01"
+    assert S.validate(doc) == [] and res["version"] == "1.1"          # the given result is not changed
+    with pytest.raises(ValueError, match="no camera"):
+        A.add_to_result(res, out, names={"cam": "photo-99"})
+
+
+def test_a_stopped_alignment_says_why_in_the_result():
+    station = G.Factor("station", "place_region", ["cam"], {"shape": "sphere", "centre": [200.0, 0.0, 0.0],
+                       "radius": 0.0, "provenance": "survey"}, 0.5, "a surveyed camera position", kernel="huber")
+    out = A.align(_scene(_deep(), extra=[station]), round="r1", solve_version=1, path=False)
+    f = A.result_fields(out, {"cam": "photo-01"})
+    assert f["status"] == "inconsistent" and f["statusWhy"].startswith("photo-01: chi-square")
+    assert "station" in f["statusWhy"]
+
+
+def test_the_scorer_asks_whether_the_truth_is_inside_the_set():
+    """Spec "Scoring": a path holds a truth on its line; a point holds one within its covariance, not one beside it."""
+    from tools.factortest import score as S
+    al = S._Align(1.0, np.eye(3), np.zeros(3))
+    path = _fixture("cameras", "solution_path.json")["candidates"][0]
+    on = S.candidate_holds(path, np.array([-12.0, -250.0, 1.6]), al)
+    assert on["inside"] and on["unbounded"] and on["pathLengthM"] == pytest.approx(340.0)
+    assert not S.candidate_holds(path, np.array([30.0, -250.0, 1.6]), al)["inside"]
+    point = _fixture("cameras", "solution_point.json")["candidates"][0]
+    assert S.candidate_holds(point, np.array([-12.3, -30.2, 1.65]), al)["inside"]
+    beside = S.candidate_holds(point, np.array([-10.0, -30.0, 1.6]), al)          # 5 sigma in x
+    assert not beside["inside"] and beside["distanceM"] == pytest.approx(2.0)
+    res = _fixture("factortest-result", "result_spheres_1_2.json")
+    truth = {"cameras": [{"centre": [-12.0, -30.0, 1.6]}, {"centre": [0.0, 0.0, 0.0]}]}
+    sets = S.score_sets(res, truth, {"expectedStatus": "converged-set"}, al)
+    assert sets["status"] == "converged-point" and sets["statusRight"] is False
+    assert sets["perPhoto"][0]["truthInside"] and sets["activeHypotheses"] == 1
+    assert S.score_sets(_fixture("factortest-result", "result_spheres_1_1.json"), truth, {}, al) is None

@@ -343,9 +343,14 @@ python tools/factortest/simulate_trace.py <render set> --out <folder>
 python tools/factortest/cli.py score --truth <render set> --result <result.json> [--ifc <model.ifc>] [--out <score.json>]
 ```
 
-Every level's run hands in one shape, `factortest-result` 1.1, or 1.0 from before the agent set its sigmas
-(`infrastructure/contracts/factortest-result/`; 1.1 adds `sigmas`, every sigma the run used with a reason for each the
-agent set, and a family's `sigmaFrom`; the
+Every level's run hands in one shape, `factortest-result` 1.2, or 1.1 / 1.0 from before
+(`infrastructure/contracts/factortest-result/`):
+
+- 1.1 adds `sigmas`: every sigma the run used, with a reason for each one the agent set, and a family's `sigmaFrom`.
+- 1.2 adds the solve's `status` (`statusWhy` when it stopped), its `hypotheses`, and each camera's `solution`.
+  `alignment.add_to_result(result, align(...), names={node: "photo-NN"})` writes them.
+
+The
 schema and fixtures are copied in `lite_step/tests/fixtures/factortest-result/`, and a test fails when the copy
 drifts). [`score.py`](score.py) checks it first and refuses it, with every reason, when it does not hold: cameras
 as a list, `c` for `centre`, a covariance of another order or side, and a family of factors without both
@@ -360,6 +365,12 @@ as a list, `c` for `centre`, a covariance of another order or side, and a family
 - **The tube** (`<tube>.centreline`, `<tube>.radius`): each centreline point across the true line (along it is no
   error) and the radius there.
 - **The figure** (`figure.at`), **heading** and **clock** (the true offset is the one the render applied).
+- **Sets** (1.2, `sets`): per photo, whether the truth is inside one of its candidates, and how large the set is.
+  - A point holds the truth within its covariance (chi-square, 3 dof, 99 %).
+  - A path or a region holds it within 3 of its largest observed centre sigmas.
+  - The size is the number of candidates and, for a path, its length and focal range.
+  - The status is compared with the level's `expectedStatus` when the scene states one.
+  - A set holding the truth scores better than a point beside it.
 - **Lines kept against the snap** (spec A3): each stretch of the traces beside the result (`traces/`) marked
   `"measure": "line"` is snapped with the fixed method, and the line and the snap are each measured against the
   true outline: `keptLines` counts which was nearer.
@@ -548,7 +559,7 @@ From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTR
 | `evaluate.py` | The metrics of one run, and the pooled NEES |
 | `run.py`, `cli.py` | Runs, suites, the ratchet |
 | `scenes/L5.json`, `tube.py` | Test scene L5: the tube's spline, radius, skin, mesh (glb) and truth |
-| `score.py` | A run's result (`factortest-result` 1.0 or 1.1) against the truth, any level: error over sigma per parameter and camera |
+| `score.py` | A run's result (`factortest-result` 1.0, 1.1 or 1.2) against the truth, any level: error over sigma per parameter and camera; for 1.2, whether each camera's set holds the truth |
 | `calibrate_snap.py` | The snap method's sigma and bias per kind of edge, from render sets whose true outline is known |
 | `simulate_trace.py` | A rough trace of a render set from its true outline: the L6 flow end to end without an agent |
 | `blind_copy.py` | A copy of the repository for an outside agent's blind run: no test-scene generator, no history |

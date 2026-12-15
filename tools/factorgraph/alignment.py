@@ -643,3 +643,52 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
         solutions[cam] = doc
         paths[cam] = walks[0]
     return Alignment(hs, SOL._plain(records), solutions, paths)
+
+
+#: worst first: a joint answer is as good as its worst camera
+_WORST = ("non-converged", "inconsistent", "converged-set", "converged-point")
+
+
+def result_fields(out: Alignment, names: dict | None = None) -> dict:
+    """The fields ``factortest-result`` 1.2 adds, from an alignment: ``status`` (the worst camera's), ``statusWhy``
+    when it stopped, ``hypotheses`` (the records) and per camera its ``solution``, under ``names`` (camera node id
+    -> the result's camera name, ``photo-NN``; the node id when not named)."""
+    names = names or {}
+    sols = {names.get(cam, cam): {**s, "picture": names.get(cam, cam)} for cam, s in out.solutions.items()}
+    if not sols:
+        raise ValueError("the alignment holds no camera solution (no camera seen through a model or a K)")
+    worst = min(sols.values(), key=lambda s: _WORST.index(s["status"]))
+    fields = {"status": worst["status"], "hypotheses": out.records, "solutions": sols}
+    if worst["status"] in ("inconsistent", "non-converged"):
+        why = worst.get("limit", {}).get("about") or worst["stoppedAt"]["why"]
+        if worst["status"] == "inconsistent":
+            why = (f"chi-square {worst['chi2']['value']:.4g} over {worst['chi2']['dof']} dof, above "
+                   f"{worst['chi2']['quantile999']:.4g}; largest: "
+                   + ", ".join(c["factor"] for c in worst["conflicts"][:3]))
+        fields["statusWhy"] = f"{worst['picture']}: {why}"
+    return fields
+
+
+def add_to_result(result: dict, out: Alignment, names: dict | None = None) -> dict:
+    """A factortest result (1.0 or 1.1) raised to 1.2 with the alignment's fields; refused, every reason, when the
+    result then breaks the contract (``score.validate``)."""
+    from tools.factortest import score
+
+    f = result_fields(out, names)
+    doc = copy.deepcopy(result)
+    doc["version"] = "1.2"
+    doc["status"], doc["hypotheses"] = f["status"], f["hypotheses"]
+    if "statusWhy" in f:
+        doc["statusWhy"] = f["statusWhy"]
+    missing = [n for n in f["solutions"] if n not in doc.get("cameras", {})]
+    if missing:
+        raise ValueError(f"the result has no camera {missing}: name the alignment's cameras (names=)")
+    for n, s in f["solutions"].items():
+        doc["cameras"][n]["solution"] = s
+    unsolved = [n for n, c in doc["cameras"].items() if "solution" not in c]
+    if unsolved:
+        raise ValueError(f"1.2 needs a solution for every camera; the alignment gives none for {unsolved}")
+    errs = score.validate(doc)
+    if errs:
+        raise score.ResultError(errs)
+    return doc

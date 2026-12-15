@@ -482,6 +482,90 @@ def score_cameras(res: dict, truth: dict) -> tuple[_Align, dict, list[dict]]:
     return al, out, items
 
 
+#: a point's covariance holds the truth when its squared Mahalanobis distance is within this (chi-square, 3 dof, 99 %)
+INSIDE_CHI2_3 = 11.344866730144373
+#: a path or a region holds the truth within this many of its largest observed centre sigma
+INSIDE_SIGMAS = 3.0
+STATUS_RANK = {s: i for i, s in enumerate(STATUSES)}
+
+
+def _centre_sigma(cand: dict) -> float:
+    """The largest sigma an observed direction gives the centre (its centre components), at least 1 mm."""
+    params = cand["parameters"]
+    idx = [params.index(k) for k in ("centre.x", "centre.y", "centre.z")]
+    best = 1e-3
+    for d in cand["observable"]:
+        if "sigma" in d:
+            best = max(best, d["sigma"] * float(np.linalg.norm([d["vector"][i] for i in idx])))
+    return best
+
+
+def _polyline_distance(line: np.ndarray, p: np.ndarray) -> float:
+    best = float("inf")
+    for a, b in zip(line[:-1], line[1:]):
+        ab = b - a
+        u = 0.0 if not ab.any() else float(np.clip(np.dot(p - a, ab) / np.dot(ab, ab), 0.0, 1.0))
+        best = min(best, float(np.linalg.norm(a + u * ab - p)))
+    return best
+
+
+def candidate_holds(cand: dict, truth_centre: np.ndarray, al: _Align) -> dict:
+    """Whether one candidate holds the true camera centre, and how large it is (spec "Scoring")."""
+    rep = cand["representation"]
+    c = al.point(cand["pose"]["centreM"])
+    out: dict[str, Any] = {"candidate": cand["id"], "representation": rep, "weight": cand["weight"]}
+    if rep == "path":
+        line = np.array([al.point(s["centreM"]) for s in cand["path"]["samples"]])
+        d = _polyline_distance(line, truth_centre)
+        tol = INSIDE_SIGMAS * al.s * _centre_sigma(cand)
+        f = [s["focalPx"] for s in cand["path"]["samples"]]
+        out.update(inside=d <= tol, distanceM=d, toleranceM=tol,
+                   pathLengthM=float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum()),
+                   focalPx=[min(f), max(f)], unbounded=any(e["kind"] != "evidence" for e in cand["path"]["ends"]))
+        return out
+    if "covariance" in cand:
+        params = cand["parameters"]
+        idx = [params.index(k) for k in ("centre.x", "centre.y", "centre.z")]
+        C = al.cov(np.asarray(cand["covariance"], float)[np.ix_(idx, idx)])
+        e = c - truth_centre
+        m2 = float(e @ np.linalg.pinv(C) @ e)
+        out.update(inside=m2 <= INSIDE_CHI2_3, mahalanobis2=m2, distanceM=float(np.linalg.norm(e)))
+    else:
+        d = float(np.linalg.norm(c - truth_centre))
+        tol = INSIDE_SIGMAS * al.s * _centre_sigma(cand)
+        out.update(inside=d <= tol, distanceM=d, toleranceM=tol)
+    if cand["free"]:
+        out["freeRanges"] = [d["range"] for d in cand["free"]]
+    return out
+
+
+def score_sets(res: dict, truth: dict, scene: dict, al: _Align) -> dict | None:
+    """A 1.2 result's sets: per photo, is the truth inside a candidate, how large is the set, is the status right?
+    A set holding the truth scores better than a point beside it. None for results before 1.2."""
+    if res.get("version") != "1.2":
+        return None
+    cams = truth["cameras"]
+    per = []
+    for pid, c in sorted(res["cameras"].items()):
+        m = PHOTO.fullmatch(pid)
+        k = int(m.group(1)) - 1 if m else -1
+        if "solution" not in c or not 0 <= k < len(cams):
+            continue
+        sol = c["solution"]
+        tc = np.asarray(cams[k]["centre"], float)
+        held = [candidate_holds(x, tc, al) for x in sol["candidates"]]
+        per.append({"photo": pid, "status": sol["status"], "candidates": len(held),
+                    "truthInside": any(h["inside"] for h in held),
+                    "inside": next((h["candidate"] for h in held if h["inside"]), None), "sets": held})
+    expected = scene.get("expectedStatus")
+    actives = [h for h in res["hypotheses"] if h["status"] == "active"]
+    return {"status": res["status"], "statusWhy": res.get("statusWhy"), "expectedStatus": expected,
+            "statusRight": None if expected is None else res["status"] == expected,
+            "activeHypotheses": len(actives),
+            "truthInsideShare": (sum(p["truthInside"] for p in per) / len(per)) if per else None,
+            "perPhoto": per}
+
+
 def score_boxes(parts: dict, scene: dict, al: _Align) -> tuple[dict, list[dict]]:
     from tools.factortest import scene as S
     boxes = list(scene["spec"].get("boxes") or [])
@@ -863,7 +947,8 @@ def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Pat
         "alignment": {"scale": al.s, "scaleErrorOfTheRun": 1.0 / al.s - 1.0, "cameras": cams["matched"]},
         "honesty": {"all": _rms(items), "parameters": _rms(params), "cameras": cams["honesty"],
                     "note": "RMS of error over sigma: near 1 is honest"},
-        "cameras": cams, "shape": shape, "heading": heading, "clock": clock,
+        "cameras": cams, "sets": score_sets(res, truth, scene, al), "shape": shape, "heading": heading,
+        "clock": clock,
         "scale": res["scale"], "solve": res["solve"],
         "families": [{**f, "rowsKept": (f["rowsAfter"] / f["rowsBefore"]) if f["rowsBefore"] else None}
                      for f in res["families"]],
