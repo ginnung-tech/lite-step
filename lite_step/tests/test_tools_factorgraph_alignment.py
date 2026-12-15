@@ -354,3 +354,20 @@ def test_a_report_without_solutions_has_no_camera_section(tmp_path):
     src.write_text(json.dumps(DOC.to_document(_scene(_deep()))), encoding="utf-8")
     _, data = report.write(src, tmp_path / "graph.html")
     assert data["usable"] and data["cameras"] is None
+
+
+def test_the_report_takes_solutions_only_from_its_own_folders(tmp_path, monkeypatch):
+    from tools.factorgraph import report
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(_scene(_deep()))), encoding="utf-8")
+    sols = tmp_path / "solutions.json"
+    sols.write_text(json.dumps(A.align(DOC.read(src), round="r1", solve_version=1, path=False).solutions), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert report.main([str(src), "--out", str(tmp_path / "p.html"), "--solutions", str(sols)]) == 0
+    other = tmp_path.parent / f"{tmp_path.name}-elsewhere.json"
+    other.write_text("{}", encoding="utf-8")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    assert report.main([str(src), "--out", str(tmp_path / "q.html"), "--solutions", str(other)]) == 2
+    other.unlink()

@@ -353,6 +353,17 @@ def _html(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _solutions_file(given: str, graph: str) -> Path:
+    """The ``--solutions`` file: a JSON file under the working folder or the graph's own folder, nowhere else."""
+    p = Path(given).resolve()
+    roots = [Path.cwd().resolve(), Path(graph).resolve().parent if Path(graph).suffix else Path(graph).resolve()]
+    if p.suffix.lower() != ".json" or not p.is_file():
+        raise ValueError(f"--solutions {given}: not a JSON file")
+    if not any(p.is_relative_to(r) for r in roots):
+        raise ValueError(f"--solutions {given}: outside the working folder and the graph's folder")
+    return p
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tools.factorgraph.report", description=__doc__.split("\n\n")[0])
     ap.add_argument("graph", help="a factor-graph 1.0 document (graph.json), or a folder holding one")
@@ -363,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--align", action="store_true", help="make the camera section here (alignment.align)")
     a = ap.parse_args(argv)
     try:
-        sols = json.loads(Path(a.solutions).read_text(encoding="utf-8")) if a.solutions else None
+        sols = json.loads(_solutions_file(a.solutions, a.graph).read_text(encoding="utf-8")) if a.solutions else None
         p, data = write(Path(a.graph), Path(a.out), photos=Path(a.photos) if a.photos else None, title=a.title,
                         solutions=sols, align=a.align)
     except (ValueError, OSError, KeyError) as e:
