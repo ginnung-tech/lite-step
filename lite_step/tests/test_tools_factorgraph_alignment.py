@@ -1,6 +1,6 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1, 2, 4, 5, 6, 20, 23, 25, 27, 29, 31)."""
+alignment", tests 1-6, 20, 23, 25, 27, 29, 31)."""
 
 from __future__ import annotations
 
@@ -193,6 +193,69 @@ def test_a_dormant_hypothesis_comes_back_with_its_id_and_its_history(standing_la
     assert [r["status"] for r in lower] == ["dormant", "active"] and len({r["id"] for r in lower}) == 1
     assert lower[0]["reason"] and lower[1]["reason"] is None
     assert SOL.current(recs)[lower[0]["id"]]["solveVersion"] == 2
+
+
+@pytest.fixture
+def city():
+    """A city block 20 m deep and 600 m wide south of the street, 40 m high: verified, and the same block marked
+    incomplete."""
+    doc = json.loads(STANDING.read_text(encoding="utf-8"))
+    block = {"id": "block/south", "geometry": {"prism": {"outline": [[-300, -90], [300, -90], [300, -70],
+                                                                    [-300, -70]], "z": [0, 40]}},
+             "source": "the city model", "accuracyM": 0.5, "complete": True, "from": "2000-01-01", "to": None,
+             "sight": "opaque", "verified": True}
+    doc["solids"] = [block]
+    staged.use_standing("city", staged.parse_standing(doc, "city"))
+    doc["solids"] = [{**block, "complete": False}]
+    staged.use_standing("city-incomplete", staged.parse_standing(doc, "city-incomplete"))
+    return "city", "city-incomplete"
+
+
+def _street(layer: str | None, decks=()):
+    """Test 2's flat far scene from a street (a person's height), seeing two points of it past the block; and the
+    decks a caption may name, each a choice's value."""
+    pts = np.random.default_rng(5).uniform([-20, 400, 2], [20, 400.5, 30], (30, 3))
+    g = _scene(pts, start=(0.5, 2.0, 1.7), c_true=(0.0, 0.0, 1.7), px_sigma=2.0)
+    g.add_factor(G.Factor("street", "place_region", ["cam"], {"shape": "z_band", "z": [1.5, 1.9],
+                          "provenance": "a person on the street"}, 0.05, "test"))
+    if layer:
+        g.add_factor(G.Factor("sight", "line_of_sight", ["cam", "p0", "p1"], {"layer": layer, "date": "2026-06-01"},
+                              0.05, "the photo sees the facade"))
+    if decks:
+        g.choices["choice/deck"] = (["the caption"], {"kind": "place", "per": "cam", "values": [
+            {"id": name, "prior": 1.0 / len(decks)} for name, _ in decks]})
+        for name, y in decks:
+            g.add_factor(G.Factor(f"deck-{name}", "place_region", ["cam"], {
+                "shape": "polygon", "provenance": f"deck {name}", "z": [1.6, 1.8],
+                "outline": [[-1.0, y - 1.0], [1.0, y - 1.0], [1.0, y + 1.0], [-1.0, y + 1.0]]}, 0.05, "test",
+                when={"choice/deck": name}))
+    return g
+
+
+def test_line_of_sight_cuts_the_path_behind_a_block_and_decks_on_it_stay_apart(city):
+    """Test 3: the flat far scene's path runs back past the block; line of sight cuts it at the block. A deck on
+    the path makes a point, a second deck on the same line a second candidate, never averaged; a deck behind the
+    block is turned away, and comes back when the block is marked incomplete (it only shades)."""
+    def held(path):          # the path's 95 % set: the samples within PROFILE_95 of its best
+        best = path.samples[path.best]["cost"]
+        return [s_["centreM"] for s_ in path.samples if s_["cost"] - best <= A.PROFILE_95]
+
+    free = held(A.focal_path(_street(None), "cam", step=0.05))
+    cut = A.focal_path(_street("city"), "cam", step=0.05)
+    assert min(c_[1] for c_ in free) < -150.0                       # unseen, the path runs far back past the block
+    assert min(c_[1] for c_ in held(cut)) > -71.0                   # cut at the block's front
+    assert cut.ends[1]["kind"] == "evidence"
+    decks = (("near", 0.0), ("mid", -40.0), ("behind", -120.0))
+    out = A.align(_street("city", decks), round="r1", solve_version=1, path=False)
+    by = {h.assignment["choice/deck"]: h for h in out.hypotheses}
+    assert by["near"].status == "active" and by["mid"].status == "active" and by["behind"].status == "dormant"
+    sol = out.solutions["cam"]
+    assert sol["status"] == "converged-set" and len(sol["candidates"]) == 2
+    ys = sorted(c["pose"]["centreM"][1] for c in sol["candidates"])
+    assert ys[0] == pytest.approx(-40.0, abs=1.2) and ys[1] == pytest.approx(0.0, abs=1.2)
+    assert all(c["representation"] == "point" for c in sol["candidates"])
+    out2 = A.align(_street("city-incomplete", decks), round="r2", solve_version=2, path=False)
+    assert {h.assignment["choice/deck"]: h.status for h in out2.hypotheses}["behind"] == "active"
 
 
 def _pair():

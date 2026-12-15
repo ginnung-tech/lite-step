@@ -345,6 +345,43 @@ def marginal_information(graph: G.Graph, sol: G.Solution, cam: str, *, assignmen
     return 0.5 * (Hn + Hn.T), PARAMETERS + (["logFocal"] if len(ids) == 2 else [])
 
 
+def _extent(m: dict, c: np.ndarray, axis: np.ndarray, frame: str | None) -> float | None:
+    """How far the centre can move along ``axis`` and stay as far in the region as it is (a solve leaves it on the
+    edge, a hair outside), or None when it never leaves (or the region is in another frame)."""
+    if frame is not None:
+        return None
+    held = staged.region_distance(m, c) + 1e-6
+    t = 0.01
+    while staged.region_distance(m, c + t * axis) <= held:
+        t *= 2.0
+        if t > 1e4:
+            return None
+    lo, hi = t / 2.0 if t > 0.01 else 0.0, t
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if staged.region_distance(m, c + mid * axis) <= held else (lo, mid)
+    return lo
+
+
+def region_information(graph: G.Graph, cam: str, sol: G.Solution, assignment=None) -> np.ndarray:
+    """What the placing regions holding the camera say about its centre that its information at one point cannot:
+    a region is flat inside, so along each project axis on which a region the camera stands in is w wide, the
+    centre is spread uniformly over w, information 12 / w^2 (the variance of a uniform spread). 3 x 3, metres."""
+    c = np.asarray(sol.estimates[cam]["c"], float)
+    H = np.zeros((3, 3))
+    for f in G.active_factors(graph, assignment):
+        if f.type != "place_region" or f.nodes[0] != cam or f.measurement.get("shape") == "excluded":
+            continue
+        if staged.region_distance(f.measurement, c) > max(float(np.max(f.sigma)), staged.REGION_EDGE):
+            continue                             # outside it: its slope is in the information already
+        for k in range(3):
+            e = np.eye(3)[k]
+            a, b = _extent(f.measurement, c, e, f.frame), _extent(f.measurement, c, -e, f.frame)
+            if a is not None and b is not None and a + b > 0:
+                H[k, k] = max(H[k, k], 12.0 / (a + b) ** 2)
+    return H
+
+
 def directions(H: np.ndarray, size: float) -> tuple[list, list, np.ndarray | None]:
     """Observable and free directions of a natural-unit information ``H`` against the stated bounds, and the
     covariance when every direction is observed."""
@@ -598,6 +635,8 @@ def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = N
         H, params = marginal_information(graph, h.solution, cam, assignment=h.assignment or None, leave_out=lens)
     else:
         H, params = marginal_information(graph, h.solution, cam, assignment=h.assignment or None)
+    H = H.copy()
+    H[3:6, 3:6] += region_information(graph, cam, h.solution, h.assignment or None)
     observable, free, C = directions(H, size)
     if on_path and walk is not None and not free_cal:
         params = params + ["logFocal"]          # the path walked a focal length the solve held fixed
