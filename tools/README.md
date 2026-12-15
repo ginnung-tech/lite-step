@@ -759,7 +759,8 @@ Stage 3 runs on the evidence every hypothesis shares (no factor under a `when`),
 A hypothesis turned away for a misfit the kept unknowns explain comes back when stages 1 and 2 run again.
 
 Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a perspective-corrected photo: the principal point kept,
-distortion turned away, the true deck back), tests 9 and 22 (a general warp) and distortion.
+distortion turned away, the true deck back), test 21 (the same photo cropped), tests 9 and 22 (a general warp) and
+distortion.
 
 Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
 
