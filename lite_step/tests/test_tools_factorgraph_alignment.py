@@ -32,9 +32,10 @@ def _look(heading_deg: float, pitch_deg: float = 0.0) -> np.ndarray:
 
 
 def _scene(pts, *, f_true=1000.0, f_stated=1080.0, prior_sigma=100.0, c_true=(0.0, 0.0, 0.0), start=(0.2, -0.5, 0.1),
-           px_sigma=0.5, extra=()):
+           px_sigma=0.5, extra=(), noise=0.0):
     """One camera looking along +y at ``pts`` (control points), reprojected at the true focal length, through a
-    calibration that states another."""
+    calibration that states another; ``noise``: pixel noise (px, a fixed seed), as a measurement has."""
+    rng = np.random.default_rng(17)
     R, c = _look(0.0), np.asarray(c_true, float)
     g = G.Graph()
     cal = {"id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
@@ -48,6 +49,7 @@ def _scene(pts, *, f_true=1000.0, f_stated=1080.0, prior_sigma=100.0, c_true=(0.
         g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": list(map(float, p))}))
         g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], list(map(float, p)), 1e-3, "test"))
         uv, _ = G.project(K_true, R, c, np.asarray(p, float))
+        uv = uv + rng.normal(0.0, noise, 2) if noise else uv
         g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], uv.tolist(), px_sigma, "test", K=K_stated,
                               camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"}))
     if prior_sigma:
@@ -258,6 +260,48 @@ def test_line_of_sight_cuts_the_path_behind_a_block_and_decks_on_it_stay_apart(c
     assert {h.assignment["choice/deck"]: h.status for h in out2.hypotheses}["behind"] == "active"
 
 
+def test_a_camera_standing_inside_verified_geometry_is_excluded_not_dormant(standing_layers):
+    """Only a verified impossibility excludes: a caption naming a third deck that lies inside the verified box puts
+    the camera inside it. That hypothesis is excluded with the solid named, out of the weighing; the line cut by the
+    box (the lower deck) stays dormant."""
+    g = _decks("site")
+    g.choices["choice/place"][1]["values"].append({"id": "inside", "prior": 0.5})
+    g.add_factor(G.Factor("deck-inside", "place_region", ["cam"], {
+        "shape": "polygon", "provenance": "caption", "z": [0.9, 1.1],
+        "outline": [[9.6, 19.6], [10.4, 19.6], [10.4, 20.4], [9.6, 20.4]]}, 0.05, "test",
+        when={"choice/place": "inside"}))
+    hs = {h.assignment["choice/place"]: h for h in A.solve_hypotheses(g)}
+    assert hs["inside"].status == "excluded" and "inside building/box" in hs["inside"].reason
+    assert hs["inside"].weight is None
+    assert hs["upper"].status == "active" and hs["lower"].status == "dormant"
+    out = A.align(g, round="r1", solve_version=1)
+    assert SOL.validate({"version": "1.1", "records": out.records}, "hypotheses") == []
+    assert {r["status"] for r in out.records} == {"active", "dormant", "excluded"}
+
+
+def test_new_evidence_supersedes_a_hypothesis_by_its_child(standing_layers, tmp_path):
+    """A railing height read later for the upper deck is new evidence under its value: the upper deck's hypothesis
+    gets a new id, the old record is superseded into it and the new one names it as its parent. The lower deck's
+    evidence did not change: its id and history hold."""
+    f = tmp_path / "hypotheses.json"
+    out1 = A.align(_decks("site"), round="r1", solve_version=1)
+    SOL.append_hypotheses(f, out1.records)
+    g = _decks("site")
+    g.add_factor(G.Factor("railing", "place_region", ["cam"], {"shape": "z_band", "z": [9.95, 10.05],
+                          "provenance": "a railing in the photo"}, 0.05, "test", when={"choice/place": "upper"}))
+    out2 = A.align(g, round="r2", solve_version=2, previous=json.loads(f.read_text())["records"])
+    SOL.append_hypotheses(f, out2.records)
+    recs = json.loads(f.read_text())["records"]
+    old = next(r for r in out1.records if r["assignments"] == {"choice/place": "upper"})
+    new = next(r for r in out2.records if r["assignments"] == {"choice/place": "upper"} and r["id"] != old["id"])
+    gone = next(r for r in out2.records if r["id"] == old["id"])
+    assert gone["status"] == "superseded" and gone["into"] == new["id"] and "railing" in gone["reason"]
+    assert new["parents"] == [old["id"]] and new["status"] == "active"
+    lower = [r for r in recs if r["assignments"] == {"choice/place": "lower"}]
+    assert len({r["id"] for r in lower}) == 1 and [r["status"] for r in lower] == ["dormant", "dormant"]
+    assert SOL.current(recs)[old["id"]]["status"] == "superseded"
+
+
 def _pair():
     """Two cameras sharing tie points, each with two places; only the combinations their shared points allow fit."""
     rng = np.random.default_rng(11)
@@ -461,7 +505,7 @@ def _fixture(*parts):
 
 def test_an_alignment_raises_a_1_1_result_to_1_2_with_its_status_hypotheses_and_solutions():
     from tools.factortest import score as S
-    out = A.align(_scene(_deep()), round="r1", solve_version=1)
+    out = A.align(_scene(_deep(), noise=0.5), round="r1", solve_version=1)
     res = _fixture("factortest-result", "result_spheres_1_1.json")
     with pytest.raises(ValueError, match=r"every camera; the alignment gives none for \['photo-02'\]"):
         A.add_to_result(res, out, names={"cam": "photo-01"})
@@ -472,6 +516,19 @@ def test_an_alignment_raises_a_1_1_result_to_1_2_with_its_status_hypotheses_and_
     assert S.validate(doc) == [] and res["version"] == "1.1"          # the given result is not changed
     with pytest.raises(ValueError, match="no camera"):
         A.add_to_result(res, out, names={"cam": "photo-99"})
+
+
+def test_a_result_whose_pixels_are_its_own_reprojection_is_refused():
+    """Pixels reprojected from the solve's own answer fit to nothing: the result check refuses them, naming the
+    family; the same scene measured (half a pixel of noise) is taken."""
+    from tools.factortest import score as S
+    res = _fixture("factortest-result", "result_spheres_1_1.json")
+    del res["cameras"]["photo-02"]
+    out = A.align(_scene(_deep()), round="r1", solve_version=1, path=False)
+    with pytest.raises(S.ResultError, match="self-predicted: reprojection: 80 rows fit to"):
+        A.add_to_result(res, out, names={"cam": "photo-01"})
+    out = A.align(_scene(_deep(), noise=0.5), round="r1", solve_version=1, path=False)
+    assert A.add_to_result(res, out, names={"cam": "photo-01"})["version"] == "1.2"
 
 
 def test_a_stopped_alignment_says_why_in_the_result():
