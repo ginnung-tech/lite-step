@@ -664,6 +664,9 @@ holds the rest:
   naming one that is not loaded is refused). In `frame: "geo"` the nodes are camera, heading, geo.
 - **`line_of_sight`**: per measured point, how deep the line from the camera runs inside geometry. Only complete,
   standing, opaque, verified geometry cuts; the rest weighs a tenth (`SHADE_SIGMA_FACTOR`).
+- **Placing evidence counts once per source:** `place_region`s on one camera with the same `provenance` say one
+  thing. The most specific holds (shape, size, sigma); the rest are left out of the solve, and their rows say
+  `combinedInto`. Name the source itself in `provenance` (`caption: Top of the Rock`), not its kind.
 - **`rotation_prior`**: heading, pitch, roll as XMP GPano reads them (`staged.view_angles(R)`); from true north
   through the heading node in `frame: "geo"`. `cameras.add` makes one from a photo's `direction`.
 - **`stated_pose`** on a **`source_frame`** (7 numbers, as a run's tie): a viewer's saved camera in its own frame.

@@ -101,19 +101,22 @@ def register_node_type(name: str, dof: int, *, point: bool = False, step=None) -
 
 
 def register_factor_type(name: str, build, dim, *, groups=None, default_kind: str = "measurement",
-                         sigma=None) -> None:
+                         sigma=None, combine=None) -> None:
     """A new kind of evidence. ``build(factor)`` returns its error function ``fn(values, with_jac) -> (error,
     [Jacobian per node] or None)`` (unwhitened; see the block comment below). ``dim`` is its number of rows, or
     ``dim(factor)``. ``groups(factor)`` (optional) names each row's group for a block factor: rows of one group
     share a Huber weight and a 99% gate (a sample of a contour is one group; correlated rows are one group).
     ``sigma(factor)`` (optional): its sigma per row, for a type whose contract states fewer sigmas than rows
-    (``stated_pose``: one for the rotation, one for the centre)."""
+    (``stated_pose``: one for the rotation, one for the centre). ``combine(factors)`` (optional): of the type's
+    factors that hold in a solve, those that say the same thing once (``{dropped id: the id kept for it}``):
+    ``place_region``s from one source count as one (spec "Combining evidence")."""
     global FACTOR_TYPES
     if default_kind not in KINDS:
         raise ValueError(f"factor type {name}: unknown kind {default_kind!r}")
     if name in FACTOR_TYPES and name not in _FACTOR_REG:
         raise ValueError(f"factor type {name} is built in")
-    _FACTOR_REG[name] = {"build": build, "dim": dim, "groups": groups, "kind": default_kind, "sigma": sigma}
+    _FACTOR_REG[name] = {"build": build, "dim": dim, "groups": groups, "kind": default_kind, "sigma": sigma,
+                         "combine": combine}
     if name not in FACTOR_TYPES:
         FACTOR_TYPES = (*FACTOR_TYPES, name)
 
@@ -564,8 +567,22 @@ def active_factors(graph: Graph, assignment: dict | None = None) -> list:
             raise ValueError(f"assignment: {k!r} is not a choice of the graph")
         if v not in [x["id"] for x in graph.choices[k][1]["values"]]:
             raise ValueError(f"assignment: choice {k!r} has no value {v!r}")
-    return [f for f in graph.factors
-            if f.enabled and all(assignment.get(k) == v for k, v in (f.when or {}).items())]
+    out = [f for f in graph.factors
+           if f.enabled and all(assignment.get(k) == v for k, v in (f.when or {}).items())]
+    gone = combined_away(out)
+    return [f for f in out if f.id not in gone] if gone else out
+
+
+def combined_away(factors) -> dict:
+    """Of factors that hold together, those another says the same thing for: ``{dropped id: kept id}`` (each
+    registered type's ``combine``)."""
+    gone = {}
+    for name, reg in _FACTOR_REG.items():
+        if reg.get("combine"):
+            same = [f for f in factors if f.type == name]
+            if len(same) > 1:
+                gone.update(reg["combine"](same))
+    return gone
 
 
 def free_calibrations(graph: Graph, factors) -> list:
@@ -618,6 +635,8 @@ def residual_rows(graph: Graph, values: dict, *, assignment: dict | None = None)
     rows = []
     act = active_factors(graph, assignment)
     active = {id(f) for f in act}
+    into = combined_away([f for f in graph.factors if f.enabled and all(
+        (assignment or {}).get(k) == v for k, v in (f.when or {}).items())])
     # a free calibration missing from ``values`` (rows at the start, before a solve) is at where a solve starts it
     values = {**{c: np.array([float(graph.focal_start.get(c, _focal0(graph, c)))])
                  for c in free_calibrations(graph, act)}, **values}
@@ -625,6 +644,8 @@ def residual_rows(graph: Graph, values: dict, *, assignment: dict | None = None)
     for f in graph.factors:
         if id(f) not in active:
             row = {"id": f.id, "type": f.type, "enabled": False}
+            if f.id in into:
+                row["combinedInto"] = into[f.id]      # the same source's evidence, counted once
             if f.enabled and f.when:
                 row["when"] = dict(f.when)          # enabled, but not under this assignment
             rows.append(row)
