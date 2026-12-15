@@ -7,5 +7,9 @@
  "covariance_other_order.json": "#",
  "no_unused.json": "#",
  "agent_sigma_without_reason.json": "#",
- "v1_1_without_sigmas.json": "#"
+ "v1_1_without_sigmas.json": "#",
+ "v1_2_without_status.json": "#",
+ "v1_2_camera_without_solution.json": "#",
+ "inconsistent_without_why.json": "#",
+ "status_unsolved.json": "#"
 }

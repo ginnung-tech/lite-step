@@ -10,5 +10,13 @@
  "camera_version_11.json": "#",
  "camera_R_2x3.json": "#",
  "golden_both_effective.json": "golden",
- "golden_point_without_inpicture.json": "golden"
+ "golden_point_without_inpicture.json": "golden",
+ "solution_inconsistent_without_conflicts.json": "solution",
+ "solution_non_converged_without_limit.json": "solution",
+ "solution_status_unsolved.json": "solution",
+ "candidate_path_without_path.json": "solution",
+ "candidate_weight_null_without_reason.json": "solution",
+ "hypothesis_merged_without_into.json": "hypotheses",
+ "hypothesis_dormant_without_reason.json": "hypotheses",
+ "hypothesis_positive_support.json": "hypotheses"
 }

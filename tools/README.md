@@ -616,13 +616,13 @@ cloud's points follow the tie).
 
 Two contracts in infrastructure `contracts/` fix the shapes, with copies in `tools/factorgraph/contracts/`.
 
-- **`factor-graph` 1.0** (`tools/factorgraph/document.py`) lists every node and factor type the graph may hold,
+- **`factor-graph` 1.1** (`tools/factorgraph/document.py`; 1.0 documents still read) lists every node and factor type the graph may hold,
   with its shape, its nodes in order and whether it needs K. `to_document(graph)` writes it with every factor's
   `kind` spelled out, and `from_document(doc)` reads it back with the same evidence hash. Write `graph.json`
   beside each solve's result. A type registered in a script and not listed in the contract is refused on the way
   out, and `document.unlisted_types()` names it. To add a type, add it to the contract first (a minor version,
   with a fixture).
-- **`camera-evidence` 1.0** (`tools/factorgraph/cameras.py`) is one `camera-evidence.json` per photo set (the old name `cameras.json` is read for one version, with a warning; `cameras.json` is the published cameras). Per photo it
+- **`camera-evidence` 1.1** (`tools/factorgraph/cameras.py`; 1.0 still read) is one `camera-evidence.json` per photo set (the old name `cameras.json` is read for one version, with a warning; `cameras.json` is the published cameras). Per photo it
   holds:
   - `lens`, or `lensMissing` with why;
   - `positions`, each graded `device`, `pin`, `station` or `reading`, with its source, and with `unusedWhy`
@@ -652,6 +652,34 @@ document.write(graph, out / "graph.json", about="round 3")
 Tests: `test_tools_factorgraph_contracts.py` (the fixtures both ways, the copies against an infrastructure
 checkout, every registered type listed, the round trip, a freed level found at 2 m, camera evidence as factors,
 the lens rules).
+
+### The staged alignment's evidence (factor-graph 1.1)
+
+`tools/factorgraph/staged.py` registers the evidence of the staged alignment spec's stages 1 and 2; `graph.solve`
+holds the rest:
+
+- **`place_region`**: the camera centre's distance to a region, 0 inside, metres. Shapes `sphere` (two numbers in
+  its centre: a horizontal distance), `z_band`, `polygon` (extruded), `surface` and `excluded` (the last two read
+  a `standing` layer, contract `layers` 1.7: `staged.load_standing(path, name=...)` before the solve; a factor
+  naming one that is not loaded is refused). In `frame: "geo"` the nodes are camera, heading, geo.
+- **`line_of_sight`**: per measured point, how deep the line from the camera runs inside geometry. Only complete,
+  standing, opaque, verified geometry cuts; the rest weighs a tenth (`SHADE_SIGMA_FACTOR`).
+- **`rotation_prior`**: heading, pitch, roll as XMP GPano reads them (`staged.view_angles(R)`); from true north
+  through the heading node in `frame: "geo"`. `cameras.add` makes one from a photo's `direction`.
+- **`stated_pose`** on a **`source_frame`** (7 numbers, as a run's tie): a viewer's saved camera in its own frame.
+- **`focal_prior`**: a calibration it names becomes an unknown, its focal length; the reprojections through that
+  calibration follow it (`solution.estimates[cal]["focalPx"]`). Only reprojections do yet: any other factor
+  through a free calibration is refused.
+- **Choices**: `choice` nodes live in `graph.choices`; a factor's `when` names the assignment it holds under.
+  `G.solve(graph, assignment={choice: value})` solves one hypothesis; a graph with `when` factors and no
+  assignment is refused.
+
+`tools/cameras/solution.py` checks a camera's `solution` and the `hypotheses` file (contract `cameras` 1.1), gives
+stable ids (`hypothesis_id`, `candidate_id`) and appends to `survey/hypotheses.json`, never rewriting it.
+
+Test: `test_tools_factorgraph_staged.py` (the contracts' fixtures and gaps, each region shape, a wrong pin that
+weighs little, line of sight cut and shaded, GPano angles, a viewer's frame solved from its saved cameras, a focal
+length 8 % off found in a deep scene, a solve per hypothesis).
 
 ### A cloud as few honest samples
 

@@ -37,7 +37,7 @@ import numpy as np
 
 NODE_TYPES = ("camera_pose", "tie_point", "marker_point", "control_point", "heading", "clock", "geo")
 FACTOR_TYPES = ("reprojection", "control_prior", "gauge_prior", "marker_size", "length", "heading_prior",
-                "clock_prior", "geo_prior", "sun_shadow")
+                "clock_prior", "geo_prior", "sun_shadow", "focal_prior")
 DOF = {"camera_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3, "heading": 1, "clock": 1, "geo": 2}
 #: nodes held as plain vectors (degrees or seconds), not as points
 SCALAR_NODES = ("heading", "clock", "geo")
@@ -61,7 +61,8 @@ HUBER_K = 1.345  # in sigmas: 95% efficiency on Gaussian residuals
 #: not determined. ``uncalibrated``: a measurement whose sigma is assumed (no calibration against a known truth
 #: exists for its type); solved and gated like one, and marked in every output.
 KINDS = ("measurement", "prior", "gauge", "regulariser", "uncalibrated")
-_DEFAULT_KIND = {"gauge_prior": "gauge", "heading_prior": "prior", "clock_prior": "prior", "geo_prior": "prior"}
+_DEFAULT_KIND = {"gauge_prior": "gauge", "heading_prior": "prior", "clock_prior": "prior", "geo_prior": "prior",
+                 "focal_prior": "prior"}
 
 #: The step a numeric derivative takes in each node type (``numeric_factor``), per number of the node: a camera
 #: turns by 1e-6 rad and moves by 1e-5 m; a clock steps by 1 s (a smaller step sits at the rounding limit of the
@@ -99,17 +100,20 @@ def register_node_type(name: str, dof: int, *, point: bool = False, step=None) -
         SCALAR_NODES = (*SCALAR_NODES, name)
 
 
-def register_factor_type(name: str, build, dim, *, groups=None, default_kind: str = "measurement") -> None:
+def register_factor_type(name: str, build, dim, *, groups=None, default_kind: str = "measurement",
+                         sigma=None) -> None:
     """A new kind of evidence. ``build(factor)`` returns its error function ``fn(values, with_jac) -> (error,
     [Jacobian per node] or None)`` (unwhitened; see the block comment below). ``dim`` is its number of rows, or
     ``dim(factor)``. ``groups(factor)`` (optional) names each row's group for a block factor: rows of one group
-    share a Huber weight and a 99% gate (a sample of a contour is one group; correlated rows are one group)."""
+    share a Huber weight and a 99% gate (a sample of a contour is one group; correlated rows are one group).
+    ``sigma(factor)`` (optional): its sigma per row, for a type whose contract states fewer sigmas than rows
+    (``stated_pose``: one for the rotation, one for the centre)."""
     global FACTOR_TYPES
     if default_kind not in KINDS:
         raise ValueError(f"factor type {name}: unknown kind {default_kind!r}")
     if name in FACTOR_TYPES and name not in _FACTOR_REG:
         raise ValueError(f"factor type {name} is built in")
-    _FACTOR_REG[name] = {"build": build, "dim": dim, "groups": groups, "kind": default_kind}
+    _FACTOR_REG[name] = {"build": build, "dim": dim, "groups": groups, "kind": default_kind, "sigma": sigma}
     if name not in FACTOR_TYPES:
         FACTOR_TYPES = (*FACTOR_TYPES, name)
 
@@ -156,6 +160,8 @@ class Factor:
     #: its camera model (factor-graph 1.1): ``{"calibration": node id, "imageGeometry": node id}``; its ``K`` is
     #: then derived from those (``document``), never typed
     camera: dict | None = None
+    #: the hypothesis it holds under (factor-graph 1.1): ``{choice node id: value id}``; None: every hypothesis
+    when: dict | None = None
 
     def __post_init__(self):
         if self.type not in FACTOR_TYPES:
@@ -178,6 +184,11 @@ class Graph:
     #: the pixel convention of every pixel and K: ``corner`` (1.1), or ``opencv`` for a graph read from a 1.0
     #: document (its K and pixels count centres from (0, 0) alike; it is written back as 1.0, never relabelled)
     pixels: str = "corner"
+    #: the discrete choices (factor-graph 1.1 ``choice`` nodes), id -> (evidence, value): not unknowns of the
+    #: continuous solve; a solve is under one assignment of them (``solve(..., assignment=)``)
+    choices: dict = field(default_factory=dict)
+    #: calibrations whose focal length is free even without a ``focal_prior`` naming them
+    free_focal: set = field(default_factory=set)
 
     def add_node(self, node: Node) -> None:
         if node.id in self.nodes:
@@ -185,7 +196,7 @@ class Graph:
         self.nodes[node.id] = node
 
     def add_factor(self, f: Factor) -> None:
-        missing = [n for n in f.nodes if n not in self.nodes]
+        missing = [n for n in f.nodes if n not in self.nodes and n not in self.camera_models]
         if missing:
             raise ValueError(f"factor {f.id} names unknown nodes {missing}")
         self.factors.append(f)
@@ -194,7 +205,10 @@ class Graph:
         """A hash of every factor as given (not of the estimates): the evidence set."""
         def row(f):
             d = {"id": f.id, "type": f.type, "nodes": f.nodes, "m": _plain(f.measurement),
-                 "sigma": _plain(f.sigma), "source": f.source, "enabled": f.enabled, "K": f.K, "kernel": f.kernel}
+                 "sigma": _plain(f.sigma), "source": f.source, "enabled": f.enabled, "kernel": f.kernel,
+                 # K as numbers, so a K written with an integer 0 and one derived from a camera model hash alike
+                 # (2026-12-15; before, the K's own JSON text was hashed)
+                 "K": None if f.K is None else _plain(np.asarray(f.K, dtype=np.float64))}
             # later fields enter only when set, so the hash of an older evidence set stays what it was
             if f.kind != (_DEFAULT_KIND.get(f.type) or "measurement"):
                 d["kind"] = f.kind
@@ -202,6 +216,8 @@ class Graph:
                 d["derivedFrom"] = list(f.derived_from)
             if f.frame:
                 d["frame"] = f.frame
+            if f.when:
+                d["when"] = dict(f.when)
             return json.dumps(d, sort_keys=True)
         rows = sorted(row(f) for f in self.factors)
         return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
@@ -402,7 +418,7 @@ def factor_fn(f: Factor):
         return _pose_prior_fn(f.measurement)
     if f.type in ("marker_size", "length"):
         return _length_fn(float(f.measurement))
-    if f.type in ("heading_prior", "clock_prior", "geo_prior"):
+    if f.type in ("heading_prior", "clock_prior", "geo_prior", "focal_prior"):
         return _scalar_prior_fn(f.measurement, wrap=f.type == "heading_prior")
     if f.type == "sun_shadow":
         return _sun_shadow_fn(f.measurement["when"])
@@ -416,7 +432,15 @@ def _dim(f: Factor) -> int:
         d = _FACTOR_REG[f.type]["dim"]
         return int(d(f) if callable(d) else d)
     return {"reprojection": 2, "control_prior": 3, "gauge_prior": 6, "marker_size": 1, "length": 1,
-            "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3}[f.type]
+            "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3, "focal_prior": 1}[f.type]
+
+
+def row_sigma(f: Factor):
+    """A factor's sigma per row (a number for every row, or an array)."""
+    s = (_FACTOR_REG.get(f.type) or {}).get("sigma")
+    if s is not None:
+        return np.asarray(s(f), dtype=np.float64)
+    return f.sigma if np.isscalar(f.sigma) else np.asarray(f.sigma, dtype=np.float64)
 
 
 def _groups(f: Factor):
@@ -481,6 +505,8 @@ class Solution:
         for k, v in self.estimates.items():
             est[k] = {"R": np.asarray(v["R"]).tolist(), "c": np.asarray(v["c"]).tolist()} if "R" in v \
                 else {"v": np.asarray(v["v"]).tolist()} if "v" in v else {"p": np.asarray(v["p"]).tolist()}
+            if "focalPx" in v:
+                est[k]["focalPx"] = np.asarray(v["focalPx"]).tolist()
         cov = {k: np.asarray(v).tolist() for k, v in self.covariance.items()}
         return {"version": self.version, "evidenceHash": self.evidence_hash, "settings": self.settings,
                 "estimates": est, "covariance": cov, "residuals": self.residuals, "cost": self.cost,
@@ -522,14 +548,83 @@ def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, o
     return estimates, covariance, pids, point_joint
 
 
-def residual_rows(graph: Graph, values: dict) -> list:
+def active_factors(graph: Graph, assignment: dict | None = None) -> list:
+    """The enabled factors that hold under ``assignment`` (``{choice id: value id}``): a factor without ``when``
+    holds under every one. A graph with factors under choices is refused without an assignment: which hypothesis a
+    solve is under is never left to chance."""
+    if assignment is None and any(f.when for f in graph.factors):
+        raise ValueError("the graph holds factors under choices (when): solve it under one assignment, "
+                         "solve(graph, assignment={choice id: value id})")
+    assignment = dict(assignment or {})
+    for k, v in assignment.items():
+        if k not in graph.choices:
+            raise ValueError(f"assignment: {k!r} is not a choice of the graph")
+        if v not in [x["id"] for x in graph.choices[k][1]["values"]]:
+            raise ValueError(f"assignment: choice {k!r} has no value {v!r}")
+    return [f for f in graph.factors
+            if f.enabled and all(assignment.get(k) == v for k, v in (f.when or {}).items())]
+
+
+def free_calibrations(graph: Graph, factors) -> list:
+    """The calibrations whose focal length is an unknown of the solve: named by a ``focal_prior`` or freed."""
+    named = set(graph.free_focal) | {f.nodes[0] for f in factors if f.type == "focal_prior"}
+    unknown = named - set(graph.camera_models)
+    if unknown:
+        raise ValueError(f"free focal lengths of calibrations the graph does not hold: {sorted(unknown)}")
+    return [c for c in graph.camera_models if c in named]
+
+
+def _focal0(graph: Graph, cid: str) -> float:
+    return float(graph.camera_models[cid][2]["focalPx"][0])
+
+
+def _reprojection_free_fn(K, uv, fx0: float):
+    """A reprojection through a calibration whose focal length ``f`` is free: ``K`` is the effective K at the
+    calibration's stated focal ``fx0`` (its crop and resize kept), fx and fy both scaled by ``f / fx0``."""
+    K, uv = np.asarray(K, float), np.asarray(uv, float)
+
+    def fn(vals, with_jac):
+        (R, t), p, fv = vals
+        s = float(fv[0]) / fx0
+        Ks = K.copy()
+        Ks[0, 0] *= s
+        Ks[1, 1] *= s
+        pix, q = project(Ks, R, t, p)
+        if q[2] <= 0:
+            return np.full(2, 2.0 * Ks[0, 0]), [np.zeros((2, 6)), np.zeros((2, 3)), np.zeros((2, 1))]
+        if not with_jac:
+            return pix - uv, None
+        _, (Jc, Jp) = _reprojection_fn(Ks, uv)(vals[:2], True)
+        Jf = ((pix - Ks[:2, 2]) / float(fv[0])).reshape(2, 1)
+        return pix - uv, [Jc, Jp, Jf]
+    return fn
+
+
+def built(graph: Graph, f: Factor, free) -> tuple:
+    """A factor's error function and the nodes it reads, with a free calibration's focal length added."""
+    cal = (f.camera or {}).get("calibration")
+    if cal in free:
+        if f.type != "reprojection":
+            raise ValueError(f"factor {f.id}: a {f.type} through calibration {cal}, whose focal length is free: only "
+                             "reprojections follow a free focal length yet")
+        return _reprojection_free_fn(f.K, f.measurement, _focal0(graph, cal)), [*f.nodes, cal]
+    return factor_fn(f), list(f.nodes)
+
+
+def residual_rows(graph: Graph, values: dict, *, assignment: dict | None = None) -> list:
     rows = []
+    active = {id(f) for f in active_factors(graph, assignment)}
+    free = [c for c in graph.camera_models if c in values]
     for f in graph.factors:
-        if not f.enabled:
-            rows.append({"id": f.id, "type": f.type, "enabled": False})
+        if id(f) not in active:
+            row = {"id": f.id, "type": f.type, "enabled": False}
+            if f.enabled and f.when:
+                row["when"] = dict(f.when)          # enabled, but not under this assignment
+            rows.append(row)
             continue
-        r = np.atleast_1d(factor_fn(f)([values[n] for n in f.nodes], False)[0]).astype(np.float64) \
-            / np.asarray(f.sigma, dtype=np.float64)
+        fn, nodes = built(graph, f, free)
+        r = np.atleast_1d(fn([values[n] for n in nodes], False)[0]).astype(np.float64) \
+            / np.asarray(row_sigma(f), dtype=np.float64)
         chi2 = float(r @ r)
         dof = len(r)
         row = {"id": f.id, "type": f.type, "kind": f.kind, "enabled": True, "nodes": list(f.nodes),
@@ -551,6 +646,8 @@ def residual_rows(graph: Graph, values: dict) -> list:
             row["derivedFrom"] = list(f.derived_from)
         if f.frame:
             row["frame"] = f.frame
+        if f.when:
+            row["when"] = dict(f.when)
         rows.append(row)
     return rows
 
@@ -594,26 +691,35 @@ def _version(graph: Graph, settings: dict) -> tuple[str, str]:
     return ev, hashlib.sha256((ev + json.dumps(settings, sort_keys=True)).encode()).hexdigest()[:16]
 
 
-def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False) -> Solution:
+def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False,
+          assignment: dict | None = None) -> Solution:
     """Batch Levenberg-Marquardt over the whole graph, the authoritative solve (spec "Solving"): ``lm.py``, in
     NumPy and SciPy; ``gtsam_reference.solve`` is the same solve through GTSAM, for the tests. ``marquardt``:
-    damping scaled per variable (``lm.optimize``), for factors whose error is not smooth (an outline)."""
+    damping scaled per variable (``lm.optimize``), for factors whose error is not smooth (an outline).
+    ``assignment``: the hypothesis the solve is under (``{choice id: value id}``), required when factors hold under
+    choices (``when``). A calibration named by a ``focal_prior`` (or in ``graph.free_focal``) is an unknown: its
+    focal length, in its sensor's pixels."""
     from tools.factorgraph import lm
 
-    if not any(f.enabled for f in graph.factors):
-        raise ValueError("the graph has no enabled factor")
-    ids = list(graph.nodes)
+    active = active_factors(graph, assignment)
+    if not active:
+        raise ValueError("the graph has no enabled factor" + (" under this assignment" if assignment else ""))
+    free = free_calibrations(graph, active)
+    ids = [*graph.nodes, *free]
     pos = {nid: i for i, nid in enumerate(ids)}
-    kinds = ["pose" if graph.nodes[n].type == "camera_pose" else "vec" for n in ids]
-    values = [node_value(graph.nodes[n]) for n in ids]
-    built = [f for f in graph.factors if f.enabled]
-    factors = [lm.Factor([pos[n] for n in f.nodes], factor_fn(f),
-                         f.sigma if np.isscalar(f.sigma) else np.asarray(f.sigma, dtype=np.float64),
-                         HUBER_K if f.kernel == "huber" else None, _groups(f)) for f in built]
+    kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type == "camera_pose" else "vec" for nid in ids]
+    values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([_focal0(graph, c)]) for c in free]
+    factors = []
+    for f in active:
+        fn, nodes = built(graph, f, free)
+        factors.append(lm.Factor([pos[n] for n in nodes], fn, row_sigma(f),
+                                 HUBER_K if f.kernel == "huber" else None, _groups(f)))
     res = lm.optimize(kinds, values, factors, max_iterations=max_iterations, marquardt=marquardt)
     settings = {"solver": "lite-step lm (numpy/scipy) LevenbergMarquardt",
-                "kernel": "huber" if any(f.kernel == "huber" for f in built) else "none", "huberK": HUBER_K,
-                "maxIterations": max_iterations, "intrinsics": "fixed"}
+                "kernel": "huber" if any(f.kernel == "huber" for f in active) else "none", "huberK": HUBER_K,
+                "maxIterations": max_iterations, "intrinsics": {"free": list(free)} if free else "fixed"}
+    if assignment:
+        settings["assignment"] = dict(assignment)
     if marquardt:
         settings["damping"] = "marquardt"
     vals = dict(zip(ids, res.values))
@@ -621,7 +727,7 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False) -
     # The covariance comes from the evidence and the gauge alone. A regulariser steers the solve, it is no
     # evidence: where the evidence leaves a node free, the node is named (``notDetermined``) and no covariance is
     # given, whatever a regulariser says about it.
-    evidence = [lf for lf, f in zip(factors, built) if f.kind != "regulariser"]
+    evidence = [lf for lf, f in zip(factors, active) if f.kind != "regulariser"]
     try:
         H, o = lm.information(kinds, res.values, evidence)
         offs = {nid: (int(o[i]), int(o[i + 1])) for i, nid in enumerate(ids)}
@@ -635,8 +741,15 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False) -
             settings["covarianceWhyNot"] = ("the evidence does not determine every node (see notDetermined); "
                                             f"the regularisers are not counted: {e}")
     estimates, covariance, pids, point_joint = estimates_and_covariance(graph, vals, C, offs)
+    for c in free:
+        fx0, fy0 = (float(v) for v in graph.camera_models[c][2]["focalPx"])
+        fv = float(vals[c][0])
+        estimates[c] = {"v": np.array([fv]), "focalPx": np.array([fv, fv * fy0 / fx0])}
+        if C is not None:
+            a, b = offs[c]
+            covariance[c] = C[a:b, a:b]
     ev, version = _version(graph, settings)
-    rows = residual_rows(graph, vals)
+    rows = residual_rows(graph, vals, assignment=assignment)
     n_ev = sum(r["dof"] for r in rows if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated"))
     chi2_ev = sum(r["chi2"] for r in rows if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated"))
     n_unknown = int(sum(lm.dim(k, v) for k, v in zip(kinds, res.values)))

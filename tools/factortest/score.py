@@ -1,6 +1,6 @@
 """A run's result against the truth, for every level (README "Scoring a result").
 
-The result is a ``factortest-result`` 1.0 or 1.1 file (1.1: the run's ``sigmas``, each with a reason where the agent set it) (``infrastructure/contracts/factortest-result/``; the schema and its
+The result is a ``factortest-result`` 1.0, 1.1 or 1.2 file (1.1: the run's ``sigmas``, each with a reason where the agent set it; 1.2: the solve's status, its hypotheses and each camera's solution) (``infrastructure/contracts/factortest-result/``; the schema and its
 fixtures are copied in ``lite_step/tests/fixtures/factortest-result/``). It is checked first and refused, with every
 reason, when it does not hold to the contract; that includes a family of factors that does not state both
 ``rowsBefore`` and ``rowsAfter`` (spec C3) and a covariance whose side is not the number of numbers in its value.
@@ -46,9 +46,11 @@ import numpy as np
 
 from tools.factorgraph import se3
 
-VERSION = "1.1"
-#: the versions the scorer takes: 1.1 adds the run's ``sigmas`` table (required) and a family's ``sigmaFrom``
-VERSIONS = ("1.0", "1.1")
+VERSION = "1.2"
+#: the versions the scorer takes: 1.1 adds the run's ``sigmas`` table (required) and a family's ``sigmaFrom``; 1.2
+#: the solve's ``status``, its ``hypotheses`` and each camera's ``solution`` (contract ``cameras`` 1.1)
+VERSIONS = ("1.0", "1.1", "1.2")
+STATUSES = ("converged-point", "converged-set", "inconsistent", "non-converged")
 SIGMA_FROM_FAMILY = ("calibration", "agent", "evidence")
 SUFFIXES = ("corners", "size", "centre", "radius", "centreline", "at")
 FAMILY_KINDS = ("measurement", "uncalibrated", "prior")
@@ -66,7 +68,7 @@ class ResultError(ValueError):
 
     def __init__(self, reasons: list[str]):
         self.reasons = reasons
-        super().__init__("the result does not hold to factortest-result 1.0:\n  " + "\n  ".join(reasons))
+        super().__init__("the result does not hold to factortest-result:\n  " + "\n  ".join(reasons))
 
 
 # --- the contract --------------------------------------------------------------------------------------------
@@ -115,22 +117,46 @@ def _keys(d: dict, where: str, required: tuple, allowed: tuple, errs: list[str])
             errs.append(f"{where}.{k}: not a field of the contract")
 
 
+def _v12_errors(doc: dict, v12: bool) -> list[str]:
+    """1.2's fields: required there, refused before it. The hypotheses are checked against contract ``cameras``."""
+    errs = []
+    fields = ("status", "hypotheses")
+    if not v12:
+        return [f"{k}: a field of 1.2, not of {doc.get('version')}" for k in (*fields, "statusWhy") if k in doc]
+    errs += [f"{k}: required in 1.2 (staged alignment spec, Convergence)" for k in fields if k not in doc]
+    if "status" in doc:
+        if doc["status"] not in STATUSES:
+            errs.append(f"status: one of {', '.join(STATUSES)}, not {doc['status']!r}")
+        elif doc["status"] in ("inconsistent", "non-converged") and not doc.get("statusWhy"):
+            errs.append(f"statusWhy: required when the status is {doc['status']}")
+    if "hypotheses" in doc:
+        from tools.cameras import solution as SOL
+        hyp = doc["hypotheses"]
+        if not isinstance(hyp, list) or not hyp:
+            errs.append("hypotheses: a list of hypothesis records, at least one")
+        else:
+            errs += [f"hypotheses: {e}" for e in SOL.validate({"version": "1.1", "records": hyp}, "hypotheses")]
+    return errs
+
+
 def validate(doc: Any) -> list[str]:
-    """Every way ``doc`` breaks factortest-result 1.0 or 1.1 (the schema, and what the schema cannot check: a
+    """Every way ``doc`` breaks factortest-result 1.0, 1.1 or 1.2 (the schema, and what the schema cannot check: a
     covariance's side, its symmetry). An empty list is a result the scorer takes."""
     errs: list[str] = []
     if not isinstance(doc, dict):
         return ["the result: a JSON object"]
     _keys(doc, "result", ("version", "level", "frame", "cameras", "shape", "scale", "solve", "families", "unused"),
           ("version", "level", "frame", "cameras", "shape", "heading", "clock", "scale", "solve", "families",
-           "unused", "sigmas"), errs)
+           "unused", "sigmas", "status", "statusWhy", "hypotheses"), errs)
     if "version" in doc and doc["version"] not in VERSIONS:
         errs.append(f"version: one of {', '.join(VERSIONS)}, not {doc['version']!r}")
-    v11 = doc.get("version") == "1.1"
+    v11 = doc.get("version") in ("1.1", "1.2")
+    v12 = doc.get("version") == "1.2"
     if v11 and "sigmas" not in doc:
         errs.append("sigmas: required in 1.1 (spec D4: every sigma the run used, with a reason for each the agent set)")
     if "sigmas" in doc and not v11:
         errs.append("sigmas: a field of 1.1, not of 1.0")
+    errs += _v12_errors(doc, v12)
     if "sigmas" in doc:
         from tools.survey import sources as S
         rows = doc["sigmas"]
@@ -156,7 +182,11 @@ def validate(doc: Any) -> list[str]:
                 if not isinstance(c, dict):
                     errs.append(f"{w}: an object")
                     continue
-                _keys(c, w, ("R", "centre", "covariance"), ("R", "centre", "covariance"), errs)
+                _keys(c, w, ("R", "centre", "covariance") + (("solution",) if v12 else ()),
+                      ("R", "centre", "covariance", "solution"), errs)
+                if "solution" in c:
+                    from tools.cameras import solution as SOL
+                    errs += [f"{w}.solution: {e}" for e in SOL.validate(c["solution"])]
                 if "R" in c and not (isinstance(c["R"], list) and len(c["R"]) == 3 and all(
                         isinstance(r, list) and len(r) == 3 and all(_is_num(x) for x in r) for r in c["R"])):
                     errs.append(f"{w}.R: 3 x 3 numbers")

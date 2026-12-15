@@ -24,6 +24,8 @@ from tools.factorgraph import schema_lite
 
 VERSION = "1.1"
 CAMERA_MODEL_TYPES = ("camera_calibration", "image_geometry")
+#: nodes that are not unknowns of the continuous solve: kept beside the graph's nodes
+HELD_TYPES = (*CAMERA_MODEL_TYPES, "choice")
 HERE = Path(__file__).resolve().parent / "contracts" / "factor-graph"
 SCHEMA = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
 TYPES = json.loads((HERE / "types.json").read_text(encoding="utf-8"))
@@ -32,9 +34,10 @@ POINT_TYPES = tuple(TYPES["pointTypes"])
 
 def register_all() -> None:
     """Import every module that registers a type, so a document of any listed type can be read."""
-    from tools.factorgraph import levels, place, runs  # noqa: F401
+    from tools.factorgraph import levels, place, runs, staged  # noqa: F401
     levels.register()
     runs.register()
+    staged.register()
     try:
         from tools.survey import corners, horizon, parts
     except ImportError:          # the survey tools need cv2; a graph without their types is read without them
@@ -69,6 +72,8 @@ def to_document(graph: G.Graph, *, about: str | None = None) -> dict:
              for n in graph.nodes.values()]
     nodes += [{"id": nid, "type": t, "evidence": list(ev), "value": _plain(v)}
               for nid, (t, ev, v) in graph.camera_models.items()]
+    nodes += [{"id": nid, "type": "choice", "evidence": list(ev), "value": _plain(v)}
+              for nid, (ev, v) in graph.choices.items()]
     factors = []
     for f in graph.factors:
         d = {"id": f.id, "type": f.type, "nodes": list(f.nodes), "measurement": _plain(f.measurement),
@@ -85,10 +90,12 @@ def to_document(graph: G.Graph, *, about: str | None = None) -> dict:
             d["frame"] = f.frame
         if f.camera:
             d["camera"] = dict(f.camera)
+        if f.when:
+            d["when"] = dict(f.when)
         factors.append(d)
     if graph.pixels == "opencv":
-        if graph.camera_models:
-            raise ValueError("a graph read from a 1.0 document (OpenCV pixels) holds no camera models")
+        if graph.camera_models or graph.choices:
+            raise ValueError("a graph read from a 1.0 document (OpenCV pixels) holds no camera models or choices")
         head = {"version": "1.0"}
     else:
         head = {"version": VERSION, "pixels": "corner"}
@@ -119,7 +126,13 @@ def _factor_errors(f: dict, types: dict) -> list[str]:
     if missing:
         return [f"factor {f['id']}: nodes {missing} are not in the graph"]
     errs = []
-    want = _wanted(TYPES["factors"][f["type"]]["nodes"], len(f["nodes"]))
+    spec = TYPES["factors"][f["type"]]
+    by_frame = spec.get("nodesByFrame", {})
+    listed = by_frame.get(f.get("frame"), spec["nodes"])
+    want = _wanted(listed, len(f["nodes"]))
+    if by_frame and len(f["nodes"]) != len(listed):
+        errs.append(f"factor {f['id']}: {len(f['nodes'])} nodes, a {f['type']}"
+                    f"{' in frame ' + f['frame'] if f.get('frame') in by_frame else ''} has {len(listed)}")
     for i, (nid, w) in enumerate(zip(f["nodes"], want)):
         if not _fits(types[nid], w):
             errs.append(f"factor {f['id']}: node {i} ({nid}) is a {types[nid]}, the type wants a {w}")
@@ -127,6 +140,33 @@ def _factor_errors(f: dict, types: dict) -> list[str]:
         errs.append(f"factor {f['id']}: {len(f['sigma'])} sigmas for {_rows(f)} rows")
     if f["type"] == "corner_group":
         errs += _corner_group_errors(f)
+    if f["type"] == "rotation_prior":
+        n = sum(a in f["measurement"] for a in ("heading", "pitch", "roll"))
+        k = len(f["sigma"]) if isinstance(f["sigma"], list) else 1
+        if k != n:
+            errs.append(f"factor {f['id']}: {k} sigmas for {n} angles (one per given angle: heading, pitch, roll)")
+    return errs
+
+
+def _choice_errors(n: dict) -> list[str]:
+    vals = n["value"]["values"]
+    ids = [v["id"] for v in vals]
+    errs = []
+    if len(set(ids)) != len(ids):
+        errs.append(f"node {n['id']}: a choice with one value twice: {ids}")
+    total = sum(float(v["prior"]) for v in vals)
+    if abs(total - 1.0) > 1e-6:
+        errs.append(f"node {n['id']}: its priors sum to {total:.6g}, not 1")
+    return errs
+
+
+def _when_errors(f: dict, types: dict, values: dict) -> list[str]:
+    errs = []
+    for cid, vid in f.get("when", {}).items():
+        if types.get(cid) != "choice":
+            errs.append(f"factor {f['id']}: when names {cid!r}, which is not a choice node")
+        elif vid not in [v["id"] for v in values[cid]["values"]]:
+            errs.append(f"factor {f['id']}: when gives choice {cid!r} the value {vid!r}, which it does not have")
     return errs
 
 
@@ -148,14 +188,17 @@ def validate(doc: Any) -> list[str]:
         return errs
     types: dict[str, str] = {}
     values: dict[str, Any] = {}
+    since11 = TYPES.get("since11", {})
     for n in doc["nodes"]:
         if n["id"] in types:
             errs.append(f"node {n['id']}: twice")
         types[n["id"]] = n["type"]
         values[n["id"]] = n["value"]
+        if doc["version"] == "1.0" and n["type"] in since11.get("nodes", ()):
+            errs.append(f"node {n['id']}: a {n['type']} needs factor-graph 1.1")
+        if n["type"] == "choice":
+            errs += _choice_errors(n)
         if n["type"] in CAMERA_MODEL_TYPES:
-            if doc["version"] == "1.0":
-                errs.append(f"node {n['id']}: a {n['type']} needs factor-graph 1.1")
             target = "calibration" if n["type"] == "camera_calibration" else "imageGeometry"
             errs += [f"node {n['id']}: {e}" for e in cam_model.validate(n["value"], target)]
     seen: set[str] = set()
@@ -163,7 +206,11 @@ def validate(doc: Any) -> list[str]:
         if f["id"] in seen:
             errs.append(f"factor {f['id']}: twice")
         seen.add(f["id"])
-        ferrs = _factor_errors(f, types)
+        if doc["version"] == "1.0":
+            if f["type"] in since11.get("factors", ()):
+                errs.append(f"factor {f['id']}: a {f['type']} needs factor-graph 1.1")
+            errs += [f"factor {f['id']}: {k} needs factor-graph 1.1" for k in since11.get("fields", ()) if k in f]
+        ferrs = _factor_errors(f, types) + _when_errors(f, types, values)
         errs += ferrs
         if "camera" in f and not ferrs:
             try:
@@ -205,7 +252,7 @@ def _rows(f: dict) -> int:
              "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3, "station": 3,
              "sun_direction": 3, "sun_ephemeris": 2, "camera_geo": 3, "camera_height": 1, "run_member": 6,
              "run_point": 3, "run_prior": 7, "part_prior": 11, "horizon_line": 2, "line_offset_prior": 1,
-             "level_prior": 1, "corner_on_level": 3}
+             "level_prior": 1, "corner_on_level": 3, "focal_prior": 1, "place_region": 1, "stated_pose": 2}
     if f["type"] in fixed:
         return fixed[f["type"]]
     m = f["measurement"]
@@ -214,6 +261,10 @@ def _rows(f: dict) -> int:
             return len(m[key])
     if f["type"] == "corner_group":
         return 2 * len(m["px"])
+    if f["type"] == "line_of_sight":
+        return len(f["nodes"]) - 1
+    if f["type"] == "rotation_prior":
+        return sum(a in m for a in ("heading", "pitch", "roll"))
     return len(f["sigma"])
 
 
@@ -228,6 +279,8 @@ def from_document(doc: dict) -> G.Graph:
     for n in doc["nodes"]:
         if n["type"] in CAMERA_MODEL_TYPES:
             g.camera_models[n["id"]] = (n["type"], list(n["evidence"]), n["value"])
+        elif n["type"] == "choice":
+            g.choices[n["id"]] = (list(n["evidence"]), n["value"])
         else:
             g.add_node(G.Node(n["id"], n["type"], list(n["evidence"]), n["value"]))
     for f in doc["factors"]:
@@ -236,7 +289,8 @@ def from_document(doc: dict) -> G.Graph:
                               timestamp=f.get("timestamp"), kernel=f["kernel"], switchable=f.get("switchable", False),
                               enabled=f["enabled"], K=K, kind=f["kind"],
                               derived_from=list(f.get("derivedFrom", [])), frame=f.get("frame"),
-                              camera=dict(f["camera"]) if "camera" in f else None))
+                              camera=dict(f["camera"]) if "camera" in f else None,
+                              when=dict(f["when"]) if "when" in f else None))
     return g
 
 

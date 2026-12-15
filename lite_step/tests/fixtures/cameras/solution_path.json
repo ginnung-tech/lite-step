@@ -1,0 +1,328 @@
+{
+ "version": "1.1",
+ "picture": "v01",
+ "status": "converged-set",
+ "solutionRef": {
+  "round": "round-3",
+  "solveVersion": 7,
+  "hypothesis": "h-a01c33",
+  "candidate": "c-5b07d4"
+ },
+ "camera": {
+  "version": "1.0",
+  "calibration": {
+   "id": "d750-35mm",
+   "projection": "pinhole",
+   "sensorPx": [
+    6016,
+    4016
+   ],
+   "principalPx": [
+    3008.0,
+    2008.0
+   ],
+   "distortion": {
+    "model": "none",
+    "coeffs": []
+   },
+   "focalPx": [
+    5965.7,
+    5965.7
+   ]
+  },
+  "imageGeometry": {
+   "ops": [],
+   "sizePx": [
+    6016,
+    4016
+   ]
+  },
+  "pose": {
+   "frame": {
+    "kind": "project"
+   },
+   "R": [
+    [
+     0.924678098474716,
+     0.04523937824367064,
+     0.37805265884174066
+    ],
+    [
+     -0.38074980525429486,
+     0.10986706144891441,
+     0.918127885758513
+    ],
+    [
+     0.0,
+     -0.9929162237896543,
+     0.11881654992168993
+    ]
+   ],
+   "centreM": [
+    -12.0,
+    -30.0,
+    1.6
+   ]
+  }
+ },
+ "set": true,
+ "candidates": [
+  {
+   "id": "c-5b07d4",
+   "hypotheses": [
+    "h-a01c33"
+   ],
+   "representation": "path",
+   "pose": {
+    "frame": {
+     "kind": "project"
+    },
+    "R": [
+     [
+      0.924678098474716,
+      0.04523937824367064,
+      0.37805265884174066
+     ],
+     [
+      -0.38074980525429486,
+      0.10986706144891441,
+      0.918127885758513
+     ],
+     [
+      0.0,
+      -0.9929162237896543,
+      0.11881654992168993
+     ]
+    ],
+    "centreM": [
+     -12.0,
+     -30.0,
+     1.6
+    ]
+   },
+   "parameters": [
+    "rot.x",
+    "rot.y",
+    "rot.z",
+    "centre.x",
+    "centre.y",
+    "centre.z",
+    "logFocal"
+   ],
+   "observable": [
+    {
+     "vector": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sigma": 0.003
+    }
+   ],
+   "free": [
+    {
+     "vector": [
+      0,
+      0,
+      0,
+      0,
+      -0.7071,
+      0,
+      0.7071
+     ],
+     "range": null
+    }
+   ],
+   "path": {
+    "samples": [
+     {
+      "focalPx": 1800.0,
+      "R": [
+       [
+        0.924678098474716,
+        0.04523937824367064,
+        0.37805265884174066
+       ],
+       [
+        -0.38074980525429486,
+        0.10986706144891441,
+        0.918127885758513
+       ],
+       [
+        0.0,
+        -0.9929162237896543,
+        0.11881654992168993
+       ]
+      ],
+      "centreM": [
+       -12.0,
+       -210.0,
+       1.6
+      ],
+      "cost": 41.0
+     },
+     {
+      "focalPx": 2600.0,
+      "R": [
+       [
+        0.924678098474716,
+        0.04523937824367064,
+        0.37805265884174066
+       ],
+       [
+        -0.38074980525429486,
+        0.10986706144891441,
+        0.918127885758513
+       ],
+       [
+        0.0,
+        -0.9929162237896543,
+        0.11881654992168993
+       ]
+      ],
+      "centreM": [
+       -12.0,
+       -290.0,
+       1.6
+      ],
+      "cost": 41.01
+     },
+     {
+      "focalPx": 3800.0,
+      "R": [
+       [
+        0.924678098474716,
+        0.04523937824367064,
+        0.37805265884174066
+       ],
+       [
+        -0.38074980525429486,
+        0.10986706144891441,
+        0.918127885758513
+       ],
+       [
+        0.0,
+        -0.9929162237896543,
+        0.11881654992168993
+       ]
+      ],
+      "centreM": [
+       -12.0,
+       -410.0,
+       1.6
+      ],
+      "cost": 41.02
+     },
+     {
+      "focalPx": 5200.0,
+      "R": [
+       [
+        0.924678098474716,
+        0.04523937824367064,
+        0.37805265884174066
+       ],
+       [
+        -0.38074980525429486,
+        0.10986706144891441,
+        0.918127885758513
+       ],
+       [
+        0.0,
+        -0.9929162237896543,
+        0.11881654992168993
+       ]
+      ],
+      "centreM": [
+       -12.0,
+       -550.0,
+       1.6
+      ],
+      "cost": 41.03
+     }
+    ],
+    "ends": [
+     {
+      "kind": "evidence",
+      "focalPx": 1800.0
+     },
+     {
+      "kind": "infinite",
+      "focalPx": null,
+      "asymptote": "orthographic"
+     }
+    ],
+    "likely": [
+     {
+      "focalPx": [
+       2500.0,
+       2800.0
+      ],
+      "from": "EXIF FocalLength through the lens rule",
+      "sigma": 150.0
+     }
+    ]
+   },
+   "cameraModel": {
+    "calibration": {
+     "id": "d750-35mm",
+     "projection": "pinhole",
+     "sensorPx": [
+      6016,
+      4016
+     ],
+     "principalPx": [
+      3008.0,
+      2008.0
+     ],
+     "distortion": {
+      "model": "none",
+      "coeffs": []
+     },
+     "focalPx": [
+      5965.7,
+      5965.7
+     ]
+    },
+    "imageGeometry": {
+     "ops": [],
+     "sizePx": [
+      6016,
+      4016
+     ]
+    },
+    "kept": [],
+    "tested": [
+     {
+      "unknown": "principalPoint",
+      "kept": false,
+      "test": "bic",
+      "deltaBic": 3.1
+     }
+    ]
+   },
+   "stage": 1,
+   "evidence": {
+    "kept": [
+     "tip@cam/v01"
+    ],
+    "turnedAway": []
+   },
+   "priorSensitivity": [
+    {
+     "prior": "lens@cal/d750",
+     "outcome": "unbounded",
+     "centreShiftM": null,
+     "sigmaWithM": 90.0,
+     "sigmaWithoutM": null,
+     "about": "unbounded without the lens prior: the prior decided the distance"
+    }
+   ],
+   "weight": null,
+   "weightReason": "a path that runs to infinity has no finite mass"
+  }
+ ]
+}

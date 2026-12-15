@@ -14,7 +14,9 @@
   "line_offset": null,
   "level_offset": null,
   "camera_calibration": null,
-  "image_geometry": null
+  "image_geometry": null,
+  "choice": null,
+  "source_frame": null
  },
  "factors": {
   "reprojection": {
@@ -233,11 +235,76 @@
     "level_offset"
    ],
    "K": false
+  },
+  "focal_prior": {
+   "nodes": [
+    "camera_calibration"
+   ],
+   "K": false
+  },
+  "place_region": {
+   "nodes": [
+    "camera_pose"
+   ],
+   "K": false,
+   "nodesByFrame": {
+    "geo": [
+     "camera_pose",
+     "heading",
+     "geo"
+    ]
+   }
+  },
+  "line_of_sight": {
+   "nodes": [
+    "camera_pose",
+    "point",
+    "*"
+   ],
+   "K": false
+  },
+  "rotation_prior": {
+   "nodes": [
+    "camera_pose"
+   ],
+   "K": false,
+   "nodesByFrame": {
+    "geo": [
+     "camera_pose",
+     "heading"
+    ]
+   }
+  },
+  "stated_pose": {
+   "nodes": [
+    "camera_pose",
+    "source_frame"
+   ],
+   "K": false
   }
  },
  "pointTypes": [
   "tie_point",
   "marker_point",
   "control_point"
- ]
+ ],
+ "since11": {
+  "nodes": [
+   "camera_calibration",
+   "image_geometry",
+   "choice",
+   "source_frame"
+  ],
+  "factors": [
+   "focal_prior",
+   "place_region",
+   "line_of_sight",
+   "rotation_prior",
+   "stated_pose"
+  ],
+  "fields": [
+   "camera",
+   "when"
+  ]
+ }
 }

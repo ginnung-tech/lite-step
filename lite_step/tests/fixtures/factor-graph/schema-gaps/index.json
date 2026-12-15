@@ -1,3 +1,8 @@
 {
- "K_disagrees_with_camera_model.json": "#"
+ "K_disagrees_with_camera_model.json": "#",
+ "choice_priors_not_one.json": "#",
+ "when_unknown_value.json": "#",
+ "rotation_prior_sigma_count.json": "#",
+ "place_region_geo_without_heading.json": "#",
+ "staged_types_in_v10.json": "#"
 }

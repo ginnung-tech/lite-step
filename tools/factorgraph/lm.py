@@ -25,6 +25,10 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 LAMBDA_INITIAL, LAMBDA_FACTOR, LAMBDA_UPPER = 1e-5, 10.0, 1e5
+#: With ``marquardt``, a variable's damping is at least this share of the best-measured variable's: one the evidence
+#: says nothing about at the current point (a camera's height inside a region's height band, where the region's error
+#: is flat) is then still damped, instead of taking an unbounded step that no damping can bring back.
+MARQUARDT_FLOOR = 1e-6
 DENSE_MAX = 3000  # unknowns up to which the normal equations are solved dense
 
 
@@ -189,7 +193,11 @@ def optimize(kinds: list[str], values: list, factors: list[Factor], *, max_itera
     while it < max_iterations:
         J, r, offs = linearize(kinds, vals, factors)
         H, g = (J.T @ J).tocsr(), J.T @ r
-        D = sp.diags(np.maximum(H.diagonal(), 1e-12), format="csr") if marquardt else sp.identity(H.shape[0], format="csr")
+        if marquardt:
+            d = H.diagonal()
+            D = sp.diags(np.maximum(d, max(MARQUARDT_FLOOR * float(d.max(initial=0.0)), 1e-12)), format="csr")
+        else:
+            D = sp.identity(H.shape[0], format="csr")
         while True:
             try:
                 dx = -_solve_spd(H + lam * D, g)

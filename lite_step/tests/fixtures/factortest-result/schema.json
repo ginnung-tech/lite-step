@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ginnung.tech/contracts/factortest-result/schema.json",
-  "title": "factortest-result 1.1: what a factor-graph run hands in",
+  "title": "factortest-result 1.2: what a factor-graph run hands in",
   "$ref": "#/$defs/result",
   "$defs": {
     "vec3": {
@@ -79,6 +79,14 @@
               }
             }
           }
+        },
+        "solution": {
+          "type": "object",
+          "required": [
+            "version",
+            "status",
+            "candidates"
+          ]
         }
       }
     },
@@ -208,7 +216,8 @@
           "type": "string",
           "enum": [
             "1.0",
-            "1.1"
+            "1.1",
+            "1.2"
           ]
         },
         "level": {
@@ -338,6 +347,35 @@
           "items": {
             "$ref": "#/$defs/sigma"
           }
+        },
+        "status": {
+          "enum": [
+            "converged-point",
+            "converged-set",
+            "inconsistent",
+            "non-converged"
+          ]
+        },
+        "statusWhy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hypotheses": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         }
       },
       "allOf": [
@@ -352,6 +390,51 @@
           "then": {
             "required": [
               "sigmas"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "version": {
+                "const": "1.2"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sigmas",
+              "status",
+              "hypotheses"
+            ],
+            "properties": {
+              "cameras": {
+                "additionalProperties": {
+                  "required": [
+                    "solution"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "inconsistent",
+                  "non-converged"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "statusWhy"
             ]
           }
         }
