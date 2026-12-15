@@ -1,0 +1,174 @@
+"""Stage 3 of the staged alignment: what the residuals ask for (spec "Camera models and staged alignment", stage 3,
+"Model tests").
+
+    kept, tested, g = stage3.test_unknowns(graph, "cal/d750", assignment=None)
+
+After stages 1 and 2 a calibration's pictures may still misfit in a way pose and focal length cannot absorb. Stage 3
+adds the calibration's unknowns one at a time, in ``ORDER`` (a preference for exploring, not a ranking of truth),
+and keeps each only when it pays:
+
+1. **BIC**: ``2 (cost with - cost without) + k ln n`` below ``BIC_PAYS``, n the pixel rows through the calibration.
+2. **Held-out**: with at least ``HELD_OUT_MIN`` pixel rows, the picture's quadrants are held out in turn (whole
+   regions, never single points: neighbours share their errors), each model solved on the rest, and the held-out
+   rows' cost summed. The unknown is kept only when that cost is lower with it.
+
+The unknowns are ``graph.INTRINSICS``: the principal point (a perspective-corrected or tilt-shift picture: verticals
+straightened is a level camera with its principal point shifted), the aspect, and radial distortion. A free
+homography is never an unknown (it trades with rotation and focal length); the effective projective camera for a
+general warp is not built yet.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+
+import numpy as np
+
+from tools.factorgraph import graph as G
+
+#: the order unknowns are tried in (architecture first: the principal point; spec stage 3)
+ORDER = ("principalPoint", "aspect", "distortion")
+#: an unknown pays when its BIC difference is below this (positive evidence, Kass and Raftery)
+BIC_PAYS = -2.0
+#: pixel rows needed before held-out regions confirm a BIC decision
+HELD_OUT_MIN = 48
+#: the residuals ask for stage 3 when a calibration's pixel rows fit worse than this (chi-squared per row, at the
+#: stated sigmas): a picture that already fits as well as its sigmas say has nothing for an unknown to explain
+ASKS = 2.0
+
+
+def pixel_factors(graph: G.Graph, cal: str, assignment=None) -> list:
+    """The reprojections seen through calibration ``cal`` under the assignment."""
+    return [f for f in G.active_factors(graph, assignment) if f.type == "reprojection"
+            and (f.camera or {}).get("calibration") == cal]
+
+
+def _with(graph: G.Graph, cal: str, names) -> G.Graph:
+    g = copy.copy(graph)
+    g.intrinsics = {**graph.intrinsics, cal: tuple(names)}
+    if not names:
+        g.intrinsics.pop(cal)
+    g.free_focal = set(graph.free_focal) | {cal}
+    return g
+
+
+def _values(graph: G.Graph, sol: G.Solution) -> dict:
+    out = {}
+    for nid, e in sol.estimates.items():
+        if "R" in e:
+            out[nid] = (np.asarray(e["R"], float), np.asarray(e["c"], float))
+        elif "p" in e:
+            out[nid] = np.asarray(e["p"], float)
+        else:
+            out[nid] = np.asarray(e["v"], float)
+    return out
+
+
+def _quadrants(factors: list) -> list:
+    """The pixel factors split by the picture's quadrant around the K's principal point."""
+    out = [[], [], [], []]
+    for f in factors:
+        K = np.asarray(f.K, float)
+        u, v = (float(x) for x in f.measurement)
+        out[(u >= K[0, 2]) + 2 * (v >= K[1, 2])].append(f)
+    return [q for q in out if q]
+
+
+def held_out_cost(graph: G.Graph, cal: str, assignment=None, *, max_iterations: int = 200) -> float:
+    """Each quadrant's pixel rows held out in turn, the model solved on the rest, the held-out rows' cost summed."""
+    total = 0.0
+    for quad in _quadrants(pixel_factors(graph, cal, assignment)):
+        ids = {f.id for f in quad}
+        g = copy.deepcopy(graph)
+        for f in g.factors:
+            if f.id in ids:
+                f.enabled = False
+        sol = G.solve(g, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+        for f in g.factors:
+            if f.id in ids:
+                f.enabled = True
+        rows = G.residual_rows(g, _values(g, sol), assignment=assignment)
+        total += 0.5 * sum(r["chi2"] for r in rows if r["id"] in ids)
+    return total
+
+
+def test_unknowns(graph: G.Graph, cal: str, *, assignment=None, max_iterations: int = 200,
+                  order=ORDER) -> tuple[list, list, G.Graph]:
+    """Stage 3 for one calibration: the unknowns kept, each one tested (cameras 1.1 ``cameraModel.tested``
+    entries), and the graph with the kept ones free."""
+    if cal not in graph.camera_models:
+        raise ValueError(f"no calibration {cal!r} in the graph")
+    n = sum(2 for _ in pixel_factors(graph, cal, assignment))
+    if n == 0:
+        raise ValueError(f"{cal}: no pixel is seen through it under {assignment or 'the graph'}")
+    kept = list(G.intrinsics_of(graph, cal))
+    base = _with(graph, cal, kept)
+    sol = G.solve(base, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+    tested = []
+    for unk in order:
+        if unk in kept:
+            continue
+        trial = _with(graph, cal, [*kept, unk])
+        sol2 = G.solve(trial, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+        d_bic = 2.0 * (float(sol2.cost) - float(sol.cost)) + G.INTRINSICS[unk] * math.log(n)
+        entry = {"unknown": unk, "kept": False, "test": "bic", "deltaBic": round(d_bic, 6)}
+        pays = d_bic < BIC_PAYS
+        if pays and n >= HELD_OUT_MIN:
+            with_ = held_out_cost(trial, cal, assignment, max_iterations=max_iterations)
+            without = held_out_cost(base, cal, assignment, max_iterations=max_iterations)
+            entry.update(test="held-out", heldOutCost=round(with_, 6))
+            pays = with_ < without
+        entry["kept"] = bool(pays)
+        tested.append(entry)
+        if pays:
+            kept, base, sol = [*kept, unk], trial, sol2
+    return kept, tested, base
+
+
+def asks(graph: G.Graph, cal: str, sol: G.Solution) -> float:
+    """The chi-squared per pixel row through ``cal`` in a solve: what stage 3 is asked by (``ASKS``)."""
+    ids = {f.id for f in pixel_factors(graph, cal, (sol.settings or {}).get("assignment"))}
+    rows = [r for r in sol.residuals if r.get("id") in ids and r.get("enabled")]
+    n = sum(r["dof"] for r in rows)
+    return sum(r["chi2"] for r in rows) / n if n else 0.0
+
+
+def run(graph: G.Graph, *, assignment=None, force: bool | None = None, max_iterations: int = 200) -> tuple:
+    """Stage 3 over every free calibration that pixels are seen through: ``(graph with the kept unknowns free,
+    {cal: {"kept", "tested", "asked"}})``. ``force``: True tests every one, False none, None those whose residuals
+    ask (``ASKS``). A calibration with its focal length fixed is not opened here: stage 1 decides that."""
+    act = G.active_factors(graph, assignment)
+    cals = [c for c in G.free_calibrations(graph, act) if pixel_factors(graph, c, assignment)]
+    if force is False or not cals:
+        return graph, {}
+    sol = G.solve(graph, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+    out, g = {}, graph
+    for cal in cals:
+        asked = asks(graph, cal, sol)
+        if force is None and asked <= ASKS:
+            continue
+        kept, tested, g = test_unknowns(g, cal, assignment=assignment, max_iterations=max_iterations)
+        out[cal] = {"kept": kept, "tested": tested, "asked": round(asked, 6)}
+    return g, out
+
+
+def calibration(graph: G.Graph, cal: str, sol: G.Solution) -> dict:
+    """The calibration as a cameras 1.0 ``calibration`` with what the solve found: its focal length and stage 3's
+    unknowns (the principal point moved, fy from the aspect, Brown-Conrady k1 and k2)."""
+    c = copy.deepcopy(graph.camera_models[cal][2])
+    if cal in sol.estimates:
+        c["focalPx"] = [float(v) for v in sol.estimates[cal]["focalPx"]]
+    e = sol.estimates.get(G.intrinsics_id(cal))
+    if e is None:
+        return c
+    i, v = 0, np.asarray(e["v"], float)
+    for n in e["names"]:
+        if n == "principalPoint":
+            c["principalPx"] = [float(c["principalPx"][0] + v[i]), float(c["principalPx"][1] + v[i + 1])]
+        elif n == "aspect":
+            c["focalPx"] = [c["focalPx"][0], float(c["focalPx"][0] * (1.0 + v[i]))]
+        else:
+            c["distortion"] = {"model": "brown-conrady", "coeffs": [float(v[i]), float(v[i + 1]), 0.0, 0.0, 0.0]}
+        i += G.INTRINSICS[n]
+    return c

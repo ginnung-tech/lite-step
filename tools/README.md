@@ -728,14 +728,29 @@ solution.append_hypotheses(survey / "hypotheses.json", out.records)
   - `converged-point`: one point candidate with at least 95 % of the weight;
   - otherwise `converged-set`.
 
+Stage 3 (`tools/factorgraph/stage3.py`) tests a free calibration's unknowns beyond its focal length, in the
+order `principalPoint`, `aspect`, `distortion` (Brown-Conrady k1, k2). They are `graph.intrinsics[cal]`, solved as a
+second node, `intrinsics_id(cal)`. `align` runs it under the first assignment when the calibration's pixel rows fit
+worse than `ASKS` (2.0) chi-squared per row; `stage3_tests=True` always runs it, `False` never.
+
+An unknown is kept when both hold:
+
+- its BIC difference is below -2;
+- with 48 or more pixel rows, the picture's quadrants held out in turn cost less with it.
+
+Each test lands in the candidate's `cameraModel.tested`, and what is kept in `kept` and the solution's `calibration`.
+
 Not yet built:
 
 - a path split by a jump in the pose;
+- the effective projective camera for a general warp;
 - fisheye and orthographic searches;
 - the `split` sensitivity.
 
 `line_of_sight` is slow under LM, since its error is not smooth: a camera escaping a cut crawls. Cap the iterations
 when a hypothesis only needs to fall away.
+
+Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a moved principal point) and distortion.
 
 Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
 

@@ -46,6 +46,7 @@ from scipy.stats import chi2 as CHI2
 
 from tools.cameras import solution as SOL
 from tools.factorgraph import graph as G
+from tools.factorgraph import stage3
 from tools.factorgraph import lm, staged  # noqa: F401  (registers scale_gauge)
 
 #: a sample's step along log f (spec: at most 1 % in f)
@@ -631,9 +632,7 @@ def prior_sensitivity(graph: G.Graph, cam: str, h: Hypothesis, size: float, *, m
 def _calibration(graph: G.Graph, cam: str, sol: G.Solution) -> tuple[dict, dict]:
     cal, geo, K = camera_model(graph, cam)
     if cal is not None:
-        c = copy.deepcopy(graph.camera_models[cal][2])
-        if cal in sol.estimates:
-            c["focalPx"] = [float(v) for v in sol.estimates[cal]["focalPx"]]
+        c = stage3.calibration(graph, cal, sol)
         ig = copy.deepcopy(graph.camera_models[geo][2]) if geo in graph.camera_models else {
             "ops": [], "sizePx": list(c["sensorPx"])}
         return c, ig
@@ -651,8 +650,10 @@ def _pose(sol: G.Solution, cam: str, frame: str = "project") -> dict:
 
 
 def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = None, path: bool = True,
-              max_iterations: int = 200, frame: str = "project") -> tuple[dict, Path | None]:
-    """A camera's share of a hypothesis, as a cameras 1.1 ``candidate``, and its path when one was walked."""
+              max_iterations: int = 200, frame: str = "project", model_tests: dict | None = None
+              ) -> tuple[dict, Path | None]:
+    """A camera's share of a hypothesis, as a cameras 1.1 ``candidate``, and its path when one was walked.
+    ``model_tests``: stage 3's per calibration (``stage3.run``), for ``cameraModel.kept`` and ``tested``."""
     size = size or scene_size(graph, cam)
     cal, _, _ = camera_model(graph, cam)
     walk = None
@@ -679,7 +680,9 @@ def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = N
     c = {"id": SOL.candidate_id(rep, [*kept, f"camera:{cam}", h.id]), "hypotheses": [h.id], "representation": rep,
          "pose": _pose(h.solution, cam, frame), "parameters": params, "observable": observable, "free": free,
          "cameraModel": {"calibration": _calibration(graph, cam, h.solution)[0],
-                         "imageGeometry": _calibration(graph, cam, h.solution)[1], "kept": [], "tested": []},
+                         "imageGeometry": _calibration(graph, cam, h.solution)[1],
+                         "kept": list((model_tests or {}).get(cal, {}).get("kept", [])),
+                         "tested": copy.deepcopy((model_tests or {}).get(cal, {}).get("tested", []))},
          "stage": 2 if any(f.type in ("place_region", "line_of_sight") and cam in f.nodes
                            for f in G.active_factors(graph, h.assignment or None)) else 1 if walk else 0,
          "evidence": {"kept": kept, "turnedAway": away},
@@ -762,11 +765,15 @@ def camera_status(graph: G.Graph, cam: str, active: list, cands: list, paths: li
 
 def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | None = None,
           path: bool = True, max_iterations: int = 200, previous: list | None = None,
-          cap: int = HYPOTHESIS_CAP) -> Alignment:
+          cap: int = HYPOTHESIS_CAP, stage3_tests: bool | None = None) -> Alignment:
     """Every hypothesis solved and weighed; every camera's candidates and outcome, as cameras 1.1 solutions; and the
     hypothesis records to append (a record that comes back keeps its id; its earlier records are its history).
-    A relative frame with no stated length is solved in baseline units (``relative_scale``)."""
+    A relative frame with no stated length is solved in baseline units (``relative_scale``). Stage 3 tests the
+    unknowns beyond a free focal length where the residuals ask (``stage3.run``; ``stage3_tests`` True: always,
+    False: never), under the first assignment; what it keeps is free in every hypothesis."""
     graph, scale, frame = relative_scale(graph, assignments(graph)[0] or None)
+    graph, model_tests = stage3.run(graph, assignment=assignments(graph)[0] or None, force=stage3_tests,
+                                    max_iterations=max_iterations)
     hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
     active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
     if not active:
@@ -808,7 +815,8 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
         size = scene_size(graph, cam)
         cands, walks = [], []
         for h in active:
-            c, w = candidate(graph, cam, h, size=size, path=path, max_iterations=max_iterations, frame=frame)
+            c, w = candidate(graph, cam, h, size=size, path=path, max_iterations=max_iterations, frame=frame,
+                             model_tests=model_tests)
             cands.append(c)
             walks.append(w)
         st = camera_status(graph, cam, active, cands, walks, hs, max_iterations=max_iterations)

@@ -195,6 +195,9 @@ class Graph:
     #: where a solve starts a free focal length (calibration id -> px), when not at its stated one; a start, not
     #: evidence (not in the hash)
     focal_start: dict = field(default_factory=dict)
+    #: stage 3's unknowns beyond the focal length, per calibration (``INTRINSICS`` names, in that order): a free
+    #: calibration's second node, ``intrinsics_id(cal)``. Not evidence: a model being tested (not in the hash)
+    intrinsics: dict = field(default_factory=dict)
 
     def add_node(self, node: Node) -> None:
         if node.id in self.nodes:
@@ -585,13 +588,36 @@ def combined_away(factors) -> dict:
     return gone
 
 
+#: stage 3's calibration unknowns (contract ``cameras`` names) and their numbers: the principal point's shift in the
+#: sensor's pixels (x, y); the aspect, fy = fx (1 + a); radial distortion, Brown-Conrady k1 and k2
+INTRINSICS = {"principalPoint": 2, "aspect": 1, "distortion": 2}
+
+
+def intrinsics_id(cal: str) -> str:
+    return f"{cal}#intrinsics"
+
+
+def intrinsics_of(graph: Graph, cal: str) -> tuple:
+    names = tuple(graph.intrinsics.get(cal, ()))
+    bad = [n for n in names if n not in INTRINSICS]
+    if bad:
+        raise ValueError(f"calibration {cal}: unknown intrinsics {bad}; known: {list(INTRINSICS)}")
+    return tuple(n for n in INTRINSICS if n in names)
+
+
 def free_calibrations(graph: Graph, factors) -> list:
-    """The calibrations whose focal length is an unknown of the solve: named by a ``focal_prior`` or freed."""
-    named = set(graph.free_focal) | {f.nodes[0] for f in factors if f.type == "focal_prior"}
+    """The calibrations whose focal length is an unknown of the solve: named by a ``focal_prior``, freed, or given
+    stage 3's unknowns (``intrinsics``)."""
+    named = set(graph.free_focal) | {f.nodes[0] for f in factors if f.type == "focal_prior"} | \
+        {c for c, v in graph.intrinsics.items() if v}
     unknown = named - set(graph.camera_models)
     if unknown:
         raise ValueError(f"free focal lengths of calibrations the graph does not hold: {sorted(unknown)}")
     return [c for c in graph.camera_models if c in named]
+
+
+def _intrinsics0(graph: Graph, cal: str) -> np.ndarray:
+    return np.zeros(sum(INTRINSICS[n] for n in intrinsics_of(graph, cal)))
 
 
 def _focal0(graph: Graph, cid: str) -> float:
@@ -620,13 +646,47 @@ def _reprojection_free_fn(K, uv, fx0: float):
     return fn
 
 
+def _reprojection_intrinsics_fn(K, uv, fx0: float, names: tuple):
+    """A reprojection through a free calibration with stage 3's unknowns (``INTRINSICS``) beside its focal length.
+    The principal point's shift is in the sensor's pixels, scaled by the picture's resize (``K`` at the stated
+    focal, crop and resize kept); distortion on the normalised coordinates, x (1 + k1 r^2 + k2 r^4)."""
+    K, uv = np.asarray(K, float), np.asarray(uv, float)
+    resize = K[0, 0] / fx0
+
+    def err(vals):
+        (R, t), p, fv, iv = vals
+        s = float(fv[0]) / fx0
+        fx, fy, cx, cy = K[0, 0] * s, K[1, 1] * s, K[0, 2], K[1, 2]
+        i, k1, k2 = 0, 0.0, 0.0
+        for n in names:
+            if n == "principalPoint":
+                cx, cy = cx + resize * float(iv[i]), cy + resize * float(iv[i + 1])
+            elif n == "aspect":
+                fy = fy * (1.0 + float(iv[i]))
+            else:
+                k1, k2 = float(iv[i]), float(iv[i + 1])
+            i += INTRINSICS[n]
+        q = np.asarray(R, float).T @ (np.asarray(p, float) - np.asarray(t, float))
+        if q[2] <= 0:
+            return np.full(2, 2.0 * fx)
+        x, y = q[0] / q[2], q[1] / q[2]
+        d = 1.0 + k1 * (x * x + y * y) + k2 * (x * x + y * y) ** 2
+        return np.array([fx * x * d + cx, fy * y * d + cy]) - uv
+    return numeric_factor(err, ("camera_pose", "vec", "vec", "vec"))
+
+
 def built(graph: Graph, f: Factor, free) -> tuple:
-    """A factor's error function and the nodes it reads, with a free calibration's focal length added."""
+    """A factor's error function and the nodes it reads, with a free calibration's focal length (and its stage 3
+    unknowns) added."""
     cal = (f.camera or {}).get("calibration")
     if cal in free:
         if f.type != "reprojection":
             raise ValueError(f"factor {f.id}: a {f.type} through calibration {cal}, whose focal length is free: only "
                              "reprojections follow a free focal length yet")
+        names = intrinsics_of(graph, cal)
+        if names:
+            return (_reprojection_intrinsics_fn(f.K, f.measurement, _focal0(graph, cal), names),
+                    [*f.nodes, cal, intrinsics_id(cal)])
         return _reprojection_free_fn(f.K, f.measurement, _focal0(graph, cal)), [*f.nodes, cal]
     return factor_fn(f), list(f.nodes)
 
@@ -638,8 +698,9 @@ def residual_rows(graph: Graph, values: dict, *, assignment: dict | None = None)
     into = combined_away([f for f in graph.factors if f.enabled and all(
         (assignment or {}).get(k) == v for k, v in (f.when or {}).items())])
     # a free calibration missing from ``values`` (rows at the start, before a solve) is at where a solve starts it
-    values = {**{c: np.array([float(graph.focal_start.get(c, _focal0(graph, c)))])
-                 for c in free_calibrations(graph, act)}, **values}
+    fc = free_calibrations(graph, act)
+    values = {**{c: np.array([float(graph.focal_start.get(c, _focal0(graph, c)))]) for c in fc},
+              **{intrinsics_id(c): _intrinsics0(graph, c) for c in fc if intrinsics_of(graph, c)}, **values}
     free = [c for c in graph.camera_models if c in values]
     for f in graph.factors:
         if id(f) not in active:
@@ -738,10 +799,11 @@ def problem(graph: Graph, assignment: dict | None = None) -> Problem:
     if not active:
         raise ValueError("the graph has no enabled factor" + (" under this assignment" if assignment else ""))
     free = free_calibrations(graph, active)
-    ids = [*graph.nodes, *free]
+    extra = [c for c in free if intrinsics_of(graph, c)]
+    ids = [*graph.nodes, *free, *(intrinsics_id(c) for c in extra)]
     pos = {nid: i for i, nid in enumerate(ids)}
     kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type == "camera_pose" else "vec" for nid in ids]
-    values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([float(graph.focal_start.get(c, _focal0(graph, c)))]) for c in free]
+    values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([float(graph.focal_start.get(c, _focal0(graph, c)))]) for c in free] + [_intrinsics0(graph, c) for c in extra]
     factors = []
     for f in active:
         fn, nodes = built(graph, f, free)
@@ -796,6 +858,12 @@ def solve(graph: Graph, *, max_iterations: int = 100, marquardt: bool = False,
         if C is not None:
             a, b = offs[c]
             covariance[c] = C[a:b, a:b]
+        iid = intrinsics_id(c)
+        if iid in vals:
+            estimates[iid] = {"v": np.asarray(vals[iid], float), "names": list(intrinsics_of(graph, c))}
+            if C is not None:
+                a, b = offs[iid]
+                covariance[iid] = C[a:b, a:b]
     ev, version = _version(graph, settings)
     rows = residual_rows(graph, vals, assignment=assignment)
     n_ev = sum(r["dof"] for r in rows if r.get("enabled") and r["kind"] in ("measurement", "prior", "uncalibrated"))
