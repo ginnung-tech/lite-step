@@ -21,7 +21,7 @@ def _look(heading_deg: float) -> np.ndarray:
     return np.column_stack([x, np.cross(z, x), z])
 
 
-def _scene(*, shift=(0.0, 0.0), k1=0.0, noise=0.3):
+def _scene(*, shift=(0.0, 0.0), k1=0.0, noise=0.3, warp=None):
     """One camera at the origin looking along +y at 80 control points in depth, its pixels made through a principal
     point moved by ``shift`` and radial distortion ``k1``, read through a calibration stating a centred principal
     point, no distortion and a focal length 8 % long."""
@@ -38,6 +38,9 @@ def _scene(*, shift=(0.0, 0.0), k1=0.0, noise=0.3):
     for i, p in enumerate(pts):
         q = R.T @ (p - c)
         x, y = q[0] / q[2], q[1] / q[2]
+        if warp is not None:
+            w = np.asarray(warp, float) @ np.array([x, y, 1.0])
+            x, y = w[0] / w[2], w[1] / w[2]
         d = 1.0 + k1 * (x * x + y * y)
         uv = np.array([1000.0 * x * d + 800.0 + shift[0], 1000.0 * y * d + 600.0 + shift[1]]) + rng.normal(0, noise, 2)
         g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
@@ -160,3 +163,27 @@ def test_align_runs_stage3_where_the_residuals_ask_and_writes_what_it_kept():
     assert clean["kept"] == [] and clean["tested"] == []
     forced = A.align(_scene(), round="r1", solve_version=1, stage3_tests=True).solutions["cam"]
     assert [t["kept"] for t in forced["candidates"][0]["cameraModel"]["tested"]] == [False, False, False]
+
+
+def test_a_general_warp_is_an_effective_projective_camera_whose_split_is_free():
+    """Tests 9 and 22: a homography that is no named edit, in a deep scene. The camera is solved as an effective
+    projective camera that reprojects the points to their noise; its centre is a point, and its rotation and focal
+    length (which trade with the warp) are free directions with no range, never one chosen value."""
+    from tools.cameras import solution as SOL
+    from tools.factorgraph import alignment as A
+
+    warp = [[1.02, 0.03, 0.01], [0.01, 0.97, -0.02], [0.06, -0.05, 1.0]]
+    g = _scene(warp=warp)
+    out = A.align(g, round="r1", solve_version=1)
+    sol = out.solutions["cam"]
+    assert SOL.validate(sol) == []
+    (cand,) = sol["candidates"]
+    model = cand["cameraModel"]
+    assert model["kept"] == ["projective"]
+    assert [t["unknown"] for t in model["tested"] if t["kept"]] == ["projective"]
+    assert model["imageGeometry"]["ops"][-1]["op"] == "warp"
+    rows = [x for r in out.hypotheses[0].solution.residuals if r.get("type") == "reprojection" for x in r["whitened"]]
+    assert 0.5 * np.sqrt(np.mean(np.square(rows))) < 0.4          # the 0.3 px noise, not the warp
+    assert cand["representation"] == "region" and len(cand["free"]) == 4
+    assert all(d["range"] is None and max(abs(v) for v in d["vector"][3:6]) < 1e-6 for d in cand["free"])
+    assert np.linalg.norm(np.array(sol["camera"]["pose"]["centreM"])) < 0.05

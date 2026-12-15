@@ -123,6 +123,27 @@ def test_unknowns(graph: G.Graph, cal: str, *, assignment=None, max_iterations: 
         tested.append(entry)
         if pays:
             kept, base, sol = [*kept, unk], trial, sol2
+    if "projective" not in kept and asks(base, cal, sol) > ASKS:
+        # no named edit explains it: the effective projective camera, which takes in the principal point and aspect
+        names = [n for n in kept if n == "distortion"] + ["projective"]
+        trial = _with(graph, cal, names)
+        sol2 = G.solve(trial, max_iterations=max_iterations, marquardt=True, assignment=assignment)
+        dk = G.INTRINSICS["projective"] - sum(G.INTRINSICS[n] for n in kept if n in ("principalPoint", "aspect"))
+        d_bic = 2.0 * (float(sol2.cost) - float(sol.cost)) + dk * math.log(n)
+        entry = {"unknown": "projective", "kept": False, "test": "bic", "deltaBic": round(d_bic, 6)}
+        pays = d_bic < BIC_PAYS
+        if pays and n >= HELD_OUT_MIN:
+            with_ = held_out_cost(trial, cal, assignment, max_iterations=max_iterations)
+            without = held_out_cost(base, cal, assignment, max_iterations=max_iterations)
+            entry.update(test="held-out", heldOutCost=round(with_, 6))
+            pays = with_ < without
+        entry["kept"] = bool(pays)
+        tested.append(entry)
+        if pays:      # it takes in the principal point and the aspect: those are no longer kept on their own
+            for t in tested[:-1]:
+                if t["unknown"] in ("principalPoint", "aspect"):
+                    t["kept"] = False
+            kept, base = names, trial
     return kept, tested, base
 
 
@@ -181,11 +202,35 @@ def calibration(graph: G.Graph, cal: str, sol: G.Solution) -> dict:
         return c
     i, v = 0, np.asarray(e["v"], float)
     for n in e["names"]:
-        if n == "principalPoint":
+        if n in ("principalPoint", "projective"):
             c["principalPx"] = [float(c["principalPx"][0] + v[i]), float(c["principalPx"][1] + v[i + 1])]
-        elif n == "aspect":
-            c["focalPx"] = [c["focalPx"][0], float(c["focalPx"][0] * (1.0 + v[i]))]
-        else:
+        if n == "aspect":
+            c["focalPx"] = [c["focalPx"][0], float(c["focalPx"][1] * (1.0 + v[i]))]
+        elif n == "projective":
+            c["focalPx"] = [c["focalPx"][0], float(c["focalPx"][1] * (1.0 + v[i + 2]))]
+        elif n == "distortion":
             c["distortion"] = {"model": "brown-conrady", "coeffs": [float(v[i]), float(v[i + 1]), 0.0, 0.0, 0.0]}
         i += G.INTRINSICS[n]
     return c
+
+
+def image_geometry(graph: G.Graph, cal: str, geo: dict, sol: G.Solution) -> dict:
+    """The picture's ``imageGeometry`` with a kept projective camera's warp appended as a ``warp`` op: its skew, on
+    the working picture's pixels (the principal point and the aspect are in the calibration)."""
+    geo = copy.deepcopy(geo)
+    e = sol.estimates.get(G.intrinsics_id(cal))
+    if e is None or "projective" not in e["names"]:
+        return geo
+    i = sum(G.INTRINSICS[n] for n in e["names"][:e["names"].index("projective")])
+    skew = float(np.asarray(e["v"], float)[i + 3])
+    c = calibration(graph, cal, sol)
+    (fx, fy), (cx, cy) = c["focalPx"], c["principalPx"]
+    f = next(f for f in graph.factors if f.type == "reprojection" and (f.camera or {}).get("calibration") == cal)
+    K = np.asarray(f.K, float)
+    resize = K[0, 0] / float(graph.camera_models[cal][2]["focalPx"][0])
+    # in working pixels: u' = u + fx s (v - cy) / fy, the skew about the principal point's row
+    a = resize * fx * skew / (resize * fy)
+    cyw = K[1, 2] + resize * (cy - float(graph.camera_models[cal][2]["principalPx"][1]))
+    geo["ops"].append({"op": "warp", "H": [[1.0, a, -a * cyw], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                       "sizePx": list(geo["sizePx"])})
+    return geo

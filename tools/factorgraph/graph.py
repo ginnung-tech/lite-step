@@ -589,8 +589,12 @@ def combined_away(factors) -> dict:
 
 
 #: stage 3's calibration unknowns (contract ``cameras`` names) and their numbers: the principal point's shift in the
-#: sensor's pixels (x, y); the aspect, fy = fx (1 + a); radial distortion, Brown-Conrady k1 and k2
-INTRINSICS = {"principalPoint": 2, "aspect": 1, "distortion": 2}
+#: sensor's pixels (x, y); the aspect, fy = fx (1 + a); radial distortion, Brown-Conrady k1 and k2; ``projective``:
+#: a general warp of the picture. A homography H on a camera K R with free rotation and focal length is again one,
+#: H K R = K' R' (RQ), K' upper triangular: so the effective projective camera (11 numbers) is the pinhole's 7 and
+#: 4 more, the principal point's shift (x, y), the aspect and the skew (fx s on y), all identifiable. Which split of
+#: it into rotation, focal length and warp is the physical one is not.
+INTRINSICS = {"principalPoint": 2, "aspect": 1, "distortion": 2, "projective": 4}
 
 
 def intrinsics_id(cal: str) -> str:
@@ -657,21 +661,24 @@ def _reprojection_intrinsics_fn(K, uv, fx0: float, names: tuple):
         (R, t), p, fv, iv = vals
         s = float(fv[0]) / fx0
         fx, fy, cx, cy = K[0, 0] * s, K[1, 1] * s, K[0, 2], K[1, 2]
-        i, k1, k2 = 0, 0.0, 0.0
+        i, k1, k2, skew = 0, 0.0, 0.0, 0.0
         for n in names:
             if n == "principalPoint":
                 cx, cy = cx + resize * float(iv[i]), cy + resize * float(iv[i + 1])
             elif n == "aspect":
                 fy = fy * (1.0 + float(iv[i]))
-            else:
+            elif n == "distortion":
                 k1, k2 = float(iv[i]), float(iv[i + 1])
+            else:
+                cx, cy = cx + resize * float(iv[i]), cy + resize * float(iv[i + 1])
+                fy, skew = fy * (1.0 + float(iv[i + 2])), float(iv[i + 3])
             i += INTRINSICS[n]
         q = np.asarray(R, float).T @ (np.asarray(p, float) - np.asarray(t, float))
         if q[2] <= 0:
             return np.full(2, 2.0 * fx)
         x, y = q[0] / q[2], q[1] / q[2]
         d = 1.0 + k1 * (x * x + y * y) + k2 * (x * x + y * y) ** 2
-        return np.array([fx * x * d + cx, fy * y * d + cy]) - uv
+        return np.array([fx * (x + skew * y) * d + cx, fy * y * d + cy]) - uv
     return numeric_factor(err, ("camera_pose", "vec", "vec", "vec"))
 
 

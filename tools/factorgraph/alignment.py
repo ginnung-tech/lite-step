@@ -383,6 +383,19 @@ def region_information(graph: G.Graph, cam: str, sol: G.Solution, assignment=Non
     return H
 
 
+def split_free(H: np.ndarray) -> np.ndarray:
+    """An effective projective camera's information: its centre is determined, but which rotation and focal length
+    (and so which warp) is the physical split is not (spec stage 3). The rotation and log f are marginalised out
+    and left with no information, so ``directions`` reports them free, with no range."""
+    H = np.asarray(H, float)
+    c = np.arange(3, 6)
+    rf = np.setdiff1d(np.arange(H.shape[0]), c)
+    out = np.zeros_like(H)
+    out[np.ix_(c, c)] = H[np.ix_(c, c)] - H[np.ix_(c, rf)] @ np.linalg.pinv(H[np.ix_(rf, rf)], hermitian=True) \
+        @ H[np.ix_(rf, c)]
+    return out
+
+
 def directions(H: np.ndarray, size: float) -> tuple[list, list, np.ndarray | None]:
     """Observable and free directions of a natural-unit information ``H`` against the stated bounds, and the
     covariance when every direction is observed."""
@@ -635,7 +648,7 @@ def _calibration(graph: G.Graph, cam: str, sol: G.Solution) -> tuple[dict, dict]
         c = stage3.calibration(graph, cal, sol)
         ig = copy.deepcopy(graph.camera_models[geo][2]) if geo in graph.camera_models else {
             "ops": [], "sizePx": list(c["sensorPx"])}
-        return c, ig
+        return c, stage3.image_geometry(graph, cal, ig, sol)
     K = np.asarray(K, float)
     size = [int(round(2 * K[0, 2])), int(round(2 * K[1, 2]))]
     return ({"id": cam, "projection": "pinhole", "sensorPx": size, "principalPx": [float(K[0, 2]), float(K[1, 2])],
@@ -668,6 +681,8 @@ def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = N
     else:
         H, params = marginal_information(graph, h.solution, cam, assignment=h.assignment or None)
     H = H.copy()
+    if "projective" in (model_tests or {}).get(cal, {}).get("kept", []):
+        H = split_free(H)
     H[3:6, 3:6] += region_information(graph, cam, h.solution, h.assignment or None)
     observable, free, C = directions(H, size)
     if on_path and walk is not None and not free_cal:

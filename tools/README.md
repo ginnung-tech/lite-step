@@ -740,10 +740,15 @@ An unknown is kept when both hold:
 
 Each test lands in the candidate's `cameraModel.tested`, and what is kept in `kept` and the solution's `calibration`.
 
+When the named unknowns leave the pixels still asking, `projective` is tried: the effective projective camera. A warp
+on a camera with free rotation and focal length is again a pinhole with an upper-triangular K (RQ), so it is 4
+identifiable numbers: the principal point, the aspect and the skew. It takes in a kept principal point and aspect.
+Its skew is written as a `warp` op on `imageGeometry`. The candidate marginalises the rotation and log f out
+(`alignment.split_free`), so they come back `free` with no range: which split is the physical one is not known.
+
 Not yet built:
 
 - a path split by a jump in the pose;
-- the effective projective camera for a general warp;
 - fisheye and orthographic searches;
 - the `split` sensitivity.
 
@@ -754,7 +759,7 @@ Stage 3 runs on the evidence every hypothesis shares (no factor under a `when`),
 A hypothesis turned away for a misfit the kept unknowns explain comes back when stages 1 and 2 run again.
 
 Test: `test_tools_factorgraph_stage3.py` covers spec test 8 (a perspective-corrected photo: the principal point kept,
-distortion turned away, the true deck back) and distortion.
+distortion turned away, the true deck back), tests 9 and 22 (a general warp) and distortion.
 
 Test: `test_tools_factorgraph_alignment.py` covers spec tests 1, 2, 20, 23, 27, 29 and 31, plus id stability:
 
