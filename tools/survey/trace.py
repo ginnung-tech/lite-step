@@ -334,7 +334,7 @@ def refine(gradient: np.ndarray, P: np.ndarray, N: np.ndarray, path: np.ndarray)
     a pixel. A point whose peak lies at the window's end (the edge is not there) keeps its offset."""
     ts = np.arange(-REFINE_PX, REFINE_PX + 1e-9, REFINE_STEP_PX)
     at = (P + path[:, None] * N)[:, None, :] + ts[None, :, None] * N[:, None, :]
-    v = cv2.remap(gradient, at[..., 0].astype(np.float32), at[..., 1].astype(np.float32), cv2.INTER_LINEAR,
+    v = cv2.remap(gradient, (at[..., 0] - 0.5).astype(np.float32), (at[..., 1] - 0.5).astype(np.float32), cv2.INTER_LINEAR,
                   borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     k = np.argmax(v, axis=1)
     inside = (k > 0) & (k < len(ts) - 1)

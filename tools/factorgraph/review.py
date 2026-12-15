@@ -142,7 +142,7 @@ def _box_plot_on_screen(items: list[dict], gate_px: float | None) -> list[dict]:
 
 
 def _lift(K, R, c, px, depth: float) -> list[float]:
-    """The place on the ray through ``px`` (OpenCV pixels) at ``depth`` along the camera's axis (project frame)."""
+    """The place on the ray through ``px`` (corner-convention pixels) at ``depth`` along the camera's axis (project frame)."""
     ray = np.linalg.solve(np.asarray(K, dtype=np.float64), np.array([px[0], px[1], 1.0]))
     return (np.asarray(c, dtype=np.float64) + np.asarray(R, dtype=np.float64) @ (ray * depth)).tolist()
 
@@ -207,7 +207,7 @@ def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *
                          interpolation=cv2.INTER_NEAREST)
 
         def to(p):
-            return tuple(int(round(v)) for v in (np.asarray(p) - [cx - half - 0.5, cy - half - 0.5]) * zoom)
+            return tuple(int(round(v)) for v in (np.asarray(p) - [cx - half, cy - half]) * zoom - 0.5)
         cv2.drawMarker(big, to(it["proj"]), (60, 200, 40), cv2.MARKER_CROSS, 40, 3)
         cv2.drawMarker(big, to(it["px"]), (255, 120, 0), cv2.MARKER_TILTED_CROSS, 30, 3)
         err = float(np.linalg.norm(np.asarray(it["proj"]) - np.asarray(it["px"])))

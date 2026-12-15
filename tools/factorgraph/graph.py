@@ -153,6 +153,9 @@ class Factor:
     derived_from: list = field(default_factory=list)
     #: the frame its measurement is in, when not the project's ("geo", "source:<id>")
     frame: str | None = None
+    #: its camera model (factor-graph 1.1): ``{"calibration": node id, "imageGeometry": node id}``; its ``K`` is
+    #: then derived from those (``document``), never typed
+    camera: dict | None = None
 
     def __post_init__(self):
         if self.type not in FACTOR_TYPES:
@@ -169,6 +172,12 @@ class Factor:
 class Graph:
     nodes: dict[str, Node] = field(default_factory=dict)
     factors: list[Factor] = field(default_factory=list)
+    #: camera models (factor-graph 1.1 ``camera_calibration`` / ``image_geometry`` nodes), id -> (type, evidence,
+    #: value). Fixed in a solve for now, so they are not unknowns; the factors naming them carry the derived K.
+    camera_models: dict = field(default_factory=dict)
+    #: the pixel convention of every pixel and K: ``corner`` (1.1), or ``opencv`` for a graph read from a 1.0
+    #: document (its K and pixels count centres from (0, 0) alike; it is written back as 1.0, never relabelled)
+    pixels: str = "corner"
 
     def add_node(self, node: Node) -> None:
         if node.id in self.nodes:

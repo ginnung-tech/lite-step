@@ -96,7 +96,7 @@ def lines(photo, drawing) -> list[np.ndarray]:
         ys, xs = np.nonzero(lab == k)
         if len(xs) < MIN_STROKE_PX:
             continue
-        out.append(_order(np.stack([xs, ys], 1).astype(np.float64)))
+        out.append(_order(np.stack([xs, ys], 1).astype(np.float64) + 0.5))   # pixel centres, corner convention
     return sorted(out, key=lambda l: -float(np.linalg.norm(np.diff(l, axis=0), axis=1).sum()))
 
 

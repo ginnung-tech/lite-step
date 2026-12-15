@@ -317,8 +317,7 @@ def graph_camera(R, c, K, size: Sequence[int]) -> dict:
 
     ``R`` is ``R_project_cam`` (a ``camera_pose`` node's R: its columns are the camera's x, y, z axes in the project
     frame), the transpose of a world-to-camera rotation such as a result.json's. ``K`` counts pixels as the factor
-    graph does (the top-left pixel's centre at (0, 0)); a survey camera's principal point puts that centre at
-    (0.5, 0.5), so half a pixel is added."""
+    graph and a survey camera both do (the corner convention: the top-left pixel's centre at (0.5, 0.5))."""
     w, h = int(size[0]), int(size[1])
     fx, fy = float(K[0][0]), float(K[1][1])
     if abs(fx - fy) > 0.02 * fy:
@@ -326,7 +325,7 @@ def graph_camera(R, c, K, size: Sequence[int]) -> dict:
     return {"kind": "perspective", "viewPoint": [float(v) for v in c],
             "direction": [float(R[i][2]) for i in range(3)], "upVector": [-float(R[i][1]) for i in range(3)],
             "fieldOfView": math.degrees(2 * math.atan(h / 2 / fy)), "imageW": w, "imageH": h,
-            "principalPointPx": [float(K[0][2]) + 0.5, float(K[1][2]) + 0.5]}
+            "principalPointPx": [float(K[0][2]), float(K[1][2])]}
 
 
 def view_camera(camera: dict, origin_offset: Sequence[float] = (0, 0, 0)) -> dict:

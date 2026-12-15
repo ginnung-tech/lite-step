@@ -59,8 +59,8 @@ def find(image) -> dict | None:
         held[: tex.shape[0] - k] &= tex[k:]
     held[tex.shape[0] - HOLD_PX + 1:] = False
     found = held.any(axis=0)
-    rows = held.argmax(axis=0).astype(np.float64) + 0.5                # between the two rows of the first change
-    u, v = cols[found].astype(np.float64), rows[found]
+    rows = held.argmax(axis=0).astype(np.float64) + 1.0                # between the two rows of the first change (corner convention)
+    u, v = cols[found].astype(np.float64) + 0.5, rows[found]          # column centres
     if len(u) < MIN_COLUMNS:
         return None
     a, b = np.polyfit(u, v, 1)
@@ -72,7 +72,7 @@ def find(image) -> dict | None:
     rms = float(np.sqrt(np.mean(r * r)))
     if rms > MAX_RMS_PX:
         return None
-    ul, ur = (m - 1) / 2.0, w - 1 - (m - 1) / 2.0
+    ul, ur = m / 2.0, w - m / 2.0
     ends = [[ul, a * ul + b], [ur, a * ur + b]]
     return {"method": METHOD, "ends": ends, "offsetPx": (ends[0][1] + ends[1][1]) / 2,
             "tilt": (ends[1][1] - ends[0][1]) / 2, "slope": float(a), "columns": int(len(u)),

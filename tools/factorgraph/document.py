@@ -1,4 +1,4 @@
-"""The factor graph as a document: contract ``factor-graph`` 1.0 (infrastructure ``contracts/factor-graph``).
+"""The factor graph as a document: contract ``factor-graph`` 1.1 (infrastructure ``contracts/factor-graph``).
 
     doc = document.to_document(graph, about="...")      # every node and factor, kind written out
     graph = document.from_document(doc)                  # refuses a document that breaks the contract
@@ -19,9 +19,11 @@ from typing import Any
 import numpy as np
 
 from tools.factorgraph import graph as G
+from tools.cameras import model as cam_model
 from tools.factorgraph import schema_lite
 
-VERSION = "1.0"
+VERSION = "1.1"
+CAMERA_MODEL_TYPES = ("camera_calibration", "image_geometry")
 HERE = Path(__file__).resolve().parent / "contracts" / "factor-graph"
 SCHEMA = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
 TYPES = json.loads((HERE / "types.json").read_text(encoding="utf-8"))
@@ -62,13 +64,16 @@ def _plain(v: Any) -> Any:
 
 
 def to_document(graph: G.Graph, *, about: str | None = None) -> dict:
+    """The graph as a document: 1.1 with ``pixels: corner``, or 1.0 for a graph read from a 1.0 document."""
     nodes = [{"id": n.id, "type": n.type, "evidence": list(n.evidence), "value": _plain(n.value)}
              for n in graph.nodes.values()]
+    nodes += [{"id": nid, "type": t, "evidence": list(ev), "value": _plain(v)}
+              for nid, (t, ev, v) in graph.camera_models.items()]
     factors = []
     for f in graph.factors:
         d = {"id": f.id, "type": f.type, "nodes": list(f.nodes), "measurement": _plain(f.measurement),
              "sigma": _plain(f.sigma), "source": f.source, "kind": f.kind, "kernel": f.kernel, "enabled": f.enabled}
-        if f.K is not None:
+        if f.K is not None and not f.camera:          # a camera model's K is derived, never written
             d["K"] = _plain(f.K)
         if f.switchable:
             d["switchable"] = True
@@ -78,11 +83,19 @@ def to_document(graph: G.Graph, *, about: str | None = None) -> dict:
             d["derivedFrom"] = [str(x) for x in f.derived_from]
         if f.frame:
             d["frame"] = f.frame
+        if f.camera:
+            d["camera"] = dict(f.camera)
         factors.append(d)
-    doc = {"version": VERSION, **({"about": about} if about else {}), "nodes": nodes, "factors": factors}
+    if graph.pixels == "opencv":
+        if graph.camera_models:
+            raise ValueError("a graph read from a 1.0 document (OpenCV pixels) holds no camera models")
+        head = {"version": "1.0"}
+    else:
+        head = {"version": VERSION, "pixels": "corner"}
+    doc = {**head, **({"about": about} if about else {}), "nodes": nodes, "factors": factors}
     errs = validate(doc)
     if errs:
-        raise ValueError("the graph breaks contract factor-graph 1.0:\n  " + "\n  ".join(errs[:20]))
+        raise ValueError(f"the graph breaks contract factor-graph {head['version']}:\n  " + "\n  ".join(errs[:20]))
     return doc
 
 
@@ -128,23 +141,62 @@ def _corner_group_errors(f: dict) -> list[str]:
 
 
 def validate(doc: Any) -> list[str]:
-    """Every way ``doc`` breaks factor-graph 1.0: the schema, then what it cannot check (ids, node types in order,
-    a corner group's sizes)."""
+    """Every way ``doc`` breaks factor-graph 1.0 or 1.1: the schema, then what it cannot check (ids, node types in
+    order, a corner group's sizes, camera models against contract ``cameras`` and the K rule)."""
     errs = schema_lite.errors(SCHEMA, doc)
     if errs:
         return errs
     types: dict[str, str] = {}
+    values: dict[str, Any] = {}
     for n in doc["nodes"]:
         if n["id"] in types:
             errs.append(f"node {n['id']}: twice")
         types[n["id"]] = n["type"]
+        values[n["id"]] = n["value"]
+        if n["type"] in CAMERA_MODEL_TYPES:
+            if doc["version"] == "1.0":
+                errs.append(f"node {n['id']}: a {n['type']} needs factor-graph 1.1")
+            target = "calibration" if n["type"] == "camera_calibration" else "imageGeometry"
+            errs += [f"node {n['id']}: {e}" for e in cam_model.validate(n["value"], target)]
     seen: set[str] = set()
     for f in doc["factors"]:
         if f["id"] in seen:
             errs.append(f"factor {f['id']}: twice")
         seen.add(f["id"])
-        errs += _factor_errors(f, types)
+        ferrs = _factor_errors(f, types)
+        errs += ferrs
+        if "camera" in f and not ferrs:
+            try:
+                _camera_K(f, types, values)
+            except ValueError as e:
+                errs.append(f"factor {f['id']}: {e}")
     return errs
+
+
+def _camera_K(f: dict, types: dict, values: dict) -> list:
+    """The effective K of a factor's camera model (the K rule): refused when its given K disagrees, or when the
+    model is not yet one a solve can hold (a plain pinhole with crop and resize kept in K)."""
+    cal_id, geo_id = f["camera"]["calibration"], f["camera"]["imageGeometry"]
+    if types.get(cal_id) != "camera_calibration" or types.get(geo_id) != "image_geometry":
+        raise ValueError(f"camera {f['camera']} must name a camera_calibration and an image_geometry node")
+    cal, geo = values[cal_id], values[geo_id]
+    if cal["projection"] != "pinhole" or cal["distortion"]["model"] != "none":
+        raise ValueError(f"a {cal['projection']} camera with {cal['distortion']['model']} distortion is not solved "
+                         "yet (the staged alignment spec's stage 3 and other projections)")
+    doc = {"version": "1.0", "calibration": cal, "imageGeometry": geo,
+           "pose": {"frame": {"kind": "project"}, "R": np.eye(3).tolist(), "centreM": [0.0, 0.0, 0.0]}}
+    A = cam_model.Camera.from_doc(doc).A
+    if abs(A[0, 1]) > 1e-12 or abs(A[1, 0]) > 1e-12 or np.abs(A[2] - [0, 0, 1]).max() > 1e-12:
+        raise ValueError("image operations other than crop and resize (a turn, a mirror, a warp) are not solved "
+                         "yet: their K would need the pose turned")
+    (fx, fy), (cx, cy) = cal["focalPx"], cal["principalPx"]
+    K = (A @ np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])).tolist()
+    if "K" in f:
+        given = np.asarray(f["K"], dtype=np.float64)
+        if np.abs(given - np.asarray(K)).max() > 1e-6 * max(1.0, float(np.abs(K).max())):
+            raise ValueError(f"its K {np.round(given, 4).tolist()} disagrees with its camera model's "
+                             f"{np.round(K, 4).tolist()}: the K rule refuses it")
+    return K
 
 
 def _rows(f: dict) -> int:
@@ -168,16 +220,23 @@ def _rows(f: dict) -> int:
 def from_document(doc: dict) -> G.Graph:
     errs = validate(doc)
     if errs:
-        raise ValueError("not a factor-graph 1.0 document:\n  " + "\n  ".join(errs[:20]))
+        raise ValueError("not a factor-graph 1.0 or 1.1 document:\n  " + "\n  ".join(errs[:20]))
     register_all()
-    g = G.Graph()
+    g = G.Graph(pixels="corner" if doc["version"] == "1.1" else "opencv")
+    types = {n["id"]: n["type"] for n in doc["nodes"]}
+    values = {n["id"]: n["value"] for n in doc["nodes"]}
     for n in doc["nodes"]:
-        g.add_node(G.Node(n["id"], n["type"], list(n["evidence"]), n["value"]))
+        if n["type"] in CAMERA_MODEL_TYPES:
+            g.camera_models[n["id"]] = (n["type"], list(n["evidence"]), n["value"])
+        else:
+            g.add_node(G.Node(n["id"], n["type"], list(n["evidence"]), n["value"]))
     for f in doc["factors"]:
+        K = _camera_K(f, types, values) if "camera" in f else f.get("K")
         g.add_factor(G.Factor(f["id"], f["type"], list(f["nodes"]), f["measurement"], f["sigma"], f["source"],
                               timestamp=f.get("timestamp"), kernel=f["kernel"], switchable=f.get("switchable", False),
-                              enabled=f["enabled"], K=f.get("K"), kind=f["kind"],
-                              derived_from=list(f.get("derivedFrom", [])), frame=f.get("frame")))
+                              enabled=f["enabled"], K=K, kind=f["kind"],
+                              derived_from=list(f.get("derivedFrom", [])), frame=f.get("frame"),
+                              camera=dict(f["camera"]) if "camera" in f else None))
     return g
 
 

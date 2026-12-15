@@ -8,8 +8,8 @@ from __future__ import annotations
 
 PY = "/opt/venv/bin/python"
 
-PHOTOS = """- `photos`: the photos (`photos/`), each with its camera matrix `K`. K uses OpenCV's convention: the centre of
-  the top-left pixel is (0, 0). There is no lens distortion."""
+PHOTOS = """- `photos`: the photos (`photos/`), each with its camera matrix `K`. Pixels are counted from the
+  picture's top-left corner: the centre of the top-left pixel is (0.5, 0.5) (OpenCV's detectors give 0, 0: add 0.5). There is no lens distortion."""
 FIGURE = """- `figure`: the drawing of a figure "1" that stands on the ground in the photos, with the maker's tolerance.
   This is your only scale."""
 TAPE = "- `tape`: one tape measurement with its sigma. This is your only scale."

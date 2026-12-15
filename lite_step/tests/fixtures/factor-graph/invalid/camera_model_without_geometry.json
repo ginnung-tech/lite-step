@@ -1,0 +1,232 @@
+{
+ "version": "1.1",
+ "pixels": "corner",
+ "about": "A cropped D750 photo through its camera model: the K of every pixel factor is derived from the calibration and the crop.",
+ "nodes": [
+  {
+   "id": "cal/d750",
+   "type": "camera_calibration",
+   "evidence": [
+    "EXIF FocalLength 35 mm, NIKON D750 spec sheet"
+   ],
+   "value": {
+    "id": "d750-35mm",
+    "projection": "pinhole",
+    "sensorPx": [
+     6016,
+     4016
+    ],
+    "principalPx": [
+     3008.0,
+     2008.0
+    ],
+    "distortion": {
+     "model": "none",
+     "coeffs": []
+    },
+    "focalPx": [
+     5965.7,
+     5965.7
+    ]
+   }
+  },
+  {
+   "id": "geo/v12",
+   "type": "image_geometry",
+   "evidence": [
+    "EXIF reading: a centred crop of 3924 x 2620"
+   ],
+   "value": {
+    "ops": [
+     {
+      "op": "crop",
+      "originPx": [
+       1046,
+       698
+      ],
+      "sizePx": [
+       3924,
+       2620
+      ]
+     }
+    ],
+    "sizePx": [
+     3924,
+     2620
+    ]
+   }
+  },
+  {
+   "id": "cam/v12",
+   "type": "camera_pose",
+   "evidence": [
+    "PnP on four tie points"
+   ],
+   "value": {
+    "R": [
+     [
+      0.924678098474716,
+      0.04523937824367064,
+      0.37805265884174066
+     ],
+     [
+      -0.38074980525429486,
+      0.10986706144891441,
+      0.918127885758513
+     ],
+     [
+      0.0,
+      -0.9929162237896543,
+      0.11881654992168993
+     ]
+    ],
+    "c": [
+     -12.0,
+     -30.0,
+     1.6
+    ]
+   }
+  },
+  {
+   "id": "pt/0",
+   "type": "tie_point",
+   "evidence": [
+    "golden camera point"
+   ],
+   "value": {
+    "p": [
+     -9.370319796514796,
+     -21.605056589439243,
+     3.015578769685475
+    ]
+   }
+  },
+  {
+   "id": "pt/1",
+   "type": "tie_point",
+   "evidence": [
+    "golden camera point"
+   ],
+   "value": {
+    "p": [
+     -4.6101670273323565,
+     -18.660660518432664,
+     4.4455435610869305
+    ]
+   }
+  },
+  {
+   "id": "pt/2",
+   "type": "tie_point",
+   "evidence": [
+    "golden camera point"
+   ],
+   "value": {
+    "p": [
+     -1.0268902790486045,
+     -0.356903931628036,
+     1.9857517907388789
+    ]
+   }
+  },
+  {
+   "id": "pt/3",
+   "type": "tie_point",
+   "evidence": [
+    "golden camera point"
+   ],
+   "value": {
+    "p": [
+     1.2209030355455912,
+     1.471699413868297,
+     6.177319641573792
+    ]
+   }
+  }
+ ],
+ "factors": [
+  {
+   "id": "pt0@cam/v12",
+   "type": "reprojection",
+   "nodes": [
+    "cam/v12",
+    "pt/0"
+   ],
+   "measurement": [
+    1447.640434579473,
+    1065.0101921164778
+   ],
+   "sigma": 1.0,
+   "source": "golden camera crop-centred",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true,
+   "camera": {
+    "calibration": "cal/d750"
+   }
+  },
+  {
+   "id": "pt1@cam/v12",
+   "type": "reprojection",
+   "nodes": [
+    "cam/v12",
+    "pt/1"
+   ],
+   "measurement": [
+    3070.211994181236,
+    761.456587479985
+   ],
+   "sigma": 1.0,
+   "source": "golden camera crop-centred",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true,
+   "camera": {
+    "calibration": "cal/d750",
+    "imageGeometry": "geo/v12"
+   }
+  },
+  {
+   "id": "pt2@cam/v12",
+   "type": "reprojection",
+   "nodes": [
+    "cam/v12",
+    "pt/2"
+   ],
+   "measurement": [
+    1745.4809294085267,
+    1950.093281076262
+   ],
+   "sigma": 1.0,
+   "source": "golden camera crop-centred",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true,
+   "camera": {
+    "calibration": "cal/d750",
+    "imageGeometry": "geo/v12"
+   }
+  },
+  {
+   "id": "pt3@cam/v12",
+   "type": "reprojection",
+   "nodes": [
+    "cam/v12",
+    "pt/3"
+   ],
+   "measurement": [
+    2003.963681156587,
+    1225.2732888388036
+   ],
+   "sigma": 1.0,
+   "source": "golden camera crop-centred",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true,
+   "camera": {
+    "calibration": "cal/d750",
+    "imageGeometry": "geo/v12"
+   }
+  }
+ ]
+}

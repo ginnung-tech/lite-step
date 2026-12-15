@@ -3,8 +3,8 @@
 Two parts, both against the ground-truth marker corners:
 
 1. **Conventions**: Godot's own ``unproject_position`` of every corner, against the harness's projection with the
-   exported K and ``T_project_cam``. Godot's pixel coordinates put the top-left pixel's centre at (0.5, 0.5),
-   OpenCV's at (0, 0); the check takes that half pixel into account. Catches axis, frame and K mistakes exactly.
+   exported K and ``T_project_cam``. Godot's pixel coordinates and the harness's both put the top-left
+   pixel's centre at (0.5, 0.5) (the corner convention), so they compare directly. Catches axis, frame and K mistakes exactly.
 2. **Rendered**: where the corners are in the rendered image, measured without the front-end. Each side of every
    marker found by ArUco is re-measured in linear light (sRGB decoded): along the side's normal, the point where
    the intensity crosses halfway between the local dark and light levels; a line is fitted to each side (outliers
@@ -36,6 +36,7 @@ def srgb_to_linear(gray: np.ndarray) -> np.ndarray:
 def _sample(img: np.ndarray, xy: np.ndarray) -> np.ndarray:
     import cv2
     m = xy.astype(np.float32)
+    m = m - 0.5                       # corner-convention points, sampled where OpenCV's pixel centres are
     return cv2.remap(img.astype(np.float32), m[:, 0].reshape(1, -1), m[:, 1].reshape(1, -1),
                      cv2.INTER_LINEAR).ravel()
 
@@ -121,7 +122,7 @@ def check(set_dir: Path, render_set: dict, truth: dict[str, np.ndarray], diction
         uv, z = se3.project_points(cam["K"], cam["R_project_cam"], cam["centre"], P)
         g = np.asarray(cam["checkPixelsGodot"], dtype=np.float64)
         front = (z > 0) & ~np.asarray(cam["checkBehind"])
-        conv.extend(np.linalg.norm(uv[front] + 0.5 - g[front], axis=1).tolist())
+        conv.extend(np.linalg.norm(uv[front] - g[front], axis=1).tolist())
         gray = cv2.imread(str(set_dir / cam["image"]), cv2.IMREAD_GRAYSCALE)
         lin = srgb_to_linear(gray)
         errs = []

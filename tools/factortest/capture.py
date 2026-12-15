@@ -16,11 +16,11 @@ from tools.factortest import scene as S
 
 
 def intrinsics(image: dict) -> np.ndarray:
-    """K in OpenCV's pixel convention (the centre of the top-left pixel is (0, 0)): the principal point is
-    (w - 1) / 2, (h - 1) / 2. Godot's own pixel coordinates put that pixel's centre at (0.5, 0.5)."""
+    """K in the corner convention (contract ``cameras``: the top-left pixel's centre is (0.5, 0.5), as Godot's own
+    pixel coordinates): the principal point is the picture's centre, w / 2, h / 2."""
     w, h = image["width"], image["height"]
     fy = (h / 2.0) / np.tan(np.radians(image["fovY"]) / 2.0)
-    return np.array([[fy, 0.0, (w - 1) / 2.0], [0.0, fy, (h - 1) / 2.0], [0.0, 0.0, 1.0]])
+    return np.array([[fy, 0.0, w / 2.0], [0.0, fy, h / 2.0], [0.0, 0.0, 1.0]])
 
 
 def plan(spec: dict, capture: str, seed: int) -> list[dict]:
