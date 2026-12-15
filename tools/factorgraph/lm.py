@@ -10,6 +10,7 @@ no Windows wheel). It solves what GTSAM solved for us, the same way, so the answ
 - the step solves ``(H + lambda I) dx = -g``; lambda starts at 1e-5, divides by 10 on a step that lowers the cost,
   multiplies by 10 on one that does not, and the solve gives up past 1e5 (GTSAM's defaults);
 - it stops when a step lowers the cost by less than 1e-10 relative or 1e-12 absolute;
+- one that gives up at a kink after its cost had settled (``KINK_SETTLED``) is at its minimum, and converged;
 - the marginal covariance is the inverse of the information ``J^T W J`` at the solution; a singular one (the
   gauge is free) raises ``Singular``.
 """
@@ -25,6 +26,9 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 LAMBDA_INITIAL, LAMBDA_FACTOR, LAMBDA_UPPER = 1e-5, 10.0, 1e5
+#: a solve that stops at a kink (no step lowers the error, the damping at its limit) after its error had settled to
+#: this share per step is at its minimum: converged. One that stops on its first step, or while still falling, is not
+KINK_SETTLED = 1e-6
 #: With ``marquardt``, a variable's damping is at least this share of the best-measured variable's: one the evidence
 #: says nothing about at the current point (a camera's height inside a region's height band, where the region's error
 #: is flat) is then still damped, instead of taking an unbounded step that no damping can bring back.
@@ -189,7 +193,7 @@ def optimize(kinds: list[str], values: list, factors: list[Factor], *, max_itera
     lambda * identity never grows large enough to matter."""
     vals = list(values)
     c0 = c = cost(factors, vals)
-    lam, it, gave_up = LAMBDA_INITIAL, 0, False
+    lam, it, gave_up, last = LAMBDA_INITIAL, 0, False, np.inf
     while it < max_iterations:
         J, r, offs = linearize(kinds, vals, factors)
         H, g = (J.T @ J).tocsr(), J.T @ r
@@ -216,12 +220,15 @@ def optimize(kinds: list[str], values: list, factors: list[Factor], *, max_itera
             break
         vals, prev, c = trial, c, ct
         it += 1
+        last = (prev - c) / prev if prev > 0 else 0.0
         if prev - c < abs_tol or (prev > 0 and (prev - c) / prev < rel_tol):
             break
+    settled = gave_up and it > 0 and last < KINK_SETTLED
     return Result(values=vals, cost0=c0, cost=c, iterations=it,
-                  converged=it < max_iterations and not gave_up,
+                  converged=it < max_iterations and (not gave_up or settled),
                   message=f"error {c0:.6g} -> {c:.6g} in {it} iterations"
-                          + ("; stopped: no step lowers the error, the damping is at its limit (at a kink of an "
+                          + ("; stopped at a kink with the error settled: its minimum" if settled else
+                             "; stopped: no step lowers the error, the damping is at its limit (at a kink of an "
                              "error that is not smooth this is the minimum; look at the residuals)" if gave_up else ""))
 
 

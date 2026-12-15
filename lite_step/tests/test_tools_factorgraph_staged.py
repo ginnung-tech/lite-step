@@ -163,6 +163,19 @@ def test_line_of_sight_cuts_through_verified_geometry_and_shades_through_the_res
     assert staged.sight_depths(box_standing, [0.0, 0.0, 1.0], [[0.0, 10.0, 1.0]], on)[0] == 0.0
 
 
+def test_shading_never_weighs_more_than_one_sigma_and_a_camera_inside_a_block_is_cut(box_standing):
+    on = staged._date("2026-06-01", "date")
+    west = staged.sight_depths(box_standing, [-40.0, 5.0, 5.0], [[-10.0, 5.0, 5.0]], on)[0]
+    assert west > 0.05                                   # uncapped: the map building's depth over ten
+    f = G.Factor("sight", "line_of_sight", ["cam", "t"], {"layer": "layers/standing.json", "date": "2026-06-01"},
+                 0.05, "test")
+    e, _ = G.factor_fn(f)([(_look(90.0), np.array([-40.0, 5.0, 5.0])), np.array([-10.0, 5.0, 5.0])], False)
+    assert e[0] == pytest.approx(0.05)                   # the factor's row: one sigma at most
+    # a camera standing 1.5 m inside the verified box, looking 500 m away: its line starts inside and is cut
+    inside = staged.sight_depths(box_standing, [10.0, 19.5, 1.0], [[10.0, 519.5, 1.0]], on)[0]
+    assert inside > 0.3
+
+
 def test_depths_for_many_points_equal_the_depth_of_each(box_standing):
     rng = np.random.default_rng(5)
     for it in (i for i in box_standing.items.values() if i.kind == "solid"):

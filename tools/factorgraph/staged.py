@@ -10,7 +10,7 @@ Factor types registered here:
   longitude (and height).
 - ``line_of_sight``: per measured point, how deep the line from the camera to it runs inside geometry that may
   block it (metres). Only complete, standing, opaque and verified geometry cuts; the rest shades
-  (``SHADE_SIGMA_FACTOR``).
+  (``SHADE_SIGMA_FACTOR``, at most ``SHADE_CAP_SIGMAS`` per row).
 - ``rotation_prior``: a camera's heading, pitch and roll (XMP GPano's angles of the view axis), in degrees.
 - ``stated_pose``: a camera stated whole in a viewer's frame, through a ``source_frame`` node (7 numbers, as a
   ``run_tie``: ``project = exp(s) R(w) p + t``).
@@ -42,6 +42,12 @@ from tools.factorgraph import lm, runs
 SHADE_SIGMA_FACTOR = 10.0
 #: samples along a line of sight (the deepest one counts)
 SIGHT_SAMPLES = 96
+#: a line's ends left out, metres (at most 2 % of it): a point on a wall is not inside the wall. A fixed length, so a
+#: camera 10 m inside a block is not left out of a 500 m line
+SIGHT_END_M = 0.25
+#: a shading row's most, in its factor's sigmas: shading lowers the likelihood but never removes a candidate (a
+#: 20 m incomplete block would otherwise weigh 40 sigma)
+SHADE_CAP_SIGMAS = 1.0
 SURFACE_USES = ("terrain", "street", "roof", "terrace", "deck", "bridge", "floor", "water")
 SIGHTS = ("opaque", "transparent", "unknown")
 
@@ -292,6 +298,12 @@ def cuts(item: Item, on: Date | None) -> bool:
 def region_distance(m: dict, c, to_project=None) -> float:
     """The distance from the centre ``c`` (project frame) to the region ``m`` (0 inside). ``to_project(lat, lon,
     h)`` takes a geo coordinate to the project frame, for a region in ``frame: geo``."""
+    return float(np.linalg.norm(region_rows(m, c, to_project)))
+
+
+def region_rows(m: dict, c, to_project=None) -> np.ndarray:
+    """The distance to the region as the factor's rows: across and up for a polygon or a surface (two hinges,
+    whose squares add to the distance's; as one row their corner is a cone a solve cannot follow), else one."""
     c = np.asarray(c, float)
     shape = m["shape"]
     if shape == "sphere":
@@ -300,39 +312,69 @@ def region_distance(m: dict, c, to_project=None) -> float:
             q = list(to_project(q[0], q[1], q[2] if len(q) == 3 else 0.0))[:len(m["centre"])]
         q = np.asarray(q, float)
         d = float(np.linalg.norm(c[:len(q)] - q))
-        return max(d - float(m["radius"]), 0.0)
+        return np.array([max(d - float(m["radius"]), 0.0)])
     if shape == "z_band":
-        return _band(float(c[2]), *m["z"])
+        return np.array([_band(float(c[2]), *m["z"])])
     if shape == "polygon":
         o = np.asarray(m["outline"], float)
         if to_project is not None:
             o = np.array([to_project(lat, lon, 0.0)[:2] for lat, lon in o])
-        return float(np.hypot(outside_polygon(c, o), _band(float(c[2]), *m["z"])))
+        return np.array([outside_polygon(c, o), _band(float(c[2]), *m["z"])])
     layer = standing(m["layer"])
     if shape == "surface":
         lo, hi = m["band"]
-        best = np.inf
+        best = None
         for s in layer.surfaces(m["surfaces"]):
             o = s.geometry["polygon"][:, :2]
-            dxy = outside_polygon(c, o)
-            dz = _band(float(c[2]) - surface_height(s, c), lo, hi)
-            best = min(best, float(np.hypot(dxy, dz)))
+            rows = np.array([outside_polygon(c, o), _band(float(c[2]) - surface_height(s, c), lo, hi)])
+            if best is None or np.linalg.norm(rows) < np.linalg.norm(best):
+                best = rows
         return best
     if shape == "excluded":
-        return max(0.0, *(depth_in(s, c, layer) for s in layer.solids(m["solids"])))
+        return np.array([max(0.0, *(depth_in(s, c, layer) for s in layer.solids(m["solids"])))])
     raise ValueError(f"place_region: unknown shape {shape!r}")
 
 
+#: below this distance (metres) a camera is on its region's edge, and the region's slope is taken as 0
+REGION_EDGE = 4e-9
+
+
 def _place_region_fn(f):
+    """The distance to the region, 0 inside (rows: ``region_rows``). Each row's slope is taken with a step of at most a quarter of the distance,
+    so both probes stay outside (a distance moves at most as fast as the camera): a fixed step straddled the edge
+    when a solve's minimum sat just outside it (a deck holding a camera the lens pulls away, 5e-5 m out), gave half
+    the slope, and the solve crawled for hundreds of iterations."""
     m = f.measurement
     if f.frame == "geo":
         from tools.factorgraph import place
 
         def err(vals):
             (R, t), psi, geo = vals
-            return np.array([region_distance(m, t, lambda la, lo, h: place.to_project(la, lo, h, geo, float(psi[0])))])
+            return region_rows(m, t, lambda la, lo, h: place.to_project(la, lo, h, geo, float(psi[0])))
         return G.numeric_factor(err, ("camera_pose", "heading", "geo"))
-    return G.numeric_factor(lambda vals: np.array([region_distance(m, vals[0][1])]), ("camera_pose",))
+    step = G.step_of("camera_pose")[3]
+
+    def fn(vals, with_jac):
+        R, c = (np.asarray(v, float) for v in vals[0])
+        r = region_rows(m, c)
+        if not with_jac:
+            return r, None
+        J = np.zeros((len(r), 6))
+        for i, d in enumerate(r):
+            if d > REGION_EDGE:
+                h = min(step, d / 4.0)
+                for k in range(3):               # the tangent's move v: the centre moves by R v
+                    J[i, 3 + k] = (region_rows(m, c + h * R[:, k])[i] - region_rows(m, c - h * R[:, k])[i]) / (2 * h)
+        return r, [J]
+    return fn
+
+
+def _region_dim(f) -> int:
+    return 2 if f.measurement.get("shape") in ("polygon", "surface") else 1
+
+
+def _region_sigma(f):
+    return np.full(_region_dim(f), float(np.max(f.sigma)))
 
 
 #: how specific a region's shape is, most first: of regions from one source, the most specific is used
@@ -445,16 +487,18 @@ def _box(item: Item, layer: Standing) -> tuple:
     return item.box
 
 
-def sight_depths(layer: Standing, c, points, on: Date | None) -> np.ndarray:
+def sight_depths(layer: Standing, c, points, on: Date | None, *, shade_cap: float | None = None) -> np.ndarray:
     """Per point: the deepest the line from ``c`` to it runs inside cutting geometry, or (weighed down by
     ``SHADE_SIGMA_FACTOR``) inside shading geometry. The ends are left out (a point on a wall is not inside it).
-    A solid whose bounding box the line's box misses is skipped: the line is nowhere inside it."""
+    A solid whose bounding box the line's box misses is skipped: the line is nowhere inside it. ``shade_cap``: the
+    most a shading row gives (metres), so shading never outweighs a cut."""
     c = np.asarray(c, float)
-    s = np.linspace(0.02, 0.98, SIGHT_SAMPLES)
     solids = [it for it in layer.items.values() if it.kind == "solid"]
     out = []
     for p in np.asarray(points, float).reshape(-1, 3):
         worst = 0.0
+        end = min(0.02, SIGHT_END_M / max(float(np.linalg.norm(p - c)), 1e-9))
+        s = np.linspace(end, 1.0 - end, SIGHT_SAMPLES)
         lo, hi = np.minimum(c, p), np.maximum(c, p)
         for it in solids:
             blo, bhi = _box(it, layer)
@@ -462,7 +506,8 @@ def sight_depths(layer: Standing, c, points, on: Date | None) -> np.ndarray:
                 continue
             d = _deepest(it, layer, c, p, s)
             if d > 0:
-                worst = max(worst, d if cuts(it, on) else d / SHADE_SIGMA_FACTOR)
+                shade = d / SHADE_SIGMA_FACTOR if shade_cap is None else min(d / SHADE_SIGMA_FACTOR, shade_cap)
+                worst = max(worst, d if cuts(it, on) else shade)
         out.append(worst)
     return np.array(out)
 
@@ -475,26 +520,30 @@ def _line_of_sight_fn(f):
     on = _date(m.get("date"), f"factor {f.id}: date")
     step = G.step_of("camera_pose")[3]
     pstep = G.DEFAULT_STEP
+    cap = SHADE_CAP_SIGMAS * float(np.max(f.sigma))
+
+    def depths(layer, c, P, on):
+        return sight_depths(layer, c, P, on, shade_cap=cap)
 
     def fn(vals, with_jac):
         layer = standing(m["layer"])
         (R, c), P = vals[0], np.array(vals[1:], float).reshape(-1, 3)
-        e = sight_depths(layer, c, P, on)
+        e = depths(layer, c, P, on)
         if not with_jac:
             return e, None
         Jc = np.zeros((len(P), 6))
         R = np.asarray(R, float)
         for k in range(3):                       # the tangent's move v: the centre moves by R v
             d = R[:, k] * step
-            Jc[:, 3 + k] = (sight_depths(layer, c + d, P, on) - sight_depths(layer, c - d, P, on)) / (2 * step)
+            Jc[:, 3 + k] = (depths(layer, c + d, P, on) - depths(layer, c - d, P, on)) / (2 * step)
         Js = [Jc]
         for i, q in enumerate(P):
             J = np.zeros((len(P), 3))
             for k in range(3):
                 d = np.zeros(3)
                 d[k] = pstep
-                J[i, k] = (sight_depths(layer, c, (q + d)[None], on)[0]
-                           - sight_depths(layer, c, (q - d)[None], on)[0]) / (2 * pstep)
+                J[i, k] = (depths(layer, c, (q + d)[None], on)[0]
+                           - depths(layer, c, (q - d)[None], on)[0]) / (2 * pstep)
             Js.append(J)
         return e, Js
     return fn
@@ -560,7 +609,8 @@ def _scale_gauge_fn(f):
 def register() -> None:
     """Add the staged alignment's types to the factor graph (safe to call again)."""
     G.register_node_type("source_frame", 7)
-    G.register_factor_type("place_region", _place_region_fn, 1, default_kind="prior", combine=combine_regions)
+    G.register_factor_type("place_region", _place_region_fn, _region_dim, default_kind="prior", combine=combine_regions,
+                           sigma=_region_sigma)
     G.register_factor_type("line_of_sight", _line_of_sight_fn, lambda f: len(f.nodes) - 1, default_kind="prior")
     G.register_factor_type("rotation_prior", _rotation_prior_fn,
                            lambda f: sum(a in f.measurement for a in ANGLES), default_kind="prior")
