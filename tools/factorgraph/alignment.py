@@ -504,14 +504,45 @@ def _agree(graph: G.Graph, x: Hypothesis, y: Hypothesis) -> bool:
     return True
 
 
+def impossible(graph: G.Graph, a: dict, sol: G.Solution) -> str | None:
+    """Why a solved hypothesis is impossible, or None: a camera standing inside a verified solid (beyond its
+    accuracy) of a layer its line-of-sight evidence reads, at that evidence's date; or a focal length outside its
+    domain (not positive). A line cut by verified geometry is not this: it lowers the fit, and the hypothesis is
+    dormant (a block can later be marked incomplete, test 29)."""
+    for cid, e in sol.estimates.items():
+        if cid in graph.camera_models and not (np.all(np.isfinite(e["v"])) and float(e["v"][0]) > 0):
+            return f"the focal length of {cid} is {float(e['v'][0]):.4g} px, outside its domain"
+    for f in G.active_factors(graph, a or None):
+        if f.type != "line_of_sight" or f.nodes[0] not in sol.estimates:
+            continue
+        layer = staged.standing(f.measurement["layer"])
+        on = staged._date(f.measurement.get("date"), f"factor {f.id}: date")
+        c = np.asarray(sol.estimates[f.nodes[0]]["c"], float)
+        for it in layer.items.values():
+            if it.kind == "solid" and staged.cuts(it, on):
+                d = staged.depth_in(it, c, layer)
+                if d > 0:
+                    return (f"{f.nodes[0]} stands {d:.3g} m inside {it.id} (verified, in {layer.name}), beyond its "
+                            f"accuracy of {it.accuracy:.3g} m")
+    return None
+
+
 def solve_hypotheses(graph: G.Graph, *, max_iterations: int = 200, cap: int = HYPOTHESIS_CAP) -> list[Hypothesis]:
-    """Each assignment solved whole, weighed, and given its status (active, dormant, merged)."""
+    """Each assignment solved whole, weighed, and given its status (active, dormant, merged, excluded)."""
     hs = []
     for a in assignments(graph):
         sol = G.solve(graph, max_iterations=max_iterations, marquardt=True, assignment=a or None)
         refs = sorted(f.id for f in G.active_factors(graph, a or None) if f.when)
         mass, nullity = _log_mass(graph, a, sol)
         hs.append(Hypothesis(SOL.hypothesis_id(a, refs), a, refs, sol, mass, nullity))
+    out = hs
+    for h in hs:                              # an impossible one is out of the weighing, whatever its fit
+        why = impossible(graph, h.assignment, h.solution)
+        if why is not None:
+            h.status, h.reason, h.weight, h.support = "excluded", why, None, 0.0
+    hs = [h for h in hs if h.status != "excluded"]
+    if not hs:
+        return out
     # masses compare between hypotheses leaving as many directions free; which those are is judged among the ones
     # the fit alone does not already turn away
     fit = [_prior(graph, h.assignment) - float(h.solution.cost) for h in hs]
@@ -546,7 +577,7 @@ def solve_hypotheses(graph: G.Graph, *, max_iterations: int = 200, cap: int = HY
             h.status, h.reason = "dormant", f"beyond the cap of {cap} active hypotheses"
             continue
         active.append(h)
-    return hs
+    return out
 
 
 # -- candidates, solutions -----------------------------------------------------------------------------------------
@@ -738,11 +769,32 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
     graph, scale, frame = relative_scale(graph, assignments(graph)[0] or None)
     hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
     active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
+    if not active:
+        raise ValueError("every hypothesis is excluded: " + "; ".join(f"{h.id}: {h.reason}" for h in hs))
     before = SOL.current(previous or [])
-    records = []
+    # a hypothesis whose defining evidence changed has a new id: the old one is superseded by it, its parent
+    ids = {h.id for h in hs}
+    superseded, parents = [], {}
+    for old in before.values():
+        if old["id"] in ids or old["status"] in ("superseded", "merged", "excluded"):
+            continue
+        child = next((h for h in hs if h.assignment == old["assignments"]), None)
+        if child is None:
+            continue
+        parents.setdefault(child.id, []).append(old["id"])
+        gained = sorted(set(child.refs) - set(old["evidenceRefs"]))
+        lost = sorted(set(old["evidenceRefs"]) - set(child.refs))
+        superseded.append({
+            "id": old["id"], "parents": list(old["parents"]), "assignments": dict(old["assignments"]),
+            "status": "superseded", "weight": None, "support": float(old["support"]), "solveVersion": solve_version,
+            "solutionRef": {"round": round, "solveVersion": solve_version, "hypothesis": old["id"]},
+            "evidenceRefs": list(old["evidenceRefs"]), "into": child.id,
+            "reason": f"its evidence changed (gained {gained or 'none'}, lost {lost or 'none'}): {child.id} holds "
+                      "its assignments now"})
+    records = list(superseded)
     for h in hs:
         ref = {"round": round, "solveVersion": solve_version, "hypothesis": h.id}
-        rec = {"id": h.id, "parents": list(before[h.id]["parents"]) if h.id in before else [],
+        rec = {"id": h.id, "parents": list(before[h.id]["parents"]) if h.id in before else parents.get(h.id, []),
                "assignments": dict(h.assignment), "status": h.status, "weight": h.weight, "support": h.support,
                "solveVersion": solve_version, "solutionRef": ref, "evidenceRefs": list(h.refs), "reason": h.reason}
         if h.into:
