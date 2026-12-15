@@ -1,6 +1,6 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1, 2, 4 (its relative frame), 20, 23, 25, 27, 29, 31)."""
+alignment", tests 1, 2, 4 (its relative frame), 5, 6, 20, 23, 25, 27, 29, 31)."""
 
 from __future__ import annotations
 
@@ -260,6 +260,122 @@ def test_two_readings_that_predict_the_same_camera_are_merged():
     rec = {r["id"]: r for r in out.records}
     assert rec[merged.id]["into"] == act.id and SOL.validate({"version": "1.1", "records": out.records},
                                                              "hypotheses") == []
+
+
+def _crop_and_sibling():
+    """One lens (truth 1000 px, EXIF 1080) shared by a full-frame picture v0 and a picture v1 that is its centred
+    crop to half the size, taken from elsewhere. v1 is read two ways: a crop through the shared lens, or a picture of
+    its own through a longer lens (its EXIF read as 2000 px, with the 35mm-equivalent rule's width)."""
+    pts = _deep()
+    g = G.Graph()
+    body = {"id": "body", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+            "distortion": {"model": "none", "coeffs": []}, "focalPx": [1080.0, 1080.0]}
+    long = {"id": "long", "projection": "pinhole", "sensorPx": [800, 600], "principalPx": [400.0, 300.0],
+            "distortion": {"model": "none", "coeffs": []}, "focalPx": [2000.0, 2000.0]}
+    g.camera_models["cal/body"] = ("camera_calibration", ["EXIF"], body)
+    g.camera_models["cal/long"] = ("camera_calibration", ["EXIF read as a longer lens"], long)
+    g.camera_models["geo/full"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    g.camera_models["geo/crop"] = ("image_geometry", ["centred crop"], {
+        "ops": [{"op": "crop", "originPx": [400, 300], "sizePx": [800, 600]}], "sizePx": [800, 600]})
+    g.camera_models["geo/own"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [800, 600]})
+    g.choices["choice/reading"] = (["EXIF"], {"kind": "interpretation", "per": "v1", "values": [
+        {"id": "cropped", "prior": 0.5}, {"id": "longer-lens", "prior": 0.5}]})
+    truth = {"v0": (_look(0.0), np.array([0.0, 0.0, 0.0])), "v1": (_look(4.0), np.array([3.0, -2.0, 0.5]))}
+    K_true = {"v0": [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]],
+              "v1": [[1000.0, 0, 400.0], [0, 1000.0, 300.0], [0, 0, 1]]}
+    for cam, (R, c) in truth.items():
+        g.add_node(G.Node(cam, "camera_pose", ["start"], {"R": R.tolist(), "c": (c + [0.2, -0.3, 0.1]).tolist()}))
+    for i, p in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], p.tolist(), 1e-3, "test"))
+        for cam, (R, c) in truth.items():
+            uv, _ = G.project(K_true[cam], R, c, p)
+            if cam == "v0":
+                g.add_factor(G.Factor(f"r{i}/v0", "reprojection", ["v0", f"p{i}"], uv.tolist(), 0.5, "test",
+                                      K=[[1080.0, 0, 800.0], [0, 1080.0, 600.0], [0, 0, 1]],
+                                      camera={"calibration": "cal/body", "imageGeometry": "geo/full"}))
+                continue
+            if not (0 < uv[0] < 800 and 0 < uv[1] < 600):
+                continue
+            g.add_factor(G.Factor(f"r{i}/v1", "reprojection", ["v1", f"p{i}"], uv.tolist(), 0.5, "test",
+                                  K=[[1080.0, 0, 400.0], [0, 1080.0, 300.0], [0, 0, 1]],
+                                  camera={"calibration": "cal/body", "imageGeometry": "geo/crop"},
+                                  when={"choice/reading": "cropped"}))
+            g.add_factor(G.Factor(f"r{i}/v1-long", "reprojection", ["v1", f"p{i}"], uv.tolist(), 0.5, "test",
+                                  K=[[2000.0, 0, 400.0], [0, 2000.0, 300.0], [0, 0, 1]],
+                                  camera={"calibration": "cal/long", "imageGeometry": "geo/own"},
+                                  when={"choice/reading": "longer-lens"}))
+    g.add_factor(G.Factor("lens/body", "focal_prior", ["cal/body"], 1080.0, 100.0, "EXIF, the spec-sheet rule"))
+    g.add_factor(G.Factor("lens/long", "focal_prior", ["cal/long"], 2000.0, 1000.0, "EXIF, the 35mm-equivalent rule",
+                          when={"choice/reading": "longer-lens"}))
+    return g
+
+
+def test_a_centred_crop_read_two_ways_gives_one_focal_length_and_leaves_its_siblings_lens_alone():
+    """Test 5: the crop through the shared lens and the longer lens give v1 the same effective focal length (and
+    come out as one hypothesis); the longer-lens reading leaves the shared lens where the sibling alone puts it."""
+    g = _crop_and_sibling()
+    hs = A.solve_hypotheses(g)
+    by = {h.assignment["choice/reading"]: h for h in hs}
+    f_crop = float(by["cropped"].solution.estimates["cal/body"]["v"][0])
+    f_long = float(by["longer-lens"].solution.estimates["cal/long"]["v"][0])
+    assert f_crop == pytest.approx(1000.0, rel=2e-3) and f_long == pytest.approx(f_crop, rel=2e-3)
+    assert sorted(h.status for h in hs) == ["active", "merged"]
+    # the sibling's lens, under the longer-lens reading, is where v0 alone puts it
+    alone = copy.deepcopy(g)
+    alone.factors = [f for f in alone.factors if "v1" not in f.nodes and f.id != "lens/long"]
+    alone.choices = {}
+    f_alone = float(G.solve(alone).estimates["cal/body"]["v"][0])
+    assert float(by["longer-lens"].solution.estimates["cal/body"]["v"][0]) == pytest.approx(f_alone, rel=1e-6)
+    # and the two readings put v1 at one place
+    c = [by[k].solution.estimates["v1"]["c"] for k in ("cropped", "longer-lens")]
+    assert np.linalg.norm(c[0] - c[1]) < 0.05 and np.linalg.norm(c[0] - [3.0, -2.0, 0.5]) < 0.1
+
+
+def test_a_symmetric_building_keeps_both_poses_as_candidates_each_with_its_own_evidence():
+    """Test 6: a box with a half-turn symmetry about its vertical axis, seen from the south. Its corners read the
+    other way round (each corner as the one opposite it) fit as well, from the north, at the same focal length: two
+    candidates of equal weight, neither merged nor turned away, each naming its own reprojections."""
+    centre = np.array([0.0, 40.0, 0.0])
+    box = np.array([[x, y, z] for x in (-6.0, 6.0) for y in (-4.0, 4.0) for z in (0.0, 9.0)]
+                   + [[x, y, 4.5] for x in (-6.0, 6.0) for y in (-1.5, 1.5)])
+    turn = lambda q: centre + np.array([-q[0], -q[1], q[2]])          # noqa: E731  the half turn about the axis
+    pts = centre + box
+    partner = [int(np.argmin(np.linalg.norm(pts - turn(q - centre), axis=1))) for q in pts]
+    R, c = _look(0.0, 8.0), np.array([2.0, 0.0, 1.6])
+    K = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
+    g = G.Graph()
+    g.camera_models["cal/lens"] = ("camera_calibration", ["EXIF"], {
+        "id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+        "distortion": {"model": "none", "coeffs": []}, "focalPx": [1000.0, 1000.0]})
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    g.choices["choice/which-way"] = (["the corners' labels"], {"kind": "correspondence", "per": "cam", "values": [
+        {"id": "as-labelled", "prior": 0.5}, {"id": "turned", "prior": 0.5}]})
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": R.tolist(), "c": (c + [0.5, 1.0, 0.2]).tolist()}))
+    for i, q in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": q.tolist()}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], q.tolist(), 1e-3, "test"))
+    for i, q in enumerate(pts):
+        uv, _ = G.project(K, R, c, q)
+        for way, j in (("as-labelled", i), ("turned", partner[i])):
+            g.add_factor(G.Factor(f"r{i}/{way}", "reprojection", ["cam", f"p{j}"], uv.tolist(), 0.5, "test", K=K,
+                                  camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"},
+                                  when={"choice/which-way": way}))
+    # one start, south of the box: the turned reading's solve walks round to the north by itself
+    hs = A.solve_hypotheses(g)
+    by = {h.assignment["choice/which-way"]: h for h in hs}
+    assert by["as-labelled"].solution.estimates["cam"]["c"] == pytest.approx(c.tolist(), abs=1e-3)
+    turned = by["turned"].solution.estimates["cam"]
+    assert turned["c"] == pytest.approx(turn(c - centre).tolist(), abs=1e-3)
+    assert by["turned"].solution.cost == pytest.approx(by["as-labelled"].solution.cost, abs=1e-6)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    sol = out.solutions["cam"]
+    assert SOL.validate(sol) == [] and sol["status"] == "converged-set"
+    assert [c_["weight"] for c_ in sol["candidates"]] == pytest.approx([0.5, 0.5], abs=1e-6)
+    kept = [set(c_["evidence"]["kept"]) for c_ in sol["candidates"]]
+    assert kept[0].isdisjoint(kept[1]) and all(len(k) >= len(pts) for k in kept)
+    centres = sorted(tuple(np.round(c_["pose"]["centreM"], 2)) for c_ in sol["candidates"])
+    assert centres == sorted([tuple(np.round(c, 2)), tuple(np.round(turn(c - centre), 2))])
 
 
 def test_hypothesis_ids_hold_across_recomputation_and_reordering():
