@@ -26,6 +26,9 @@ Every solve is ``graph.solve`` (``lm.py``); this module only decides what to sol
   evidence states a length; when none does, it is unobservable, and the solve's unit becomes the baseline between
   the gauge's camera and the first other camera with a clear one (a ``scale_gauge``), so distances come out in
   baseline units and the solutions say so (contract ``cameras`` 1.2 ``scale``), never as metres.
+- **A project made later** places a relative solve through one similarity (``register``), solved from at least 3
+  marked points known in both frames; the evidence is not touched, only the solutions move. Without the marks it is
+  unsolved, and says why.
 
 What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, fisheye and
 orthographic searches, and the ``split`` outcome of a prior's sensitivity.
@@ -731,6 +734,91 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
         solutions[cam] = doc
         paths[cam] = walks[0]
     return Alignment(hs, SOL._plain(records), solutions, paths)
+
+
+# -- a relative solve into a project ------------------------------------------------------------------------------
+
+@dataclass
+class Registration:
+    #: ``{"scale", "R", "t", "marks", "rmsM"}`` (project = scale R relative + t), or None when unsolved
+    similarity: dict | None
+    #: why it is unsolved (None when solved)
+    why: str | None
+    #: the solutions in the project frame, metres (empty when unsolved)
+    solutions: dict
+
+
+def _moved_pose(pose: dict, s: float, Rs: np.ndarray, t: np.ndarray) -> dict:
+    return {"frame": {"kind": "project"}, "R": (Rs @ np.asarray(pose["R"], float)).tolist(),
+            "centreM": (s * Rs @ np.asarray(pose["centreM"], float) + t).tolist()}
+
+
+def _moved_candidate(c: dict, s: float, Rs: np.ndarray, t: np.ndarray) -> dict:
+    c = copy.deepcopy(c)
+    c["pose"] = _moved_pose(c["pose"], s, Rs, t)
+    n = len(c["parameters"])
+    T = np.eye(n)
+    T[:3, :3], T[3:6, 3:6] = Rs, s * Rs                 # rot (left, project frame), centre; log f is unchanged
+    if "covariance" in c:
+        c["covariance"] = (T @ np.asarray(c["covariance"], float) @ T.T).tolist()
+    for key in ("observable", "free"):
+        out = []
+        for d in c[key]:
+            v = T @ np.asarray(d["vector"], float)
+            k = float(np.linalg.norm(v))
+            d = {**d, "vector": (v / k).tolist()}
+            if "sigma" in d:
+                d["sigma"] = d["sigma"] * k
+            if d.get("range") is not None:
+                d["range"] = [r * k for r in d["range"]]
+            out.append(d)
+        c[key] = out
+    if "path" in c:
+        for smp in c["path"]["samples"]:
+            smp["R"] = (Rs @ np.asarray(smp["R"], float)).tolist()
+            smp["centreM"] = (s * Rs @ np.asarray(smp["centreM"], float) + t).tolist()
+    for ps in c.get("priorSensitivity", []):
+        for k in ("centreShiftM", "sigmaWithM", "sigmaWithoutM"):
+            if ps.get(k) is not None:
+                ps[k] = ps[k] * s
+    return c
+
+
+def register(out: Alignment, marks: dict) -> Registration:
+    """A relative solve placed in a project through one similarity (spec "the solve's frame": a project made after
+    the photos were solved). ``marks``: ``{point node id: [x, y, z] in the project}``, the points a person marked as
+    model corners (or control points). At least 3, not in a line; fewer, and the similarity is unsolved and says why.
+    The evidence is not touched: only the solutions are moved, into the project frame, in metres."""
+    best = next((h for h in out.hypotheses if h.status == "active"), None)
+    if best is None:
+        return Registration(None, "no active hypothesis to register", {})
+    est = best.solution.estimates
+    known = [(n, xyz) for n, xyz in marks.items() if n in est and "p" in est[n]]
+    unknown = sorted(set(marks) - {n for n, _ in known})
+    if len(known) < 3:
+        why = (f"{len(known)} of the marks name points the solve placed; a similarity needs 3 not in a line"
+               + (f" (not placed: {', '.join(unknown)})" if unknown else ""))
+        return Registration(None, why if marks else "no registration evidence: mark at least 3 model corners", {})
+    X = np.array([np.asarray(est[n]["p"], float) for n, _ in known])
+    Y = np.array([np.asarray(xyz, float) for _, xyz in known])
+    sv = np.linalg.svd(X - X.mean(0), compute_uv=False)
+    if sv[1] < 1e-6 * max(sv[0], 1e-12):
+        return Registration(None, "the marked points lie in a line: the similarity's roll about it is free", {})
+    from tools.factorgraph import se3
+    s, Rs, t = se3.umeyama(X, Y, with_scale=True)
+    rms = float(np.sqrt(np.mean(np.sum((Y - (s * (Rs @ X.T).T + t)) ** 2, axis=1))))
+    sols = {}
+    for cam, sol in out.solutions.items():
+        doc = copy.deepcopy(sol)
+        doc["camera"]["pose"] = _moved_pose(doc["camera"]["pose"], s, Rs, t)
+        doc["candidates"] = [_moved_candidate(c, s, Rs, t) for c in doc["candidates"]]
+        doc["scale"] = {"kind": "metres"}
+        errs = SOL.validate(doc)
+        if errs:
+            raise ValueError(f"{cam}: the registered solution breaks contract cameras 1.2:\n  " + "\n  ".join(errs[:10]))
+        sols[cam] = doc
+    return Registration({"scale": float(s), "R": Rs.tolist(), "t": t.tolist(), "marks": [n for n, _ in known],
+                         "rmsM": rms}, None, sols)
 
 
 #: worst first: a joint answer is as good as its worst camera

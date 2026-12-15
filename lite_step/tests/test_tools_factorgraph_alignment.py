@@ -1,6 +1,6 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1, 2, 4 (its relative frame), 5, 6, 20, 23, 25, 27, 29, 31)."""
+alignment", tests 1, 2, 4, 5, 6, 20, 23, 25, 27, 29, 31)."""
 
 from __future__ import annotations
 
@@ -179,13 +179,13 @@ def standing_layers():
 def test_a_dormant_hypothesis_comes_back_with_its_id_and_its_history(standing_layers, tmp_path):
     """Test 29: line of sight through the box turns the lower deck away; marked incomplete, the box only shades,
     and the lower deck's hypothesis is active again under its old id, its dormant record kept."""
-    out1 = A.align(_decks("site"), round="r1", solve_version=1, max_iterations=30)
+    out1 = A.align(_decks("site"), round="r1", solve_version=1)
     by = {h.assignment["choice/place"]: h for h in out1.hypotheses}
     assert by["upper"].status == "active" and by["lower"].status == "dormant"
     assert "below 1/1000" in by["lower"].reason
     f = tmp_path / "hypotheses.json"
     SOL.append_hypotheses(f, out1.records)
-    out2 = A.align(_decks("site-box-incomplete"), round="r2", solve_version=2, max_iterations=30,
+    out2 = A.align(_decks("site-box-incomplete"), round="r2", solve_version=2,
                    previous=json.loads(f.read_text())["records"])
     SOL.append_hypotheses(f, out2.records)
     recs = json.loads(f.read_text())["records"]
@@ -574,6 +574,36 @@ def test_removing_the_only_length_makes_the_scale_unobservable_and_publishes_no_
     for pose in (bad["camera"]["pose"], *(c["pose"] for c in bad["candidates"])):
         pose["frame"] = {"kind": "project"}
     assert any("relative frame" in e for e in SOL.validate(bad))
+
+
+def test_photos_with_no_project_are_placed_in_one_later_through_one_similarity_from_marked_corners():
+    """Test 4: solved with no project and no length, the photos are in the relative frame with the scale free. A
+    project made later, with 4 model corners marked, places the same solve through one similarity: the cameras land
+    where they are in the project, in metres, and no evidence changes. Without the marks it is unsolved."""
+    g, truth = _relative(length=False)
+    before = g.evidence_hash()
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    assert out.solutions["v2"]["scale"]["kind"] == "unobservable"
+    pts = {n: np.asarray(node.value["p"], float) / 1.3 for n, node in g.nodes.items() if node.type == "tie_point"}
+    a = math.radians(30.0)
+    Rp = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
+    tp = np.array([100.0, 200.0, 5.0])
+    to_project = lambda q: Rp @ q + tp                                   # noqa: E731  the level's model frame
+    marks = {n: to_project(pts[n]).tolist() for n in ("t0", "t5", "t11", "t17")}
+    reg = A.register(out, marks)
+    assert reg.why is None and reg.similarity["rmsM"] < 1e-3
+    assert reg.similarity["scale"] == pytest.approx(np.linalg.norm(truth[1] - truth[0]), rel=1e-4)
+    for cam, i in (("v0", 0), ("v1", 1), ("v2", 2)):
+        sol = reg.solutions[cam]
+        assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "project"}
+        assert sol["camera"]["pose"]["centreM"] == pytest.approx(to_project(truth[i]).tolist(), abs=1e-3)
+        assert np.asarray(sol["camera"]["pose"]["R"]) == pytest.approx(Rp @ _look(0.0), abs=1e-6)
+    assert g.evidence_hash() == before                                   # no evidence changed
+    assert out.solutions["v2"]["scale"]["kind"] == "unobservable"        # nor the relative solve itself
+    none = A.register(out, {})
+    assert none.similarity is None and "mark at least 3" in none.why and none.solutions == {}
+    two = A.register(out, {n: marks[n] for n in ("t0", "t5")})
+    assert two.similarity is None and "3 not in a line" in two.why
 
 
 def test_photos_from_one_place_have_no_clear_baseline_and_say_the_depths_are_unobservable():
