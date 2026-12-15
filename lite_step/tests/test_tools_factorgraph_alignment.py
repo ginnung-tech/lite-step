@@ -321,3 +321,36 @@ def test_the_scorer_asks_whether_the_truth_is_inside_the_set():
     assert sets["status"] == "converged-point" and sets["statusRight"] is False
     assert sets["perPhoto"][0]["truthInside"] and sets["activeHypotheses"] == 1
     assert S.score_sets(_fixture("factortest-result", "result_spheres_1_1.json"), truth, {}, al) is None
+
+
+# -- the report page's camera section ------------------------------------------------------------------------------
+
+def test_the_report_page_draws_each_cameras_set_and_its_path(tmp_path):
+    """The camera section: status, candidates, what decided them, and the path as distance and fit against f."""
+    from tools.factorgraph import report
+    pts = np.random.default_rng(5).uniform([-20, 400, -8], [20, 400.5, 12], (30, 3))
+    g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=2.0)
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(g)), encoding="utf-8")
+    sols = A.align(DOC.read(src), round="r1", solve_version=1).solutions
+    page, data = report.write(src, tmp_path / "graph.html", solutions=sols)
+    assert data["usable"]
+    (cam,) = data["cameras"]
+    assert cam["camera"] == "cam" and cam["status"] == sols["cam"]["status"]
+    (cand,) = cam["candidates"]
+    assert cand["representation"] == "path" and len(cand["path"]["samples"]) > 10
+    ds = [s["d"] for s in cand["path"]["samples"]]
+    assert ds == sorted(ds)                         # farther as the focal length grows: the dolly line
+    assert [p["prior"] for p in cand["priorSensitivity"]] == ["lens"]
+    html = page.read_text(encoding="utf-8")
+    assert 'id="cameras"' in html and "drawCameras" in html
+    _, bad = report.write(src, tmp_path / "x.html", solutions={"nobody": sols["cam"]})
+    assert not bad["usable"] and "no node of the graph" in bad["problems"][0]
+
+
+def test_a_report_without_solutions_has_no_camera_section(tmp_path):
+    from tools.factorgraph import report
+    src = tmp_path / "graph.json"
+    src.write_text(json.dumps(DOC.to_document(_scene(_deep()))), encoding="utf-8")
+    _, data = report.write(src, tmp_path / "graph.html")
+    assert data["usable"] and data["cameras"] is None

@@ -46,6 +46,7 @@
   .node, .fac { cursor: pointer; }
   .dim { opacity: .08; }
   .bar { height: 11px; border-radius: 0 3px 3px 0; display: inline-block; vertical-align: middle; min-width: 1px; }
+  .pathpair { max-width: 640px; } .pathpair svg { display: block; margin: 0 0 6px; }
   .tag { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--soft); white-space: nowrap; }
   #pop { position: fixed; display: none; z-index: 10; pointer-events: none; background: var(--card); border: 1px solid var(--ink); border-radius: 8px; padding: 8px; width: 380px; box-shadow: 0 8px 28px rgba(23, 33, 47, .28); }
   #pop img { display: block; width: 100%; height: auto; border-radius: 4px; }
@@ -60,7 +61,7 @@
   <p class="src" id="src"></p>
   <div id="problems"></div>
   <div class="tiles" id="tiles"></div>
-  <nav id="nav"><a href="#nodes">Nodes</a><a href="#graph">Graph</a><a href="#families">Families</a><a href="#weight">Weight of a row</a><a href="#robust">Robust kernel</a><a href="#priors">Priors</a><a href="#misfit">Misfit</a><a href="#out">Values</a></nav>
+  <nav id="nav"><a href="#nodes">Nodes</a><a href="#graph">Graph</a><a href="#families">Families</a><a href="#weight">Weight of a row</a><a href="#robust">Robust kernel</a><a href="#priors">Priors</a><a href="#misfit">Misfit</a><a href="#out">Values</a><a href="#cameras" id="navCams">Cameras</a></nav>
 </header>
 <div id="body">
 <section id="nodes"><h2>Nodes</h2><div id="nodeTable"></div></section>
@@ -81,6 +82,7 @@
 <section id="priors"><h2>Priors</h2><div id="priorTable"></div></section>
 <section id="misfit"><h2>Misfit</h2><h3>By family</h3><div id="misfitFam"></div><h3>By camera</h3><div id="misfitCam"></div></section>
 <section id="out"><h2>Values</h2><div id="outTable"></div></section>
+<section id="cameras"><h2>Cameras</h2><p class="src">each camera's status and candidates (alignment); a path: distance from what the camera sees, and the fit, against its focal length</p><div id="camCards"></div></section>
 </div>
 </main>
 <div id="pop" aria-hidden="true"></div>
@@ -288,6 +290,46 @@ $("outTable").innerHTML = table(["Node", "", ">Start", ">Solved", ">σ", ">Moved
   NODE.flatMap(n => n.labels.map((l, i) => { const mv = n.value[i] - n.start[i], s = n.sigma && n.sigma[i];
     return [i ? "" : `<b>${esc(n.id)}</b>`, l, fmt(n.start[i], 3), fmt(n.value[i], 3), sig(s), fmt(mv, 3), s ? fmt(mv / s, 1) : "", n.units[i]]; })));
 }
+
+function drawCameras() {
+  if (!D.usable || !D.cameras) { const s = $("cameras"); if (s) s.remove(); const n = $("navCams"); if (n) n.remove(); return; }
+  const lg = Math.log10, W = 560, H = 150, L = 64, R = 14, T = 12, B = 30;
+  const ticks = (a, b) => { const out = []; for (let e = Math.floor(lg(a)); e <= Math.ceil(lg(b)); e++) for (const m of [1, 2, 5]) { const v = m * 10 ** e; if (v >= a && v <= b) out.push(v); } return out; };
+  const chart = (id, P, key, unit, label, likely) => {
+    const f0 = P[0].f, f1 = P[P.length - 1].f, ys = P.map(p => p[key]), y0 = Math.min(...ys), y1 = Math.max(...ys), yr = (y1 - y0) || Math.max(1, Math.abs(y1));
+    const x = f => L + (lg(f) - lg(f0)) / ((lg(f1) - lg(f0)) || 1) * (W - L - R), y = v => T + (1 - (v - y0) / yr) * (H - T - B);
+    let s = `<svg id="${id}" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:8px" role="img" aria-label="${esc(label)} against focal length">`;
+    for (const l of likely) s += `<rect x="${x(Math.max(l.focalPx[0], f0))}" y="${T}" width="${Math.max(0, x(Math.min(l.focalPx[1], f1)) - x(Math.max(l.focalPx[0], f0)))}" height="${H - T - B}" fill="var(--mark)"><title>${esc(l.from)}</title></rect>`;
+    for (const v of ticks(f0, f1)) s += `<line x1="${x(v)}" x2="${x(v)}" y1="${T}" y2="${H - B}" stroke="var(--line)"/><text x="${x(v)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="var(--soft)">${v.toLocaleString("en-GB")}</text>`;
+    for (const v of [y0, y1]) s += `<text x="${L - 6}" y="${y(v) + 4}" font-size="11" text-anchor="end" fill="var(--soft)">${fmt(v, v > 100 ? 0 : 2)} ${unit}</text>`;
+    s += `<text x="${L - 6}" y="${T + (H - T - B) / 2 + 4}" font-size="11" text-anchor="end" fill="var(--soft)">${esc(label)}</text>`;
+    s += `<polyline fill="none" stroke="var(--s1)" stroke-width="2" points="${P.map(p => x(p.f) + "," + y(p[key])).join(" ")}"/>`;
+    s += P.map((p, i) => `<rect class="hit" data-i="${i}" x="${x(p.f) - 3}" y="${T}" width="6" height="${H - T - B}" fill="transparent"/>`).join("");
+    return s + `<line class="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--ink)" stroke-dasharray="3 2" visibility="hidden"/></svg>`;
+  };
+  const ends = e => e.map(x => x.kind === "infinite" ? "∞ (" + x.asymptote + ")" : x.kind + (x.focalPx ? " at " + fmt(x.focalPx, 0) + " px" : "")).join(" · ");
+  $("camCards").innerHTML = D.cameras.map((c, ci) => {
+    const why = c.limit ? `${esc(c.limit.kind)}: ${esc(c.limit.about)}` : c.conflicts ? "largest: " + c.conflicts.slice(0, 3).map(x => `${esc(x.factor)} ${fmt(x.standardisedResidual, 1)}σ`).join(", ") : "";
+    let h = `<h3>${esc(c.camera)} <span class="tag">${esc(c.status)}</span></h3>` + (why ? `<p class="src">${why}</p>` : "");
+    h += table([">#", "Candidate", "Is", ">Weight", ">Stage", ">Free", ">Distance", "What decided it"], c.candidates.map((k, i) => [i + 1, `<code>${esc(k.id)}</code>`, esc(k.representation),
+      k.weight == null ? "—" : fmt(k.weight, 3), k.stage, k.free, fmt(k.distanceM, 1) + " m",
+      k.priorSensitivity.map(p => `${esc(p.prior)}: <b>${esc(p.outcome)}</b>`).join("<br>")]));
+    c.candidates.forEach((k, i) => { if (k.path) {
+      h += `<p class="src">candidate ${i + 1}: path ${fmt(k.path.samples[0].f, 0)}–${fmt(k.path.samples[k.path.samples.length - 1].f, 0)} px, ends ${ends(k.path.ends)}; shaded: the lens rule's likely stretch</p>`;
+      h += `<div class="pathpair" data-c="${ci}" data-k="${i}">` + chart(`d${ci}_${i}`, k.path.samples, "d", "m", "distance", k.path.likely) + chart(`c${ci}_${i}`, k.path.samples, "cost", "", "fit (cost)", k.path.likely) + `<p class="src readout">across: focal length, px (log); point at the charts to read a sample</p></div>`;
+    } });
+    return h;
+  }).join("");
+  document.querySelectorAll(".pathpair").forEach(div => {
+    const P = D.cameras[+div.dataset.c].candidates[+div.dataset.k].path.samples, out = div.querySelector(".readout");
+    div.querySelectorAll(".hit").forEach(r => r.addEventListener("mouseenter", () => {
+      const p = P[+r.dataset.i], xm = +r.getAttribute("x") + 3;
+      div.querySelectorAll(".cross").forEach(c => { c.setAttribute("x1", xm); c.setAttribute("x2", xm); c.setAttribute("visibility", "visible"); });
+      out.textContent = `focal ${fmt(p.f, 0)} px · distance ${fmt(p.d, 1)} m · cost ${fmt(p.cost, 3)}`;
+    }));
+  });
+}
+drawCameras();
 </script>
 </body>
 </html>

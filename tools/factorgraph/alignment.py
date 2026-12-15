@@ -59,7 +59,7 @@ BOUND_ROT, BOUND_SCENE, BOUND_LOGF = 0.1, 0.1, math.log(1.1)
 HYPOTHESIS_CAP = 32
 DORMANT = 1e-3
 #: priors re-solved without (spec "What the priors decided")
-DECIDING = ("focal_prior", "place_region", "rotation_prior", "stated_pose", "heading_prior")
+DECIDING = ("focal_prior", "place_region", "rotation_prior", "stated_pose", "heading_prior", "camera_geo", "camera_height")
 #: the parameters of a candidate, in natural units
 PARAMETERS = ["rot.x", "rot.y", "rot.z", "centre.x", "centre.y", "centre.z"]
 
