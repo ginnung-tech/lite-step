@@ -28,6 +28,7 @@ def _docs(contract: str, sub: str = ""):
 
 
 VALIDATORS = {"factor-graph": document.validate, "camera-evidence": cameras.validate}
+#: fixtures of contract cameras, read by the 1.1 tests (their copy is checked in test_tools_cameras.py)
 
 
 @pytest.mark.parametrize("contract", list(VALIDATORS))
@@ -179,3 +180,65 @@ def test_the_lens_rules():
     for entry in (canon, d600, d750):
         doc = {"version": "1.0", "photos": {"p": {"image": {"file": "p.jpg", "size": [10, 10]}, "lens": entry}}}
         assert cameras.validate(doc) == []
+
+
+# ---- factor-graph 1.1: pixels and camera models ---------------------------------------------------------------
+
+def test_every_schema_gap_is_refused_by_the_reader():
+    names = list(_docs("factor-graph", "schema-gaps"))
+    assert names
+    for name, doc in names:
+        assert any("K rule" in e for e in document.validate(doc)), name
+
+
+def test_a_camera_model_gives_the_factor_its_effective_K():
+    doc = json.loads((FIX / "factor-graph" / "graph_camera_model.json").read_text(encoding="utf-8"))
+    g = document.from_document(doc)
+    golden = json.loads((FIX / "cameras" / "golden_crop-centred.json").read_text(encoding="utf-8"))
+    for f in g.factors:
+        assert np.abs(np.asarray(f.K) - np.asarray(golden["effectivePinhole"]["K"])).max() < 1e-9
+        assert f.camera == {"calibration": "cal/d750", "imageGeometry": "geo/v12"}
+    # the golden points reproject to their pixels through it: residual zero
+    from tools.factorgraph import se3
+    cam = g.nodes["cam/v12"].value
+    for f in g.factors:
+        uv, _ = se3.project_points(f.K, cam["R"], cam["c"], [g.nodes[f.nodes[1]].value["p"]])
+        assert np.abs(uv[0] - f.measurement).max() < 1e-6
+    back = document.to_document(g, about=doc["about"])
+    assert back["version"] == "1.1" and back["pixels"] == "corner"
+    assert {n["id"] for n in back["nodes"]} == {n["id"] for n in doc["nodes"]}
+    assert all("K" not in f for f in back["factors"])          # derived, never typed into the document
+
+
+def test_a_camera_model_the_solver_cannot_hold_yet_is_refused_with_the_reason():
+    doc = json.loads((FIX / "factor-graph" / "graph_camera_model.json").read_text(encoding="utf-8"))
+    cal = next(n for n in doc["nodes"] if n["type"] == "camera_calibration")
+    cal["value"]["distortion"] = {"model": "brown-conrady", "coeffs": [0.1, 0, 0, 0, 0]}
+    errs = document.validate(doc)
+    assert errs and all("not solved yet" in e for e in errs)
+
+
+def test_a_1_0_document_is_written_back_as_1_0_never_relabelled():
+    doc = json.loads((FIX / "factor-graph" / "graph_tower.json").read_text(encoding="utf-8"))
+    assert doc["version"] == "1.0"
+    g = document.from_document(doc)
+    assert g.pixels == "opencv"
+    out = document.to_document(g)
+    assert out["version"] == "1.0" and "pixels" not in out
+
+
+def test_camera_evidence_is_found_under_its_new_name_and_the_old_one_with_a_warning(tmp_path):
+    ev = next(_docs("camera-evidence"))[1]
+    (tmp_path / "camera-evidence.json").write_text(json.dumps(ev), encoding="utf-8")
+    assert cameras.find(tmp_path).name == "camera-evidence.json"
+    assert cameras.load(tmp_path) == ev
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "cameras.json").write_text(json.dumps(ev), encoding="utf-8")
+    with pytest.warns(FutureWarning, match="old name"):
+        assert cameras.find(old).name == "cameras.json"
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "cameras.json").write_text(json.dumps({"version": "1.8", "cameras": []}), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="published cameras"):
+        cameras.find(published)

@@ -1,4 +1,6 @@
 {
  "graph_tower.json": "#",
- "graph_parts.json": "#"
+ "graph_parts.json": "#",
+ "graph_camera_model.json": "#",
+ "graph_camera_model_with_K.json": "#"
 }

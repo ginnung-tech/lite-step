@@ -40,7 +40,9 @@
             "arc_part",
             "ground_pose",
             "line_offset",
-            "level_offset"
+            "level_offset",
+            "camera_calibration",
+            "image_geometry"
           ]
         },
         "evidence": {
@@ -458,6 +460,40 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "camera_calibration"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "minProperties": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "image_geometry"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "minProperties": 1
+              }
+            }
+          }
         }
       ]
     },
@@ -592,6 +628,24 @@
         "frame": {
           "type": "string",
           "minLength": 1
+        },
+        "camera": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "calibration",
+            "imageGeometry"
+          ],
+          "properties": {
+            "calibration": {
+              "type": "string",
+              "minLength": 1
+            },
+            "imageGeometry": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "allOf": [
@@ -613,8 +667,21 @@
                 "maxItems": 2
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1155,8 +1222,21 @@
                 "minItems": 2
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1216,8 +1296,21 @@
                 "maxItems": 1
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1260,8 +1353,21 @@
                 "maxItems": 2
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1296,8 +1402,21 @@
                 "maxItems": 2
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1336,8 +1455,21 @@
                 "maxItems": 1
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1432,8 +1564,21 @@
                 "maxItems": 2
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1541,8 +1686,21 @@
                 "maxItems": 3
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1639,8 +1797,21 @@
                 "maxItems": 3
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1702,8 +1873,21 @@
                 "maxItems": 6
               }
             },
-            "required": [
-              "K"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "camera": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "K"
+                  ]
+                }
+              }
             ]
           }
         },
@@ -1764,7 +1948,10 @@
       ],
       "properties": {
         "version": {
-          "const": "1.0"
+          "enum": [
+            "1.0",
+            "1.1"
+          ]
         },
         "about": {
           "type": "string",
@@ -1781,8 +1968,27 @@
           "items": {
             "$ref": "#/$defs/factor"
           }
+        },
+        "pixels": {
+          "const": "corner"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version": {
+                "const": "1.1"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pixels"
+            ]
+          }
+        }
+      ]
     }
   }
 }

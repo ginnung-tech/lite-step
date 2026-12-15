@@ -12,7 +12,9 @@
   "arc_part": null,
   "ground_pose": null,
   "line_offset": null,
-  "level_offset": null
+  "level_offset": null,
+  "camera_calibration": null,
+  "image_geometry": null
  },
  "factors": {
   "reprojection": {

@@ -622,7 +622,7 @@ Two contracts in infrastructure `contracts/` fix the shapes, with copies in `too
   beside each solve's result. A type registered in a script and not listed in the contract is refused on the way
   out, and `document.unlisted_types()` names it. To add a type, add it to the contract first (a minor version,
   with a fixture).
-- **`camera-evidence` 1.0** (`tools/factorgraph/cameras.py`) is one `cameras.json` per photo set. Per photo it
+- **`camera-evidence` 1.0** (`tools/factorgraph/cameras.py`) is one `camera-evidence.json` per photo set (the old name `cameras.json` is read for one version, with a warning; `cameras.json` is the published cameras). Per photo it
   holds:
   - `lens`, or `lensMissing` with why;
   - `positions`, each graded `device`, `pin`, `station` or `reading`, with its source, and with `unusedWhy`
@@ -643,7 +643,7 @@ Two contracts in infrastructure `contracts/` fix the shapes, with copies in `too
 
 ```python
 from tools.factorgraph import cameras, document, levels
-doc = cameras.load("survey/cameras.json")
+doc = cameras.load("survey/camera-evidence.json")      # or the folder
 K = cameras.intrinsics(doc, "v12")
 cameras.add(graph, doc, "v12", camera="cam/v12")
 document.write(graph, out / "graph.json", about="round 3")

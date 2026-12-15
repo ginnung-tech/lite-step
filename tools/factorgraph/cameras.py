@@ -1,6 +1,6 @@
-"""What a solve knows of each camera before it looks: contract ``camera-evidence`` 1.0 (``cameras.json``).
+"""What a solve knows of each camera before it looks: contract ``camera-evidence`` 1.0 (``camera-evidence.json``).
 
-    doc = cameras.load(path)                       # refuses a file that breaks the contract
+    doc = cameras.load(path)                       # a file, or a folder holding one; refuses a broken file
     K = cameras.intrinsics(doc, "v12")             # 3 x 3, or None with lensMissing
     added = cameras.add(graph, doc, "v12", camera="cam/v12")
 
@@ -36,8 +36,39 @@ def validate(doc: Any) -> list[str]:
     return schema_lite.errors(SCHEMA, doc)
 
 
+#: the file name since 2026-12-15 (spec "Camera representation and interoperability", where files live):
+#: ``cameras.json`` is the published cameras (contract ``survey``), not the evidence
+FILE = "camera-evidence.json"
+OLD_FILE = "cameras.json"
+
+
+def find(folder: Path) -> Path:
+    """The camera evidence in ``folder``: ``camera-evidence.json``; else, for one version, an old ``cameras.json``
+    that holds camera evidence (``photos``), with a warning. A ``cameras.json`` of published cameras is not it."""
+    folder = Path(folder)
+    new = folder / FILE
+    if new.is_file():
+        return new
+    old = folder / OLD_FILE
+    if old.is_file():
+        try:
+            doc = json.loads(old.read_text(encoding="utf-8"))
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and "photos" in doc:
+            import warnings
+            warnings.warn(f"{old}: camera evidence under its old name; rename it {FILE} (the old name is read until "
+                          "camera-evidence 1.1)", FutureWarning, stacklevel=2)
+            return old
+    raise FileNotFoundError(f"no {FILE} in {folder}" + (f" ({OLD_FILE} there holds published cameras, not evidence)"
+                                                          if old.is_file() else ""))
+
+
 def load(path: Path) -> dict:
-    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    path = Path(path)
+    if path.is_dir():
+        path = find(path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
     errs = validate(doc)
     if errs:
         raise ValueError(f"{path}: not a camera-evidence 1.0 file:\n  " + "\n  ".join(errs[:20]))
