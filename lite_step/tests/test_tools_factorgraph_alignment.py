@@ -371,3 +371,32 @@ def test_the_report_takes_solutions_only_from_its_own_folders(tmp_path, monkeypa
     monkeypatch.chdir(sub)
     assert report.main([str(src), "--out", str(tmp_path / "q.html"), "--solutions", str(other)]) == 2
     other.unlink()
+
+
+def _stretch(path) -> tuple[float, float, list]:
+    """The set a path leaves: the samples within the profile's 95 % of its best, as their centres' spread along the
+    view (m), and how far the nearest of them is from the true camera (at the origin)."""
+    best = path.samples[path.best]["cost"]
+    near = [s for s in path.samples if s["cost"] - best <= A.PROFILE_95]
+    y = [s["centreM"][1] for s in near]
+    miss = min(float(np.linalg.norm(s["centreM"])) for s in near)
+    return max(y) - min(y), miss, near
+
+
+def test_evidence_added_one_piece_at_a_time_never_grows_the_set_and_keeps_the_truth():
+    """Test 28: the flat far scene, then the lens rule, a street stretch, and "I stood here": the set never grows and
+    the truth stays inside it."""
+    pts = np.random.default_rng(5).uniform([-20, 400, -8], [20, 400.5, 12], (30, 3))
+    street = G.Factor("street", "place_region", ["cam"], {"shape": "polygon", "provenance": "caption: on 5th Avenue",
+                      "z": [-1.0, 3.0], "outline": [[-6, -40], [6, -40], [6, 40], [-6, 40]]}, 1.0, "the caption")
+    stood = G.Factor("stood", "place_region", ["cam"], {"shape": "sphere", "centre": [0.5, 1.0, 0.0], "radius": 2.0,
+                     "provenance": "the person in Datum"}, 0.5, "I stood here")
+    steps = [[], [], [street], [street, stood]]
+    sizes = []
+    for k, extra in enumerate(steps):
+        g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=2.0, prior_sigma=None if k == 0 else 30.0, extra=extra)
+        size, miss, near = _stretch(A.focal_path(g, "cam", size=40.0))
+        assert miss < 2.0, (k, miss)                  # the truth stays inside
+        sizes.append(size)
+    assert all(b <= a + 1e-6 for a, b in zip(sizes, sizes[1:])), sizes
+    assert sizes[2] < sizes[1] / 4 and sizes[3] < 6.0, sizes
