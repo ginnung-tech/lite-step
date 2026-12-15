@@ -398,6 +398,23 @@ Hidden elements are not listed; a frame shows only what it sees.
   is the one-ball case: `parts.sphere(centre, radius)` and `parts.add_one_ball(graph, part)`; there is no sphere
   type. A seed: `parts.cone_from_points(K, limb pixels)` per photo, then `parts.ball_seed(cones, cameras)`.
 
+**When the focal length or the place is unsure: solve for the set, not one camera.** A photo whose EXIF may be
+cropped, a far or flat view, a caption naming two decks: put what is unsure in the graph and let
+`tools/factorgraph/alignment.py` solve it.
+
+- Name the calibration in a `focal_prior` (the lens rule's focal length and sigma) instead of fixing its K.
+- Make each placing alternative a `place_region` under a `choice`'s value (`when`), with an `elsewhere` value.
+- Then `out = alignment.align(graph, round=..., solve_version=...)`:
+  - Each camera comes back with a status:
+    - `converged-point`: one camera.
+    - `converged-set`: a path along the focal length, or several hypotheses.
+    - `inconsistent`: some evidence is wrong; its `conflicts` name it.
+    - `non-converged`: a limit was hit; its `limit` names it.
+  - Each candidate's `priorSensitivity` says what decided it.
+- Present the set as a set: a path is drawn as focal length against distance, never as one point.
+- Write `alignment.add_to_result(result, out, names=...)` (factortest-result 1.2).
+- Append `out.records` with `solution.append_hypotheses(survey/hypotheses.json, ...)`.
+
 **A curved body: what you owe, and a recipe.** How you get there is yours. Three things are not:
 
 - **The outputs**: `output.py` (it compiles; each part an element of its own, named), the solved cameras and
