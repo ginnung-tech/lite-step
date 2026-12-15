@@ -1,0 +1,14 @@
+{
+ "camera_no_focal.json": "#",
+ "camera_ortho_no_scale.json": "#",
+ "camera_brown_four_coeffs.json": "#",
+ "camera_kb_on_pinhole.json": "#",
+ "camera_rotate_45.json": "#",
+ "camera_source_frame_no_id.json": "#",
+ "camera_pixel_centre_key.json": "#",
+ "camera_zero_focal.json": "#",
+ "camera_version_11.json": "#",
+ "camera_R_2x3.json": "#",
+ "golden_both_effective.json": "golden",
+ "golden_point_without_inpicture.json": "golden"
+}

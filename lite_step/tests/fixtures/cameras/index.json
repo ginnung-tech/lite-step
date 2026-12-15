@@ -1,0 +1,20 @@
+{
+ "golden_pinhole.json": "golden",
+ "golden_pinhole-brown.json": "golden",
+ "golden_crop-centred.json": "golden",
+ "golden_crop-offcentre.json": "golden",
+ "golden_resize.json": "golden",
+ "golden_rotate-90.json": "golden",
+ "golden_mirror.json": "golden",
+ "golden_warp.json": "golden",
+ "golden_masked.json": "golden",
+ "golden_orthographic.json": "golden",
+ "golden_fisheye-equidistant.json": "golden",
+ "golden_fisheye-equisolid.json": "golden",
+ "golden_fisheye-stereographic.json": "golden",
+ "golden_fisheye-orthographic.json": "golden",
+ "golden_equirectangular.json": "golden",
+ "golden_viewer-frame.json": "golden",
+ "golden_colmap.json": "golden",
+ "camera_pinhole.json": "#"
+}
