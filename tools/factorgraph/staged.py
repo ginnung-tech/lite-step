@@ -25,6 +25,7 @@ that is not loaded is refused, loudly.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import date as Date
 from pathlib import Path
@@ -330,6 +331,42 @@ def _place_region_fn(f):
     return G.numeric_factor(lambda vals: np.array([region_distance(m, vals[0][1])]), ("camera_pose",))
 
 
+#: how specific a region's shape is, most first: of regions from one source, the most specific is used
+SPECIFIC = {"sphere": 0, "polygon": 1, "z_band": 2, "surface": 3}
+
+
+def _region_size(m: dict) -> float:
+    if m["shape"] == "sphere":
+        return float(m["radius"])
+    if m["shape"] == "polygon":
+        o = np.asarray(m["outline"], float)
+        area = 0.5 * abs(float(np.dot(o[:, 0], np.roll(o[:, 1], -1)) - np.dot(o[:, 1], np.roll(o[:, 0], -1))))
+        return area * float(m["z"][1] - m["z"][0])
+    if m["shape"] == "z_band":
+        return float(m["z"][1] - m["z"][0])
+    return float(m["band"][1] - m["band"][0]) if "band" in m else math.inf
+
+
+def combine_regions(factors) -> dict:
+    """Regions on one camera from the same source say one thing once (spec "Combining evidence"): the most specific
+    is kept (shape, then size, then sigma), the rest are dropped into it. Only regions from independent sources
+    multiply. Excluded volumes say where the camera is not; they are never combined."""
+    groups: dict = {}
+    for f in factors:
+        m = f.measurement
+        if m["shape"] == "excluded":
+            continue
+        groups.setdefault((tuple(f.nodes), f.frame, m["provenance"]), []).append(f)
+    gone = {}
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        best = min(same, key=lambda f: (SPECIFIC[f.measurement["shape"]], _region_size(f.measurement),
+                                        float(np.max(f.sigma)), f.id))
+        gone.update({f.id: best.id for f in same if f is not best})
+    return gone
+
+
 # -- line_of_sight -----------------------------------------------------------------------------------------------
 
 def _deepest(item: Item, layer: Standing, c, p, s) -> float:
@@ -430,7 +467,7 @@ def _stated_pose_sigma(f):
 def register() -> None:
     """Add the staged alignment's types to the factor graph (safe to call again)."""
     G.register_node_type("source_frame", 7)
-    G.register_factor_type("place_region", _place_region_fn, 1, default_kind="prior")
+    G.register_factor_type("place_region", _place_region_fn, 1, default_kind="prior", combine=combine_regions)
     G.register_factor_type("line_of_sight", _line_of_sight_fn, lambda f: len(f.nodes) - 1, default_kind="prior")
     G.register_factor_type("rotation_prior", _rotation_prior_fn,
                            lambda f: sum(a in f.measurement for a in ANGLES), default_kind="prior")

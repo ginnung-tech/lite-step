@@ -340,3 +340,31 @@ def test_camera_evidence_1_1_adds_its_direction_as_a_rotation_prior():
 
 def test_every_registered_type_is_in_the_contract():
     assert DOC.unlisted_types() == {"nodes": [], "factors": []}
+
+
+# -- combining placing evidence by its provenance -----------------------------------------------------------------
+
+def _caption_and_map(provenance_map: str):
+    """Test 7: a caption naming a deck (a z band of the deck's storey) and the deck's map polygon."""
+    g = G.Graph()
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": _look(0.0).tolist(), "c": [3.0, 3.0, 255.0]}))
+    g.add_factor(G.Factor("dir", "rotation_prior", ["cam"], {"heading": 0.0, "pitch": 0.0, "roll": 0.0},
+                          [0.5, 0.5, 0.5], "test", kind="prior"))
+    g.add_factor(G.Factor("caption", "place_region", ["cam"], {"shape": "z_band", "provenance": "caption: Top of the Rock",
+                          "z": [250.0, 262.0]}, 2.0, "the caption"))
+    g.add_factor(G.Factor("deck", "place_region", ["cam"], {"shape": "polygon", "provenance": provenance_map,
+                          "z": [258.0, 262.0], "outline": [[0, 0], [6, 0], [6, 6], [0, 6]]}, 2.0, "the deck's map polygon"))
+    return g
+
+
+def test_regions_from_one_source_count_once_the_most_specific_kept():
+    """Test 7: the caption and the deck it names are one piece of evidence: only the polygon holds, and the solve's
+    rows say what it was combined into. From independent sources both hold."""
+    one = _caption_and_map("caption: Top of the Rock")
+    assert [f.id for f in G.active_factors(one) if f.type == "place_region"] == ["deck"]
+    sol = G.solve(one, marquardt=True)
+    rows = {r["id"]: r for r in sol.residuals}
+    assert rows["caption"]["enabled"] is False and rows["caption"]["combinedInto"] == "deck"
+    two = _caption_and_map("map: OpenStreetMap way 123")
+    assert sorted(f.id for f in G.active_factors(two) if f.type == "place_region") == ["caption", "deck"]
+    assert staged.combine_regions([f for f in two.factors if f.type == "place_region"]) == {}
