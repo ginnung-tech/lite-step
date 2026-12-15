@@ -1029,7 +1029,8 @@ def edge_distance(img: np.ndarray, frame, cam, *, edges: str = "snapped", trace_
 
     ``snapped``: the photo's edge found along the silhouette of every element the camera sees, as one smooth path
     (``outline.measure``, the ``outline`` command, points 2 px apart); a point's distance is its offset. The smooth
-    path holds back from a far edge (a model 9 px off reads about 2 px), so the tolerance is tight. ``traced``: the
+    path may jump where the outline turns, so a side moved whole reads its move (a pan of 8 px reads 8.5 px;
+    lite-step#257); along one straight edge it still leans about 1.5 px toward the model. ``traced``: the
     trace's outline points (``EDGE_KINDS``); a point's distance is to the nearest boundary between the model's pixels
     and the rest. Returns ``{edges, points, medianPx, p90Px, worstDirectionPx, directions}``; the gate reads ``worstDirectionPx``; ``points`` 0 when nothing was measured."""
     import cv2

@@ -295,12 +295,35 @@ def evidence_profiles(image, points, normals, band: float = 20.0, step: float = 
     return ts, scores
 
 
+#: the outline turns by more than this within ``CORNER_SPAN`` points: a corner, where the offsets along the normals
+#: before and after are different measures and the path may jump (degrees). Over a span, because an outline's
+#: normals are smoothed and turn a corner over several points.
+CORNER_DEG = 45.0
+CORNER_SPAN = 3
+#: a pixel of jump at a corner costs this share of ``penalty``: a side moved whole pays its jump in and out once,
+#: a stray edge beside a corner does not pay its way (lite-step#257)
+CORNER_PRICE = 0.25
+
+
+def corners(normals) -> np.ndarray:
+    """Per point, whether the outline turns there: its normal and the one ``CORNER_SPAN`` points back differ by more
+    than ``CORNER_DEG`` (wrapping round: the first points are compared with the last)."""
+    n = np.asarray(normals, dtype=np.float64).reshape(-1, 2)
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    k = min(CORNER_SPAN, max(len(n) - 1, 1))
+    return np.sum(n * np.roll(n, k, axis=0), axis=1) < np.cos(np.radians(CORNER_DEG))
+
+
 def smooth_outline(offsets: np.ndarray, scores: np.ndarray, max_jump_px: float = 0.5, penalty: float = 1.0,
-                   closed: bool = False) -> np.ndarray:
+                   closed: bool = False, breaks=None) -> np.ndarray:
     """The one path through the points' profiles (one offset per point) with the most evidence, where neighbouring
     points move at most ``max_jump_px`` apart and each pixel of change costs ``penalty``: the outline as one
     smooth curve, not each point's own strongest edge (Viterbi). For a closed outline the path is solved twice,
-    the second time starting where the first one ended, so the seam has no say."""
+    the second time starting where the first one ended, so the seam has no say. ``breaks`` (per point, ``corners``):
+    where the outline turns, the offsets before and after are measured along different normals, so the path may jump
+    there by any amount, each pixel at ``CORNER_PRICE`` of the ``penalty`` (lite-step#257: across a corner the smoothness held a
+    side 8 px off to 1.5 px)."""
+    brk = np.zeros(scores.shape[0], bool) if breaks is None else np.asarray(breaks, bool)
     n, m = scores.shape
     step = float(offsets[1] - offsets[0]) if m > 1 else 1.0
     jump = max(1, int(round(max_jump_px / step)))
@@ -308,6 +331,11 @@ def smooth_outline(offsets: np.ndarray, scores: np.ndarray, max_jump_px: float =
         acc = scores[order[0]].astype(np.float64).copy()
         back = np.zeros((len(order), m), np.int32)
         for t in range(1, len(order)):
+            if brk[order[t]]:               # a corner: any jump, each pixel of it at the same price
+                cost = acc[None, :] - CORNER_PRICE * penalty * step * np.abs(np.arange(m)[:, None] - np.arange(m)[None, :])
+                back[t] = np.argmax(cost, axis=1)
+                acc = cost.max(axis=1) + scores[order[t]]
+                continue
             prev = np.full(m, -np.inf)
             arg = np.zeros(m, np.int32)
             for d in range(-jump, jump + 1):
@@ -379,7 +407,7 @@ def run(image: str | Path, out: str | Path | None = None, predict: str | Path | 
         if len(pts) != len(nrm) or len(pts) < 2:
             raise ValueError("--predict needs as many normals as points, at least 2")
         ts, scores = evidence_profiles(img, pts, nrm, band=band, window=window, maps=em, features=feature_stack(img))
-        path = smooth_outline(ts, scores, closed=bool(pr.get("closed")))
+        path = smooth_outline(ts, scores, closed=bool(pr.get("closed")), breaks=corners(pr["normals"]))
         per_map = search(em, pts, nrm, band=band)
         rows = []
         for i, (p, off) in enumerate(zip(pts, path)):

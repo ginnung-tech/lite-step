@@ -176,7 +176,7 @@ def measure(photo: np.ndarray, element: np.ndarray, depth: np.ndarray, cam: Pers
     for k, st in enumerate(stretches):
         pts, nrm = st["points"], st["normals"]
         ts, scores = edges.evidence_profiles(photo, pts.tolist(), nrm.tolist(), band=band, window=window, maps=maps, features=feats)
-        path = edges.smooth_outline(ts, scores, closed=st["closed"])
+        path = edges.smooth_outline(ts, scores, closed=st["closed"], breaks=edges.corners(nrm))
         found = pts + path[:, None] * nrm
         world = lift(cam, found, st["rimDepth"])
         for i in range(len(pts)):
