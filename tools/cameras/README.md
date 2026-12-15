@@ -13,6 +13,8 @@ cam.effective_pinhole()             # (K, R, centre), or why no plain pinhole ho
 
 - Projections: pinhole (Brown-Conrady), orthographic, four fisheyes (Kannala-Brandt on the equidistant one), equirectangular.
 - Image operations, sensor to working picture: crop, resize, quarter turns, mirror, warp, and a mask.
+- `exif.readings`: every reading a picture's EXIF allows (a crop and a resize are two candidates), with the lens rules' focal lengths and the orientation as image operations.
+- `bcf.read` / `bcf.write`: BCF viewpoints; what BCF cannot hold (an off-centre principal point, a mask, the uncertainty) is listed as lost, and a viewpoint we exported carries a GUID from its `solutionRef`, so `bcf.is_our_export` refuses it as new evidence.
 - `colmap.read_text` / `colmap.write_text`: COLMAP's text model. COLMAP's pixel convention is ours, so pixels pass unchanged; a camera COLMAP cannot hold is refused with the reason, and what it loses (a mask) is listed.
 - OpenCV pixels (centres at integers) enter through `from_opencv_pixels` (+0.5), at the edge, never inside the solver.
 
