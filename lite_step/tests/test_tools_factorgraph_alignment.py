@@ -1,9 +1,10 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1, 2, 20, 23, 27, 29, 31)."""
+alignment", tests 1, 2, 4, 5, 6, 20, 23, 25, 27, 29, 31)."""
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -178,13 +179,13 @@ def standing_layers():
 def test_a_dormant_hypothesis_comes_back_with_its_id_and_its_history(standing_layers, tmp_path):
     """Test 29: line of sight through the box turns the lower deck away; marked incomplete, the box only shades,
     and the lower deck's hypothesis is active again under its old id, its dormant record kept."""
-    out1 = A.align(_decks("site"), round="r1", solve_version=1, max_iterations=30)
+    out1 = A.align(_decks("site"), round="r1", solve_version=1)
     by = {h.assignment["choice/place"]: h for h in out1.hypotheses}
     assert by["upper"].status == "active" and by["lower"].status == "dormant"
     assert "below 1/1000" in by["lower"].reason
     f = tmp_path / "hypotheses.json"
     SOL.append_hypotheses(f, out1.records)
-    out2 = A.align(_decks("site-box-incomplete"), round="r2", solve_version=2, max_iterations=30,
+    out2 = A.align(_decks("site-box-incomplete"), round="r2", solve_version=2,
                    previous=json.loads(f.read_text())["records"])
     SOL.append_hypotheses(f, out2.records)
     recs = json.loads(f.read_text())["records"]
@@ -259,6 +260,122 @@ def test_two_readings_that_predict_the_same_camera_are_merged():
     rec = {r["id"]: r for r in out.records}
     assert rec[merged.id]["into"] == act.id and SOL.validate({"version": "1.1", "records": out.records},
                                                              "hypotheses") == []
+
+
+def _crop_and_sibling():
+    """One lens (truth 1000 px, EXIF 1080) shared by a full-frame picture v0 and a picture v1 that is its centred
+    crop to half the size, taken from elsewhere. v1 is read two ways: a crop through the shared lens, or a picture of
+    its own through a longer lens (its EXIF read as 2000 px, with the 35mm-equivalent rule's width)."""
+    pts = _deep()
+    g = G.Graph()
+    body = {"id": "body", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+            "distortion": {"model": "none", "coeffs": []}, "focalPx": [1080.0, 1080.0]}
+    long = {"id": "long", "projection": "pinhole", "sensorPx": [800, 600], "principalPx": [400.0, 300.0],
+            "distortion": {"model": "none", "coeffs": []}, "focalPx": [2000.0, 2000.0]}
+    g.camera_models["cal/body"] = ("camera_calibration", ["EXIF"], body)
+    g.camera_models["cal/long"] = ("camera_calibration", ["EXIF read as a longer lens"], long)
+    g.camera_models["geo/full"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    g.camera_models["geo/crop"] = ("image_geometry", ["centred crop"], {
+        "ops": [{"op": "crop", "originPx": [400, 300], "sizePx": [800, 600]}], "sizePx": [800, 600]})
+    g.camera_models["geo/own"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [800, 600]})
+    g.choices["choice/reading"] = (["EXIF"], {"kind": "interpretation", "per": "v1", "values": [
+        {"id": "cropped", "prior": 0.5}, {"id": "longer-lens", "prior": 0.5}]})
+    truth = {"v0": (_look(0.0), np.array([0.0, 0.0, 0.0])), "v1": (_look(4.0), np.array([3.0, -2.0, 0.5]))}
+    K_true = {"v0": [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]],
+              "v1": [[1000.0, 0, 400.0], [0, 1000.0, 300.0], [0, 0, 1]]}
+    for cam, (R, c) in truth.items():
+        g.add_node(G.Node(cam, "camera_pose", ["start"], {"R": R.tolist(), "c": (c + [0.2, -0.3, 0.1]).tolist()}))
+    for i, p in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], p.tolist(), 1e-3, "test"))
+        for cam, (R, c) in truth.items():
+            uv, _ = G.project(K_true[cam], R, c, p)
+            if cam == "v0":
+                g.add_factor(G.Factor(f"r{i}/v0", "reprojection", ["v0", f"p{i}"], uv.tolist(), 0.5, "test",
+                                      K=[[1080.0, 0, 800.0], [0, 1080.0, 600.0], [0, 0, 1]],
+                                      camera={"calibration": "cal/body", "imageGeometry": "geo/full"}))
+                continue
+            if not (0 < uv[0] < 800 and 0 < uv[1] < 600):
+                continue
+            g.add_factor(G.Factor(f"r{i}/v1", "reprojection", ["v1", f"p{i}"], uv.tolist(), 0.5, "test",
+                                  K=[[1080.0, 0, 400.0], [0, 1080.0, 300.0], [0, 0, 1]],
+                                  camera={"calibration": "cal/body", "imageGeometry": "geo/crop"},
+                                  when={"choice/reading": "cropped"}))
+            g.add_factor(G.Factor(f"r{i}/v1-long", "reprojection", ["v1", f"p{i}"], uv.tolist(), 0.5, "test",
+                                  K=[[2000.0, 0, 400.0], [0, 2000.0, 300.0], [0, 0, 1]],
+                                  camera={"calibration": "cal/long", "imageGeometry": "geo/own"},
+                                  when={"choice/reading": "longer-lens"}))
+    g.add_factor(G.Factor("lens/body", "focal_prior", ["cal/body"], 1080.0, 100.0, "EXIF, the spec-sheet rule"))
+    g.add_factor(G.Factor("lens/long", "focal_prior", ["cal/long"], 2000.0, 1000.0, "EXIF, the 35mm-equivalent rule",
+                          when={"choice/reading": "longer-lens"}))
+    return g
+
+
+def test_a_centred_crop_read_two_ways_gives_one_focal_length_and_leaves_its_siblings_lens_alone():
+    """Test 5: the crop through the shared lens and the longer lens give v1 the same effective focal length (and
+    come out as one hypothesis); the longer-lens reading leaves the shared lens where the sibling alone puts it."""
+    g = _crop_and_sibling()
+    hs = A.solve_hypotheses(g)
+    by = {h.assignment["choice/reading"]: h for h in hs}
+    f_crop = float(by["cropped"].solution.estimates["cal/body"]["v"][0])
+    f_long = float(by["longer-lens"].solution.estimates["cal/long"]["v"][0])
+    assert f_crop == pytest.approx(1000.0, rel=2e-3) and f_long == pytest.approx(f_crop, rel=2e-3)
+    assert sorted(h.status for h in hs) == ["active", "merged"]
+    # the sibling's lens, under the longer-lens reading, is where v0 alone puts it
+    alone = copy.deepcopy(g)
+    alone.factors = [f for f in alone.factors if "v1" not in f.nodes and f.id != "lens/long"]
+    alone.choices = {}
+    f_alone = float(G.solve(alone).estimates["cal/body"]["v"][0])
+    assert float(by["longer-lens"].solution.estimates["cal/body"]["v"][0]) == pytest.approx(f_alone, rel=1e-6)
+    # and the two readings put v1 at one place
+    c = [by[k].solution.estimates["v1"]["c"] for k in ("cropped", "longer-lens")]
+    assert np.linalg.norm(c[0] - c[1]) < 0.05 and np.linalg.norm(c[0] - [3.0, -2.0, 0.5]) < 0.1
+
+
+def test_a_symmetric_building_keeps_both_poses_as_candidates_each_with_its_own_evidence():
+    """Test 6: a box with a half-turn symmetry about its vertical axis, seen from the south. Its corners read the
+    other way round (each corner as the one opposite it) fit as well, from the north, at the same focal length: two
+    candidates of equal weight, neither merged nor turned away, each naming its own reprojections."""
+    centre = np.array([0.0, 40.0, 0.0])
+    box = np.array([[x, y, z] for x in (-6.0, 6.0) for y in (-4.0, 4.0) for z in (0.0, 9.0)]
+                   + [[x, y, 4.5] for x in (-6.0, 6.0) for y in (-1.5, 1.5)])
+    turn = lambda q: centre + np.array([-q[0], -q[1], q[2]])          # noqa: E731  the half turn about the axis
+    pts = centre + box
+    partner = [int(np.argmin(np.linalg.norm(pts - turn(q - centre), axis=1))) for q in pts]
+    R, c = _look(0.0, 8.0), np.array([2.0, 0.0, 1.6])
+    K = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
+    g = G.Graph()
+    g.camera_models["cal/lens"] = ("camera_calibration", ["EXIF"], {
+        "id": "lens", "projection": "pinhole", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+        "distortion": {"model": "none", "coeffs": []}, "focalPx": [1000.0, 1000.0]})
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [1600, 1200]})
+    g.choices["choice/which-way"] = (["the corners' labels"], {"kind": "correspondence", "per": "cam", "values": [
+        {"id": "as-labelled", "prior": 0.5}, {"id": "turned", "prior": 0.5}]})
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": R.tolist(), "c": (c + [0.5, 1.0, 0.2]).tolist()}))
+    for i, q in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": q.tolist()}))
+        g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], q.tolist(), 1e-3, "test"))
+    for i, q in enumerate(pts):
+        uv, _ = G.project(K, R, c, q)
+        for way, j in (("as-labelled", i), ("turned", partner[i])):
+            g.add_factor(G.Factor(f"r{i}/{way}", "reprojection", ["cam", f"p{j}"], uv.tolist(), 0.5, "test", K=K,
+                                  camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"},
+                                  when={"choice/which-way": way}))
+    # one start, south of the box: the turned reading's solve walks round to the north by itself
+    hs = A.solve_hypotheses(g)
+    by = {h.assignment["choice/which-way"]: h for h in hs}
+    assert by["as-labelled"].solution.estimates["cam"]["c"] == pytest.approx(c.tolist(), abs=1e-3)
+    turned = by["turned"].solution.estimates["cam"]
+    assert turned["c"] == pytest.approx(turn(c - centre).tolist(), abs=1e-3)
+    assert by["turned"].solution.cost == pytest.approx(by["as-labelled"].solution.cost, abs=1e-6)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    sol = out.solutions["cam"]
+    assert SOL.validate(sol) == [] and sol["status"] == "converged-set"
+    assert [c_["weight"] for c_ in sol["candidates"]] == pytest.approx([0.5, 0.5], abs=1e-6)
+    kept = [set(c_["evidence"]["kept"]) for c_ in sol["candidates"]]
+    assert kept[0].isdisjoint(kept[1]) and all(len(k) >= len(pts) for k in kept)
+    centres = sorted(tuple(np.round(c_["pose"]["centreM"], 2)) for c_ in sol["candidates"])
+    assert centres == sorted([tuple(np.round(c, 2)), tuple(np.round(turn(c - centre), 2))])
 
 
 def test_hypothesis_ids_hold_across_recomputation_and_reordering():
@@ -400,3 +517,102 @@ def test_evidence_added_one_piece_at_a_time_never_grows_the_set_and_keeps_the_tr
         sizes.append(size)
     assert all(b <= a + 1e-6 for a, b in zip(sizes, sizes[1:])), sizes
     assert sizes[2] < sizes[1] / 4 and sizes[3] < 6.0, sizes
+
+
+# -- the scale of a relative frame (test 25, and test 4's relative frame) -------------------------------------------
+
+def _relative(*, length: bool, centres=((0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (8.0, 1.0, 0.0)), start_scale=1.3):
+    """Photos with no project: tie points seen by three cameras, the first camera's pose fixed by a gauge, and at
+    most one stated length. Every start is the truth scaled by ``start_scale`` (a relative start is in no unit)."""
+    rng = np.random.default_rng(7)
+    pts = rng.uniform([-6, 25, -3], [14, 45, 6], (24, 3))
+    K = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
+    g = G.Graph()
+    for i, c in enumerate(centres):
+        R, c = _look(0.0), np.asarray(c, float)
+        g.add_node(G.Node(f"v{i}", "camera_pose", ["start"], {"R": R.tolist(), "c": (start_scale * c).tolist()}))
+        for j, p in enumerate(pts):
+            if i == 0:
+                g.add_node(G.Node(f"t{j}", "tie_point", ["start"], {"p": (start_scale * p).tolist()}))
+            uv, _ = G.project(K, R, c, p)
+            g.add_factor(G.Factor(f"r{i}-{j}", "reprojection", [f"v{i}", f"t{j}"], uv.tolist(), 0.5, "test", K=K))
+    g.add_factor(G.Factor("gauge/v0", "gauge_prior", ["v0"], {"R": _look(0.0).tolist(), "c": [0.0, 0.0, 0.0]}, 1e-6,
+                          "gauge: the first photo's pose"))
+    if length:
+        g.add_factor(G.Factor("tape", "length", ["t0", "t1"], float(np.linalg.norm(pts[0] - pts[1])), 1e-3,
+                              "a tape between two marks"))
+    return g, np.asarray(centres, float)
+
+
+def test_a_stated_length_puts_a_relative_frame_in_metres():
+    g, truth = _relative(length=True)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    sol = out.solutions["v2"]
+    assert SOL.validate(sol) == [] and sol["version"] == "1.2"
+    assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "relative"}
+    assert sol["camera"]["pose"]["centreM"] == pytest.approx(truth[2].tolist(), abs=1e-3)
+
+
+def test_removing_the_only_length_makes_the_scale_unobservable_and_publishes_no_metres():
+    """Test 25: the same photos without their one stated length. The scale says unobservable and names the baseline
+    that is the unit; the cameras are where the truth is in those units, not in metres."""
+    g, truth = _relative(length=False)
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    unit = float(np.linalg.norm(truth[1] - truth[0]))
+    for cam, i in (("v1", 1), ("v2", 2)):
+        sol = out.solutions[cam]
+        assert SOL.validate(sol) == []
+        assert sol["scale"]["kind"] == "unobservable" and sol["scale"]["baseline"] == ["v0", "v1"]
+        assert "length" in sol["scale"]["why"]
+        assert {sol["camera"]["pose"]["frame"]["kind"]} | {c["pose"]["frame"]["kind"] for c in sol["candidates"]} \
+            == {"relative"}
+        assert sol["camera"]["pose"]["centreM"] == pytest.approx((truth[i] / unit).tolist(), abs=1e-4)
+        assert sol["status"] == "converged-point"       # in baseline units nothing is free
+    assert not any(f.type == "scale_gauge" for f in g.factors)     # the caller's graph is not changed
+    # the same solution claiming metres for an unobservable scale is refused by the reader
+    bad = copy.deepcopy(out.solutions["v2"])
+    for pose in (bad["camera"]["pose"], *(c["pose"] for c in bad["candidates"])):
+        pose["frame"] = {"kind": "project"}
+    assert any("relative frame" in e for e in SOL.validate(bad))
+
+
+def test_photos_with_no_project_are_placed_in_one_later_through_one_similarity_from_marked_corners():
+    """Test 4: solved with no project and no length, the photos are in the relative frame with the scale free. A
+    project made later, with 4 model corners marked, places the same solve through one similarity: the cameras land
+    where they are in the project, in metres, and no evidence changes. Without the marks it is unsolved."""
+    g, truth = _relative(length=False)
+    before = g.evidence_hash()
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    assert out.solutions["v2"]["scale"]["kind"] == "unobservable"
+    pts = {n: np.asarray(node.value["p"], float) / 1.3 for n, node in g.nodes.items() if node.type == "tie_point"}
+    a = math.radians(30.0)
+    Rp = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
+    tp = np.array([100.0, 200.0, 5.0])
+    to_project = lambda q: Rp @ q + tp                                   # noqa: E731  the level's model frame
+    marks = {n: to_project(pts[n]).tolist() for n in ("t0", "t5", "t11", "t17")}
+    reg = A.register(out, marks)
+    assert reg.why is None and reg.similarity["rmsM"] < 1e-3
+    assert reg.similarity["scale"] == pytest.approx(np.linalg.norm(truth[1] - truth[0]), rel=1e-4)
+    for cam, i in (("v0", 0), ("v1", 1), ("v2", 2)):
+        sol = reg.solutions[cam]
+        assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "project"}
+        assert sol["camera"]["pose"]["centreM"] == pytest.approx(to_project(truth[i]).tolist(), abs=1e-3)
+        assert np.asarray(sol["camera"]["pose"]["R"]) == pytest.approx(Rp @ _look(0.0), abs=1e-6)
+    assert g.evidence_hash() == before                                   # no evidence changed
+    assert out.solutions["v2"]["scale"]["kind"] == "unobservable"        # nor the relative solve itself
+    none = A.register(out, {})
+    assert none.similarity is None and "mark at least 3" in none.why and none.solutions == {}
+    two = A.register(out, {n: marks[n] for n in ("t0", "t5")})
+    assert two.similarity is None and "3 not in a line" in two.why
+
+
+def test_photos_from_one_place_have_no_clear_baseline_and_say_the_depths_are_unobservable():
+    g, _ = _relative(length=False, centres=((0.0, 0.0, 0.0), (0.001, 0.0, 0.0), (0.0, 0.002, 0.0)))
+    graph, scale, frame = A.relative_scale(g)
+    assert frame == "relative" and graph is g
+    assert scale["kind"] == "unobservable" and scale["baseline"] is None and "depths" in scale["why"]
+
+
+def test_a_project_frame_keeps_metres_and_writes_its_scale():
+    sol = A.align(_scene(_deep()), round="r1", solve_version=1, path=False).solutions["cam"]
+    assert sol["scale"] == {"kind": "metres"} and sol["camera"]["pose"]["frame"] == {"kind": "project"}

@@ -12,7 +12,7 @@ from typing import Any
 _ANNOTATIONS = {"$schema", "$id", "title", "description", "$defs"}
 _KNOWN = _ANNOTATIONS | {"$ref", "type", "enum", "const", "required", "additionalProperties", "properties", "items",
                          "minItems", "maxItems", "exclusiveMinimum", "minimum", "maximum", "minLength", "allOf",
-                         "oneOf", "if", "then", "dependentRequired", "minProperties"}
+                         "oneOf", "not", "if", "then", "dependentRequired", "minProperties"}
 
 
 def _is(kind: str, v: Any) -> bool:
@@ -97,6 +97,8 @@ def _combined(schema: dict, doc: Any, root: dict, path: str) -> list[str]:
         n = sum(1 for sub in schema["oneOf"] if not errors(sub, doc, root=root, path=path))
         if n != 1:
             out.append(f"{path}: must match exactly one of {len(schema['oneOf'])} shapes, matches {n}")
+    if "not" in schema and not errors(schema["not"], doc, root=root, path=path):
+        out.append(f"{path}: must not match {schema['not']}")
     return out
 
 

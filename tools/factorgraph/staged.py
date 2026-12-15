@@ -14,6 +14,8 @@ Factor types registered here:
 - ``rotation_prior``: a camera's heading, pitch and roll (XMP GPano's angles of the view axis), in degrees.
 - ``stated_pose``: a camera stated whole in a viewer's frame, through a ``source_frame`` node (7 numbers, as a
   ``run_tie``: ``project = exp(s) R(w) p + t``).
+- ``scale_gauge``: a relative frame's unit, the distance between two cameras' centres (kind ``gauge``); added by
+  ``alignment.relative_scale`` when no evidence states a length.
 
 ``focal_prior`` (a camera calibration's focal length) is solved in ``graph.solve``: a calibration it names is a
 free unknown there, and the reprojections through that calibration follow it.
@@ -61,6 +63,8 @@ class Item:
     use: str | None = None
     #: a planar polygon's fit: z = a x + b y + c
     plane: tuple | None = None
+    #: a solid's bounding box (lo, hi), made on first use (``_box``): a line that misses it is not inside it
+    box: tuple | None = None
 
 
 @dataclass
@@ -369,34 +373,93 @@ def combine_regions(factors) -> dict:
 
 # -- line_of_sight -----------------------------------------------------------------------------------------------
 
+def _inside_many(X, outline) -> np.ndarray:
+    """``inside_polygon`` for many points at once (the same crossing rule)."""
+    o = np.asarray(outline, float)[:, :2]
+    xi, yi = o[:, 0][None, :], o[:, 1][None, :]
+    xj, yj = np.roll(o[:, 0], 1)[None, :], np.roll(o[:, 1], 1)[None, :]
+    x, y = X[:, 0:1], X[:, 1:2]
+    span = (yi > y) != (yj > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cross = x < (xj - xi) * (y - yi) / np.where(yj == yi, np.inf, yj - yi) + xi
+    return (np.count_nonzero(span & cross, axis=1) % 2) == 1
+
+
+def _edge_distance_many(X, outline) -> np.ndarray:
+    o = np.asarray(outline, float)[:, :2]
+    a, ab = o, np.roll(o, -1, axis=0) - o
+    q = X[:, None, :2] - a[None]
+    t = np.clip(np.einsum("nij,ij->ni", q, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-24)[None], 0, 1)
+    return np.min(np.linalg.norm(q - t[..., None] * ab[None], axis=2), axis=1)
+
+
+def depths_in(item: Item, X, layer: Standing) -> np.ndarray:
+    """``depth_in`` for many points at once."""
+    X = np.asarray(X, float).reshape(-1, 3)
+    g = item.geometry
+    if "prism" in g:
+        o, (z0, z1) = g["prism"]["outline"], g["prism"]["z"]
+        inside, e = _inside_many(X, o), _edge_distance_many(X, o)
+        deep = np.minimum(np.minimum(e, X[:, 2] - z0), z1 - X[:, 2]) - item.accuracy
+        return np.where(inside, deep, -e)
+    under = layer.surfaces([g["below"]])[0]
+    a, b, c = under.plane
+    inside = _inside_many(X, under.geometry["polygon"][:, :2])
+    return np.where(inside, a * X[:, 0] + b * X[:, 1] + c - X[:, 2] - item.accuracy, 0.0)
+
+
+#: the refinement of a segment's deepest point: passes, and samples per pass between the best's neighbours
+REFINE_PASSES, REFINE_SAMPLES = 6, 16
+
+
 def _deepest(item: Item, layer: Standing, c, p, s) -> float:
-    """The deepest a segment runs inside a solid: the best of the samples, then refined between its neighbours
-    (inside a convex solid the depth along a line has one peak)."""
-    X = c + s[:, None] * (p - c)
-    d = np.array([depth_in(item, x, layer) for x in X])
+    """The deepest a segment runs inside a solid: the best of the samples, then refined between its neighbours,
+    pass by pass (inside a convex solid the depth along a line has one peak)."""
+    d = depths_in(item, c + s[:, None] * (p - c), layer)
     i = int(np.argmax(d))
-    if d[i] <= -item.accuracy - 1.0:            # far from the solid all along
-        return float(d[i])
+    best = float(d[i])
+    if best <= -item.accuracy - 1.0:            # far from the solid all along
+        return best
     lo, hi = s[max(i - 1, 0)], s[min(i + 1, len(s) - 1)]
-    for _ in range(40):
-        a, b = lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0
-        if depth_in(item, c + a * (p - c), layer) < depth_in(item, c + b * (p - c), layer):
-            lo = a
+    for _ in range(REFINE_PASSES):
+        t = np.linspace(lo, hi, REFINE_SAMPLES)
+        d = depths_in(item, c + t[:, None] * (p - c), layer)
+        i = int(np.argmax(d))
+        best = max(best, float(d[i]))
+        lo, hi = t[max(i - 1, 0)], t[min(i + 1, len(t) - 1)]
+    return best
+
+
+def _box(item: Item, layer: Standing) -> tuple:
+    if item.box is None:
+        g = item.geometry
+        if "prism" in g:
+            o = np.asarray(g["prism"]["outline"], float)[:, :2]
+            z0, z1 = (float(v) for v in g["prism"]["z"])
+            item.box = (np.array([*o.min(0), z0]), np.array([*o.max(0), z1]))
         else:
-            hi = b
-    return max(float(d[i]), depth_in(item, c + 0.5 * (lo + hi) * (p - c), layer))
+            under = layer.surfaces([g["below"]])[0]
+            o = np.asarray(under.geometry["polygon"], float)
+            top = max(surface_height(under, q) for q in o)
+            item.box = (np.array([*o[:, :2].min(0), -np.inf]), np.array([*o[:, :2].max(0), top]))
+    return item.box
 
 
 def sight_depths(layer: Standing, c, points, on: Date | None) -> np.ndarray:
     """Per point: the deepest the line from ``c`` to it runs inside cutting geometry, or (weighed down by
-    ``SHADE_SIGMA_FACTOR``) inside shading geometry. The ends are left out (a point on a wall is not inside it)."""
+    ``SHADE_SIGMA_FACTOR``) inside shading geometry. The ends are left out (a point on a wall is not inside it).
+    A solid whose bounding box the line's box misses is skipped: the line is nowhere inside it."""
     c = np.asarray(c, float)
     s = np.linspace(0.02, 0.98, SIGHT_SAMPLES)
     solids = [it for it in layer.items.values() if it.kind == "solid"]
     out = []
     for p in np.asarray(points, float).reshape(-1, 3):
         worst = 0.0
+        lo, hi = np.minimum(c, p), np.maximum(c, p)
         for it in solids:
+            blo, bhi = _box(it, layer)
+            if np.any(hi < blo) or np.any(lo > bhi):
+                continue
             d = _deepest(it, layer, c, p, s)
             if d > 0:
                 worst = max(worst, d if cuts(it, on) else d / SHADE_SIGMA_FACTOR)
@@ -405,13 +468,36 @@ def sight_depths(layer: Standing, c, points, on: Date | None) -> np.ndarray:
 
 
 def _line_of_sight_fn(f):
+    """Each row reads the camera's centre and its own point only, so its Jacobians are taken row by row: the
+    centre's (its turn gives none) from every row at once, each point's from its own row (``numeric_factor`` would
+    step every point through every row, N squared)."""
     m = f.measurement
     on = _date(m.get("date"), f"factor {f.id}: date")
-    types = ("camera_pose",) + ("vec",) * (len(f.nodes) - 1)
+    step = G.step_of("camera_pose")[3]
+    pstep = G.DEFAULT_STEP
 
-    def err(vals):
-        return sight_depths(standing(m["layer"]), vals[0][1], np.array(vals[1:]), on)
-    return G.numeric_factor(err, types)
+    def fn(vals, with_jac):
+        layer = standing(m["layer"])
+        (R, c), P = vals[0], np.array(vals[1:], float).reshape(-1, 3)
+        e = sight_depths(layer, c, P, on)
+        if not with_jac:
+            return e, None
+        Jc = np.zeros((len(P), 6))
+        R = np.asarray(R, float)
+        for k in range(3):                       # the tangent's move v: the centre moves by R v
+            d = R[:, k] * step
+            Jc[:, 3 + k] = (sight_depths(layer, c + d, P, on) - sight_depths(layer, c - d, P, on)) / (2 * step)
+        Js = [Jc]
+        for i, q in enumerate(P):
+            J = np.zeros((len(P), 3))
+            for k in range(3):
+                d = np.zeros(3)
+                d[k] = pstep
+                J[i, k] = (sight_depths(layer, c, (q + d)[None], on)[0]
+                           - sight_depths(layer, c, (q - d)[None], on)[0]) / (2 * pstep)
+            Js.append(J)
+        return e, Js
+    return fn
 
 
 # -- rotation_prior ----------------------------------------------------------------------------------------------
@@ -464,6 +550,13 @@ def _stated_pose_sigma(f):
     return np.array([rot] * 3 + [pos] * 3)
 
 
+def _scale_gauge_fn(f):
+    def err(vals):
+        (_, a), (_, b) = vals
+        return np.array([float(np.linalg.norm(np.asarray(b, float) - np.asarray(a, float))) - float(f.measurement)])
+    return G.numeric_factor(err, ("camera_pose", "camera_pose"))
+
+
 def register() -> None:
     """Add the staged alignment's types to the factor graph (safe to call again)."""
     G.register_node_type("source_frame", 7)
@@ -472,6 +565,7 @@ def register() -> None:
     G.register_factor_type("rotation_prior", _rotation_prior_fn,
                            lambda f: sum(a in f.measurement for a in ANGLES), default_kind="prior")
     G.register_factor_type("stated_pose", _stated_pose_fn, 6, sigma=_stated_pose_sigma)
+    G.register_factor_type("scale_gauge", _scale_gauge_fn, 1, default_kind="gauge")
 
 
 register()

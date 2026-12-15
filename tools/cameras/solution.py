@@ -1,4 +1,5 @@
-"""What a solve says about a camera, and the hypotheses it holds (contract ``cameras`` 1.1).
+"""What a solve says about a camera, and the hypotheses it holds (contract ``cameras`` 1.2; a 1.1 solution is
+still read).
 
     errs = solution.validate(doc)                # a ``solution``: the schema, then what it cannot see
     errs = solution.validate(doc, "hypotheses")  # ``survey/hypotheses.json``
@@ -65,6 +66,10 @@ def _solution_gaps(doc: dict) -> list[str]:
         weights = [c["weight"] for c in cands]
         if len(cands) > 1 and not any(w is not None and w >= POINT_WEIGHT for w in weights):
             errs.append(f"a converged-point needs one candidate with {POINT_WEIGHT:.0%} of the weight or more")
+    if doc.get("scale", {}).get("kind") == "unobservable":
+        frames = {doc["camera"]["pose"]["frame"]["kind"], *(c["pose"]["frame"]["kind"] for c in doc["candidates"])}
+        if frames != {"relative"}:
+            errs.append("an unobservable scale needs every pose in the relative frame: its distances are no metres")
     return errs
 
 
@@ -75,8 +80,9 @@ def _hypotheses_gaps(doc: dict) -> list[str]:
 
 
 def validate(doc: Any, target: str = "solution") -> list[str]:
-    """Every way ``doc`` breaks ``cameras`` 1.1's ``solution`` or ``hypotheses``: the schema, then what it cannot
-    check (sizes against ``parameters``, a converged point's weight and free directions, ``into``)."""
+    """Every way ``doc`` breaks ``cameras`` 1.2's ``solution`` (or 1.1's) or ``hypotheses``: the schema, then what
+    it cannot check (sizes against ``parameters``, a converged point's weight and free directions, ``into``, an
+    unobservable scale outside the relative frame)."""
     if target not in ("solution", "hypotheses"):
         raise ValueError(f"target {target!r}: solution or hypotheses")
     errs = model.validate(doc, target)

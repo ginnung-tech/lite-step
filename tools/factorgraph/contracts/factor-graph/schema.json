@@ -645,7 +645,8 @@
             "place_region",
             "line_of_sight",
             "rotation_prior",
-            "stated_pose"
+            "stated_pose",
+            "scale_gauge"
           ]
         },
         "nodes": {
@@ -2384,6 +2385,33 @@
                 },
                 "minItems": 2,
                 "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "scale_gauge"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "measurement": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "kind": {
+                "const": "gauge"
               }
             }
           }

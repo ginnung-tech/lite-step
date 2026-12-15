@@ -163,6 +163,34 @@ def test_line_of_sight_cuts_through_verified_geometry_and_shades_through_the_res
     assert staged.sight_depths(box_standing, [0.0, 0.0, 1.0], [[0.0, 10.0, 1.0]], on)[0] == 0.0
 
 
+def test_depths_for_many_points_equal_the_depth_of_each(box_standing):
+    rng = np.random.default_rng(5)
+    for it in (i for i in box_standing.items.values() if i.kind == "solid"):
+        lo, hi = staged._box(it, box_standing)
+        lo = np.where(np.isfinite(lo), lo, hi - 20.0)
+        X = rng.uniform(lo - 3.0, hi + 3.0, (400, 3))
+        many = staged.depths_in(it, X, box_standing)
+        assert many == pytest.approx([staged.depth_in(it, x, box_standing) for x in X], abs=1e-9)
+        assert (many > 0).any()
+
+
+def test_line_of_sight_jacobians_row_by_row_equal_the_full_numeric_ones(box_standing):
+    """The factor steps each point through its own row only; the answer is the full central difference's."""
+    on = staged._date("2026-06-01", "date")
+    f = G.Factor("sight", "line_of_sight", ["cam", "a", "b", "c"], {"layer": "layers/standing.json",
+                 "date": "2026-06-01"}, 0.05, "test")
+    vals = [(_look(3.0), np.array([10.3, 9.6, 1.2])), np.array([10.4, 30.2, 1.1]), np.array([-10.0, 5.2, 5.0]),
+            np.array([0.5, 10.0, 1.0])]
+    e, Js = G.factor_fn(f)(vals, True)
+    full = G.numeric_factor(lambda v: staged.sight_depths(box_standing, v[0][1], np.array(v[1:]), on),
+                            ("camera_pose", "vec", "vec", "vec"))
+    e0, J0 = full(vals, True)
+    assert e == pytest.approx(e0) and e[0] > 0 and e[2] == 0.0
+    for a, b in zip(Js, J0):
+        assert a == pytest.approx(b, abs=1e-6)
+    assert np.abs(Js[0][:, 3:]).max() > 0.1          # the centre's moves count, the camera's turn does not
+
+
 # -- rotation_prior ------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("heading, pitch", [(0.0, 0.0), (90.0, 10.0), (-135.0, -20.0)])
