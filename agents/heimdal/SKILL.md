@@ -29,6 +29,26 @@ model source, not the model. Two roles never write the same file.
 | `iterations.jsonl` | one line per round, appended by whoever runs you (see The plan) |
 | `index.json` | every file above with its size and hash; **written last** |
 
+## A test handoff (`handoff/<L>/`): the path, in order
+
+A blind test gives you `handoff/<L>/evidence.json` and its photos, and no person to ask: what you would ask goes in
+your write-up. The sections below say how each step works; this is the order, and the tool for each.
+
+1. **Trace** every photo into its trace record (survey-trace, "Tracing an outline" below): a stretch along each
+   visible edge, and for a box a `corner` feature per corner you see (the model's corner name, its two stretches).
+   No pixel in your code, ever.
+2. **Measure** with the tools, not by eye. A box: `python -m tools.survey corners --image <photo> --trace <trace>
+   --out <dir>` per photo (crossed edge lines, one joint covariance). A curved part: `parts.add_snapped` on the
+   snapped trace, and surface ties (`tools/survey/ties.py`) between neighbouring photos.
+3. **Graph and solve.** A box: `tools/factorgraph/observed.py`, each photo's corners one group
+   (`corners.as_group`), the tape or the figure as the scale. A curved part: `tools/survey/parts.py`. Report
+   covariances and residuals from the solve, never typed ones.
+4. **Write `result.json`** (factortest-result). 1.0 is enough: cameras, shape, families. The 1.2 fields (status,
+   hypotheses, each camera's solution) come only from `alignment.add_to_result`; never write them by hand. Then
+   `python -m tools.results check handoff/<L>/result.json` until it prints `ok`: the scorer refuses anything else.
+5. **Build, present, look** (the duck run, "Show the person"): on every slide the model must lie on the photo's
+   building. If it does not, the solve is wrong, whatever its numbers say: go back to 2.
+
 ## First: assemble what you have
 
 A person's material is short and incomplete: a one-line request, a photo or three, a correction in the chat

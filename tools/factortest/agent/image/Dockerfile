@@ -38,7 +38,7 @@ COPY --from=datum-tools /out/tools /opt/datum/tools
 COPY datum/engine /opt/datum/engine
 COPY datum/ginnung-datum.x86_64 datum/LICENSE.txt override.cfg /opt/datum/
 COPY godot-wrapper.sh /opt/datum/bin/godot
-COPY entry.sh datum_check.py gate.py netpolicy.json check_result.py factortest_contract.py /opt/harness/
+COPY entry.sh datum_check.py gate.py netpolicy.json check_result.py /opt/harness/
 RUN chmod 755 /opt/datum/ginnung-datum.x86_64 /opt/datum/bin/godot /opt/harness/entry.sh \
     && mkdir -p /opt/datum/engine/.godot/imported \
     && chmod -R a+rX /opt/datum /opt/harness \
