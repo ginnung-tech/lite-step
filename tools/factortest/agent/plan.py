@@ -22,7 +22,7 @@ MANIFEST_VERSION = "1"
 _MODEL_ID = re.compile(r"^[a-z0-9-]+/[A-Za-z0-9._-]+$")
 _HF_ID = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 #: why a run stopped; ``run.py`` names exactly one
-STOP_REASONS = ("finished", "agent error", "budget", "wall clock", "harness error")
+STOP_REASONS = ("finished", "agent error", "budget", "wall clock", "harness error", "model unavailable")
 
 
 class PlanError(ValueError):
