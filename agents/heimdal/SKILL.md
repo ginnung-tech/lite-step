@@ -397,6 +397,11 @@ Hidden elements are not listed; a frame shows only what it sees.
   and place nodes, so the shadow gives north). `parts.add_line` picks the factor from the stretch's kind. A sphere
   is the one-ball case: `parts.sphere(centre, radius)` and `parts.add_one_ball(graph, part)`; there is no sphere
   type. A seed: `parts.cone_from_points(K, limb pixels)` per photo, then `parts.ball_seed(cones, cameras)`.
+  Outlines hold a camera's distance and height round a body that looks the same from every side, never where round
+  it the camera stands (L3's cameras slid 0.76 degrees). Its texture does: `tools/survey/ties.py` matches
+  neighbouring photos (`ties.match`, with the part's mask), screens the matches with the outline fit's cameras
+  (`ties.screen`: what is over 10 px off is another spot) and adds one `surface_tie` per pair (`ties.add_ties`).
+  On L3's truth set ties fit to 0.78 px per axis: 0.8 px is a sigma with that reason.
 
 **When the focal length or the place is unsure: solve for the set, not one camera.** A photo whose EXIF may be
 cropped, a far or flat view, a caption naming two decks: put what is unsure in the graph and let

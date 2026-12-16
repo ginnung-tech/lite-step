@@ -260,6 +260,8 @@ def _rows(f: dict) -> int:
     if f["type"] in fixed:
         return fixed[f["type"]]
     m = f["measurement"]
+    if f["type"] == "surface_tie":           # its "b" is matched pixels, 2 rows each, not a linear "b"
+        return 2 * len(m["a"])
     for key in ("points", "reach", "b"):
         if isinstance(m, dict) and key in m:
             return len(m[key])

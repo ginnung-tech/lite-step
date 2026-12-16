@@ -796,7 +796,8 @@
             "declination_prior",
             "clock_link",
             "latitude_prior",
-            "scan_point"
+            "scan_point",
+            "surface_tie"
           ]
         },
         "nodes": {
@@ -2810,6 +2811,69 @@
               "nodes": {
                 "minItems": 2,
                 "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "surface_tie"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "K"
+            ],
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "a",
+                  "b",
+                  "Kb",
+                  "method"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/px"
+                    },
+                    "minItems": 1
+                  },
+                  "Kb": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "method": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
               }
             }
           }
