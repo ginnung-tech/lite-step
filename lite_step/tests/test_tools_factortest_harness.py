@@ -110,14 +110,16 @@ def test_the_handoff_keeps_the_truth_and_adds_its_row(tmp_path, monkeypatch):
     (d / "tube.glb").write_bytes(b"glb")
     (d / "noise").mkdir()
     monkeypatch.setattr(CLI.RUN, "code_version", lambda: {"commit": "abcdef0123", "dirty": False})
+    monkeypatch.delenv("LITE_STEP_DATUM_PORT", raising=False)
     spec = S.load("L5")
-    kept = CLI.keep_truth(spec, "C1", 4, d, root, handoff=tmp_path / "handoff")
+    kept = CLI.keep_truth(spec, "C1", 4, d, root, handoff=tmp_path / "handoff", tier="T1")
     assert kept == root / "L5-C1-s4"
     assert sorted(p.name for p in (kept / "renders").iterdir()) == ["C1-s4-00.png", "C1-s4-01.png"]
     assert {p.name for p in kept.iterdir()} == {"renders", "cameras.json", "cameras.godot.json", "scene.json",
-                                                "job.json", "tube.glb"}
+                                                "job.json", "tube.glb", "noise.json"}
+    assert json.loads((kept / "noise.json").read_text(encoding="utf-8"))["tier"] == "T1"
     lines = (root / "README.md").read_text(encoding="utf-8").splitlines()
-    i = lines.index("| L5-C1-s4 | `L5.json` | (none) | C1 | 4 | `abcdef0` | Datum, `stage.render` on 8765 |")
+    i = lines.index("| L5-C1-s4 | `L5.json` | (none) | C1 | 4 | `abcdef0` | Datum, `stage.render` on 8765; noise T1 |")
     assert lines[i - 1].startswith("| L1, two blocks") and lines[-1] == "After."
     with pytest.raises(SystemExit, match="never overwritten"):
         CLI.keep_truth(spec, "C1", 4, d, root, handoff=tmp_path / "handoff")
