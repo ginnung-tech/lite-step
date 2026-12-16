@@ -209,3 +209,42 @@ def test_a_general_warp_is_an_effective_projective_camera_whose_split_is_free():
     assert cand["representation"] == "region" and len(cand["free"]) == 4
     assert all(d["range"] is None and max(abs(v) for v in d["vector"][3:6]) < 1e-6 for d in cand["free"])
     assert np.linalg.norm(np.array(sol["camera"]["pose"]["centreM"])) < 0.05
+
+
+def test_reopening_runs_stage3_again_under_the_best_hypothesis_and_records_each_pass():
+    """Spec "Reopening": after the hypotheses are weighed, stage 3 runs again under the best active one, with its own
+    placing evidence; the stages settle when a pass keeps no new unknown (test 21's photo: settled after one)."""
+    from tools.factorgraph import alignment as A
+
+    out = A.align(_corrected(crop=(200.0, 150.0)), round="r1", solve_version=1)
+    assert out.passes[0]["pass"] == 0 and out.passes[0]["kept"] == {"cal/lens": ["principalPoint"]}
+    assert [p["active"] for p in out.passes][-1] == [h.id for h in out.hypotheses if h.status == "active"]
+    assert out.solutions["cam"]["status"] == "converged-point"
+
+
+def test_a_camera_that_has_not_settled_after_three_reopenings_is_non_converged(monkeypatch):
+    """Spec "Reopening": a camera that has not settled after 3 reopenings is non-converged, each pass's unknowns and
+    candidates listed. A stage 3 that keeps another unknown on every pass never settles. Can fail: with no cap the
+    loop would run on, and with no check the camera would keep its converged status."""
+    from tools.factorgraph import alignment as A
+
+    real = S3.run
+    calls = []
+
+    def growing(graph, **kw):
+        g, tests = real(graph, **kw)
+        if kw.get("assignment"):
+            calls.append(1)
+            flip = ["principalPoint", "aspect"] if len(calls) % 2 else ["principalPoint", "distortion"]
+            tests = {"cal/lens": {"kept": flip, "tested": [], "asked": 0.0}}
+        return g, tests
+
+    monkeypatch.setattr(S3, "run", growing)
+    out = A.align(_corrected(crop=(200.0, 150.0)), round="r1", solve_version=1)
+    assert len(calls) == A.REOPEN_CAP
+    assert len(out.passes) == A.REOPEN_CAP + 1
+    sol = out.solutions["cam"]
+    assert sol["status"] == "non-converged"
+    assert sol["stoppedAt"]["stage"] == 3 and "3 reopenings without settling" in sol["stoppedAt"]["why"]
+    assert sol["limit"]["kind"] == "reopenings"
+    assert "pass 3 kept" in sol["stoppedAt"]["why"]
