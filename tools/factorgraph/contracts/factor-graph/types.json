@@ -19,7 +19,8 @@
   "source_frame": null,
   "latitude": null,
   "declination": null,
-  "hour_angle": null
+  "hour_angle": null,
+  "scan_pose": null
  },
  "factors": {
   "reprojection": {
@@ -341,6 +342,13 @@
     "latitude"
    ],
    "K": false
+  },
+  "scan_point": {
+   "nodes": [
+    "scan_pose",
+    "point"
+   ],
+   "K": false
   }
  },
  "pointTypes": [
@@ -356,7 +364,8 @@
    "source_frame",
    "latitude",
    "declination",
-   "hour_angle"
+   "hour_angle",
+   "scan_pose"
   ],
   "factors": [
    "focal_prior",
@@ -371,7 +380,8 @@
    "geo_latitude",
    "declination_prior",
    "clock_link",
-   "latitude_prior"
+   "latitude_prior",
+   "scan_point"
   ],
   "fields": [
    "camera",

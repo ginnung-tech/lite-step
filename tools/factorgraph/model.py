@@ -9,6 +9,8 @@ The evidence is what a person on site would hand over, as one JSON file (``evide
      "gnss":     {"origin": [lat, lon], "heading": deg, "fixes": [{"photo", "lat", "lon", "h", "sigma": [e, n, u] m}]}
                  (optional: each camera centre's fix, as camera_geo factors; the project frame is the origin's
                  east-north-up turned by the heading, held by tight heading and geo priors: the person's choice)
+     "scans":    [{"id", "points": [{"point": "m<marker>c<corner>", "p": [x, y, z] scanner frame}], "sigma": m}]
+                 (optional: a static scan's points, as scan_point factors on a scan_pose node of its own)
      "sketch":   [{"a": "m<marker>c<corner>", "b": ..., "length": metres, "sigma": metres}]
                  (optional: a sketch's dimensions between marker corners, as length factors)
      "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)
@@ -160,7 +162,7 @@ def load_evidence(path: Path) -> dict:
     for key in ("photos", "markers"):
         if key not in ev:
             raise ValueError(f"{path}: evidence has no {key!r}")
-    unknown = set(ev) - {"photos", "markers", "control", "gnss", "sketch", "settings"}
+    unknown = set(ev) - {"photos", "markers", "control", "gnss", "scans", "sketch", "settings"}
     if unknown:
         raise ValueError(f"{path}: unknown evidence keys {sorted(unknown)}")
     return ev
@@ -252,6 +254,19 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
         for k in range(4):
             a, b = corner_id(m, k), corner_id(m, (k + 1) % 4)
             g.add_factor(G.Factor(f"size/{a}-{b}", "marker_size", [a, b], size, side_sigma, "markers:print"))
+    report["scans"] = []
+    for sc in evidence.get("scans") or []:
+        seen = [q for q in sc["points"] if q["point"] in pts]
+        if len(seen) < 3:
+            report["scans"].append({"id": sc["id"], "skipped": f"{len(seen)} of its points are placed; 3 are needed"})
+            continue
+        # its start: the scan's points moved rigidly onto the photos' start (a scan's scale is its own)
+        _, Rs, ts = se3.umeyama([q["p"] for q in seen], [pts[q["point"]] for q in seen], with_scale=False)
+        g.add_node(G.Node(sc["id"], "scan_pose", [sc["id"]], {"R": Rs, "c": ts}))
+        for q in seen:
+            g.add_factor(G.Factor(f"{sc['id']}/{q['point']}", "scan_point", [sc["id"], q["point"]], list(q["p"]),
+                                  float(sc["sigma"]), f"scan:{sc['id']}", kernel=settings["kernel"]))
+        report["scans"].append({"id": sc["id"], "points": len(seen)})
     sketch = [d for d in evidence.get("sketch") or [] if d["a"] in pts and d["b"] in pts]
     report["sketchDimensions"] = len(sketch)
     for d in sketch:

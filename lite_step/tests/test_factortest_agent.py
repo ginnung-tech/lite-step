@@ -564,3 +564,36 @@ def test_t2_lens_is_taken_back_to_the_pinhole_corners(tmp_path):
     assert set(pin) == set(raw) == set(back) == set(range(5))
     assert max(np.abs(raw[m] - pin[m]).max() for m in pin) > 5.0
     assert max(np.abs(back[m] - pin[m]).max() for m in pin) < 0.2
+
+
+def test_t3_exposes_each_photo_in_linear_light_and_the_corners_hold(tmp_path):
+    """T3: each photo is off by its own drawn stops, in linear light (white clips, mid-grey doubles at +1 stop).
+    A darker photo leaves the corners where they were (the front-end reads edges halfway between its dark and light
+    levels, whatever they are); a stop over, the light surround clips and the corners move about 0.17 px, over twice
+    the front-end's stated 0.07 px: the dishonesty T3's runs are there to score."""
+    import cv2
+    import numpy as np
+
+    from tools.factorgraph import frontend
+    from tools.factortest import noise as N
+
+    spec = {"t3": {"evSigma": 0.7}}
+    evs = [N.exposure_ev(spec, 5, i) for i in range(400)]
+    assert evs == [N.exposure_ev(spec, 5, i) for i in range(400)]
+    assert abs(np.std(evs) - 0.7) < 0.08
+    grey = np.full((2, 2, 3), 118, np.uint8)            # sRGB 118 is about 18 % in linear light
+    assert (N.expose(grey, 0.0) == grey).all()
+    up = N.expose(grey, 1.0)[0, 0, 0] / 255.0
+    lin = ((up + 0.055) / 1.055) ** 2.4
+    assert abs(lin - 2 * ((118 / 255 + 0.055) / 1.055) ** 2.4) < 0.01
+    assert (N.expose(np.full((1, 1, 3), 250, np.uint8), 2.0) == 255).all()
+    d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    sheet = np.full((480, 640), 200, np.uint8)
+    sheet[100:260, 200:360] = cv2.aruco.generateImageMarker(d, 3, 160)
+    sheet = cv2.GaussianBlur(sheet, (0, 0), 1.0)
+    got = {}
+    for ev in (-1.0, 0.0, 1.0):
+        cv2.imwrite(str(tmp_path / f"e{ev}.png"), N.expose(np.dstack([sheet] * 3), ev))
+        got[ev] = frontend.detect(tmp_path / f"e{ev}.png", "DICT_4X4_50")[3]
+    assert np.abs(got[-1.0] - got[0.0]).max() < 0.01
+    assert 0.1 < np.abs(got[1.0] - got[0.0]).max() < 0.3

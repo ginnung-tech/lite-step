@@ -338,3 +338,47 @@ def test_a_render_is_kept_across_noise_and_evidence_changes_not_across_the_board
     assert S.spec_hash({**spec, "noise": ["T0"], "gnss": {}, "sketch": {}, "t2": {"k1": 0.0}}) == h
     assert S.spec_hash({**spec, "board": {**spec["board"], "markerSize": 0.3}}) != h
     assert S.spec_hash({**spec, "image": {**spec["image"], "fovY": 60.0}}) != h
+
+
+def test_e3_a_scan_gives_the_scale_and_its_corners(monkeypatch, tmp_path):
+    """E3: one static scan of the board's corners (5 mm). With the print's stated size 3 % wrong and held loosely,
+    the scan alone sets the board's diagonal to within a centimetre (the wrong size alone is 3.4 cm off, as in E4's
+    test)."""
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import model as M
+    from tools.factortest import scene as S
+
+    seed = 2
+    spec, ev, _, corners = _l0_detections(monkeypatch, seed=seed)
+    ev["markers"]["sizeSigma"] = 1.0
+    ev["markers"]["size"] *= 1.03
+    sc = S.scan_points(spec, seed)
+    ev["scans"] = [{"id": sc["id"], "points": sc["points"], "sigma": sc["sigma"]}]
+    g, rep = M.build(ev, tmp_path, log=lambda *_: None)
+    assert rep["scans"] == [{"id": "scan/s1", "points": 4 * len(corners)}]
+    sol = G.solve(g)
+    true = S.truth_points(spec["board"], S.print_scale(spec, seed))
+    a, b = "m0c0", "m11c2"
+    got = np.linalg.norm(np.asarray(sol.estimates[a]["p"]) - np.asarray(sol.estimates[b]["p"]))
+    assert abs(got - np.linalg.norm(true[a] - true[b])) < 0.01, got
+
+
+def test_a_scan_points_jacobian_is_its_derivative():
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import lm
+
+    rng = np.random.default_rng(3)
+    R = lm.so3_exp(rng.normal(0, 1, 3))
+    c, p = rng.normal(0, 2, 3), rng.normal(0, 2, 3)
+    fn = G._scan_point_fn([0.1, -0.2, 3.0])
+    e, (Jp, Jq) = fn([(R, c), p], True)
+    num = np.zeros((3, 6))
+    for k in range(6):
+        d = np.zeros(6)
+        d[k] = 1e-6
+        num[:, k] = (fn([lm.retract("pose", (R, c), d), p], False)[0]
+                     - fn([lm.retract("pose", (R, c), -d), p], False)[0]) / 2e-6
+    assert np.allclose(Jp, num, atol=1e-6)
+    numq = np.column_stack([(fn([(R, c), p + d], False)[0] - fn([(R, c), p - d], False)[0]) / 2e-6
+                            for d in np.eye(3) * 1e-6])
+    assert np.allclose(Jq, numq, atol=1e-6)

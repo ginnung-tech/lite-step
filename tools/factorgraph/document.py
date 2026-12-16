@@ -118,7 +118,7 @@ def _fits(node_type: str, want: str) -> bool:
     if want == "point":
         return node_type in POINT_TYPES
     if want == "any":
-        return node_type not in POINT_TYPES and node_type != "camera_pose"
+        return node_type not in POINT_TYPES and node_type not in ("camera_pose", "scan_pose")
     return node_type == want
 
 
@@ -256,7 +256,7 @@ def _rows(f: dict) -> int:
              "sun_direction": 3, "sun_ephemeris": 2, "camera_geo": 3, "camera_height": 1, "run_member": 6,
              "run_point": 3, "run_prior": 7, "part_prior": 11, "horizon_line": 2, "line_offset_prior": 1,
              "level_prior": 1, "corner_on_level": 3, "focal_prior": 1, "place_region": 1, "stated_pose": 2,
-             "rig_offset": 2}
+             "rig_offset": 2, "scan_point": 3}
     if f["type"] in fixed:
         return fixed[f["type"]]
     m = f["measurement"]

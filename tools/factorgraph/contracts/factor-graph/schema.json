@@ -47,7 +47,8 @@
             "source_frame",
             "latitude",
             "declination",
-            "hour_angle"
+            "hour_angle",
+            "scan_pose"
           ]
         },
         "evidence": {
@@ -67,6 +68,50 @@
             "properties": {
               "type": {
                 "const": "camera_pose"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "scan_pose"
               }
             }
           },
@@ -750,7 +795,8 @@
             "geo_latitude",
             "declination_prior",
             "clock_link",
-            "latitude_prior"
+            "latitude_prior",
+            "scan_point"
           ]
         },
         "nodes": {
@@ -2739,6 +2785,31 @@
               "nodes": {
                 "minItems": 1,
                 "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "scan_point"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
               }
             }
           }

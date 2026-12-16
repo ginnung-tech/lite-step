@@ -14,13 +14,15 @@ Two halves, kept apart:
 
 Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1, **E2** (plus an RTK fix of each camera centre, the scene's `gnss`: the
 fixes alone give the project frame, scored absolute), **E4** (plus a sketch of the board's outline: four sides and two
-diagonals as `length` factors, the scene's `sketch`) and E5,
+diagonals as `length` factors, the scene's `sketch`), **E3** (plus one static scan of the marker corners, read by
+intensity in the scanner's frame: `scan_point` factors on a `scan_pose`, 5 mm, 15 mm at T4) and E5,
 noise tiers T0, T1 and **T2** (T1 on a picture remapped through a known Brown-Conrady lens, the scene's `t2`; the
-evidence carries the lens, and the front-end undistorts the picture before detecting) and **T4**'s sensors (a phone's
+evidence carries the lens, and the front-end undistorts the picture before detecting), **T3** (T2 with each photo's exposure off by `t3.evSigma` stops in linear light; a stop over clips
+the light surround and moves a corner about 0.17 px, over twice the front-end's 0.07 px) and **T4**'s sensors (a phone's
 GNSS fix with one bias per seed shared by every photo, a hand-drawn sketch 5-15 % off with two dimensions missing; its
-pictures are T2's until T3 is built). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
-graph's front-end detects markers only. L2 to L6, video, IMU, scans (E3) and T3 (exposure, motion blur and rolling shutter: sub-frame renders from Datum) are not built yet. A
-render is cached under the scene keys the pictures depend on (`scene.AFTER_RENDER` lists those that are not).
+pictures are T3's). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
+graph's front-end detects markers only. L2 to L6, video, IMU, point-to-plane scan factors are not built yet; T3's motion blur and rolling shutter are
+deferred with the video captures. A render is cached under the scene keys the pictures depend on (`scene.AFTER_RENDER` lists those that are not).
 
 ## Setting up
 

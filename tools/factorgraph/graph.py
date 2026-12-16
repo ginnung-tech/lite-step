@@ -35,10 +35,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
-NODE_TYPES = ("camera_pose", "tie_point", "marker_point", "control_point", "heading", "clock", "geo")
+NODE_TYPES = ("camera_pose", "scan_pose", "tie_point", "marker_point", "control_point", "heading", "clock", "geo")
+#: nodes that are poses (R, c), moved on SE(3): a camera, and a static scan (contract factor-graph 1.1 ``scan_pose``)
+POSE_NODES = ("camera_pose", "scan_pose")
 FACTOR_TYPES = ("reprojection", "control_prior", "gauge_prior", "marker_size", "length", "heading_prior",
                 "clock_prior", "geo_prior", "sun_shadow", "focal_prior")
-DOF = {"camera_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3, "heading": 1, "clock": 1, "geo": 2}
+DOF = {"camera_pose": 6, "scan_pose": 6, "tie_point": 3, "marker_point": 3, "control_point": 3, "heading": 1, "clock": 1, "geo": 2}
 #: nodes held as plain vectors (degrees or seconds), not as points
 SCALAR_NODES = ("heading", "clock", "geo")
 
@@ -69,7 +71,7 @@ _DEFAULT_KIND = {"gauge_prior": "gauge", "heading_prior": "prior", "clock_prior"
 #: day count inside ``sun.position``, and the derivative comes out zero or noise: L3 and L4 both hit it); a heading
 #: or a place by 1e-5 degrees (the built-in ``sun_shadow`` factor's steps). A type with none here steps by
 #: ``DEFAULT_STEP``; ``register_node_type(..., step=)`` names a new type's.
-STEPS = {"camera_pose": (1e-6,) * 3 + (1e-5,) * 3, "clock": (1.0,), "heading": (1e-5,), "geo": (1e-5, 1e-5)}
+STEPS = {"camera_pose": (1e-6,) * 3 + (1e-5,) * 3, "scan_pose": (1e-6,) * 3 + (1e-5,) * 3, "clock": (1.0,), "heading": (1e-5,), "geo": (1e-5, 1e-5)}
 DEFAULT_STEP = 1e-5
 
 # -- the registry: node and factor types added by tools (a contour, a station, a map) ---------------------------
@@ -290,7 +292,7 @@ def numeric_factor(err, node_types):
     from tools.factorgraph import lm
     types = [{"pose": "camera_pose"}.get(t, t) for t in node_types]
     steps = [None if t == "vec" else step_of(t) for t in types]
-    kinds = ["pose" if t == "camera_pose" else "vec" for t in types]
+    kinds = ["pose" if t in POSE_NODES else "vec" for t in types]
 
     def jac(vals, e0):
         out = []
@@ -490,8 +492,31 @@ def _station_fn(m):
 register_factor_type("station", lambda f: _station_fn(f.measurement), 3)
 
 
+def _scan_point_fn(m):
+    """A point a static scan measured in its own frame: ``R_scanᵀ (p − c_scan)`` less the measurement (metres)."""
+    m = np.asarray(m, float)
+
+    def fn(vals, with_jac):
+        (R, c), p = vals
+        R = np.asarray(R, float)
+        d = np.asarray(p, float) - np.asarray(c, float)
+        q = R.T @ d
+        if not with_jac:
+            return q - m, None
+        # the pose moves in its own frame (lm.retract: R exp(w), c + R t)
+        return q - m, [np.hstack([_skew(q), -np.eye(3)]), R.T]
+    return fn
+
+
+def _skew(v):
+    return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+
+
+register_factor_type("scan_point", lambda f: _scan_point_fn(f.measurement), 3)
+
+
 def node_value(node: Node):
-    if node.type == "camera_pose":
+    if node.type in POSE_NODES:
         return (np.asarray(node.value["R"], dtype=np.float64), np.asarray(node.value["c"], dtype=np.float64))
     if node.type in SCALAR_NODES:
         return np.atleast_1d(np.asarray(node.value["v"], dtype=np.float64))
@@ -548,7 +573,7 @@ def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, o
     estimates, covariance = {}, {}
     for nid, node in graph.nodes.items():
         v = values[nid]
-        if node.type == "camera_pose":
+        if node.type in POSE_NODES:
             estimates[nid] = {"R": np.asarray(v[0]), "c": np.asarray(v[1])}
         elif node.type in SCALAR_NODES:
             estimates[nid] = {"v": np.asarray(v)}
@@ -559,7 +584,7 @@ def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, o
     for nid, node in graph.nodes.items():
         a, b = offs[nid]
         Cn = C[a:b, a:b]
-        if node.type == "camera_pose":
+        if node.type in POSE_NODES:
             # the tangent is [rotation, translation] in the camera's frame; turn both into the project frame so a
             # camera's covariance reads like a point's
             R = estimates[nid]["R"]
@@ -568,7 +593,7 @@ def estimates_and_covariance(graph: Graph, values: dict, C: np.ndarray | None, o
             J[3:, 3:] = R
             Cn = J @ Cn @ J.T
         covariance[nid] = Cn
-    pids = [nid for nid, node in graph.nodes.items() if node.type not in ("camera_pose", *SCALAR_NODES)]
+    pids = [nid for nid, node in graph.nodes.items() if node.type not in (*POSE_NODES, *SCALAR_NODES)]
     point_joint = None
     if pids:
         idx = np.concatenate([np.arange(*offs[n]) for n in pids])
@@ -908,7 +933,7 @@ def problem(graph: Graph, assignment: dict | None = None) -> Problem:
     extra = [c for c in free if intrinsics_of(graph, c)]
     ids = [*graph.nodes, *free, *(intrinsics_id(c) for c in extra)]
     pos = {nid: i for i, nid in enumerate(ids)}
-    kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type == "camera_pose" else "vec" for nid in ids]
+    kinds = ["pose" if nid in graph.nodes and graph.nodes[nid].type in POSE_NODES else "vec" for nid in ids]
     values = [node_value(graph.nodes[n]) for n in graph.nodes] + [np.array([float(graph.focal_start.get(c, _focal0(graph, c)))]) for c in free] + [_intrinsics0(graph, c) for c in extra]
     factors = []
     for f in active:
