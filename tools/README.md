@@ -530,7 +530,12 @@ from tools.survey import corrections as C
 C.point_cov(point)                       # sigma² J Jᵀ in picture px², J the view's screenToPicture; None without it
 C.place_factors(doc, "cam-01")           # places as place_region factors on the camera's centre: 1 m square, 0-3 m up
 C.path_point(candidate, doc["camera"]["pathFocalPx"])  # the pose on the candidate's path, interpolated in log f
+C.on_path(doc, cameras)                  # the whole correction read back as a point on its solve's path (cameras.json)
 ```
+
+`on_path` finds the solve the correction names (`camera.from`), takes the pose at `pathFocalPx`, and refuses a
+camera that does not stand there (5 mm, 1e-4 rad). Datum writes the camera it showed at that place
+(native-control 0.52), and the test `PathRoundTrip` reads a pair Datum's own engine test wrote.
 
 A place is where the camera stood: a region on its centre, never a pixel. A point's sigma comes only from the
 view's mapping, which only Datum knows at the click. The zoom alone gives none.
