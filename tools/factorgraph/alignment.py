@@ -76,6 +76,8 @@ PIN = 1e-4
 BOUND_ROT, BOUND_SCENE, BOUND_LOGF = 0.1, 0.1, math.log(1.1)
 #: active hypotheses per solve, and the share of the best's weight below which one is dormant
 HYPOTHESIS_CAP = 32
+#: reopenings of stage 3 under the best active hypothesis before a camera that has not settled is non-converged
+REOPEN_CAP = 3
 DORMANT = 1e-3
 #: priors re-solved without (spec "What the priors decided")
 DECIDING = ("focal_prior", "place_region", "rotation_prior", "stated_pose", "heading_prior", "camera_geo", "camera_height")
@@ -750,6 +752,9 @@ class Alignment:
     records: list
     solutions: dict
     paths: dict
+    #: the passes of stage 3 and the hypotheses: [{"pass", "kept": {cal: [...]}, "active": [ids]}], the first on the
+    #: evidence every hypothesis shares, each reopening under the best active one (spec "Reopening")
+    passes: list = field(default_factory=list)
 
 
 def _chi2(sol: G.Solution) -> tuple[float, int] | None:
@@ -819,7 +824,41 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
     graph, scale, frame = relative_scale(graph, assignments(graph)[0] or None)
     graph, model_tests = stage3.run(graph, force=stage3_tests, max_iterations=max_iterations)
     hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
-    active = sorted([h for h in hs if h.status == "active"], key=lambda h: (-h.support, h.id))
+
+    def ranked(hs_):
+        return sorted([h for h in hs_ if h.status == "active"], key=lambda h: (-h.support, h.id))
+
+    def kept_now(tests):
+        return {c: list(t["kept"]) for c, t in sorted(tests.items())}
+
+    active = ranked(hs)
+    passes = [{"pass": 0, "kept": kept_now(model_tests), "active": [h.id for h in active]}]
+    unsettled = None
+    if stage3_tests is not False and graph.choices and active:
+        # Reopening: stage 3 again under the best active hypothesis, with its own placing evidence, then the
+        # hypotheses again with what it keeps; until a pass changes neither the unknowns nor the active set
+        settled = False
+        for k in range(1, REOPEN_CAP + 1):
+            g2, t2 = stage3.run(graph, force=stage3_tests, max_iterations=max_iterations,
+                                assignment=active[0].assignment)
+            grown = {c: t for c, t in t2.items() if set(t["kept"]) != set(model_tests.get(c, {}).get("kept", []))}
+            if not grown:
+                settled = True
+                break
+            for c, t in grown.items():
+                old = model_tests.get(c, {})
+                model_tests[c] = {"kept": t["kept"], "tested": list(old.get("tested", [])) + t["tested"],
+                                  "asked": t["asked"]}
+            graph = g2
+            hs = solve_hypotheses(graph, max_iterations=max_iterations, cap=cap)
+            active = ranked(hs)
+            passes.append({"pass": k, "kept": kept_now(model_tests), "active": [h.id for h in active]})
+            if not active:
+                break
+        if not settled and active:
+            unsettled = (f"{REOPEN_CAP} reopenings without settling: "
+                         + "; ".join(f"pass {p['pass']} kept {p['kept'] or 'nothing'}, active {p['active']}"
+                                     for p in passes))
     if not active:
         raise ValueError("every hypothesis is excluded: " + "; ".join(f"{h.id}: {h.reason}" for h in hs))
     before = SOL.current(previous or [])
@@ -864,6 +903,10 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
             cands.append(c)
             walks.append(w)
         st = camera_status(graph, cam, active, cands, walks, hs, max_iterations=max_iterations)
+        if unsettled:
+            st = {"status": "non-converged", "stoppedAt": {"stage": 3, "why": unsettled},
+                  "limit": {"kind": "reopenings", "about": f"stage 3 and the hypotheses did not settle in "
+                                                          f"{REOPEN_CAP} reopenings"}}
         calib, ig = _calibration(graph, cam, active[0].solution)
         doc = {"version": "1.2", "picture": cam, **st,
                "solutionRef": {"round": round, "solveVersion": solve_version, "hypothesis": active[0].id,
@@ -876,7 +919,7 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
             raise ValueError(f"{cam}: the solution breaks contract cameras 1.2:\n  " + "\n  ".join(errs[:10]))
         solutions[cam] = doc
         paths[cam] = walks[0]
-    return Alignment(hs, SOL._plain(records), solutions, paths)
+    return Alignment(hs, SOL._plain(records), solutions, paths, passes)
 
 
 # -- a relative solve into a project ------------------------------------------------------------------------------

@@ -165,27 +165,29 @@ def common(graph: G.Graph) -> G.Graph:
     return g
 
 
-def run(graph: G.Graph, *, force: bool | None = None, max_iterations: int = 200) -> tuple:
+def run(graph: G.Graph, *, force: bool | None = None, max_iterations: int = 200,
+        assignment: dict | None = None) -> tuple:
     """Stage 3 over every free calibration that pixels are seen through, on the evidence common to every hypothesis
     (``common``): ``(graph with the kept unknowns free, {cal: {"kept", "tested", "asked"}})``. ``force``: True
     tests every one, False none, None those whose residuals ask (``ASKS``). A calibration with its focal length fixed
-    is not opened here: stage 1 decides that."""
-    base = common(graph)
-    act = G.active_factors(base)
+    is not opened here: stage 1 decides that. ``assignment``: a reopening, under one hypothesis with its own
+    placing evidence (spec "Reopening"); the unknowns already free stay kept, and only the others are tested."""
+    base = graph if assignment else common(graph)
+    act = G.active_factors(base, assignment)
     # a pinhole held by a K: a calibration seen through the full camera model (another projection, distortion, a
     # turned or warped picture) keeps its stated numbers
-    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)
+    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c, assignment)
             and not any(f.K is None or G.general_model(base, c, f.camera.get("imageGeometry"))
-                        for f in pixel_factors(base, c))]
+                        for f in pixel_factors(base, c, assignment))]
     if force is False or not cals:
         return graph, {}
-    sol = G.solve(base, max_iterations=max_iterations, marquardt=True)
+    sol = G.solve(base, max_iterations=max_iterations, marquardt=True, assignment=assignment)
     out, g = {}, base
     for cal in cals:
         asked = asks(base, cal, sol)
         if force is None and asked <= ASKS:
             continue
-        kept, tested, g = test_unknowns(g, cal, max_iterations=max_iterations)
+        kept, tested, g = test_unknowns(g, cal, assignment=assignment, max_iterations=max_iterations)
         out[cal] = {"kept": kept, "tested": tested, "asked": round(asked, 6)}
     if not out:
         return graph, {}
