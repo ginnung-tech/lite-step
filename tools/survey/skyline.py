@@ -19,11 +19,14 @@ below it and still reads ``clear`` where it meets the ground. Nothing here detec
 The thresholds (``STEP_CLEAR``, ``STEP_SOFT``) are not calibrated against a known scene: a factor made from a
 detected skyline is ``kind="uncalibrated"``.
 
-**A camera from the skyline** (``search``): for a photo nobody placed. The camera is taken to stand level and
-unrolled (a person, a tripod, a hovering drone with the horizon level): bearing round the model, eye height,
+**A camera from the skyline** (``search``): for a photo nobody placed. The camera is first taken to stand level
+and unrolled (a person, a tripod, a hovering drone with the horizon level): bearing round the model, eye height,
 distance, pan, the lens's vertical shift and the focal length. Every camera on a grid round the model is
 scored by its skyline against the photo's, the best twelve that are not neighbours are refined, the best four
-of those refined again on all the model's points. A self-test recovers known cameras' bearing within about 2
+of those refined again on all the model's points. Then each of those four is refined once more as a **tilted**
+camera: pitched and rolled, with no lens shift (a phone held up or turned, a drone looking down; the level
+camera's shift is the pitch it starts from). The tilted camera is kept only when its cost is under
+``TILT_GAIN`` of the level one's, so a level photo comes back level (``"model": "level"`` or ``"tilted"``). A self-test recovers known cameras' bearing within about 2
 degrees; distance and focal length trade against each other and are not found separately. The model's ground
 (below ``ground_m``) is left out: a plaza's edge fits any horizon. The result says how far the runner-up was
 (``runnerUp``): near 1 means another camera fits as well, and the photo does not place itself.
@@ -46,6 +49,9 @@ LEAK_ROW = 0.9        # ... and its median row is above this share of the height
 STEP_CLEAR = 25.0     # Lab colour step across the skyline: at least this is "clear"
 STEP_SOFT = 10.0      # at least this is "soft"; less is "camouflaged"
 CAP = 0.06            # a column's cost is capped at this share of the picture's height
+TILT_GAIN = 0.8       # a tilted camera is kept only when its cost is under this share of the best level camera's
+PITCH_MAX = 60.0      # degrees either way a tilted camera may look up or down
+ROLL_MAX = 30.0       # degrees either way it may be turned about its view
 
 
 def read(path):
@@ -121,8 +127,10 @@ def skyline(img) -> dict:
 
 def level_camera(p, centre, size):
     """``(R world to camera, c, f px, shift px)`` of a level, unrolled camera: bearing (deg round ``centre``), eye
-    height (m), distance (m), pan (deg), vertical shift (share of the height), focal length (share of the width)."""
-    az, height, dist, pan, shift, f = p
+    height (m), distance (m), pan (deg), vertical shift (share of the height), focal length (share of the width).
+    Two more numbers make it a tilted camera: pitch (deg, + looks up) and roll (deg, + turns the picture's top
+    to its right), applied in that order after the pan."""
+    az, height, dist, pan, shift, f = p[:6]
     a = np.radians(az)
     c = np.array([centre[0] + dist * np.cos(a), centre[1] + dist * np.sin(a), height])
     z = np.array([centre[0] - c[0], centre[1] - c[1], 0.0])
@@ -130,7 +138,12 @@ def level_camera(p, centre, size):
     b = np.radians(pan)
     z = np.array([z[0] * np.cos(b) - z[1] * np.sin(b), z[0] * np.sin(b) + z[1] * np.cos(b), 0.0])
     x = np.cross(z, [0, 0, 1.0])
-    return np.stack([x, np.cross(z, x), z]), c, f * size[0], shift * size[1]
+    y = np.cross(z, x)
+    if len(p) > 6:
+        t, r = np.radians(p[6]), np.radians(p[7])
+        z, y = np.cos(t) * z - np.sin(t) * y, np.sin(t) * z + np.cos(t) * y
+        x, y = np.cos(r) * x + np.sin(r) * y, -np.sin(r) * x + np.cos(r) * y
+    return np.stack([x, y, z]), c, f * size[0], shift * size[1]
 
 
 def point_skyline(P, p, centre, size) -> np.ndarray:
@@ -162,6 +175,8 @@ def surface_points(V, T, n: int = 250000, seed: int = 0) -> np.ndarray:
 
 def _cost(p, P, centre, size, photo, eye):
     if not (20.0 < p[2] < 3000 and 0.4 < p[5] < 4 and eye[0] <= p[1] <= eye[1] and abs(p[4]) < 0.6 and abs(p[3]) < 40):
+        return 1.0
+    if len(p) > 6 and not (abs(p[6]) < PITCH_MAX and abs(p[7]) < ROLL_MAX):
         return 1.0
     top = point_skyline(P, p, centre, size)
     have = np.isfinite(photo)
@@ -207,10 +222,12 @@ def _spread(grid: list, most: int = 12) -> list:
 
 
 def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> dict:
-    """The level camera whose skyline of ``points`` (the model's skin, m, z up) best matches ``photo_v`` (the
-    photo's skyline, one row per column of a ``size = (w, h)`` picture, NaN where none).
+    """The camera whose skyline of ``points`` (the model's skin, m, z up) best matches ``photo_v`` (the photo's
+    skyline, one row per column of a ``size = (w, h)`` picture, NaN where none): level, or tilted when that fits
+    clearly better (``TILT_GAIN``).
 
-    Returns ``{"pose": [bearing, eye, distance, pan, shift, focal], "cost", "medianPx", "p90Px", "matchedShare",
+    Returns ``{"pose": [bearing, eye, distance, pan, shift, focal] (+ [pitch, roll] when tilted), "model": "level"
+    or "tilted", "levelCost": the best level camera's cost, "cost", "medianPx", "p90Px", "matchedShare",
     "runnerUp": the next best camera's cost over the best's (from another bearing or distance), "centre"}``."""
     from scipy.optimize import minimize
     P = np.asarray(points, float)
@@ -235,15 +252,41 @@ def search(points, photo_v, size, *, eye=(1.2, 3.0), ground_m: float = 0.5) -> d
                      options={"maxiter": 900, "xatol": 0.01, "fatol": 1e-6})
         done.append((float(r.fun), r.x))
     done.sort(key=lambda t: t[0])
+    tilted = [_tilt(x, P, coarse, centre, size, photo_v, eye) for _, x in done]
+    tilted.sort(key=lambda t: t[0])
+    level_cost = done[0][0]
+    model = "level"
+    if tilted and tilted[0][0] < TILT_GAIN * level_cost:
+        model = "tilted"
+        done = tilted + done
     cost, x = done[0]
     others = [c for c, y in done[1:] + first[4:] if _apart(y, x)]
     d = np.abs(point_skyline(P, x, centre, size) - photo_v)
     ok = np.isfinite(d) & (d <= CAP * size[1])
-    return {"pose": [float(v) for v in x], "cost": cost, "centre": centre.tolist(),
+    return {"pose": [float(v) for v in x], "model": model, "levelCost": level_cost, "cost": cost, "centre": centre.tolist(),
             "medianPx": float(np.median(d[ok])) if ok.any() else None,
             "p90Px": float(np.percentile(d[ok], 90)) if ok.any() else None,
             "matchedShare": float(ok.sum() / max(1, np.isfinite(photo_v).sum())),
             "runnerUp": float(min(others) / max(cost, 1e-9)) if others else None}
+
+
+def _held(q, x):
+    """A tilted pose from the seven numbers that move (the shift held at 0)."""
+    return [q[0], q[1], q[2], q[3], 0.0, q[4], q[5], q[6]]
+
+
+def _tilt(x, P, coarse, centre, size, photo_v, eye):
+    """``(cost, pose)``: the level pose ``x`` refined as a tilted camera with no lens shift; its shift is the pitch
+    it starts from."""
+    from scipy.optimize import minimize
+    pitch = np.degrees(np.arctan2(x[4] * size[1], x[5] * size[0]))   # a shift down the picture: the view looks up
+    q0 = np.array([x[0], x[1], x[2], x[3], x[5], pitch, 0.0])
+    step = np.diag([2, 0.3, max(1.0, x[2] * 0.05), 2, 0.05, 2, 2])
+    f = lambda q, pts: _cost(_held(q, x), pts, centre, size, photo_v, eye)  # noqa: E731
+    r = minimize(f, q0, args=(coarse,), method="Nelder-Mead",
+                 options={"maxiter": 600, "xatol": 0.02, "fatol": 1e-5, "initial_simplex": q0 + np.vstack([np.zeros(7), step])})
+    r = minimize(f, r.x, args=(P,), method="Nelder-Mead", options={"maxiter": 900, "xatol": 0.01, "fatol": 1e-6})
+    return float(r.fun), np.array(_held(r.x, x))
 
 
 def as_camera(pose, centre, size, photo_size) -> dict:

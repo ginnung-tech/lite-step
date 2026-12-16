@@ -855,6 +855,9 @@ It cannot tell a body as pale as its sky from the sky: look at the check picture
 
 With `--model`, a level camera is searched whose skyline of the model matches the photo's (bearing, eye
 height within `--eye`, distance, pan, vertical shift, focal length; a grid of 7,200 cameras, the best refined).
+The best four are then refined once more as tilted cameras (pitch and roll free, no lens shift: a phone held up or
+turned, a drone looking down), kept only when the cost falls under `TILT_GAIN` (0.8) of the level one's; the
+result says `"model": "level"` or `"tilted"` and gives `levelCost`.
 For a photo nobody placed: a first camera, before points or an outline refine it. Known cameras come back
 within about 2 degrees of bearing; distance and focal length trade against each other. `runnerUp` near 1 means
 another camera fits as well. It is never a measure of the model: a free camera hides the model's error.
