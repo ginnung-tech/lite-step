@@ -1,0 +1,10 @@
+{
+  "ask": "1.0",
+  "value": "t",
+  "at": {
+    "element": "wall_north",
+    "room": "space:living",
+    "depthMm": 40.0
+  },
+  "t": 0.0
+}

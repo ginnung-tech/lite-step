@@ -1555,3 +1555,62 @@ def solve(run: Path) -> dict:
                                      f"room side only, not through them: " + ", ".join(left["unmeasured"][:12])}, ensure_ascii=False) + "\n")
     write_json(out / "result.json", record)
     return record
+
+
+def ask(run: Path, question: dict) -> dict:
+    """Answers a question about a run (sim-solver 1.17): the temperature ``t`` at an element, on a room's side
+    or ``depthMm`` into it, from the run's own inputs (a steady run keeps nothing else). The same numbers as
+    ``surfaces`` and the ``volume`` picture: straight through the construction between its faces. A question
+    about a place this run does not hold is refused at its path; a surface with no U-value answers None, with why."""
+    run = Path(run)
+    scenario = json.loads((run / "in" / "scenario.json").read_text(encoding="utf-8"))
+    thermal = json.loads((run / "in" / "model" / "thermal.json").read_text(encoding="utf-8"))
+    inputs = scenario["inputs"]
+    no_heater = named_zones(thermal["zones"], list(inputs.get("unheated", [])), "inputs.unheated")
+    chosen = {z["ref"] for z in _chosen(thermal["zones"], list(inputs.get("rooms", [])))}
+    every = [z for z in thermal["zones"] if z["ref"] in chosen or z["ref"] in no_heater]
+    outside, ground = float(inputs["outside_c"]), float(inputs["ground_c"])
+    kept = room_temperatures(thermal["zones"], inputs, no_heater)
+    cold = unheated_temperatures(thermal["zones"], no_heater, inputs, kept)
+    at = temperatures(thermal["zones"], inputs, cold, kept)
+
+    named, room = question["at"]["element"], question["at"].get("room")
+    found = [(zone, s) for zone in every for s in zone["surfaces"] if named in (s["ref"], s["globalId"])]
+    if not found:
+        raise SimError("question.at.element", f"'{named}' bounds no room this run counts")
+    if room is not None:
+        found = [(zone, s) for zone, s in found if room in (zone["ref"], zone["globalId"])]
+        if not found:
+            raise SimError("question.at.room", f"'{named}' does not bound the room '{room}' in this run")
+    rooms = list(dict.fromkeys(zone["ref"] for zone, _ in found))
+    if len(rooms) > 1:
+        raise SimError("question.at.room", f"'{named}' bounds {len(rooms)} rooms this run counts: name one of {', '.join(rooms)}")
+    zone, surface = found[0]
+    own = at[zone["ref"]]
+    base = {"ask": "1.0", "unit": "degC", "quantity": "temperature", "t": float(question.get("t", 0.0))}
+    depth = question["at"].get("depthMm")
+    thick = surface.get("thicknessM")
+    if depth is not None and thick and depth > thick * 1000.0 + 0.5:
+        raise SimError("question.at.depthMm", f"{surface['ref']} is {thick * 1000.0:.0f} mm thick")
+    face = inside_surface_c(surface, own, outside, ground, at)
+    side = f"{zone['ref']}'s side"
+    if depth is None:
+        where = f"{surface['ref']}, on {side}"
+    else:
+        where = f"{surface['ref']}, {depth:g} mm in from {side}" + (f", of {thick * 1000.0:.0f} mm" if thick else "")
+    if face is None:
+        return {**base, "value": None, "where": where, "method": "steady: inside - U x Rsi x (inside - other side)",
+                "why": f"{surface['ref']} has no U-value: not computed, not guessed"}
+    if depth is None:
+        return {**base, "value": round(face, 2), "where": where,
+                "method": f"steady: the surface on the room's side, inside - U x Rsi x (inside - other side), with {own:g} °C in the room"}
+    if not thick:
+        return {**base, "value": None, "where": where, "method": "steady; straight through the construction between its faces",
+                "why": f"{surface['ref']} has no measured thickness, so the run does not hold its inside"}
+    other = other_side_c(surface, own, outside, ground, at)
+    u = surface["uWPerM2K"]
+    far = face if u is None else other + u * (own - other) * _far_rse(surface)
+    value = face + (far - face) * min(depth / (thick * 1000.0), 1.0)
+    return {**base, "value": round(value, 2), "where": where,
+            "method": f"steady; straight through the construction between its faces, {face:.2f} °C on the room's side "
+                      f"and {far:.2f} °C on the far side"}

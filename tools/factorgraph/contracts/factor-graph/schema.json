@@ -744,6 +744,7 @@
             "rotation_prior",
             "stated_pose",
             "scale_gauge",
+            "rig_offset",
             "sun_angles",
             "hour_clock",
             "geo_latitude",
@@ -2440,6 +2441,63 @@
             "properties": {
               "type": {
                 "const": "stated_pose"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "R",
+                  "c"
+                ],
+                "properties": {
+                  "R": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "c": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "sigma": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rig_offset"
               }
             }
           },

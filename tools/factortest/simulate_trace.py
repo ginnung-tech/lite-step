@@ -87,7 +87,8 @@ def simulate(render_set: Path, seed: int = 0) -> tuple[dict, list[dict], list[st
         cams[cam["id"]] = (K, R, C)
         sil = tube.silhouette(K, R, C, image_size=tuple(cam["size"]))
         kinds = CS.classify(tube, sil, K, R, C, sun)
-        img = edges._read(render_set / cam["image"])
+        at = render_set / cam["image"]
+        img = edges._read(at if at.is_file() else render_set / "renders" / cam["image"])   # a kept truth set keeps them in renders/
         maps, feats = edges.edge_maps(img), edges.feature_stack(img)
         rows = []
         for run in CS.runs(sil, kinds):
@@ -115,12 +116,15 @@ def simulate(render_set: Path, seed: int = 0) -> tuple[dict, list[dict], list[st
     return cams, snapped, [f"p{i}" for i in range(len(parts))]
 
 
-def run(render_set: Path, out: Path, rounds: int = 3, perturb_cams: bool = True) -> dict:
+def run(render_set: Path, out: Path, rounds: int = 3, perturb_cams: bool = True, oracle: bool = False) -> dict:
+    """``oracle``: the evaluation framework's floor (spec "The two baselines"): the same snapped pixels, the true
+    cameras, and the fit started from the true tube with each part's true span, so what is left is what these
+    measurements allow when the model is known. Written as ``oracle-wriggle.json``."""
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     cams, snapped, order = simulate(render_set)
     rng = np.random.default_rng(7)
-    if perturb_cams:                       # cameras as a first solve gives them: off by ~0.3 deg and ~1.5 m
+    if perturb_cams and not oracle:                       # cameras as a first solve gives them: off by ~0.3 deg and ~1.5 m
         from tools.factorgraph import lm
         for k, (K, R, C) in list(cams.items()):
             Rwc, C2 = lm.retract("pose", (R.T, C), np.r_[rng.normal(0, np.radians(0.3), 3), rng.normal(0, 1.5, 3)])
@@ -130,6 +134,9 @@ def run(render_set: Path, out: Path, rounds: int = 3, perturb_cams: bool = True)
     gp = hull.contacts(cams, snapped)
     hl = hull.carve(cams, snapped, hull.box(gp), voxel=1.0)
     seed, spans = hull.seed_tube(hl, order)
+    if oracle:
+        seed = truth
+        spans = {f"p{i}": [float(a), float(b)] for i, (a, b) in enumerate(parts_of(truth))}
     t_seed = time.time() - t0
     prob = wriggle.Problem(wriggle.photos_from(cams, snapped), spans)
     res = wriggle.wriggle(prob, seed, max_rounds=rounds)
@@ -150,7 +157,7 @@ def run(render_set: Path, out: Path, rounds: int = 3, perturb_cams: bool = True)
     report = {"seed": score(seed), "fit": score(fit), "seedSeconds": round(t_seed, 1), "spans": spans,
               "hullVoxels": int(len(hl["centres"])), "rounds": res["rounds"], "stopped": res["stopped"],
               "seconds": res["seconds"], "tube": fit.to_dict(), "seedTube": seed.to_dict()}
-    (out / "simulated-wriggle.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (out / ("oracle-wriggle.json" if oracle else "simulated-wriggle.json")).write_text(json.dumps(report, indent=1), encoding="utf-8")
     return report
 
 

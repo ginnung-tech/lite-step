@@ -14,6 +14,9 @@ Factor types registered here:
 - ``rotation_prior``: a camera's heading, pitch and roll (XMP GPano's angles of the view axis), in degrees.
 - ``stated_pose``: a camera stated whole in a viewer's frame, through a ``source_frame`` node (7 numbers, as a
   ``run_tie``: ``project = exp(s) R(w) p + t``).
+- ``rig_offset``: two cameras of one rig (a dual-fisheye camera's lenses, a 360 video's frames through one rig), the
+  second's rotation and centre in the first's frame as the rig's own calibration states them (``R = R1^T R2``,
+  ``c = R1^T (c2 - c1)``); sigma ``[rotation rad, centre m]``. Each lens keeps its own calibration.
 - ``scale_gauge``: a relative frame's unit, the distance between two cameras' centres (kind ``gauge``); added by
   ``alignment.relative_scale`` when no evidence states a length.
 
@@ -599,6 +602,17 @@ def _stated_pose_sigma(f):
     return np.array([rot] * 3 + [pos] * 3)
 
 
+def _rig_offset_fn(f):
+    Rm, cm = np.asarray(f.measurement["R"], float), np.asarray(f.measurement["c"], float)
+
+    def err(vals):
+        (R1, c1), (R2, c2) = vals
+        R1, R2 = np.asarray(R1, float), np.asarray(R2, float)
+        rel_R, rel_c = R1.T @ R2, R1.T @ (np.asarray(c2, float) - np.asarray(c1, float))
+        return lm.pose_log(Rm.T @ rel_R, Rm.T @ (rel_c - cm))
+    return G.numeric_factor(err, ("camera_pose", "camera_pose"))
+
+
 def _scale_gauge_fn(f):
     def err(vals):
         (_, a), (_, b) = vals
@@ -616,6 +630,7 @@ def register() -> None:
                            lambda f: sum(a in f.measurement for a in ANGLES), default_kind="prior")
     G.register_factor_type("stated_pose", _stated_pose_fn, 6, sigma=_stated_pose_sigma)
     G.register_factor_type("scale_gauge", _scale_gauge_fn, 1, default_kind="gauge")
+    G.register_factor_type("rig_offset", _rig_offset_fn, 6, sigma=_stated_pose_sigma)
 
 
 register()

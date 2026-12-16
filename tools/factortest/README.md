@@ -541,8 +541,21 @@ python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qw
 the runs in order, **at most two containers at a time**. The suite's dollars are at most **10 USD**: a run starts only
 when what was spent, plus the whole budget of each run still going, plus its own budget stays within `--budget`, and
 the gate stops each run at its own budget, so a suite cannot pass its cap. Then `summary.json` and `summary.md`: each
-run's row and, per model, the median and spread of each metric. Not built yet (a second PR): the oracle factor graph
-(each truth metric over the oracle's), the previous best as a ratchet, and `--compare`'s paired bootstrap.
+run's row and, per model, the median and spread of each metric.
+
+**The baselines** (`agent/compare.py`), in the same summary:
+
+- **The oracle floor**: for a tube level, `simulate_trace.run(oracle=True)` on the seed's truth set: the true outline
+  traced roughly and snapped for real, the true cameras, the fit started from the true tube with each part's true
+  span. Its surface errors (model to truth, truth to model, medians) are what these pixels allow when the model is
+  known; each run's are divided by them (`...OverOracle`, 1 is the floor). Cached per level, seed and harness commit in
+  `runs/oracle/`. A level with no oracle yet says so in `oracle` (`built: false`); none is made up.
+- **The ratchet**: per model and seed, the earlier suite of the level with the lowest median camera position error;
+  this suite is compared with it, paired per seed. A metric that comes out `worse` is listed in `ratchet.<model>.failed`.
+- **`--compare <suite folder>`**: every metric against that suite, paired per seed: the mean over shared seeds of the
+  difference of the runs' medians, with a 95 % bootstrap interval (runs resampled within each seed, seeds resampled when
+  there are several), named `better`, `worse` or `unresolved`. Every metric is read lower-better: an error as it is, a
+  scale error by its size, error over sigma by its distance from 1 in log terms.
 
 **The image** (`agent/image/`): Ubuntu 24.04, Lite-STEP's and the factor graph's requirements in `/opt/venv`, node 24
 and pi 1.3.0, Xvfb and Mesa, and Datum. Datum is the "Datum Linux" export of the Datum source (MIT binaries) at the
@@ -581,7 +594,7 @@ From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTR
 | `agent/` | Agent runs: the image, the gate, one run, the suite, the model check ("Agent runs") |
 | `../factorgraph/graph.py` | Nodes, factors and their error functions, the solve, residuals, covariances, versions |
 | `../factorgraph/lm.py` | Levenberg-Marquardt and marginal covariances in NumPy and SciPy |
-| `../factorgraph/gtsam_reference.py` | The same solve through GTSAM, for the tests only |
+| `../factorgraph/gtsam_reference.py` | The same solve through GTSAM, for the tests only; `solve_incremental`: iSAM2 with the photos arriving one by one, held to the batch solve (Linux or WSL: GTSAM has no working Windows build) |
 | `../factorgraph/model.py` | Evidence file in, graph out: front-end, initialization, factors |
 | `../factorgraph/frontend.py` | ArUco detection |
 | `../factorgraph/review.py` | The rubber-ducky review |

@@ -1,7 +1,7 @@
 {
   "simSolver": "1.0",
   "id": "ginnung.heat-loss",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "title": "Heat loss",
   "author": "Ginnung",
   "licence": "MIT",
@@ -67,5 +67,6 @@
     { "id": "events", "kind": "events" }
   ],
   "budget": { "maxRooms": 2000 },
-  "run": { "env": "builtin", "gpu": "none", "timeoutS": 600 }
+  "run": { "env": "builtin", "gpu": "none", "timeoutS": 600 },
+  "ask": { "values": [{ "id": "t", "quantity": "temperature", "unit": "degC" }], "at": ["element"] }
 }

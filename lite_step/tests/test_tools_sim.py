@@ -24,7 +24,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from tools.sim import cli, heat, runner  # noqa: E402
-from tools.sim.records import SimError, check_result, check_solver, read_npy  # noqa: E402
+from tools.sim.records import SimError, check_answer, check_question, check_result, check_solver, read_npy  # noqa: E402
 
 ROOM = '''
 from lite_step import compile_main
@@ -520,6 +520,10 @@ def test_every_refusal_of_the_contract_is_refused_at_its_path(case, tmp_path):
             check_result(tmp_path / "r")
         elif "solver" in case["base"]:
             check_solver(doc)
+        elif case["base"] == "ask-question.json":
+            check_question(doc)
+        elif case["base"] == "ask-answer.json":
+            check_answer(doc)
         else:
             against = "heat-year-solver.json" if case["base"].startswith("heat-year") else "egress-solver.json"
             check_scenario(doc, json.loads((CONTRACT / against).read_text(encoding="utf-8")))
@@ -1868,6 +1872,92 @@ def test_the_volume_lays_the_temperature_through_each_wall_and_in_the_room(heat_
     near_south = in_room & np.isclose(places[:, 1], 0.02, atol=2e-3)
     assert values[near_south] == pytest.approx(face, abs=1e-3), "2 cm from the wall the air is as warm as its face"
     assert item["values"][0]["range"][0] <= far and item["values"][0]["range"][1] >= 20.0
+
+
+def test_heat_loss_answers_the_temperature_at_a_wall_as_its_picture_draws_it(heat_box, tmp_path):
+    """sim-solver 1.17. The south wall of the box (200 mm, U 3.704, 20 / -12 °C): 4.59 °C on the room's side,
+    -7.26 °C outside, -1.33 °C in its middle, the numbers of the volume test above, asked of a run without
+    the picture. Asked by the kept result's folder, by the run's id, and through the command line."""
+    s = run_heat(heat_box, tmp_path, "box-ask", {})
+    q = U_WALL * 32
+    face, far = 20 - q * 0.13, -12 + q * 0.04
+    def asked(at: dict, **more) -> dict:
+        return runner.ask(s["folder"], {"ask": "1.0", "value": "t", "at": {"element": "wall:south", **at}, **more})
+    side = asked({})
+    assert side["value"] == pytest.approx(face, abs=0.01) and side["unit"] == "degC" and side["t"] == 0.0
+    assert side["solver"] == "ginnung.heat-loss" and side["version"] == "0.6.0"
+    assert side["where"] == "wall:south, on space:room's side" and "Rsi" in side["method"]
+    middle = asked({"depthMm": 100})
+    assert middle["value"] == pytest.approx((face + far) / 2, abs=0.01)
+    assert middle["where"] == "wall:south, 100 mm in from space:room's side, of 200 mm"
+    assert f"{face:.2f} °C on the room's side and {far:.2f} °C on the far side" in middle["method"]
+    assert asked({"depthMm": 200, "room": "space:room"})["value"] == pytest.approx(far, abs=0.01)
+    run_folder = Path(s["folder"]).parent
+    by_id = runner.ask(run_folder.name, {"ask": "1.0", "value": "t", "at": {"element": "wall:south", "depthMm": 100}})
+    assert by_id["value"] == middle["value"], "a run id finds the same run"
+    written = json.loads((run_folder / "ask" / "answer.json").read_text(encoding="utf-8"))
+    assert check_answer(written)["value"] == middle["value"] and "solver" not in written, "the answer file is the contract's alone"
+
+    from tools.sim import cli
+    import contextlib
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["ask", s["folder"], "--value", "t", "--at", "element:wall:south", "--depth-mm", "100"]) == 0
+    first, second = out.getvalue().splitlines()
+    assert first.startswith(f"{middle['value']:g} degC  (ginnung.heat-loss 0.6.0: steady;") and second.strip() == middle["where"]
+
+
+def test_a_question_the_run_cannot_answer_is_refused_where_it_goes_wrong(heat_box, tmp_path):
+    s = run_heat(heat_box, tmp_path, "box-refuse", {})
+    def refused(question: dict) -> str:
+        with pytest.raises(SimError) as exc:
+            runner.ask(s["folder"], {"ask": "1.0", "value": "t", **question})
+        return exc.value.path
+    assert refused({"at": {"element": "wall:south", "depthMm": 250}}) == "question.at.depthMm", "past its 200 mm"
+    assert refused({"at": {"element": "wall:nowhere"}}) == "question.at.element"
+    assert refused({"at": {"element": "wall:south", "room": "space:other"}}) == "question.at.room"
+    assert refused({"at": {"element": "wall:south"}, "t": 5.0}) == "question.t", "a run of one frame holds t = 0 only"
+    assert refused({"value": "rh", "at": {"element": "wall:south"}}) == "question.value"
+    assert refused({"at": {"element": "wall:south", "depth": 1}}) == "question.at.depth"
+    run_json = Path(s["folder"]).parent / "in" / "run.json"
+    info = json.loads(run_json.read_text(encoding="utf-8"))
+    info["solver"]["sha256"] = "0" * 64
+    run_json.write_text(json.dumps(info), encoding="utf-8")
+    assert refused({"at": {"element": "wall:south"}}) == "run", "a solver that changed since the run does not answer for it"
+    with pytest.raises(SimError) as gone:
+        runner.ask("run-000000000000", {"ask": "1.0", "value": "t", "at": {"element": "wall:south"}})
+    assert gone.value.path == "run" and "run the scenario again" in gone.value.reason
+
+
+def test_the_contracts_answer_is_what_heat_loss_says_for_its_wall(tmp_path):
+    """The contract's ask fixtures: a 300 mm wall of U 0.5 at -12 and 20 °C, 40 mm in. By hand: q = 16 W/m2,
+    the room face 20 - 16 x 0.13 = 17.92, the far face -12 + 16 x 0.04 = -11.36, 40 mm in 17.92 - 29.28 x 40 / 300 = 14.02."""
+    from tools.sim import heat
+    question = json.loads((CONTRACT / "ask-question.json").read_text(encoding="utf-8"))
+    expected = json.loads((CONTRACT / "ask-answer.json").read_text(encoding="utf-8"))
+    run = tmp_path / "run"
+    (run / "in" / "model").mkdir(parents=True)
+    (run / "in" / "scenario.json").write_text(json.dumps({"inputs": {"inside_c": 20, "outside_c": -12, "ground_c": 10, "air_changes_per_h": 0.5}}), encoding="utf-8")
+    wall = {"kind": "wall", "ref": "wall_north", "globalId": "0wall00000000000000north", "areaM2": 10.0, "to": "outside",
+            "uWPerM2K": 0.5, "thicknessM": 0.3, "normal": [0.0, 1.0, 0.0], "places": [[2.0, 3.0, 1.2]]}
+    zone = {"ref": "space:living", "globalId": "0room00000000000000livin", "floorM": 0.0, "heightM": 2.5, "areaM2": 12.0,
+            "volumeM3": 30.0, "boxM": {"min": [0.0, 0.0, 0.0], "max": [4.0, 3.0, 2.5]}, "surfaces": [wall]}
+    (run / "in" / "model" / "thermal.json").write_text(json.dumps({"thermal": "1.0", "units": "m", "zones": [zone], "assumptions": []}), encoding="utf-8")
+    got = heat.ask(run, check_question(question))
+    assert check_answer(got) == expected
+
+
+def test_a_solver_json_says_what_it_answers(tmp_path):
+    airflow = json.loads((CONTRACT / "airflow-solver.json").read_text(encoding="utf-8"))
+    assert check_solver(airflow)["ask"]["at"] == ["element"], "an outside solver is asked by its argv"
+    builtin = json.loads((Path(runner.BUILTIN_DIR) / "ginnung.heat-loss" / "solver.json").read_text(encoding="utf-8"))
+    assert check_solver(builtin)["ask"]["values"][0]["id"] == "t"
+    builtin["ask"]["argv"] = ["python", "ask.py"]
+    with pytest.raises(SimError) as exc:
+        check_solver(builtin)
+    assert exc.value.path == "ask.argv", "a built-in solver is asked through its library"
+    assert check_question(json.loads((CONTRACT / "ask-question.json").read_text(encoding="utf-8")), airflow["ask"])["value"] == "t"
 
 
 def test_a_wall_past_two_rooms_is_shared_out_and_a_window_with_no_u_value_is_missing(two_rooms_unsaid, tmp_path):

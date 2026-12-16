@@ -31,8 +31,10 @@ Every solve is ``graph.solve`` (``lm.py``); this module only decides what to sol
   unsolved, and says why.
 
 A fisheye walks its path over its own domain of fields of view; an equirectangular or orthographic picture walks
-none. What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, an
-orthographic camera's search along its view, and the ``split`` outcome of a prior's sensitivity.
+none. An orthographic camera is not searched along its view either (spec, "orthographic: scale; no search over
+position along the view"): its position there is free by its nature, a free direction with no range, unless evidence
+on its centre (a stated pose) pins it. What this does not do yet (it says so where it
+matters): branches of a path split by a jump in the pose, and the ``split`` outcome of a prior's sensitivity.
 """
 
 from __future__ import annotations

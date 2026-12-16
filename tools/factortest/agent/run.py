@@ -447,8 +447,16 @@ def score_run(rd: Path, level: str, truth_set: Path) -> dict:
                honestyCamerasRms=(h["cameras"] or {}).get("rms"),
                cameraPositionRmseM=s["cameras"]["positionRmseM"], cameraRotationMeanDeg=s["cameras"]["rotationMeanDeg"],
                scaleErrorOfTheRun=s["alignment"]["scaleErrorOfTheRun"],
-               cornerErrorMedianM=_corner_median(s), converged=(s.get("solve") or {}).get("converged"))
+               cornerErrorMedianM=_corner_median(s), converged=(s.get("solve") or {}).get("converged"),
+               **_surface(s))
     return out
+
+
+def _surface(s: dict) -> dict:
+    """A tube level's surface errors (``score.score_tube``), the ones the oracle floor divides."""
+    tube = (s.get("shape") or {}).get("tube") or {}
+    m2t, t2m = tube.get("modelToTruth") or {}, tube.get("truthToModel") or {}
+    return {"surfaceModelToTruthMedianM": m2t.get("medianM"), "surfaceTruthToModelMedianM": t2m.get("medianM")}
 
 
 def _corner_median(s: dict) -> float | None:

@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_argument("--models", required=True, help="comma list of agent/models.json ids")
     ag.add_argument("--runs", type=int, default=1, help="runs per model and seed")
     ag.add_argument("--ref", default="HEAD", help="the Lite-STEP commit the agents get (a blind copy of it)")
-    ag.add_argument("--compare", help="an earlier suite folder (not built yet: a second PR)")
+    ag.add_argument("--compare", help="an earlier suite folder of the same level: each metric paired per seed, with a bootstrap interval")
     ag.add_argument("--budget", type=float, default=10.0, help="the suite's dollars, at most 10")
     ag.add_argument("--run-budget", type=float, default=1.0, help="each run's dollars")
     ag.add_argument("--run-minutes", type=float, default=45.0, help="each run's wall clock")

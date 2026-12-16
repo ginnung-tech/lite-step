@@ -104,5 +104,25 @@
     ],
     "gpu": "optional",
     "timeoutS": 14400
+  },
+  "ask": {
+    "values": [
+      {
+        "id": "t",
+        "quantity": "temperature",
+        "unit": "degC"
+      }
+    ],
+    "at": [
+      "element"
+    ],
+    "argv": [
+      "uv",
+      "run",
+      "{solver}/ask.py",
+      "{run}",
+      "{question}",
+      "{answer}"
+    ]
   }
 }

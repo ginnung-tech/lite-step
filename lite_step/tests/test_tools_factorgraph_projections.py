@@ -298,3 +298,35 @@ def test_a_cubemap_pixel_near_a_face_edge_is_measured_on_its_own_face():
     fn = G._reprojection_model_fn(g, "cal/cube", "geo/v1", uv, False)
     e, _ = fn([(turn, np.zeros(3)), p], False)
     assert 5.0 < np.linalg.norm(e) < 60.0
+
+
+def test_a_rig_places_its_back_lens_from_the_front_lens():
+    """P3 rigs (factor-graph ``rig_offset``): a dual-fisheye camera, the back lens turned half round and 30 mm
+    behind the front. The front sees 30 points; the back sees 2, too few to place it alone. Tied by the rig, the back
+    comes out where the rig puts it. Can fail: with the offset's centre 0.5 m wrong, the back lens follows the wrong
+    offset, not the truth."""
+    rng = np.random.default_rng(4)
+    f = 1000.0 / np.radians(95.0)
+
+    def rig_graph(offset_c):
+        g = G.Graph()
+        g.camera_models["cal/front"] = ("camera_calibration", ["stated"], _cal("fisheye-equidistant", f))
+        g.camera_models["cal/back"] = ("camera_calibration", ["stated"], _cal("fisheye-equidistant", f))
+        g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [2000, 2000]})
+        _add_picture(g, "front", "cal/front", "geo/v1", heading=0.0, centre=[0.0, 0.0, 1.6], n=30,
+                     rng=np.random.default_rng(4), spread=85.0)
+        Rf, Rb = _look(0.0), _look(180.0)
+        cb = np.array([0.0, 0.0, 1.6]) + Rf @ np.array([0.0, 0.0, -0.03])
+        _add_picture(g, "back", "cal/back", "geo/v1", heading=180.0, centre=cb.tolist(), n=2,
+                     rng=np.random.default_rng(5), spread=85.0)
+        g.add_factor(G.Factor("rig", "rig_offset", ["front", "back"], {"R": (Rf.T @ Rb).tolist(), "c": offset_c},
+                              [0.002, 0.001], "the rig's own calibration", kind="measurement"))
+        return g, Rb, cb
+
+    g, Rb, cb = rig_graph([0.0, 0.0, -0.03])
+    est = G.solve(g).estimates["back"]
+    assert np.linalg.norm(np.asarray(est["c"]) - cb) < 0.01, est["c"]
+    assert np.degrees(np.arccos(np.clip((np.trace(np.asarray(est["R"]).T @ Rb) - 1) / 2, -1, 1))) < 0.2
+    wrong, _, _ = rig_graph([0.0, 0.0, -0.53])
+    moved = np.asarray(G.solve(wrong).estimates["back"]["c"])
+    assert np.linalg.norm(moved - cb) > 0.3, "the back lens follows the rig's offset"
