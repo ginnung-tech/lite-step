@@ -180,6 +180,9 @@ def brief(level: str, evidence: dict) -> str:
     if level not in LEVELS:
         raise ValueError(f"no brief for {level}: one of {sorted(LEVELS)}")
     d = LEVELS[level]
+    if "tape" not in evidence:      # a handoff with no tape: the brief names none (2026-12-16, seed 5 with no scale)
+        d = {**d, "result": [x for x in d["result"] if "tape" not in x],
+             "writeup_result": d["writeup_result"].replace(", the tape's residual", "")}
     return TEMPLATE.format(
         L=level, l=level.lower(), title=d["title"], noun=d["noun"], pid=d["pid"], py=PY, given=given(evidence),
         frame=FRAME, model=d["model"],
