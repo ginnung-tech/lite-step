@@ -131,7 +131,10 @@ def along_normal_distance(found: np.ndarray, normal: np.ndarray, curve: np.ndarr
     return -out          # + : along the normal, past the curve
 
 
-def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
+def calibrate(render_sets: list[Path], seed: int = 0, method: str | None = None) -> dict:
+    """``method``: ``trace.SNAP_METHOD`` (default) or the candidate ``trace.SCAN_METHOD`` (scanned from the true
+    outside, as a trace whose body side is known)."""
+    method = method or trace.SNAP_METHOD
     rng = np.random.default_rng([61_000, seed])
     lines: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     per_photo = []
@@ -151,7 +154,14 @@ def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
             for run in runs(sil, kinds):
                 pts, nrm = sil["px"][run["idx"]], sil["normal"][run["idx"]]
                 tr = simulated_trace(pts, nrm, rng)
-                res = trace.snap_points(maps, feats, img, tr)
+                if method == trace.SCAN_METHOD:
+                    N = trace._normals(trace._resample(tr, trace.STEP_PX, False), False)
+                    near0 = np.argmin(np.linalg.norm(trace._resample(tr, trace.STEP_PX, False)[:, None, :]
+                                                     - pts[None, :, :], axis=2), axis=1)
+                    side = float(np.sign(np.median(np.einsum("ij,ij->i", N, nrm[near0]))))
+                    res = trace.scan_points(img, tr, side)
+                else:
+                    res = trace.snap_points(maps, feats, img, tr)
                 ok = np.isfinite(res["offset"])
                 e = along_normal_distance(res["found"][ok], res["normal"][ok], pts)
                 # + outward from the body: the trace's normal turned to the true outline's outward normal
@@ -161,7 +171,7 @@ def calibrate(render_sets: list[Path], seed: int = 0) -> dict:
                 lines.setdefault(run["kind"], []).append((res["found"][ok][finite], e[finite]))
                 counts[run["kind"]] = counts.get(run["kind"], 0) + int(finite.sum())
             per_photo.append({"set": rs.name, "photo": cam["id"], "points": counts})
-    return {"method": trace.SNAP_METHOD,
+    return {"method": method,
             "settings": {"bandPx": trace.BAND_PX, "windowPx": trace.WINDOW_PX, "stepPx": trace.STEP_PX,
                          "maxJumpPx": trace.MAX_JUMP_PX},
             "simulatedTrace": {"vertexEveryPx": VERTEX_PX, "vertexSdPx": VERTEX_SD_PX, "shiftSdPx": SHIFT_SD_PX},
@@ -211,12 +221,16 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("sets", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=trace.CALIBRATION)
+    ap.add_argument("--method", choices=(trace.SNAP_METHOD, trace.SCAN_METHOD), default=trace.SNAP_METHOD,
+                    help="the snap to calibrate; a candidate goes to its own --out, never over the snap's file")
     a = ap.parse_args(argv)
-    cal = calibrate([render_set(p) for p in a.sets])
+    if a.method != trace.SNAP_METHOD and Path(a.out).resolve() == trace.CALIBRATION.resolve():
+        raise SystemExit(f"--method {a.method} is a candidate: give it an --out of its own")
+    cal = calibrate([render_set(p) for p in a.sets], method=a.method)
     out = Path(a.out).resolve()
     if out.suffix.lower() != ".json" or not out.parent.is_dir() or out.is_dir():
         raise SystemExit(f"the calibration goes to a .json file in an existing folder: {out}")
-    out.write_text(json.dumps(cal, indent=1), encoding="utf-8")
+    out.write_text(json.dumps(cal, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps(cal["kinds"], indent=1))
     return 0
 

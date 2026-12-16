@@ -47,14 +47,24 @@ def datum():
     return d
 
 
+#: the control port of the Datum that draws, when not the default (draw_job)
+PORT_ENV = "LITE_STEP_DATUM_PORT"
+
+
 def draw_job(job: Path, log=print) -> None:
     """Draws a job through this computer's Datum (``stage.render``), on its control port: the engine that shows
     the model, started as ``lite-step datum open`` starts it when none runs. Its reply and errors go to
-    ``datum.log`` beside the job."""
+    ``datum.log`` beside the job.
+
+    ``LITE_STEP_DATUM_PORT`` names another port: the Datum running there draws (one started with no window,
+    ``ginnung-native run --hidden --port N --detach``), and none is ever started for it. A person's own Datum on the
+    default port is then left alone."""
     from tools.datum import cli as datum_cli
     d = datum()
-    datum_cli.ensure_running(d, datum_cli.DEFAULT_PORT, out=log)
-    proc = datum_cli.datum_cli(d, ["stage", str(job), "--port", str(datum_cli.DEFAULT_PORT), "--json"], timeout=1200)
+    named = os.environ.get(PORT_ENV)
+    port = int(named) if named else datum_cli.DEFAULT_PORT
+    datum_cli.ensure_running(d, port, out=log, launch=not named)
+    proc = datum_cli.datum_cli(d, ["stage", str(job), "--port", str(port), "--json"], timeout=1200)
     (job.parent / "datum.log").write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")
     if proc.returncode != 0 or not (job.parent / "cameras.godot.json").is_file():
         raise RuntimeError(f"the Datum render failed (exit {proc.returncode}); see {job.parent / 'datum.log'}")
