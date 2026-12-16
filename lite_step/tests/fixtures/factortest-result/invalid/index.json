@@ -11,5 +11,8 @@
  "v1_2_without_status.json": "#",
  "v1_2_camera_without_solution.json": "#",
  "inconsistent_without_why.json": "#",
- "status_unsolved.json": "#"
+ "status_unsolved.json": "#",
+ "scale_none_with_residual.json": "#",
+ "scale_none_without_gauge.json": "#",
+ "scale_none_in_metres.json": "#"
 }

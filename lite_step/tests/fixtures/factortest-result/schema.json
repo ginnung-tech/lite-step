@@ -280,31 +280,57 @@
           }
         },
         "scale": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "reference",
-            "residual",
-            "unit"
-          ],
-          "properties": {
-            "reference": {
-              "type": "string",
-              "enum": [
-                "tape",
-                "figure"
-              ]
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reference",
+                "residual",
+                "unit"
+              ],
+              "properties": {
+                "reference": {
+                  "type": "string",
+                  "enum": [
+                    "tape",
+                    "figure"
+                  ]
+                },
+                "residual": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "m"
+                  ]
+                }
+              },
+              "description": "a scale was handed over (a tape, the figure) and the run used it"
             },
-            "residual": {
-              "type": "number"
-            },
-            "unit": {
-              "type": "string",
-              "enum": [
-                "m"
-              ]
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reference",
+                "gauge"
+              ],
+              "description": "no scale was handed over: the model's unit is the run's own, fixed by the gauge",
+              "properties": {
+                "reference": {
+                  "type": "string",
+                  "enum": [
+                    "none"
+                  ]
+                },
+                "gauge": {
+                  "type": "string",
+                  "minLength": 10
+                }
+              }
             }
-          }
+          ]
         },
         "solve": {
           "type": "object",

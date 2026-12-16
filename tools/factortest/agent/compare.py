@@ -12,6 +12,8 @@
 
 Every metric is read as a badness, lower is better: errors as they are, a scale error by its size, and an honesty
 ratio (error over sigma, RMS) by how far it is from 1 in log terms, since 1 is honest and both sides of it are wrong.
+A run whose result claims no metres (its handoff held no scale) carries no scale error at all (None in its row):
+its unit is a fact, and no comparison counts it.
 """
 from __future__ import annotations
 
@@ -34,8 +36,14 @@ METRICS = (("honestyRms", "error over sigma, RMS of all", "honesty"),
            ("cameraRotationMeanDeg", "camera rotation mean, deg", "error"),
            ("cornerErrorMedianM", "corner error median, m", "error"),
            ("scaleErrorOfTheRun", "scale error of the run", "size"),
+           ("shapeFitRmsOverSize", "shape alone: RMS over the building's size", "error"),
+           ("shapeFitScaleError", "shape alone: scale error of the run", "size"),
+           ("shapeFitCameraPositionRmseM", "camera position RMSE after the shape's fit, m", "error"),
+           ("shapeFitCameraRotationMeanDeg", "camera rotation mean after the shape's fit, deg", "error"),
            ("surfaceModelToTruthMedianM", "model to truth, median m", "error"),
            ("surfaceTruthToModelMedianM", "truth to model, median m", "error"))
+#: the metrics that are a scale error: a run that claims no metres has none, whatever its row holds
+SCALE_KEYS = ("scaleErrorOfTheRun", "shapeFitScaleError")
 #: a run's surface metric -> the oracle's
 ORACLE_KEYS = {"surfaceModelToTruthMedianM": "modelToTruthMedianM", "surfaceTruthToModelMedianM": "truthToModelMedianM"}
 BOOTSTRAP = 2000
@@ -54,7 +62,7 @@ def badness(how: str, v) -> float | None:
 def _by_seed(rows: list[dict], model: str, key: str, how: str) -> dict[int, list[float]]:
     out: dict[int, list[float]] = {}
     for r in rows:
-        if r.get("model") != model or not r.get("scored"):
+        if r.get("model") != model or not r.get("scored") or (key in SCALE_KEYS and r.get("scaleReference") == "none"):
             continue
         b = badness(how, r.get(key))
         if b is not None:

@@ -475,10 +475,30 @@ def score_run(rd: Path, level: str, truth_set: Path) -> dict:
                honestyParametersRms=(h["parameters"] or {}).get("rms"),
                honestyCamerasRms=(h["cameras"] or {}).get("rms"),
                cameraPositionRmseM=s["cameras"]["positionRmseM"], cameraRotationMeanDeg=s["cameras"]["rotationMeanDeg"],
-               scaleErrorOfTheRun=s["alignment"]["scaleErrorOfTheRun"],
                cornerErrorMedianM=_corner_median(s), converged=(s.get("solve") or {}).get("converged"),
-               **_surface(s))
+               **_scale(s), **_shape_fit(s), **_surface(s))
     return out
+
+
+def _scale(s: dict) -> dict:
+    """The run's scale as the suite reads it (``score.scale_verdict``). A result that claims no metres (its handoff
+    held no scale) has a unit, not a scale error: both errors are None there, so no summary and no ratchet counts
+    them."""
+    v = s["scaleVerdict"]
+    metres = v["claimsMetres"]
+    return {"scaleErrorOfTheRun": s["alignment"]["scaleErrorOfTheRun"] if metres else None,
+            "shapeFitScaleError": v["scaleError"] if v["runUnitFrom"] == "shapeFit" else None,
+            "scaleReference": v["resultSays"], "runUnitM": v["runUnitM"], "scaleFlag": v["flag"]}
+
+
+def _shape_fit(s: dict) -> dict:
+    """The shape judged free of the cameras and the scale (``score.shape_fit``); None where the level's shape
+    gives no fit of its own."""
+    f = s["shapeFit"]
+    cams = f.get("cameras") or {}
+    return {"shapeFitRmsOverSize": f["rmsOverSize"], "shapeFitRmsM": f["rmsM"],
+            "shapeFitCameraPositionRmseM": cams.get("positionRmseM"),
+            "shapeFitCameraRotationMeanDeg": cams.get("rotationMeanDeg")}
 
 
 def _surface(s: dict) -> dict:
