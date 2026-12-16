@@ -287,3 +287,64 @@ def test_chainable_pipeline_and_ifc_generation():
     ifc_res = generate_ifc(norm_proj)
     assert ifc_res.success
     assert ifc_res.ifc_content
+
+
+# =============================================================================
+# within=: only part of the mesh
+# =============================================================================
+
+def test_subdivide_within_splits_only_the_part_and_stays_closed():
+    """The top four faces lie in the box over z >= 0; they are split, the bottom four only where they share a split
+    edge, and the mesh stays a closed manifold. Can fail: the whole-mesh split gives 32 faces."""
+    mesh = _make_sample_explicit_mesh()
+    part = mesh.subdivide(within=(Point(x=-600, y=-600, z=0), (600, 600, 1100)))
+    _assert_is_closed_manifold(part)
+    assert len(mesh.subdivide().faces) == 32
+    # 4 top faces x 4, and each bottom face has exactly one cut edge (its base edge): 4 x 2
+    assert len(part.faces) == 16 + 8
+    below = [p for p in part.vertices if p.z < 0]
+    assert len(below) == 1, "nothing new below the box"
+    twice = part.subdivide(within=((-600, -600, 0), (600, 600, 1100)))
+    _assert_is_closed_manifold(twice)
+
+
+def test_subdivide_within_a_heightmap_grid_is_refused():
+    with pytest.raises(ValueError, match="within= cannot refine part of a heightmap"):
+        _make_sample_heightmap_mesh().subdivide(height_map_only=True, within=((0, 0, 0), (1, 1, 1)))
+    with pytest.raises(ValueError, match="two corners"):
+        _make_sample_explicit_mesh().subdivide(within=(0, 0, 0))
+
+
+def test_smooth_within_moves_only_the_vertices_inside():
+    """A fine grid with a spike: smoothing within a box round the spike flattens it and leaves every vertex outside
+    where it was. Can fail: smoothing the whole mesh moves the far corner too."""
+    mesh = _make_sample_explicit_mesh().subdivide().subdivide()
+    box = ((-300, -300, 200), (300, 300, 1100))
+    part = mesh.smooth(strength=80, within=box)
+    lo, hi = np.array(box[0]), np.array(box[1])
+    moved_outside = moved_inside = 0
+    for a, b in zip(mesh.vertices, part.vertices):
+        p = np.array([a.x, a.y, a.z])
+        changed = (a.x, a.y, a.z) != (b.x, b.y, b.z)
+        if np.all((p >= lo) & (p <= hi)):
+            moved_inside += changed
+        else:
+            moved_outside += changed
+    assert moved_outside == 0
+    assert moved_inside > 0
+    apex = max(part.vertices, key=lambda p: p.z)
+    assert apex.z < 1000, "the apex is smoothed down"
+    whole = mesh.smooth(strength=80)
+    assert any((a.x, a.y, a.z) != (b.x, b.y, b.z) for a, b in zip(mesh.vertices, whole.vertices)
+               if not (-300 <= a.x <= 300 and -300 <= a.y <= 300 and 200 <= a.z <= 1100))
+    _assert_is_closed_manifold(part)
+
+
+def test_smooth_within_on_a_heightmap_moves_only_the_grid_points_inside():
+    mesh = _make_sample_heightmap_mesh()
+    part = mesh.smooth(strength=60, height_map_only=True, within=((-1000, -1000, -10**6), (1000, 1000, 10**6)))
+    before, after = np.array(mesh.heightmap), np.array(part.heightmap)
+    assert after[1, 1] != before[1, 1], "the middle point (0, 0) is smoothed"
+    keep = np.ones_like(before, dtype=bool)
+    keep[1, 1] = False
+    assert np.array_equal(after[keep], before[keep]), "the edge points are outside the box and stay"

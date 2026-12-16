@@ -124,8 +124,11 @@ Mesh(asset: str, sha256: str, color=, source_type=)   # a .ply/.stl in the proje
 # heightmap mode names its base plane with exactly ONE of depth= / bottom_z=:
 # passing both raises, passing neither raises.
 # Mesh operations (immediate and chainable):
-mesh.subdivide(*, height_map_only=False) -> mesh              # 1 -> 4 triangle midpoint subdivision
-mesh.smooth(strength=50, *, height_map_only=False) -> mesh    # Laplacian, strength 1..100
+mesh.subdivide(*, height_map_only=False, within=None) -> mesh              # 1 -> 4 triangle midpoint subdivision
+mesh.smooth(strength=50, *, height_map_only=False, within=None) -> mesh    # Laplacian, strength 1..100
+# within=(corner_min, corner_max): only that box of the mesh (mm, its own frame; Point or (x, y, z)). subdivide
+# splits the triangles wholly inside and their neighbours just enough to stay closed; smooth moves only the
+# vertices inside (on a heightmap, the grid points whose x, y are inside).
 mesh.add_random(seed=42, strength=500, walk=0, *, height_map_only=False) -> mesh
 mesh.simplify(strength=50, *, height_map_only=False) -> mesh  # decimation, strength 1..100
 
