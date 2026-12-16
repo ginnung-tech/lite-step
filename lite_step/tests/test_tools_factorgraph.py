@@ -405,6 +405,38 @@ class Plots(unittest.TestCase):
         self.assertLessEqual(max(ys), zero + 1e-9)
         self.assertTrue(any(n["kind"] == "callout" and n["text"].startswith("residual per edge point") for n in notes))
 
+    def test_the_review_lists_every_kind_of_evidence_with_its_share_and_its_gate(self):
+        import tempfile
+        from pathlib import Path as P
+        from tools.factorgraph import review
+        sol = {"residuals": [
+            {"id": "a", "type": "reprojection", "kind": "measurement", "enabled": True, "chi2": 2.0, "dof": 2,
+             "inlier": True, "source": "photo-01"},
+            {"id": "b", "type": "reprojection", "kind": "measurement", "enabled": True, "chi2": 12.0, "dof": 2,
+             "inlier": False, "source": "photo-02"},
+            {"id": "c", "type": "scan_point", "kind": "measurement", "enabled": True, "chi2": 3.0, "dof": 3,
+             "inlier": True},
+            {"id": "d", "type": "part_outline", "kind": "measurement", "enabled": True, "chi2": 40.0, "dof": 10,
+             "outsideGate": 2, "inlier": False},
+            {"id": "e", "type": "part_prior", "kind": "regulariser", "enabled": True, "chi2": 3.0, "dof": 11},
+            {"id": "f", "type": "control_prior", "enabled": False}]}
+        rows = review.contributions(sol)
+        self.assertEqual([r["type"] for r in rows], ["part_outline", "reprojection", "scan_point", "part_prior"],
+                         "largest share first; a disabled factor contributes nothing")
+        by = {r["type"]: r for r in rows}
+        self.assertAlmostEqual(sum(r["share"] for r in rows), 1.0)
+        self.assertAlmostEqual(by["part_outline"]["share"], 40 / 60)
+        self.assertEqual(by["part_outline"]["outsideGate"], 2, "a block's gate counts its groups")
+        self.assertEqual(by["reprojection"]["outsideGate"], 1)
+        self.assertEqual(by["reprojection"]["sources"], ["photo-01", "photo-02"])
+        self.assertAlmostEqual(by["scan_point"]["chi2PerDof"], 1.0)
+        self.assertAlmostEqual(by["reprojection"]["worstRms"], 6 ** 0.5)
+        self.assertEqual(by["part_prior"]["kind"], "regulariser")
+        with tempfile.TemporaryDirectory() as d:
+            out = P(d) / "c.png"
+            review._contributions_picture(rows, out, 60.0)
+            self.assertGreater(out.stat().st_size, 1000)
+
     def test_a_detected_corner_is_lifted_onto_its_pixels_ray_at_the_asked_depth(self):
         import numpy as np
         from tools.factorgraph import review, se3

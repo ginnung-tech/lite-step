@@ -498,6 +498,11 @@ every photo, and their order along the body.
 7. **Build**: `parts.lite_step_mesh(values)` is a part's Lite-STEP `Mesh`, one named element each.
 8. **Present and look** (the duck run): each photo with the model's own outline (`outline([...])`, Datum draws
    it), the traced edges in 3D coloured by their residual, and `residual_figure` with leaders to the worst places.
+   Then the whole graph, every kind of evidence at once: `tools.factorgraph.review.contributions(solution)` lists
+   each factor type's count, its share of the chi-squared, its chi-squared per degree of freedom and the rows outside
+   the gate (`review.review(...)` draws it as `slides/contributions.png` and a deck frame). A type far above 1 per
+   degree of freedom says its sigma or its model is wrong; a type with a large share and few factors says it alone
+   decides the fit. Change one thing, solve, present again; say in your reply what the slide showed and what you changed.
 
 **Tracing an outline: you see, the math measures.** Seeing where a body ends is easy for you (look at the photo,
 and at every 2D view of it: `edges`, below). What you place by looking is evidence: it goes in the photo's trace

@@ -470,6 +470,13 @@ The review presents every piece of evidence and what it contributes to the facto
   side. In the deck the overview frame circles the solved points (at most 150), its text gives their 1-sigma
   uncertainty as a median and a maximum, and each control point is labelled with its whitened residual.
 
+- **One contributions slide** (`review/slides/contributions.png`, `review.contributions`): every kind of evidence in
+  the graph (reprojection, scan points, GNSS, sketch dimensions, outlines, priors), each with its factors, its share
+  of the chi-squared, its chi-squared per degree of freedom, its worst factor and how many factors sit outside the
+  99% gate, as a box per type of each factor's RMS whitened residual. Regularisers are listed in grey and never read
+  as agreement. On L0 E3 T3 seed 0 it showed the corners at 3.95 per degree of freedom (125 of 572 outside the
+  gate): over-exposure moves corners more than the front-end's stated sigma, while the scan sat at 0.97.
+
 It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository (id `P9001`,
 committed, as Datum opens a repository only at a commit) that Ginnung Datum plays as a presentation
 (`project/presentations/main.json`). The photos are laid over the run's resulting model (the plates); only when that
