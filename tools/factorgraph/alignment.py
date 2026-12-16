@@ -1057,7 +1057,7 @@ def add_to_result(result: dict, out: Alignment, names: dict | None = None) -> di
     """A factortest result (1.0 or 1.1) raised to 1.2 with the alignment's fields; refused, every reason, when the
     result then breaks the contract (``score.validate``), or when its best hypothesis's pixels are its own
     prediction (``predicted_families``)."""
-    from tools.factortest import score
+    from tools.results import contract as score
 
     best = next((h for h in out.hypotheses if h.status == "active"), None)
     predicted = predicted_families(best.solution) if best is not None else []

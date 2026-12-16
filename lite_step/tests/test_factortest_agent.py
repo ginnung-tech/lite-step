@@ -430,16 +430,11 @@ def test_timings_of_a_run_without_a_timeline_are_marked_approx(tmp_path):
 
 
 def _check_result_module(monkeypatch):
-    import importlib.util
-    import sys
+    """The check the agent runs: ``tools.results.contract.check`` (what the container's check_result.py calls)."""
+    from types import SimpleNamespace
 
-    from tools.factortest import score
-    monkeypatch.setitem(sys.modules, "factortest_contract", score)
-    path = Path(__file__).resolve().parents[2] / "tools" / "factortest" / "agent" / "image" / "check_result.py"
-    spec = importlib.util.spec_from_file_location("check_result", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    from tools.results import contract
+    return SimpleNamespace(problems=contract.check)
 
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "factortest-result"
@@ -678,3 +673,27 @@ def test_a_run_whose_model_never_answered_is_not_finished(tmp_path):
     assert RUN.model_answered(ledger) == {"ok": 1, "failed": {"404": 3}}
     assert RUN.model_answered(tmp_path / "none.jsonl") == {"ok": 0, "failed": {}}
     assert "model unavailable" in P.STOP_REASONS
+
+
+def test_the_containers_check_runs_the_copys_own_result_check(monkeypatch, capsys):
+    """check_result.py in the image is a wrapper over the blind copy's ``tools.results`` (at /work there; the
+    repository here): it prints the scorer's reasons and exits 1, or "ok" and 0."""
+    import importlib.util
+    import shutil
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(root)
+    path = root / "tools" / "factortest" / "agent" / "image" / "check_result.py"
+    spec = importlib.util.spec_from_file_location("check_result_wrapper", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main([str(FIX / "result_boxes.json")]) == 0 and capsys.readouterr().out.strip() == "ok"
+    bad = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    bad["status"] = "candidate"
+    tmp = root / ".pytest-check-result"
+    tmp.mkdir(exist_ok=True)
+    try:
+        (tmp / "r.json").write_text(json.dumps(bad), encoding="utf-8")
+        assert mod.main([str(tmp / "r.json")]) == 1
+        assert "the scorer refuses this file" in capsys.readouterr().out
+    finally:
+        shutil.rmtree(tmp)
