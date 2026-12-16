@@ -318,3 +318,28 @@ class PhotoGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_snap_2_takes_the_first_edge_from_outside_not_the_strongest(tmp_path):
+    """snap-2 (the outward scan, a candidate): a pale sky over a mid-grey body with a black stripe 6 px inside it.
+    Scanned from the sky, it stops at the sky edge to a fraction of a pixel; scanned from the other side it meets the
+    stripe first: the scan keeps the first edge it meets, which is both its strength and its tail of wrong edges."""
+    import cv2
+    import numpy as np
+
+    from tools.survey import trace
+
+    img = np.full((200, 300, 3), 230, np.uint8)
+    img[100:, :] = 120                       # the body from row 100 down
+    img[106:110, :] = 10                     # a strong stripe inside it
+    img = cv2.GaussianBlur(img, (0, 0), 1.0)
+    path = tmp_path / "edge.png"
+    cv2.imwrite(str(path), img)
+    pts = np.array([[40.0, 103.0], [260.0, 103.0]])          # a trace 3 px inside the body
+    N = trace._normals(trace._resample(pts, trace.STEP_PX, False), False)
+    up = -1.0 if N[0, 1] > 0 else 1.0                          # the normal's sign that points at the sky
+    sky = trace.scan_points(str(path), pts, up)
+    edge_row = 100.0                                           # corner convention: the boundary between rows 99, 100
+    assert np.nanmedian(np.abs(sky["found"][:, 1] - edge_row)) < 0.3, np.nanmedian(sky["found"][:, 1])
+    below = trace.scan_points(str(path), pts, -up)
+    assert np.nanmedian(below["found"][:, 1]) > 105.0

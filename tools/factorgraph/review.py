@@ -27,6 +27,7 @@ import numpy as np
 from tools.factorgraph import se3
 
 MAGNIFY = 20.0
+CHI2_99_1 = 6.634896601021214   # chi-squared, 1 dof, 99%: the gate for one whitened row
 
 
 def _survey_camera(R_project_cam, c, K, w, h) -> dict:
@@ -221,6 +222,60 @@ def _draw(picture: Path, items: list, out: Path, title: str, lines: list[str], *
     cv2.imwrite(str(out), np.concatenate(parts, axis=0))
 
 
+def contributions(solution: dict) -> list[dict]:
+    """Every kind of evidence and what it contributes, from solution.json's residuals: per factor type (and kind),
+    how many factors, their chi-squared and its share of the graph's, the RMS whitened residual of each factor
+    (``sqrt(chi2 / dof)``, 1 when a factor agrees as its sigma says), and how many sit outside the 99% gate.
+    A regulariser's chi-squared is listed but is never agreement (it is not evidence). Largest share first."""
+    by: dict = {}
+    for r in solution["residuals"]:
+        if not r.get("enabled") or "chi2" not in r:
+            continue
+        k = (r["type"], r.get("kind") or "measurement")
+        e = by.setdefault(k, {"type": k[0], "kind": k[1], "factors": 0, "chi2": 0.0, "dof": 0, "outsideGate": 0,
+                              "rms": [], "sources": set()})
+        e["factors"] += 1
+        e["chi2"] += float(r["chi2"])
+        e["dof"] += int(r.get("dof") or len(r.get("whitened") or []) or 1)
+        e["rms"].append(float(np.sqrt(r["chi2"] / max(int(r.get("dof") or 1), 1))))
+        e["outsideGate"] += int(r.get("outsideGate", 0 if r.get("inlier", True) else 1))
+        if r.get("source"):
+            e["sources"].add(str(r["source"]))
+    total = sum(e["chi2"] for e in by.values())
+    out = []
+    for e in by.values():
+        out.append({**e, "share": e["chi2"] / total if total > 0 else 0.0,
+                    "chi2PerDof": e["chi2"] / max(e["dof"], 1), "worstRms": max(e["rms"]),
+                    "sources": sorted(e["sources"])[:12]})
+    return sorted(out, key=lambda e: -e["chi2"])
+
+
+def _contributions_picture(rows: list[dict], out: Path, total_chi2: float) -> None:
+    """The contributions slide: a legend, then one box per evidence type of its factors' RMS whitened residual
+    against the 99% gate for one row (2.58), labelled with its share of the graph's chi-squared."""
+    import cv2
+    import textwrap
+    from tools.factorgraph import plots
+    groups = [(f"{e['type']} {100 * e['share']:.0f}%", e["rms"]) for e in rows]
+    ctx = {g[0] for g, e in zip(groups, rows) if e["kind"] == "regulariser"}
+    W = max(960, 120 * len(groups))
+    box = plots.box_plot(groups, title="RMS whitened residual per factor, by type",
+                         unit="sigma", limit=float(np.sqrt(CHI2_99_1)), limit_label="99% gate, one row",
+                         context=ctx, size=(W, 460))
+    lines = [f"Every kind of evidence and what it contributes: solution.json's enabled factors, graph chi2 "
+             f"{total_chi2:.1f}. A box is one evidence type's factors; 1 sigma is agreement as its sigma says; "
+             f"grey: a regulariser (listed, never agreement)."]
+    lines += [f"{e['type']} ({e['kind']}): {e['factors']} factors, chi2 {e['chi2']:.1f} = {100 * e['share']:.1f}%, "
+              f"chi2/dof {e['chi2PerDof']:.2f}, worst {e['worstRms']:.2f} sigma, {e['outsideGate']} outside the gate"
+              for e in rows]
+    wrapped = [w for t in lines for w in (textwrap.wrap(t, max(40, (W - 16) // 10)) or [""])]
+    legend = np.full((26 * len(wrapped) + 10, W, 3), 255, np.uint8)
+    for i, t in enumerate(wrapped):
+        cv2.putText(legend, t, (8, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out), np.concatenate([legend, box], axis=0))
+
+
 def _sigma_text(s: dict) -> str:
     """The points' 1-sigma, or why there is none (a solve without covariance)."""
     if s["median"] is None:
@@ -357,6 +412,11 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
                                             limit=gate_px, limit_label="99% gate", size=(960, 420)))
     over["picture"] = str(ov_png)
     slides.append(over)
+    contrib = contributions(sol)
+    c_png = out_dir / "slides" / "contributions.png"
+    _contributions_picture(contrib, c_png, total_chi2)
+    slides.append({"slide": "contributions", "kind": "contributions", "picture": str(c_png),
+                   "types": [{k: v for k, v in e.items() if k != "rms"} for e in contrib]})
     if deck is not None and pts:
         from tools.duck import look_at, note, circle
         P = np.array(list(pts.values()))
@@ -368,6 +428,19 @@ def review(evidence_path: Path, solution_path: Path, out_dir: Path, *, model_ifc
         deck.frame("overview", "The solved points and the control points",
                    about=(f"solution.json {sol['version']}: {len(pts)} points, 1-sigma "
                           f"{_sigma_text(over['pointSigmaMm'])}; gauge fixed: {over['gaugeFixed']}.")[:400],
+                   camera=look_at((ctr[0] - 1.5, ctr[1] - 2.5, ctr[2] + 2.5), ctr.tolist()), notes=notes)
+    if deck is not None and pts and contrib:
+        from tools.duck import look_at, note
+        P = np.array(list(pts.values()))
+        ctr = P.mean(0)
+        notes = [note(f"{e['type']}: {e['factors']} factors, {100 * e['share']:.0f}% of chi2, "
+                      f"chi2/dof {e['chi2PerDof']:.2f}, {e['outsideGate']} outside the gate",
+                      screen=[0.04, 0.08 + 0.06 * i], tone="warning" if e["outsideGate"] else "neutral")
+                 for i, e in enumerate(contrib[:12])]
+        deck.frame("contributions", "What each kind of evidence contributes",
+                   about=(f"solution.json {sol['version']}: chi2 {total_chi2:.1f} over "
+                          f"{sum(e['factors'] for e in contrib)} factors of {len(contrib)} types; largest share "
+                          f"{contrib[0]['type']} ({100 * contrib[0]['share']:.0f}%).")[:400],
                    camera=look_at((ctr[0] - 1.5, ctr[1] - 2.5, ctr[2] + 2.5), ctr.tolist()), notes=notes)
     written = deck.write() if deck is not None else None
     if written is not None:

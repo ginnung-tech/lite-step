@@ -14,9 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-TIERS = ("T0", "T1", "T2", "T4")
-#: T4 is a sensor tier: its pictures are T2's until T3 (exposure, motion blur, rolling shutter: sub-frame renders
-#: from Datum) is built; its sensors (a phone's GNSS, a hand-drawn sketch) are drawn in scene.py
+TIERS = ("T0", "T1", "T2", "T3", "T4")
+#: T3 is T2 with each photo's exposure off by ``t3.evSigma`` stops (in linear light, so highlights clip as a camera's
+#: do). Its motion blur and rolling shutter are deferred with the video captures (2026-12-16). T4 is a sensor
+#: tier: its pictures are T3's; its sensors (a phone's GNSS, a hand-drawn sketch) are drawn in scene.py
 #: T2's lens when the scene names none: a phone's mild barrel (OpenCV's k1, k2, p1, p2, k3, on the focal length)
 T2_DEFAULT = {"k1": -0.12, "k2": 0.04, "p1": 0.0004, "p2": -0.0003, "k3": 0.0}
 
@@ -26,6 +27,7 @@ def version(spec: dict) -> str:
     h = hashlib.sha256(Path(__file__).read_bytes())
     h.update(json.dumps(spec.get("t1"), sort_keys=True).encode())
     h.update(json.dumps(spec.get("t2"), sort_keys=True).encode())
+    h.update(json.dumps(spec.get("t3"), sort_keys=True).encode())
     return h.hexdigest()[:10]
 
 
@@ -34,8 +36,8 @@ def apply(tier: str, spec: dict, src_dir: Path, images: list[str], seed: int, ou
     if tier == "T0":
         return {name: src_dir / name for name in images}
     if tier == "T4":
-        tier = "T2"
-    if tier not in ("T1", "T2"):
+        tier = "T3"
+    if tier not in ("T1", "T2", "T3"):
         raise ValueError(f"noise tier {tier} is not built yet (built: {', '.join(TIERS)})")
     import cv2
 
@@ -43,13 +45,15 @@ def apply(tier: str, spec: dict, src_dir: Path, images: list[str], seed: int, ou
     out_dir.mkdir(parents=True, exist_ok=True)
     out = {}
     for i, name in enumerate(images):
-        dst = out_dir / (Path(name).stem + (".t2" if tier == "T2" else "") + ".jpg")
+        dst = out_dir / (Path(name).stem + ("" if tier == "T1" else "." + tier.lower()) + ".jpg")
         if not dst.is_file():
             img = cv2.imread(str(src_dir / name), cv2.IMREAD_COLOR)
             if img is None:
                 raise FileNotFoundError(src_dir / name)
-            if tier == "T2":
+            if tier in ("T2", "T3"):
                 img = distort_image(img, np.asarray(_K_of(spec), float), coeffs(spec))
+            if tier == "T3":
+                img = expose(img, exposure_ev(spec, seed, i))
             rng = np.random.default_rng([seed, 1, i])
             noisy = np.clip(img.astype(np.float64) + rng.normal(0.0, cfg["pixelSigmaDN"], img.shape), 0, 255)
             if not cv2.imwrite(str(dst), noisy.round().astype(np.uint8),
@@ -68,7 +72,7 @@ def coeffs(spec: dict) -> list[float]:
 def distortion(tier: str, spec: dict) -> dict | None:
     """What the evidence says of the lens at ``tier``: None, or ``{"model": "brown-conrady", "coeffs": [...]}`` (the
     lens is known, as from a calibration: T2 tests that the solve takes it, not that it finds it)."""
-    return {"model": "brown-conrady", "coeffs": coeffs(spec)} if tier in ("T2", "T4") else None
+    return {"model": "brown-conrady", "coeffs": coeffs(spec)} if tier in ("T2", "T3", "T4") else None
 
 
 def _K_of(spec: dict) -> np.ndarray:
@@ -139,3 +143,17 @@ def undistort_px(px: np.ndarray, K: np.ndarray, dist: list[float]) -> np.ndarray
     """Corner-convention pixels of a picture through the lens, as the pinhole through ``K`` would have them."""
     p = np.asarray(px, float).reshape(-1, 2) - 0.5
     return _undistort(p, _cv(K), dist) + 0.5
+
+
+def exposure_ev(spec: dict, seed: int, i: int) -> float:
+    """T3: photo ``i``'s exposure error in stops, drawn from the seed."""
+    return float(np.random.default_rng([seed, 3, i]).normal(0.0, float(spec["t3"]["evSigma"])))
+
+
+def expose(img: np.ndarray, ev: float) -> np.ndarray:
+    """``img`` (8-bit sRGB) exposed ``ev`` stops more: scaled in linear light, clipped at white, back to sRGB."""
+    x = img.astype(np.float64) / 255.0
+    lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4) * 2.0 ** ev
+    lin = np.clip(lin, 0.0, 1.0)
+    out = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    return np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)

@@ -213,6 +213,59 @@
      0.0
     ]
    }
+  },
+  {
+   "id": "scan/s1",
+   "type": "scan_pose",
+   "evidence": [
+    "scan:s1"
+   ],
+   "value": {
+    "R": [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      1
+     ]
+    ],
+    "c": [
+     2.0,
+     -5.0,
+     1.5
+    ]
+   }
+  },
+  {
+   "id": "body",
+   "type": "arc_part",
+   "evidence": [
+    "traces of photos v12 and shot"
+   ],
+   "value": {
+    "v": [
+     0.0,
+     0.0,
+     2.0,
+     1.0,
+     0.0,
+     2.5,
+     2.0,
+     0.0,
+     2.0,
+     1.0,
+     1.0
+    ]
+   }
   }
  ],
  "factors": [
@@ -533,6 +586,95 @@
    "kind": "measurement",
    "kernel": "none",
    "enabled": true
+  },
+  {
+   "id": "scan/s1/pt/a",
+   "type": "scan_point",
+   "nodes": [
+    "scan/s1",
+    "pt/a"
+   ],
+   "measurement": [
+    1.0,
+    2.0,
+    -0.5
+   ],
+   "sigma": 0.01,
+   "source": "a static scan: the point read in the scanner's frame (its target by intensity), range noise 10 mm",
+   "kind": "measurement",
+   "kernel": "huber",
+   "enabled": true
+  },
+  {
+   "id": "tie/v12-shot/body",
+   "type": "surface_tie",
+   "nodes": [
+    "body",
+    "cam/v12",
+    "cam/shot"
+   ],
+   "measurement": {
+    "a": [
+     [
+      612.4,
+      455.0
+     ],
+     [
+      700.2,
+      470.8
+     ]
+    ],
+    "b": [
+     [
+      598.9,
+      451.3
+     ],
+     [
+      690.0,
+      466.1
+     ]
+    ],
+    "Kb": [
+     [
+      1200.0,
+      0,
+      640.0
+     ],
+     [
+      0,
+      1200.0,
+      480.0
+     ],
+     [
+      0,
+      0,
+      1.0
+     ]
+    ],
+    "method": "sift ratio 0.75, RANSAC F 1 px, one per 20 px"
+   },
+   "sigma": 1.5,
+   "source": "surface ties between neighbouring photos (not calibrated)",
+   "kind": "uncalibrated",
+   "kernel": "huber",
+   "enabled": true,
+   "K": [
+    [
+     1200.0,
+     0,
+     640.0
+    ],
+    [
+     0,
+     1200.0,
+     480.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ]
   }
  ]
 }

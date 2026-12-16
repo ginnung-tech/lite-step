@@ -220,9 +220,11 @@ def set_name(spec: dict, capture: str, seed: int) -> str:
     return "-".join([spec["level"], *([spec["variant"]] if spec.get("variant") else []), capture, f"s{seed}"])
 
 
-def keep_truth(spec: dict, capture: str, seed: int, d: Path, root: Path, *, handoff: Path) -> Path:
+def keep_truth(spec: dict, capture: str, seed: int, d: Path, root: Path, *, handoff: Path, tier: str = "T0") -> Path:
     """Copy the render set's truth to ``root/<set name>/`` (``renders/``, ``cameras.json``, ``cameras.godot.json``,
-    ``scene.json``, ``job.json`` and the meshes) and add its row to ``root/README.md``. Refuses a set already kept."""
+    ``scene.json``, ``job.json`` and the meshes), with ``noise.json`` (the tier the handoff's photos were given: an
+    agent run applies the same one to the clean renders), and add its row to ``root/README.md``. Refuses a set
+    already kept."""
     import shutil
 
     name = set_name(spec, capture, seed)
@@ -237,10 +239,13 @@ def keep_truth(spec: dict, capture: str, seed: int, d: Path, root: Path, *, hand
         shutil.copyfile(d / f, dst / f)
     for f in sorted(d.glob("*.glb")):
         shutil.copyfile(f, dst / f.name)
+    from tools.factortest import noise as N
+    (dst / "noise.json").write_text(json.dumps({"tier": tier, "version": N.version(spec)}) + "\n",
+                                    encoding="utf-8", newline="\n")
     code = RUN.code_version()
     commit = code["commit"][:7] + (" (tools/ changed)" if code["dirty"] else "")
     row = (f"| {name} | `{spec['level']}.json` | {spec.get('variant') or '(none)'} | {capture} | {seed} | `{commit}` | "
-           f"Datum, `stage.render` on 8765 |")
+           f"Datum, `stage.render` on {R.datum_port()}; noise {tier} |")
     readme = root / "README.md"
     text = readme.read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -321,7 +326,7 @@ def _handoff(spec: dict, capture: str, seed: int, tier: str, out: Path, root: Pa
                              out)
     print(f"handoff: {len(ev['photos'])} photos, {', '.join(said) or 'nothing else'} -> {out}")
     if root is not None:
-        keep_truth(spec, capture, seed, d, root, handoff=out)
+        keep_truth(spec, capture, seed, d, root, handoff=out, tier=tier)
     else:
         print(f"(the truth stays in the render cache only: {d})")
     return 0

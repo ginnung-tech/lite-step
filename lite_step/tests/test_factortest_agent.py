@@ -460,6 +460,23 @@ def test_check_result_refuses_a_point_called_corners_and_a_kind_off_the_list(mon
     assert any(e.startswith("shape.A0.corners.value: one box's 8 corners") for e in errs)
 
 
+def test_check_result_refuses_a_tubes_single_radius_as_the_scorer_does(monkeypatch):
+    """A tube's radius is one number per centreline point (score.score_tube); the check said "1 number" for every
+    radius, so an L5 run on Muse Spark (2026-12-16) passed the check and was refused by the scorer."""
+    import numpy as np
+
+    cr = _check_result_module(monkeypatch)
+    doc = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    line = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 2.0, 0.0], [15.0, 0.0, 0.0]]
+    doc["shape"]["serpent.centreline"] = {"value": line, "covariance": np.eye(12).tolist()}
+    doc["shape"]["serpent.radius"] = {"value": 1.0, "covariance": [[0.25]]}
+    errs = cr.problems(doc)
+    assert any(e.startswith("shape.serpent.radius.value: a tube's radius is one number per centreline point (4)")
+               for e in errs), errs
+    doc["shape"]["serpent.radius"] = {"value": [1.0, 1.1, 1.0, 0.9], "covariance": (0.25 * np.eye(4)).tolist()}
+    assert not [e for e in cr.problems(doc) if "serpent" in e]
+
+
 def test_the_clock_note_names_the_check():
     assert "python /opt/harness/check_result.py handoff/L1/result.json" in G.clock_note(36 * 60, 45,
                                                                                        "handoff/L1/result.json")
@@ -478,7 +495,9 @@ def test_the_paired_bootstrap_names_better_worse_and_unresolved():
     assert C.paired_bootstrap(old, {3: [1.5, 1.6, 1.4], 4: [2.6, 2.5, 2.7]})["verdict"] == "worse"
     noisy = C.paired_bootstrap(old, {3: [0.2, 1.9, 1.0], 4: [1.0, 3.0, 2.0]})
     assert noisy["verdict"] == "unresolved" and noisy["low"] < 0 < noisy["high"]
-    assert C.paired_bootstrap(old, {5: [0.1]})["verdict"] == "unresolved", "no seed in common: nothing to pair"
+    assert C.paired_bootstrap(old, {5: [0.1]})["why"] == "no shared seed", "no seed in common: nothing to pair"
+    assert C.paired_bootstrap({}, {4: [0.1]})["why"] == "the earlier suite has no scored run with this figure"
+    assert C.paired_bootstrap(old, {})["why"] == "this suite has no scored run with this figure"
 
 
 def test_honesty_is_judged_by_its_distance_from_one():
@@ -564,3 +583,77 @@ def test_t2_lens_is_taken_back_to_the_pinhole_corners(tmp_path):
     assert set(pin) == set(raw) == set(back) == set(range(5))
     assert max(np.abs(raw[m] - pin[m]).max() for m in pin) > 5.0
     assert max(np.abs(back[m] - pin[m]).max() for m in pin) < 0.2
+
+
+def test_t3_exposes_each_photo_in_linear_light_and_the_corners_hold(tmp_path):
+    """T3: each photo is off by its own drawn stops, in linear light (white clips, mid-grey doubles at +1 stop).
+    A darker photo leaves the corners where they were (the front-end reads edges halfway between its dark and light
+    levels, whatever they are); a stop over, the light surround clips and the corners move about 0.17 px, over twice
+    the front-end's stated 0.07 px: the dishonesty T3's runs are there to score."""
+    import cv2
+    import numpy as np
+
+    from tools.factorgraph import frontend
+    from tools.factortest import noise as N
+
+    spec = {"t3": {"evSigma": 0.7}}
+    evs = [N.exposure_ev(spec, 5, i) for i in range(400)]
+    assert evs == [N.exposure_ev(spec, 5, i) for i in range(400)]
+    assert abs(np.std(evs) - 0.7) < 0.08
+    grey = np.full((2, 2, 3), 118, np.uint8)            # sRGB 118 is about 18 % in linear light
+    assert (N.expose(grey, 0.0) == grey).all()
+    up = N.expose(grey, 1.0)[0, 0, 0] / 255.0
+    lin = ((up + 0.055) / 1.055) ** 2.4
+    assert abs(lin - 2 * ((118 / 255 + 0.055) / 1.055) ** 2.4) < 0.01
+    assert (N.expose(np.full((1, 1, 3), 250, np.uint8), 2.0) == 255).all()
+    d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    sheet = np.full((480, 640), 200, np.uint8)
+    sheet[100:260, 200:360] = cv2.aruco.generateImageMarker(d, 3, 160)
+    sheet = cv2.GaussianBlur(sheet, (0, 0), 1.0)
+    got = {}
+    for ev in (-1.0, 0.0, 1.0):
+        cv2.imwrite(str(tmp_path / f"e{ev}.png"), N.expose(np.dstack([sheet] * 3), ev))
+        got[ev] = frontend.detect(tmp_path / f"e{ev}.png", "DICT_4X4_50")[3]
+    assert np.abs(got[-1.0] - got[0.0]).max() < 0.01
+    assert 0.1 < np.abs(got[1.0] - got[0.0]).max() < 0.3
+
+
+def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_at(tmp_path, monkeypatch):
+    """A kept truth set with noise.json T1: the agent's handoff photos are the noisy ones, made outside the
+    blind copy; without noise.json they are the clean renders (T0), as before."""
+    import json
+    import cv2
+    import numpy as np
+    from tools.factortest.agent import run as RUN
+
+    truth = tmp_path / "truth"
+    (truth / "renders").mkdir(parents=True)
+    cv2.imwrite(str(truth / "renders" / "C1-s5-00.png"), np.full((24, 32, 3), 128, np.uint8))
+    spec = {"level": "L1", "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}}
+    (truth / "scene.json").write_text(json.dumps({"spec": spec, "seed": 5}), encoding="utf-8")
+    (truth / "cameras.json").write_text(json.dumps({"cameras": [{"image": "C1-s5-00.png"}]}), encoding="utf-8")
+    work = tmp_path / "work"
+
+    def make(w, ref):
+        (w / ".git" / "info").mkdir(parents=True)
+        return "abc1234"
+    seen = {}
+
+    def write_handoff(spec_, cams, seed, photos, out):
+        seen["photos"] = photos
+        return {"photos": list(photos)}, []
+    from tools.factortest import cli as CLI
+    monkeypatch.setattr(RUN.BC, "make", make)
+    monkeypatch.setattr(CLI, "write_handoff", write_handoff)
+    monkeypatch.setattr(RUN.BRIEF, "brief", lambda level, ev: "brief")
+
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T0"
+    assert seen["photos"]["C1-s5-00.png"] == truth / "renders" / "C1-s5-00.png"
+
+    (truth / "noise.json").write_text(json.dumps({"tier": "T1"}), encoding="utf-8")
+    import shutil
+    shutil.rmtree(work)
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T1"
+    got = Path(seen["photos"]["C1-s5-00.png"])
+    assert got.suffix == ".jpg" and truth not in got.parents and work not in got.parents
+    assert np.abs(cv2.imread(str(got)).astype(int) - 128).max() > 0, "T1 adds sensor noise"

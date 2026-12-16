@@ -397,6 +397,11 @@ Hidden elements are not listed; a frame shows only what it sees.
   and place nodes, so the shadow gives north). `parts.add_line` picks the factor from the stretch's kind. A sphere
   is the one-ball case: `parts.sphere(centre, radius)` and `parts.add_one_ball(graph, part)`; there is no sphere
   type. A seed: `parts.cone_from_points(K, limb pixels)` per photo, then `parts.ball_seed(cones, cameras)`.
+  Outlines hold a camera's distance and height round a body that looks the same from every side, never where round
+  it the camera stands (L3's cameras slid 0.76 degrees). Its texture does: `tools/survey/ties.py` matches
+  neighbouring photos (`ties.match`, with the part's mask), screens the matches with the outline fit's cameras
+  (`ties.screen`: what is over 10 px off is another spot) and adds one `surface_tie` per pair (`ties.add_ties`).
+  On L3's truth set ties fit to 0.78 px per axis: 0.8 px is a sigma with that reason.
 
 **When the focal length or the place is unsure: solve for the set, not one camera.** A photo whose EXIF may be
 cropped, a far or flat view, a caption naming two decks: put what is unsure in the graph and let
@@ -498,6 +503,11 @@ every photo, and their order along the body.
 7. **Build**: `parts.lite_step_mesh(values)` is a part's Lite-STEP `Mesh`, one named element each.
 8. **Present and look** (the duck run): each photo with the model's own outline (`outline([...])`, Datum draws
    it), the traced edges in 3D coloured by their residual, and `residual_figure` with leaders to the worst places.
+   Then the whole graph, every kind of evidence at once: `tools.factorgraph.review.contributions(solution)` lists
+   each factor type's count, its share of the chi-squared, its chi-squared per degree of freedom and the rows outside
+   the gate (`review.review(...)` draws it as `slides/contributions.png` and a deck frame). A type far above 1 per
+   degree of freedom says its sigma or its model is wrong; a type with a large share and few factors says it alone
+   decides the fit. Change one thing, solve, present again; say in your reply what the slide showed and what you changed.
 
 **Tracing an outline: you see, the math measures.** Seeing where a body ends is easy for you (look at the photo,
 and at every 2D view of it: `edges`, below). What you place by looking is evidence: it goes in the photo's trace

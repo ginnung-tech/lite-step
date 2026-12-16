@@ -467,6 +467,50 @@ def _rays(R, c, K, pixels) -> np.ndarray:
     return d / np.linalg.norm(d, axis=1, keepdims=True)
 
 
+def surface_hit(part, R, c, K, pixels) -> np.ndarray:
+    """Where each pixel's ray from the camera first meets the part (the union of its balls, above the ground):
+    n x 3, NaN where it misses."""
+    C, r = balls(part)
+    d = _rays(R, c, K, pixels)                                   # n x 3
+    oc = np.asarray(c, dtype=np.float64)[None, :] - C            # m x 3
+    b = d @ oc.T                                                 # n x m
+    cc = (oc * oc).sum(1) - r * r                                # m
+    disc = b * b - cc[None, :]
+    with np.errstate(invalid="ignore"):
+        t = -b - np.sqrt(disc)
+    t = np.where((disc >= 0) & (t > 0), t, np.inf)
+    hit = np.asarray(c, dtype=np.float64)[None, :] + t.min(1)[:, None] * d
+    # below the ground the body is cut: a first hit there is no hit on what is seen
+    hit[~np.isfinite(t.min(1)) | (hit[:, 2] < 0)] = np.nan
+    return hit
+
+
+def tie_gap(part, Ra, ca, Ka, Rb, cb, Kb, a, b) -> np.ndarray:
+    """Surface ties (B6): camera a's ray through each ``a`` pixel meets the part; that place seen from camera b,
+    less the ``b`` pixel it was matched to. 2 rows a match (u, v; pixels). A ray that misses the part gives a large
+    constant (``2 f``), with no slope: the match is on something else, and the gate says so."""
+    X = surface_hit(part, Ra, ca, Ka, a)
+    Kb = np.asarray(Kb, dtype=np.float64)
+    q = (X - np.asarray(cb, dtype=np.float64)) @ np.asarray(Rb, dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pix = q[:, :2] / q[:, 2:] * [Kb[0, 0], Kb[1, 1]] + Kb[:2, 2]
+    e = pix - np.asarray(b, dtype=np.float64)
+    far = 2.0 * max(Kb[0, 0], Kb[1, 1])
+    e[~np.isfinite(e).all(1) | (q[:, 2] <= 0)] = far
+    return e.ravel()
+
+
+def _tie_fn(f):
+    a = np.asarray(f.measurement["a"], dtype=np.float64)
+    b = np.asarray(f.measurement["b"], dtype=np.float64)
+    Kb = np.asarray(f.measurement["Kb"], dtype=np.float64)
+
+    def err(vals):
+        part, (Ra, ca), (Rb, cb) = vals
+        return tie_gap(part, Ra, ca, f.K, Rb, cb, Kb, a, b)
+    return _factor(err, ("arc_part", "camera_pose", "camera_pose"))
+
+
 def _on_ground(R, c, K, pixels) -> tuple[np.ndarray, np.ndarray]:
     """Where each pixel's ray meets the ground (z = 0), and whether it does (in front of the camera)."""
     d = _rays(R, c, K, pixels)
@@ -763,6 +807,10 @@ def register() -> None:
     #: {"points" (thinned), "source", "edgeKind": "cast", "when": ISO time}; nodes: arc_part, camera_pose,
     #: line_offset, heading, clock, geo; one group
     G.register_factor_type("shadow_line", _shadow_line_fn, rows("points"), groups=line)
+    #: {"a": [[u, v], ...], "b": [[u, v], ...], "Kb", "method"}; nodes: arc_part, camera a, camera b; K (camera
+    #: a's) on the factor; each match a group of 2 rows (tools/survey/ties.py)
+    G.register_factor_type("surface_tie", _tie_fn, lambda f: 2 * len(f.measurement["a"]),
+                           groups=lambda f: np.repeat(np.arange(len(f.measurement["a"])), 2))
 
 
 register()

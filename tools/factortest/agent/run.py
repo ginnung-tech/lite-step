@@ -134,12 +134,23 @@ def prepare(work: Path, *, ref: str, level: str, truth_set: Path) -> dict:
     if seed < 3:
         raise RuntimeError(f"{truth_set.name}: seed {seed} is a calibration seed; agent runs take 3 and up")
     handoff = work / "handoff" / level
-    ev, said = CLI.write_handoff(spec, cams, seed, {c["image"]: truth_set / "renders" / c["image"] for c in cams},
-                                 handoff)
+    photos = {c["image"]: truth_set / "renders" / c["image"] for c in cams}
+    nf = truth_set / "noise.json"
+    tier = json.loads(nf.read_text(encoding="utf-8"))["tier"] if nf.is_file() else "T0"
+    if tier != "T0":
+        # the photos as the kept handoff had them: the same tier on the clean renders (deterministic per seed),
+        # made outside the blind copy so the clean renders never reach it
+        import tempfile
+        from tools.factortest import noise as N
+        made = N.apply(tier, spec, truth_set / "renders", [c["image"] for c in cams], seed,
+                       Path(tempfile.mkdtemp(prefix=f"noise-{tier}-")))
+        photos = {k: Path(v) for k, v in made.items()}
+    ev, said = CLI.write_handoff(spec, cams, seed, photos, handoff)
     (work / "BRIEF.md").write_text(BRIEF.brief(level, ev), encoding="utf-8", newline="\n")
     with open(work / ".git" / "info" / "exclude", "a", encoding="utf-8") as f:
         f.write("\n/handoff/\n/BRIEF.md\n/.pi-session/\n")
-    return {"blindCommit": commit, "handoff": f"handoff/{level}", "evidence": said, "photos": len(ev["photos"])}
+    return {"blindCommit": commit, "handoff": f"handoff/{level}", "evidence": said, "photos": len(ev["photos"]),
+            "noise": tier}
 
 
 # ── the containers ───────────────────────────────────────────────────────────

@@ -374,6 +374,49 @@ def snap_points(maps, feats, image, pts: np.ndarray, closed: bool = False) -> di
     return {"trace": P0, "normal": N0, "found": f0, "offset": np.einsum("ij,ij->i", f0 - P0, N0), "evidence": ev[j]}
 
 
+#: snap-2, a candidate (spec B2, "Outward scan"): along each point's normal from outside the body inward, the first
+#: peak of the unclipped colour gradient that reaches ``SCAN_PEAK`` of the ray's strongest. Run 4's scans had a core
+#: spread of 0.58 px with a tail of wrong edges; it replaces snap-1b only if its calibration (``calibrate_snap.py
+#: --method snap-2``, seeds 0 to 2) is better in both sigma and outlier share, kind by kind.
+#: Measured 2026-12-16 on L5 seeds 0-2 (scanned from the true outside), against snap-1b: sky sigma 1.09 vs 1.14 px
+#: but outliers 18 % vs 12 %; ground 1.76 vs 1.94 px but 17 % vs 7 %; contact 0.88 vs 0.75 px, 23 % vs 17 %; body
+#: and shadow 6.3 and 6.6 px vs 3.8 and 3.9. Better in both nowhere: NOT adopted; snap-1b stays the snap.
+SCAN_METHOD = "snap-2"
+SCAN_PEAK = 0.5
+SCAN_STEP_PX = 0.5
+
+
+def scan_points(image, pts: np.ndarray, outward: float, closed: bool = False) -> dict:
+    """snap-2: one polyline scanned from outside (``outward`` +1 or -1: which way of the polyline's normal the body
+    is NOT). Returns what ``snap_points`` does; a ray with no peak gets NaN."""
+    P0 = _resample(np.asarray(pts, dtype=np.float64), STEP_PX, closed)
+    N0 = _normals(P0, closed) if len(P0) >= 3 else np.zeros_like(P0)
+    out = float(np.sign(outward)) or 1.0
+    ts = np.arange(BAND_PX, -BAND_PX - 1e-9, -SCAN_STEP_PX) * out          # from outside, inward
+    at = P0[:, None, :] + ts[None, :, None] * N0[:, None, :]
+    g = raw_gradient(image)
+    v = cv2.remap(g, (at[..., 0] - 0.5).astype(np.float32), (at[..., 1] - 0.5).astype(np.float32), cv2.INTER_LINEAR,
+                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    offset = np.full(len(P0), np.nan)
+    ev = np.zeros(len(P0))
+    for i, row in enumerate(v):
+        top = float(row.max())
+        if top <= 0:
+            continue
+        peak = (row[1:-1] >= row[:-2]) & (row[1:-1] > row[2:]) & (row[1:-1] >= SCAN_PEAK * top)
+        idx = np.flatnonzero(peak)
+        if not len(idx):
+            continue
+        k = int(idx[0]) + 1
+        a, b, c = row[k - 1], row[k], row[k + 1]
+        den = a - 2 * b + c
+        frac = 0.5 * (a - c) / den if den < 0 else 0.0
+        offset[i] = ts[k] + frac * (ts[1] - ts[0])
+        ev[i] = b
+    found = P0 + np.nan_to_num(offset)[:, None] * N0
+    return {"trace": P0, "normal": N0, "found": found, "offset": offset, "evidence": ev}
+
+
 def _smooth(pts: np.ndarray, closed: bool, sigma: float = 2.0) -> np.ndarray:
     k = max(1, int(round(3 * sigma)))
     w = np.exp(-0.5 * (np.arange(-k, k + 1) / sigma) ** 2)

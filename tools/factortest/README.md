@@ -14,13 +14,15 @@ Two halves, kept apart:
 
 Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1, **E2** (plus an RTK fix of each camera centre, the scene's `gnss`: the
 fixes alone give the project frame, scored absolute), **E4** (plus a sketch of the board's outline: four sides and two
-diagonals as `length` factors, the scene's `sketch`) and E5,
+diagonals as `length` factors, the scene's `sketch`), **E3** (plus one static scan of the marker corners, read by
+intensity in the scanner's frame: `scan_point` factors on a `scan_pose`, 5 mm, 15 mm at T4) and E5,
 noise tiers T0, T1 and **T2** (T1 on a picture remapped through a known Brown-Conrady lens, the scene's `t2`; the
-evidence carries the lens, and the front-end undistorts the picture before detecting) and **T4**'s sensors (a phone's
+evidence carries the lens, and the front-end undistorts the picture before detecting), **T3** (T2 with each photo's exposure off by `t3.evSigma` stops in linear light; a stop over clips
+the light surround and moves a corner about 0.17 px, over twice the front-end's 0.07 px) and **T4**'s sensors (a phone's
 GNSS fix with one bias per seed shared by every photo, a hand-drawn sketch 5-15 % off with two dimensions missing; its
-pictures are T2's until T3 is built). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
-graph's front-end detects markers only. L2 to L6, video, IMU, scans (E3) and T3 (exposure, motion blur and rolling shutter: sub-frame renders from Datum) are not built yet. A
-render is cached under the scene keys the pictures depend on (`scene.AFTER_RENDER` lists those that are not).
+pictures are T3's). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
+graph's front-end detects markers only. L2 to L6, video, IMU, point-to-plane scan factors are not built yet; T3's motion blur and rolling shutter are
+deferred with the video captures. A render is cached under the scene keys the pictures depend on (`scene.AFTER_RENDER` lists those that are not).
 
 ## Setting up
 
@@ -139,7 +141,9 @@ truth. L1 has no figure: its one scale is the tape, so the process meets a scale
 **The truth is kept by the handoff itself.** It copies the render set's truth to
 `infrastructure/factortest-truth/<level>[-<variant>]-<capture>-s<seed>/` beside this repository (`--truth-root` to
 give another): `renders/`, `cameras.json`, `cameras.godot.json`, `scene.json`, `job.json` and the meshes, and adds
-the set's row to that folder's `README.md`. A kept set is never overwritten. Commit it in `infrastructure`.
+the set's row to that folder's `README.md`. A kept set is never overwritten. Commit it in `infrastructure`. The set's
+`noise.json` names the tier its photos were handed over at (`--noise`); an agent run (`agent/run.py prepare`)
+gives its agent the same tier on the clean renders, made outside the blind copy.
 
 **Seeds.** 0 to 2 are for calibrating the measuring tools (`scene.CALIBRATION_SEEDS`). A blind handoff takes 3 and
 up, and never one that a kept truth set of the scene has used: `--seed next` picks the lowest free one, so
@@ -467,6 +471,13 @@ The review presents every piece of evidence and what it contributes to the facto
 - **One overview slide**. The picture (`review/slides/overview.png`) is the residual box plot of every photo side by
   side. In the deck the overview frame circles the solved points (at most 150), its text gives their 1-sigma
   uncertainty as a median and a maximum, and each control point is labelled with its whitened residual.
+
+- **One contributions slide** (`review/slides/contributions.png`, `review.contributions`): every kind of evidence in
+  the graph (reprojection, scan points, GNSS, sketch dimensions, outlines, priors), each with its factors, its share
+  of the chi-squared, its chi-squared per degree of freedom, its worst factor and how many factors sit outside the
+  99% gate, as a box per type of each factor's RMS whitened residual. Regularisers are listed in grey and never read
+  as agreement. On L0 E3 T3 seed 0 it showed the corners at 3.95 per degree of freedom (125 of 572 outside the
+  gate): over-exposure moves corners more than the front-end's stated sigma, while the scan sat at 0.97.
 
 It writes `review/slides/*.png` and `review/review.json`, and `review/deck/`: a project repository (id `P9001`,
 committed, as Datum opens a repository only at a commit) that Ginnung Datum plays as a presentation

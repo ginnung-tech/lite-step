@@ -322,7 +322,7 @@ def pattern_image(r: dict, path: Path) -> Path:
 
 
 #: scene keys read only after the render (noise, evidence, sensors): a change to them draws the same pictures
-AFTER_RENDER = ("noise", "evidence", "seeds", "t1", "t2", "gnss", "sketch", "control")
+AFTER_RENDER = ("noise", "evidence", "seeds", "t1", "t2", "t3", "gnss", "sketch", "control", "scan")
 
 
 def spec_hash(spec: dict) -> str:
@@ -478,6 +478,25 @@ def gnss_fixes(spec: dict, cameras: list[dict], seed: int, tier: str = "T0") -> 
                                          float(g["heading"]))
         fixes.append({"photo": c["id"], "lat": lat, "lon": lon, "h": h, "sigma": sigma})
     return {"origin": origin, "heading": float(g["heading"]), "fixes": fixes}
+
+
+def scan_points(spec: dict, seed: int, tier: str = "T0") -> dict:
+    """E3: one static scan, ``{"id", "R", "c" (its true pose, for the truth only), "points": [{"point", "p"}],
+    "sigma"}``: every marker corner in the scanner's frame (x right, y down, z ahead, as a camera's), each off by the
+    scanner's noise (``rangeSigma``; ``rangeSigmaT4`` at T4), drawn from the seed."""
+    sc = spec["scan"]
+    c = np.asarray(sc["at"], float)
+    z = np.asarray(sc["lookAt"], float) - c
+    z /= np.linalg.norm(z)
+    x = np.cross(z, [0.0, 0.0, 1.0])
+    x /= np.linalg.norm(x)
+    R = np.column_stack([x, np.cross(z, x), z])
+    sigma = float(sc["rangeSigmaT4" if tier == "T4" else "rangeSigma"])
+    rng = np.random.default_rng([50_000, seed])
+    pts = truth_points(spec["board"], print_scale(spec, seed))
+    return {"id": "scan/s1", "R": R, "c": c, "sigma": sigma,
+            "points": [{"point": k, "p": (R.T @ (p - c) + rng.normal(0.0, sigma, 3)).tolist()}
+                       for k, p in sorted(pts.items())]}
 
 
 def sketch_dimensions(spec: dict, seed: int, tier: str = "T0") -> list[dict]:
