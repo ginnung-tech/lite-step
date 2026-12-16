@@ -14,6 +14,7 @@
  "golden_fisheye-stereographic.json": "golden",
  "golden_fisheye-orthographic.json": "golden",
  "golden_equirectangular.json": "golden",
+ "golden_cubemap.json": "golden",
  "golden_viewer-frame.json": "golden",
  "golden_colmap.json": "golden",
  "camera_pinhole.json": "#",

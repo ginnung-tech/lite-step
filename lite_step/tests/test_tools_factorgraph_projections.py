@@ -251,3 +251,50 @@ def test_screenshots_of_a_model_with_no_geo_are_placed_in_project_coordinates():
     assert along["range"] is None and abs(along["vector"][5]) > 0.99      # the centre's z: along its view
     for cam in ("shot0", "shot1"):
         assert np.linalg.norm(np.array(out.solutions[cam]["camera"]["pose"]["centreM"]) - views[cam][4]) < 0.05
+
+
+def test_a_cubemap_picture_has_no_path_and_its_pose_comes_out_within_sigma():
+    """P3: a cubemap (cameras 1.3), a 6 x 1 strip of 90 degree faces, with points all round. No path is walked (each
+    face's focal length is half its side); the pose is a point, within its sigma."""
+    rng = np.random.default_rng(9)
+    g = G.Graph()
+    cal = _cal("cubemap", 500.0, size=(6000, 1000))
+    cal["principalPx"] = [500.0, 500.0]
+    g.camera_models["cal/cube"] = ("camera_calibration", ["stated"], cal)
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [6000, 1000]})
+    _add_picture(g, "cam", "cal/cube", "geo/v1", heading=20.0, centre=[3.0, -2.0, 1.7], n=36, rng=rng, spread=180.0)
+    faces = {int(f.measurement[0] // 1000) for f in g.factors if f.type == "reprojection"}
+    assert len(faces) >= 5, faces
+    out = A.align(g, round="r1", solve_version=1)
+    sol = out.solutions["cam"]
+    assert SOL.validate(sol) == []
+    assert out.paths["cam"] is None
+    (cand,) = sol["candidates"]
+    assert cand["representation"] == "point" and sol["status"] == "converged-point"
+    err = np.array(cand["pose"]["centreM"]) - [3.0, -2.0, 1.7]
+    sig = np.sqrt(np.diag(np.array(cand["covariance"]))[3:6])
+    assert np.all(np.abs(err) < 4 * sig + 1e-4)
+
+
+def test_a_cubemap_pixel_near_a_face_edge_is_measured_on_its_own_face():
+    """A point seen just inside the front face's right edge, the camera turned 2 degrees so the projection puts it on
+    the right face: the error is taken on the face it was seen on (a few tens of pixels), not across the strip (a
+    whole face, 1000 px). Can fail: through the plain projection the error is the face's width."""
+    g = G.Graph()
+    cal = _cal("cubemap", 500.0, size=(6000, 1000))
+    cal["principalPx"] = [500.0, 500.0]
+    g.camera_models["cal/cube"] = ("camera_calibration", ["stated"], cal)
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [6000, 1000]})
+    p = np.array([0.98, 0.1, 1.0]) * 10.0                    # camera frame = world frame at the origin
+    seen = CM.Camera({"calibration": cal, "imageGeometry": g.camera_models["geo/v1"][2]}, np.eye(3), (6000, 1000),
+                     np.eye(3), np.zeros(3))
+    uv = seen.project(p)[0][0]
+    assert uv[0] < 1000.0                                    # the front face, near its right edge
+    a = np.radians(2.0)
+    turn = np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])   # 2 degrees to the left
+    moved = CM.Camera({"calibration": cal, "imageGeometry": g.camera_models["geo/v1"][2]}, np.eye(3), (6000, 1000),
+                      turn, np.zeros(3))
+    assert moved.project(p)[0][0][0] > 1000.0                # the plain projection lands on the right face
+    fn = G._reprojection_model_fn(g, "cal/cube", "geo/v1", uv, False)
+    e, _ = fn([(turn, np.zeros(3)), p], False)
+    assert 5.0 < np.linalg.norm(e) < 60.0

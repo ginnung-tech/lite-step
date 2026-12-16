@@ -29,7 +29,7 @@
       "required": ["id", "projection", "sensorPx", "principalPx", "distortion"],
       "properties": {
         "id": {"type": "string", "minLength": 1},
-        "projection": {"enum": ["pinhole", "orthographic", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular"]},
+        "projection": {"enum": ["pinhole", "orthographic", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular", "cubemap"]},
         "sensorPx": {"$ref": "#/$defs/sizePx"},
         "focalPx": {"$ref": "#/$defs/positive2"},
         "pixelsPerMetre": {"$ref": "#/$defs/positive2"},
@@ -38,7 +38,7 @@
       },
       "allOf": [
         {"if": {"properties": {"projection": {"const": "orthographic"}}}, "then": {"required": ["pixelsPerMetre"]}},
-        {"if": {"properties": {"projection": {"enum": ["pinhole", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular"]}}}, "then": {"required": ["focalPx"]}},
+        {"if": {"properties": {"projection": {"enum": ["pinhole", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "equirectangular", "cubemap"]}}}, "then": {"required": ["focalPx"]}},
         {"if": {"properties": {"distortion": {"properties": {"model": {"const": "brown-conrady"}}}}}, "then": {"properties": {"projection": {"const": "pinhole"}}}},
         {"if": {"properties": {"distortion": {"properties": {"model": {"const": "kannala-brandt"}}}}}, "then": {"properties": {"projection": {"const": "fisheye-equidistant"}}}}
       ]
