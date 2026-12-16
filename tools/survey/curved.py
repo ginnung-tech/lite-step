@@ -71,7 +71,7 @@ def run_seed(args) -> dict:
     hl = hull.carve(cams, snapped, hull.box(gp, height_m=args.height), voxel=args.voxel)
     order = [o.strip() for o in args.order.split(",") if o.strip()]
     tube, spans = hull.seed_tube(hl, order, control_every_m=args.control_every, radius_every_m=args.radius_every)
-    out = {"tube": tube.to_dict(), "spans": spans, "order": order, "lengthM": round(tube.length(), 2),
+    out = {"tube": tube.to_dict(), "spans": spans, "spanLengthM": tube.length(), "order": order, "lengthM": round(tube.length(), 2),
            "hullVoxels": int(len(hl["centres"])), "voxelM": args.voxel,
            "voxelsPerOwner": {o: int((hl["owner"] == o).sum()) for o in sorted(set(hl["owner"].tolist()))},
            "groundContacts": int(len(gp))}
@@ -87,7 +87,9 @@ def run_wriggle(args) -> dict:
     photos = wriggle.photos_from(cams, snapped)
     for p in photos:
         p.sigma_rot_deg, p.sigma_pos_m = sig[p.id]
-    prob = wriggle.Problem(photos, seed["spans"], refine_cameras=args.refine_cameras)
+    # the length the spans were measured on: the seed's (an older seed file: its own length)
+    span_length = seed.get("spanLengthM") or tube.length()
+    prob = wriggle.Problem(photos, seed["spans"], span_length=span_length, refine_cameras=args.refine_cameras)
     res = wriggle.wriggle(prob, tube, max_rounds=args.rounds, budget_s=args.budget)
     sol = res["solution"]
     cov = wriggle.covariance(prob, sol)
@@ -101,7 +103,7 @@ def run_wriggle(args) -> dict:
         sigmas = {"controlM": np.round(sd[:nctrl].reshape(-1, 3), 3).tolist(), "radiiM": np.round(sd[nctrl:], 3).tolist()}
     cams_out = {p.id: {"R": np.asarray(R).T.tolist(), "centre": np.asarray(C).tolist(), "K": p.K.tolist()}
                 for p, (R, C) in zip(prob.photos, sol["poses"])}
-    doc = {"tube": t.to_dict(), "lengthM": round(t.length(), 2), "spans": seed["spans"], "cameras": cams_out,
+    doc = {"tube": t.to_dict(), "lengthM": round(t.length(), 2), "spans": seed["spans"], "spanLengthM": span_length, "cameras": cams_out,
            "rounds": res["rounds"], "stopped": res["stopped"], "seconds": res["seconds"], "sigmas": sigmas,
            "measurements": prob.measurement_count(), "kinds": snapped[0].get("calibration", {}),
            "method": snapped[0].get("method")}
@@ -129,7 +131,7 @@ def review(prob: wriggle.Problem, sol: dict, snapped: list[dict]) -> dict:
                              np.asarray([r["owner"] for r in rows], dtype=object),
                              np.asarray([(kinds_cal.get(r["kind"], {}) or {}).get("sigmaPx") or 3.0 for r in rows], float),
                              np.asarray([(kinds_cal.get(r["kind"], {}) or {}).get("biasPx", 0.0) for r in rows], float))
-        r, hit, dep = wriggle.residuals(t, allp, prob.spans, depth=True)
+        r, hit, dep = wriggle.residuals(t, allp, prob.spans, depth=True, span_length=prob.span_length)
         Kinv = np.linalg.inv(p.K)
         pts = []
         for i, row in enumerate(rows):
