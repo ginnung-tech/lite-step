@@ -16,7 +16,10 @@
   "camera_calibration": null,
   "image_geometry": null,
   "choice": null,
-  "source_frame": null
+  "source_frame": null,
+  "latitude": null,
+  "declination": null,
+  "hour_angle": null
  },
  "factors": {
   "reprojection": {
@@ -288,6 +291,49 @@
     "camera_pose"
    ],
    "K": false
+  },
+  "sun_angles": {
+   "nodes": [
+    "sun",
+    "latitude",
+    "declination",
+    "hour_angle"
+   ],
+   "K": false
+  },
+  "hour_clock": {
+   "nodes": [
+    "hour_angle",
+    "clock",
+    "geo"
+   ],
+   "K": false
+  },
+  "geo_latitude": {
+   "nodes": [
+    "latitude",
+    "geo"
+   ],
+   "K": false
+  },
+  "declination_prior": {
+   "nodes": [
+    "declination"
+   ],
+   "K": false
+  },
+  "clock_link": {
+   "nodes": [
+    "clock",
+    "clock"
+   ],
+   "K": false
+  },
+  "latitude_prior": {
+   "nodes": [
+    "latitude"
+   ],
+   "K": false
   }
  },
  "pointTypes": [
@@ -300,7 +346,10 @@
    "camera_calibration",
    "image_geometry",
    "choice",
-   "source_frame"
+   "source_frame",
+   "latitude",
+   "declination",
+   "hour_angle"
   ],
   "factors": [
    "focal_prior",
@@ -308,7 +357,13 @@
    "line_of_sight",
    "rotation_prior",
    "stated_pose",
-   "scale_gauge"
+   "scale_gauge",
+   "sun_angles",
+   "hour_clock",
+   "geo_latitude",
+   "declination_prior",
+   "clock_link",
+   "latitude_prior"
   ],
   "fields": [
    "camera",

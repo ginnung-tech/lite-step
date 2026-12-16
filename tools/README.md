@@ -800,6 +800,48 @@ holds the skin and something under or behind it). `to_run` takes site points bac
 `run_point` factors. A factor made from these rows is `kind="uncalibrated"`: the floor and the layering gap are
 not calibrated against a known scene. Tests: `test_tools_survey_cloud.py`.
 
+### The sun as latitude, declination and hour angle (factor-graph 1.1, camera-evidence 1.2)
+
+`tools/factorgraph/sky.py` writes the sun as spherical astronomy does, so a shadow says what it can without a
+place, a date or a clock (staged spec, "Sun and time"). Its nodes:
+
+- `latitude`, one per project;
+- `declination`, one per day;
+- `hour_angle`, one per photo.
+
+Its factors:
+
+- `sun_angles`: a `sun` node's azimuth and elevation from (φ, δ, h);
+- `hour_clock`: h from a clock's reading, its error and the longitude, with the equation of time;
+- `geo_latitude`, `declination_prior` (a date, or degrees), `latitude_prior`;
+- `clock_link`: one body's clock across a session change.
+
+Shadows reach the `sun` node through `sun_direction`, with the heading. `sun.py` gives `declination(date)`,
+`equation_of_time`, `hour_angle(longitude, when, clock)` (the same angle `position` uses) and `angles(φ, δ, h)`.
+`dates_for(δ, year)` gives the two dates one declination stands for.
+
+The photo's time comes from EXIF:
+
+- `tools/cameras/exif.taken(exif)` reads `taken` (camera-evidence 1.2): the clock as read, the offset and where it
+  came from, the GPS time, the kind of clock, the body.
+- `exif.sessions(taken)` splits a body's photos at the change points: a gap of a day, a GPS jump of 100 km, an
+  offset change, a clock running backwards.
+- `sky.add_time(graph, taken, sessions)` builds the clocks.
+  - Each session's clock gets a `choice` of whole-hour candidates, each a `clock_prior` whose sigma is the clock
+    kind's drift: phone 1 s, camera 300 s.
+  - A later session gets `clock_link` candidates to the one before.
+  - Each photo gets its hour angle, and each local date its declination.
+
+What cannot be told apart stays as candidates:
+
+- **The latitude** comes out as a profile, `sky.latitude_interval(graph, assignment=...)`, not one number with a
+  sigma. The latitude is held every 2 degrees, each declination kept within the year's ±23.44. The interval is
+  within the 95 % level, and `north` and `south` say which hemispheres it keeps. Two photos at different times keep
+  one hemisphere; one photo keeps both.
+- **A whole-hour clock error and the longitude** trade at 15 degrees an hour until the longitude is held.
+
+Test: `test_tools_factorgraph_sky.py` covers spec tests 14–16, plus EXIF times into sessions and clocks.
+
 ### Skyline: a photo's sky edge, how clear it is, and a camera from it
 
 ```bash

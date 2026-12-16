@@ -1,0 +1,341 @@
+{
+ "version": "1.1",
+ "pixels": "corner",
+ "about": "Sun and time: two photos 3 h apart from one body and session, a shadow each, heading and place free, the clock's whole-hour candidates",
+ "nodes": [
+  {
+   "id": "heading",
+   "type": "heading",
+   "evidence": [
+    "free"
+   ],
+   "value": {
+    "v": [
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "geo",
+   "type": "geo",
+   "evidence": [
+    "free: no place stated"
+   ],
+   "value": {
+    "v": [
+     50.0,
+     10.0
+    ]
+   }
+  },
+  {
+   "id": "latitude",
+   "type": "latitude",
+   "evidence": [
+    "free"
+   ],
+   "value": {
+    "v": [
+     45.0
+    ]
+   }
+  },
+  {
+   "id": "day/2026-06-03",
+   "type": "declination",
+   "evidence": [
+    "free: no date stated"
+   ],
+   "value": {
+    "v": [
+     10.0
+    ]
+   }
+  },
+  {
+   "id": "clock/body1/s1",
+   "type": "clock",
+   "evidence": [
+    "the camera's clock, session 1"
+   ],
+   "value": {
+    "v": [
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "choice/clock-body1-s1",
+   "type": "choice",
+   "evidence": [
+    "a camera set by hand: whole-hour candidates"
+   ],
+   "value": {
+    "kind": "clock",
+    "per": "clock/body1/s1",
+    "values": [
+     {
+      "id": "0h",
+      "prior": 0.5
+     },
+     {
+      "id": "+1h",
+      "prior": 0.5
+     }
+    ]
+   }
+  },
+  {
+   "id": "h/v1",
+   "type": "hour_angle",
+   "evidence": [
+    "from the clock"
+   ],
+   "value": {
+    "v": [
+     -30.0
+    ]
+   }
+  },
+  {
+   "id": "sun/v1",
+   "type": "sun",
+   "evidence": [
+    "from the shadow"
+   ],
+   "value": {
+    "v": [
+     120.0,
+     45.0
+    ]
+   }
+  },
+  {
+   "id": "pole/top/v1",
+   "type": "control_point",
+   "evidence": [
+    "the pole's top, from the model"
+   ],
+   "value": {
+    "p": [
+     2.0,
+     3.0,
+     4.0
+    ]
+   }
+  },
+  {
+   "id": "pole/shadow/v1",
+   "type": "control_point",
+   "evidence": [
+    "the tip of its shadow, traced"
+   ],
+   "value": {
+    "p": [
+     4.0,
+     0.5,
+     0.0
+    ]
+   }
+  },
+  {
+   "id": "h/v2",
+   "type": "hour_angle",
+   "evidence": [
+    "from the clock"
+   ],
+   "value": {
+    "v": [
+     15.0
+    ]
+   }
+  },
+  {
+   "id": "sun/v2",
+   "type": "sun",
+   "evidence": [
+    "from the shadow"
+   ],
+   "value": {
+    "v": [
+     200.0,
+     45.0
+    ]
+   }
+  },
+  {
+   "id": "pole/top/v2",
+   "type": "control_point",
+   "evidence": [
+    "the pole's top, from the model"
+   ],
+   "value": {
+    "p": [
+     2.0,
+     3.0,
+     4.0
+    ]
+   }
+  },
+  {
+   "id": "pole/shadow/v2",
+   "type": "control_point",
+   "evidence": [
+    "the tip of its shadow, traced"
+   ],
+   "value": {
+    "p": [
+     -2.0,
+     0.5,
+     0.0
+    ]
+   }
+  }
+ ],
+ "factors": [
+  {
+   "id": "shadow/v1",
+   "type": "sun_direction",
+   "nodes": [
+    "heading",
+    "sun/v1",
+    "pole/top/v1",
+    "pole/shadow/v1"
+   ],
+   "measurement": {},
+   "sigma": 0.02,
+   "source": "photo v1: the pole's shadow tip, traced",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "sky/v1",
+   "type": "sun_angles",
+   "nodes": [
+    "sun/v1",
+    "latitude",
+    "day/2026-06-03",
+    "h/v1"
+   ],
+   "measurement": {},
+   "sigma": 0.01,
+   "source": "spherical astronomy",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "time/v1",
+   "type": "hour_clock",
+   "nodes": [
+    "h/v1",
+    "clock/body1/s1",
+    "geo"
+   ],
+   "measurement": {
+    "when": "2026-06-03T10:12:00+02:00"
+   },
+   "sigma": 0.01,
+   "source": "EXIF DateTimeOriginal of v1 with OffsetTimeOriginal",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "shadow/v2",
+   "type": "sun_direction",
+   "nodes": [
+    "heading",
+    "sun/v2",
+    "pole/top/v2",
+    "pole/shadow/v2"
+   ],
+   "measurement": {},
+   "sigma": 0.02,
+   "source": "photo v2: the pole's shadow tip, traced",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "sky/v2",
+   "type": "sun_angles",
+   "nodes": [
+    "sun/v2",
+    "latitude",
+    "day/2026-06-03",
+    "h/v2"
+   ],
+   "measurement": {},
+   "sigma": 0.01,
+   "source": "spherical astronomy",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "time/v2",
+   "type": "hour_clock",
+   "nodes": [
+    "h/v2",
+    "clock/body1/s1",
+    "geo"
+   ],
+   "measurement": {
+    "when": "2026-06-03T13:12:00+02:00"
+   },
+   "sigma": 0.01,
+   "source": "EXIF DateTimeOriginal of v2 with OffsetTimeOriginal",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "place/lat",
+   "type": "geo_latitude",
+   "nodes": [
+    "latitude",
+    "geo"
+   ],
+   "measurement": {},
+   "sigma": 0.001,
+   "source": "the project's place",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true
+  },
+  {
+   "id": "clock/0h",
+   "type": "clock_prior",
+   "nodes": [
+    "clock/body1/s1"
+   ],
+   "measurement": 0.0,
+   "sigma": 120.0,
+   "source": "a camera's drift",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true,
+   "when": {
+    "choice/clock-body1-s1": "0h"
+   }
+  },
+  {
+   "id": "clock/+1h",
+   "type": "clock_prior",
+   "nodes": [
+    "clock/body1/s1"
+   ],
+   "measurement": 3600.0,
+   "sigma": 120.0,
+   "source": "a missed daylight-saving change",
+   "kind": "prior",
+   "kernel": "none",
+   "enabled": true,
+   "when": {
+    "choice/clock-body1-s1": "+1h"
+   }
+  }
+ ]
+}

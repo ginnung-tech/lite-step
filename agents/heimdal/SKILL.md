@@ -419,6 +419,7 @@ cropped, a far or flat view, a caption naming two decks: put what is unsure in t
     `alignment.register(out, {point id: project xyz})`: one similarity moves the solutions into the project, in
     metres; the evidence stays as it is.
 - Present the set as a set: a path is drawn as focal length against distance, never as one point.
+- **Shadows with no place, date or clock**: read the photos' times with `exif.taken` and `exif.sessions`, build the clocks with `sky.add_time`, give each shadow a `sun_direction`, and solve under the clock candidates. Report the latitude as `sky.latitude_interval`, the date as the two `sun.dates_for`, and keep every clock candidate the shadows keep. Never read an upload date as the taken date.
 - Write `alignment.add_to_result(result, out, names=...)` (factortest-result 1.2). It refuses pixels that fit
   to under 0.05 sigma: those are the solve's own reprojection, not something measured. Measure them in the photo.
 - Append `out.records` with `solution.append_hypotheses(survey/hypotheses.json, ...)`.

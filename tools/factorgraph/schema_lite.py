@@ -7,11 +7,13 @@ way ``doc`` breaks ``schema``, each with its path; an empty list is a document t
 
 from __future__ import annotations
 
+import re
+
 from typing import Any
 
 _ANNOTATIONS = {"$schema", "$id", "title", "description", "$defs"}
 _KNOWN = _ANNOTATIONS | {"$ref", "type", "enum", "const", "required", "additionalProperties", "properties", "items",
-                         "minItems", "maxItems", "exclusiveMinimum", "minimum", "maximum", "minLength", "allOf",
+                         "minItems", "maxItems", "exclusiveMinimum", "minimum", "maximum", "minLength", "pattern", "allOf",
                          "oneOf", "not", "if", "then", "dependentRequired", "minProperties"}
 
 
@@ -54,6 +56,8 @@ def _scalar(schema: dict, doc: Any, path: str) -> list[str]:
         out += _bounds(schema, doc, path)
     if isinstance(doc, str) and "minLength" in schema and len(doc) < schema["minLength"]:
         out.append(f"{path}: at least {schema['minLength']} characters")
+    if isinstance(doc, str) and "pattern" in schema and not re.search(schema["pattern"], doc):
+        out.append(f"{path}: {doc!r} does not match {schema['pattern']}")
     return out
 
 

@@ -1,0 +1,121 @@
+{
+ "version": "1.2",
+ "pixels": "corner",
+ "about": "time evidence: a camera's photos more than a day apart across a daylight-saving date (a gap), then its clock running backwards (a reset); a phone with GPS time",
+ "sessions": [
+  {
+   "id": "b1s1",
+   "body": "NIKON CORPORATION NIKON D750 #6001",
+   "photos": [
+    "v1"
+   ],
+   "startsBecause": "first",
+   "why": "the body's first photo"
+  },
+  {
+   "id": "b1s2",
+   "body": "NIKON CORPORATION NIKON D750 #6001",
+   "photos": [
+    "v2"
+   ],
+   "startsBecause": "gap",
+   "why": "24.5 h after v1"
+  },
+  {
+   "id": "b1s3",
+   "body": "NIKON CORPORATION NIKON D750 #6001",
+   "photos": [
+    "v4"
+   ],
+   "startsBecause": "reset",
+   "why": "its clock reads 1800 s before v2's, which was shot earlier"
+  },
+  {
+   "id": "b2s1",
+   "body": "Apple iPhone 15",
+   "photos": [
+    "v3"
+   ],
+   "startsBecause": "first",
+   "why": "the body's first photo"
+  }
+ ],
+ "photos": {
+  "v1": {
+   "image": {
+    "file": "sources/v1.jpg",
+    "size": [
+     1600,
+     1067
+    ]
+   },
+   "taken": {
+    "local": "2026-03-28T10:00:00",
+    "offset": "+01:00",
+    "offsetFrom": "exif",
+    "clock": "camera",
+    "body": "NIKON CORPORATION NIKON D750 #6001",
+    "session": "b1s1",
+    "source": "EXIF DateTimeOriginal, OffsetTimeOriginal; NIKON CORPORATION NIKON D750"
+   },
+   "lensMissing": "not part of this fixture"
+  },
+  "v2": {
+   "image": {
+    "file": "sources/v2.jpg",
+    "size": [
+     1600,
+     1067
+    ]
+   },
+   "taken": {
+    "local": "2026-03-29T11:30:00",
+    "offset": "+02:00",
+    "offsetFrom": "exif",
+    "clock": "camera",
+    "body": "NIKON CORPORATION NIKON D750 #6001",
+    "session": "b1s2",
+    "source": "EXIF DateTimeOriginal, OffsetTimeOriginal; NIKON CORPORATION NIKON D750"
+   },
+   "lensMissing": "not part of this fixture"
+  },
+  "v3": {
+   "image": {
+    "file": "sources/v3.jpg",
+    "size": [
+     1600,
+     1067
+    ]
+   },
+   "taken": {
+    "local": "2026-03-29T11:31:07.250",
+    "utc": "2026-03-29T09:31:07Z",
+    "offset": "+02:00",
+    "offsetFrom": "gps",
+    "clock": "phone",
+    "body": "Apple iPhone 15",
+    "session": "b2s1",
+    "source": "EXIF DateTimeOriginal, SubSecTimeOriginal, GPSDateStamp, GPSTimeStamp; Apple iPhone 15"
+   },
+   "lensMissing": "not part of this fixture"
+  },
+  "v4": {
+   "image": {
+    "file": "sources/v4.jpg",
+    "size": [
+     1600,
+     1067
+    ]
+   },
+   "taken": {
+    "local": "2026-03-29T11:00:00",
+    "offsetFrom": "assumed",
+    "clock": "camera",
+    "body": "NIKON CORPORATION NIKON D750 #6001",
+    "session": "b1s3",
+    "source": "EXIF DateTimeOriginal; NIKON CORPORATION NIKON D750"
+   },
+   "lensMissing": "not part of this fixture"
+  }
+ }
+}
