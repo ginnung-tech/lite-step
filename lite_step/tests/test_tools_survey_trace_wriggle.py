@@ -255,6 +255,34 @@ class HullAndWriggle(unittest.TestCase):
         self.assertTrue(res["stopped"])
         self.assertTrue(res["rounds"][0]["kept"])
 
+    def test_a_parts_span_stretches_with_the_tube(self):
+        """Spans are measured on the seed; when the fit lengthens the body, each part keeps its share of the length.
+        Fixed in the seed's metres, the far part's points fall past its span and match nothing (L5 seed 4: the
+        truth, 214 m against the seed's 185, matched 49% of its points). Can fail: without ``span_length`` they
+        stay unmatched."""
+        t = arch()
+        L = t.length()
+        K, R, C = look([0, -110, 20.0], [0, 0, 3])
+        sil = t.silhouette(K, R, C, image_size=(1280, 960))
+        m = sil["visible"] & ~sil["contact"] & (sil["s"] > 0.05 * L) & (sil["s"] < 0.95 * L)
+        found, s = sil["px"][m], sil["s"][m]
+        owner = np.where(s < 0.5 * L, "a", "b").astype(object)
+        n = len(found)
+        photo = wriggle.Photo("c", K, R, C, (1280, 960), found, np.full(n, "sky", dtype=object), owner,
+                              np.ones(n), np.zeros(n))
+        L0 = 0.7 * L                                       # the seed was 30% shorter
+        spans = {"a": [0.0, 0.5 * L0], "b": [0.5 * L0, L0]}
+        _, fixed = wriggle.residuals(t, photo, spans)
+        r, stretched = wriggle.residuals(t, photo, spans, span_length=L0)
+        far = s > L0 + 2.0
+        self.assertGreater(int(far.sum()), 10)
+        self.assertLess(fixed[far].mean(), 0.2, "past the seed's length the far part matches nothing")
+        self.assertGreater(stretched.mean(), 0.95, "stretched, every part's points find their own part")
+        self.assertLess(float(np.median(np.abs(r[stretched]))), 0.5)
+        prob = wriggle.Problem([photo], spans)
+        wriggle.solve(prob, t, max_iterations=1)
+        self.assertAlmostEqual(prob.span_length, L, msg="unset, the spans are the first solved tube's")
+
 
 class SuspectCamera(unittest.TestCase):
     def test_a_photo_whose_camera_is_off_is_flagged_and_the_others_are_not(self):

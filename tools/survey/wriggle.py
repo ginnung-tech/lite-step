@@ -11,7 +11,9 @@ the visible ground contact for a ``contact`` stretch), ``n`` the model outline's
 photo's edge lies outside the model. A point is matched only to its own part's span of the tube (``spans``: which
 part of the length each traced owner is), so where two parts meet in a photo, each part's edge is compared with
 that part (after the L5 factor test: a one-number-per-direction factor pulled a part's end toward its
-neighbour's edge). A shape error therefore stays in the residual: the sigma is the snap's, measured, never
+neighbour's edge). The spans stretch with the tube (``Problem.span_length``): fixed in the seed's metres they
+went stale as the fit lengthened the body, and L5 seed 4's truth, 214 m against the seed's 185, matched 49% of
+its points on them and 86% on spans stretched to its own length. A shape error therefore stays in the residual: the sigma is the snap's, measured, never
 chosen to make the fit look consistent.
 
 Priors, all stated: the control points' second differences (``SMOOTH_M``), their spacing kept even (``SPACING_M``:
@@ -81,6 +83,9 @@ class Photo:
 class Problem:
     photos: list[Photo]
     spans: dict[str, list[float]]
+    #: the tube length (m) the spans were measured on (the seed's); a span stretches with the tube, so a part keeps
+    #: its share of the length when the fit lengthens or shortens it. None: the first solved tube's.
+    span_length: float | None = None
     caps: tuple[str, str] = ("round", "round")
     refine_cameras: bool = False
     step: float = 1.0
@@ -137,11 +142,13 @@ def _branches(sil: dict, contact: bool, step: float) -> list[np.ndarray]:
     return runs
 
 
-def residuals(tube: Tube, photo: Photo, spans: dict, R=None, C=None, depth: bool = False):
+def residuals(tube: Tube, photo: Photo, spans: dict, R=None, C=None, depth: bool = False,
+              span_length: float | None = None):
     """Per measured point: the signed distance (px, + the photo's edge outside the model) along the model's normal
     from its own outline to the found pixel, and whether a match was found (else the point's residual is
     ``MATCH_PX``, the Huber loss keeps it bounded). With ``depth``, also the model outline's depth (m along the
-    camera's axis) where each point matched (NaN where none): where a found pixel's ray meets the model."""
+    camera's axis) where each point matched (NaN where none): where a found pixel's ray meets the model.
+    ``span_length``: the length the spans were measured on; each span is stretched by this tube's length over it."""
     R = photo.R if R is None else R
     C = photo.C if C is None else C
     sil = tube.silhouette(photo.K, R, C, image_size=photo.size)
@@ -163,6 +170,8 @@ def residuals(tube: Tube, photo: Photo, spans: dict, R=None, C=None, depth: bool
         for owner in np.unique(photo.owner[mine]):
             pts = mine[photo.owner[mine] == owner]
             lo, hi = spans.get(owner, (0.0, L))
+            if span_length and owner in spans:
+                lo, hi = lo * L / span_length, hi * L / span_length
             seg = (SA >= lo) & (SA <= hi)
             if not seg.any():
                 continue
@@ -248,19 +257,19 @@ class _Model:
         hit = self.cache.get(i)
         if hit is not None and (hit[0] == key or (not with_jac and hit[0][0] == key[0])):
             return hit[1]
-        r0, _ = residuals(tubes[0], p, self.prob.spans, Rwc.T, C)
+        r0, _ = residuals(tubes[0], p, self.prob.spans, Rwc.T, C, span_length=self.prob.span_length)
         Js = Jp = None
         if with_jac:
             Js = np.zeros((len(r0), len(v)))
             for k, t in enumerate(tubes[1:]):
-                Js[:, k] = (residuals(t, p, self.prob.spans, Rwc.T, C)[0] - r0) / FD_M
+                Js[:, k] = (residuals(t, p, self.prob.spans, Rwc.T, C, span_length=self.prob.span_length)[0] - r0) / FD_M
             if pose is not None:
                 Jp = np.zeros((len(r0), 6))
                 for k in range(6):
                     d = np.zeros(6)
                     d[k] = 1e-5 if k < 3 else FD_M
                     R2, C2 = lm.retract("pose", (Rwc, C), d)
-                    Jp[:, k] = (residuals(tubes[0], p, self.prob.spans, R2.T, C2)[0] - r0) / d[k]
+                    Jp[:, k] = (residuals(tubes[0], p, self.prob.spans, R2.T, C2, span_length=self.prob.span_length)[0] - r0) / d[k]
         self.cache[i] = (key, (r0, Js, Jp))
         return r0, Js, Jp
 
@@ -306,6 +315,8 @@ def solve(prob: Problem, tube: Tube, *, max_iterations: int = 30, poses=None) ->
     """One LM solve of the shape (and the cameras, from ``poses`` when given: a previous solve's, else the photos'
     own; their priors stay on the photos' own). Returns the tube, the poses, the costs and the per-point
     residuals."""
+    if prob.span_length is None:
+        prob.span_length = tube.length()
     factors, n_meas, model = _factors(prob, tube)
     kinds = ["vector"] + (["pose"] * len(prob.photos) if prob.refine_cameras else [])
     start = poses if poses is not None else [(p.R.T, p.C) for p in prob.photos]
@@ -317,7 +328,7 @@ def solve(prob: Problem, tube: Tube, *, max_iterations: int = 30, poses=None) ->
     meas_cost = float(sum(m[2] for m in meas))
     per_photo, k = [], 0
     for i, p in enumerate(prob.photos):
-        r, hit = residuals(out_tube, p, prob.spans, poses[i][0].T, poses[i][1])
+        r, hit = residuals(out_tube, p, prob.spans, poses[i][0].T, poses[i][1], span_length=prob.span_length)
         per_photo.append({"photo": p.id, "residualPx": r, "matched": hit})
         k += len(p.found)
     return {"tube": out_tube, "poses": poses, "cost": res.cost, "measurementCost": meas_cost,
