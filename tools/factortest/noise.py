@@ -16,7 +16,7 @@ import numpy as np
 
 TIERS = ("T0", "T1", "T2", "T3", "T4")
 #: T3 is T2 with each photo's exposure off by ``t3.evSigma`` stops (in linear light, so highlights clip as a camera's
-#: do). Its motion blur and rolling shutter are deferred with the video captures (arbirk 2026-12-16). T4 is a sensor
+#: do). Its motion blur and rolling shutter are deferred with the video captures (2026-12-16). T4 is a sensor
 #: tier: its pictures are T3's; its sensors (a phone's GNSS, a hand-drawn sketch) are drawn in scene.py
 #: T2's lens when the scene names none: a phone's mild barrel (OpenCV's k1, k2, p1, p2, k3, on the focal length)
 T2_DEFAULT = {"k1": -0.12, "k2": 0.04, "p1": 0.0004, "p2": -0.0003, "k3": 0.0}
