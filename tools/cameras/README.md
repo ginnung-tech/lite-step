@@ -11,7 +11,7 @@ cam.in_picture(uv)                  # inside the picture and its mask
 cam.effective_pinhole()             # (K, R, centre), or why no plain pinhole holds the camera
 ```
 
-- Projections: pinhole (Brown-Conrady), orthographic, four fisheyes (Kannala-Brandt on the equidistant one), equirectangular.
+- Projections: pinhole (Brown-Conrady), orthographic, four fisheyes (Kannala-Brandt on the equidistant one), equirectangular, cubemap (cameras 1.3: a 6 x 1 strip of 90° faces; a pixel near a face edge is measured on the face it was seen on).
 - Image operations, sensor to working picture: crop, resize, quarter turns, mirror, warp, and a mask.
 - `exif.readings`: every reading a picture's EXIF allows (a crop and a resize are two candidates), with the lens rules' focal lengths and the orientation as image operations.
 - `bcf.read` / `bcf.write`: BCF viewpoints; what BCF cannot hold (an off-centre principal point, a mask, the uncertainty) is listed as lost, and a viewpoint we exported carries a GUID from its `solutionRef`, so `bcf.is_our_export` refuses it as new evidence.

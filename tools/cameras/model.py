@@ -93,6 +93,8 @@ class Camera:
         if errs:
             raise ValueError("not a cameras 1.0 camera:\n  " + "\n  ".join(errs[:20]))
         cal, geo = doc["calibration"], doc["imageGeometry"]
+        if cal["projection"] == "cubemap" and cal["sensorPx"][0] != 6 * cal["sensorPx"][1]:
+            raise ValueError(f"a cubemap is a 6 x 1 strip of square faces: sensorPx {cal['sensorPx']} is not 6 wide")
         A, size = np.eye(3), (int(cal["sensorPx"][0]), int(cal["sensorPx"][1]))
         for op in geo["ops"]:
             M, size = op_map(op, size)
@@ -131,6 +133,8 @@ class Camera:
             if dist["model"] == "brown-conrady":
                 a, b = _brown(a, b, dist["coeffs"])
             return np.c_[cx + fx * a, cy + fy * b], seen
+        if self.projection == "cubemap":
+            return cube_on_face(xc, cube_face(xc), cal["sensorPx"][1], (fx, fy), (cx, cy))
         if self.projection == "equirectangular":
             n = np.linalg.norm(xc, axis=1)
             return np.c_[cx + fx * np.arctan2(x, z), cy + fy * np.arcsin(y / n)], n > 0
@@ -157,8 +161,14 @@ class Camera:
             o = np.c_[(s[:, 0] - cx) / sx, (s[:, 1] - cy) / sy, np.zeros(len(s))]
             return o, np.tile([0.0, 0.0, 1.0], (len(s), 1))
         fx, fy = cal["focalPx"]
-        a, b = (s[:, 0] - cx) / fx, (s[:, 1] - cy) / fy
         zero = np.zeros((len(s), 3))
+        if self.projection == "cubemap":
+            side = cal["sensorPx"][1]
+            k = np.clip((s[:, 0] // side).astype(int), 0, 5)
+            B = CUBE_FACES[k]
+            d = ((s[:, 0] - cx - k * side) / fx)[:, None] * B[:, 0] + ((s[:, 1] - cy) / fy)[:, None] * B[:, 1] + B[:, 2]
+            return zero, d / np.linalg.norm(d, axis=1, keepdims=True)
+        a, b = (s[:, 0] - cx) / fx, (s[:, 1] - cy) / fy
         if self.projection == "pinhole":
             if dist["model"] == "brown-conrady":
                 a, b = _unbrown(a, b, dist["coeffs"])
@@ -225,6 +235,34 @@ class Camera:
 
 
 # ---- projections ----------------------------------------------------------------------------------------------
+
+#: a cubemap's faces along its 6 x 1 strip (cameras 1.3): (right, down, forward) in the camera frame
+CUBE_FACES = np.array([
+    [[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]],      # front  +z
+    [[0, 0, -1.0], [0, 1.0, 0], [1.0, 0, 0]],     # right  +x
+    [[-1.0, 0, 0], [0, 1.0, 0], [0, 0, -1.0]],    # back   -z
+    [[0, 0, 1.0], [0, 1.0, 0], [-1.0, 0, 0]],     # left   -x
+    [[1.0, 0, 0], [0, 0, 1.0], [0, -1.0, 0]],     # up     -y
+    [[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]],     # down   +y
+])
+
+
+def cube_face(xc: np.ndarray) -> np.ndarray:
+    """The cubemap face each camera-frame point falls on: the one whose forward axis it is most along."""
+    return np.argmax(xc @ CUBE_FACES[:, 2].T, axis=1)
+
+
+def cube_on_face(xc: np.ndarray, k: np.ndarray, side: float, f, c) -> tuple[np.ndarray, np.ndarray]:
+    """Sensor pixels of camera-frame points on cubemap faces ``k`` (each a 90 degree pinhole, face k's centre at
+    c + (k side, 0)), and whether each lies in front of that face."""
+    B = CUBE_FACES[k]
+    q = np.einsum("ij,ij->i", xc, B[:, 2])
+    seen = q > 0
+    qs = np.where(seen, q, 1.0)
+    u = c[0] + k * side + f[0] * np.einsum("ij,ij->i", xc, B[:, 0]) / qs
+    v = c[1] + f[1] * np.einsum("ij,ij->i", xc, B[:, 1]) / qs
+    return np.c_[u, v], seen
+
 
 def _fisheye_r(projection: str, theta: np.ndarray) -> np.ndarray:
     if projection == "fisheye-equidistant":

@@ -148,3 +148,13 @@ def test_the_copies_match_the_contract():
     drift = [str(b) for a, b in pairs if not b.exists() or json.loads(a.read_text(encoding="utf-8"))
              != json.loads(b.read_text(encoding="utf-8"))]
     assert drift == [], "copy these again from infrastructure/contracts/cameras"
+
+
+def test_a_cubemap_that_is_not_six_faces_wide_is_refused():
+    """cameras 1.3: a cubemap is a 6 x 1 strip of square faces; the schema cannot say so, the reader does."""
+    doc = _load("golden_cubemap.json")["camera"]
+    Camera.from_doc(doc)
+    bad = {**doc, "calibration": {**doc["calibration"], "sensorPx": [4096, 1024]},
+           "imageGeometry": {**doc["imageGeometry"], "sizePx": [4096, 1024]}}
+    with pytest.raises(ValueError, match="6 x 1 strip"):
+        Camera.from_doc(bad)

@@ -680,7 +680,7 @@ def _sensor_to_working(graph: Graph, cal: str, geo: str | None) -> tuple:
 
 
 def _reprojection_model_fn(graph: Graph, cal: str, geo: str | None, uv, free: bool):
-    """A reprojection through the full camera model (fisheye, equirectangular, orthographic, distortion, turned,
+    """A reprojection through the full camera model (fisheye, equirectangular, cubemap, orthographic, distortion, turned,
     mirrored or warped pictures), in the working picture's pixels; with ``free``, the calibration's focal length
     (an orthographic camera's scale) is an unknown. A point the projection does not see is 2 focal lengths off; an
     equirectangular picture's horizontal error is taken the short way round its seam."""
@@ -699,7 +699,17 @@ def _reprojection_model_fn(graph: Graph, cal: str, geo: str | None, uv, free: bo
             c[key] = (f0 * float(vals[2][0]) / f0[0]).tolist()
         cam = cam_model.Camera({"calibration": c, "imageGeometry": g}, A, size, np.asarray(R, float),
                                np.asarray(t, float))
-        pred, seen = cam.project(np.asarray(p, float))
+        if c0["projection"] == "cubemap":
+            # on the face the pixel was seen on: a point near an edge stays on that face's plane, so its error grows
+            # smoothly instead of jumping a whole face when the prediction crosses the edge
+            side = float(c0["sensorPx"][1])
+            s_obs = cam_model._homog(np.linalg.inv(A), uv[None])[0]
+            k = np.array([min(max(int(s_obs[0] // side), 0), 5)])
+            xc = (np.asarray(p, float)[None] - np.asarray(t, float)) @ np.asarray(R, float)
+            s_pred, seen = cam_model.cube_on_face(xc, k, side, c["focalPx"], c["principalPx"])
+            pred = cam_model._homog(A, s_pred)
+        else:
+            pred, seen = cam.project(np.asarray(p, float))
         if not seen[0]:
             return np.full(2, 2.0 * float(np.asarray(c[key])[0]) * (1.0 if key == "focalPx" else 100.0))
         e = pred[0] - uv
