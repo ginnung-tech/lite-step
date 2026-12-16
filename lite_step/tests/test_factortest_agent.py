@@ -532,3 +532,35 @@ def test_a_suite_summary_carries_the_floor_the_ratchet_and_the_comparison(tmp_pa
     assert s["ratchet"]["m"]["against"] == {4: "L5-old"} and s["compare"]["with"] == "L5-old"
     md = S.summary_md(s, man)
     assert "Oracle floor" in md and "Against the previous best" in md and "Against L5-old" in md and "Not built yet" not in md
+
+
+def test_t2_lens_is_taken_back_to_the_pinhole_corners(tmp_path):
+    """T2: a sheet of markers through a known Brown-Conrady lens, detected with the evidence's lens, lands on the
+    corners the pinhole picture has (to a fifth of a pixel at the frame's corners); detected without it, the outer
+    corners are off by pixels, so the lens is not a no-op. The lens maps are exact inverses."""
+    import cv2
+    import numpy as np
+
+    from tools.factorgraph import frontend
+    from tools.factortest import noise as N
+
+    spec = {"image": {"width": 1280, "height": 960, "fovY": 50}}
+    K = np.asarray(N._K_of(spec), float)
+    dist = N.coeffs(spec)
+    assert N.distortion("T2", spec) == {"model": "brown-conrady", "coeffs": dist}
+    assert N.distortion("T1", spec) is None
+    px = np.array([[3.0, 2.0], [640.0, 480.0], [1277.0, 958.0]])
+    assert np.abs(N.undistort_px(N._distort(px - 0.5, N._cv(K), dist) + 0.5, K, dist) - px).max() < 1e-9
+    d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    sheet = np.full((960, 1280), 255, np.uint8)
+    for k, (x, y) in enumerate([(160, 120), (1000, 120), (160, 700), (1000, 700), (580, 400)]):
+        sheet[y:y + 140, x:x + 140] = cv2.aruco.generateImageMarker(d, k, 140)
+    sheet = cv2.GaussianBlur(sheet, (0, 0), 1.0)   # band-limited, as a render is: a hard-edged sheet aliases on remap
+    cv2.imwrite(str(tmp_path / "pin.png"), sheet)
+    cv2.imwrite(str(tmp_path / "lens.png"), N.distort_image(sheet, K, dist))
+    pin = frontend.detect(tmp_path / "pin.png", "DICT_4X4_50")
+    raw = frontend.detect(tmp_path / "lens.png", "DICT_4X4_50")
+    back = frontend.detect(tmp_path / "lens.png", "DICT_4X4_50", lens=(K, dist))
+    assert set(pin) == set(raw) == set(back) == set(range(5))
+    assert max(np.abs(raw[m] - pin[m]).max() for m in pin) > 5.0
+    assert max(np.abs(back[m] - pin[m]).max() for m in pin) < 0.2

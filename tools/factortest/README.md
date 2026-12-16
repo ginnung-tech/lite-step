@@ -13,8 +13,9 @@ Two halves, kept apart:
   the truth.
 
 Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1 and E5,
-noise tiers T0 and T1. **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
-graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches and T2 to T4 are not built yet.
+noise tiers T0, T1 and **T2** (T1 on a picture remapped through a known Brown-Conrady lens, the scene's `t2`; the
+evidence carries the lens, and the front-end undistorts the picture before detecting). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
+graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches and T3 to T4 are not built yet.
 
 ## Setting up
 

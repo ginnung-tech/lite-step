@@ -69,7 +69,7 @@ def evidence_for(spec: dict, set_dir: Path, rs: dict, mix: str, tier: str, seed:
                      set_dir / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
     b = spec["board"]
     ev = {"photos": [{"id": c["id"], "image": str(photos[c["image"]]), "K": np.asarray(c["K"]).tolist(),
-                      "distortion": None} for c in rs["cameras"]],
+                      "distortion": N.distortion(tier, spec)} for c in rs["cameras"]],
           "markers": {"dictionary": b["dictionary"], "size": b["markerSize"], "sizeSigma": b["sizeSigma"]}}
     held = []
     if mix == "E5":

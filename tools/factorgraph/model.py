@@ -2,7 +2,8 @@
 
 The evidence is what a person on site would hand over, as one JSON file (``evidence.json``):
 
-    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, corner-convention pixels), "distortion": null}],
+    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, corner-convention pixels),
+                   "distortion": null | {"model": "brown-conrady", "coeffs": [k1, k2, p1, p2, k3]} (a known lens)}],
      "markers":  {"dictionary": "DICT_4X4_50", "size": metres, "sizeSigma": metres},
      "control":  [{"point": "m<marker>c<corner>", "p": [x, y, z] project frame, "sigma": metres}],   (optional)
      "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)
@@ -168,10 +169,14 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
     det = frontend.detector(mk["dictionary"])
     detections, Ks = {}, {}
     for ph in evidence["photos"]:
-        if ph.get("distortion"):
-            raise ValueError(f"photo {ph['id']}: distortion is not modelled yet")
-        detections[ph["id"]] = frontend.detect(base / ph["image"], mk["dictionary"], det)
         Ks[ph["id"]] = np.asarray(ph["K"], dtype=np.float64)
+        lens = ph.get("distortion")
+        if lens and (lens.get("model") != "brown-conrady" or len(lens.get("coeffs", [])) != 5):
+            raise ValueError(f"photo {ph['id']}: distortion must be brown-conrady with 5 coefficients")
+        # A known lens (a calibration's) is taken out of the picture before detection, so the graph sees pinhole
+        # pixels through K. A lens to be found is the staged alignment's stage 3, not this front-end.
+        detections[ph["id"]] = frontend.detect(base / ph["image"], mk["dictionary"], det,
+                                               lens=(Ks[ph["id"]], lens["coeffs"]) if lens else None)
     # A marker seen in one photo only is left out: no other photo can confirm it (a false detection in a
     # textured surface looks like this), and one view cannot fix its four corners.
     seen: dict[int, int] = {}

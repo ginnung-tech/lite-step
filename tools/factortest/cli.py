@@ -351,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     ho.add_argument("--seed", required=True, help="a blind seed (3 and up) or next: the lowest no kept truth set "
                     "of the scene has used")
     ho.add_argument("--calibration", action="store_true", help="hand over a calibration seed (0 to 2)")
-    ho.add_argument("--noise", default="T0", help="T0 or T1")
+    ho.add_argument("--noise", default="T0", help="T0, T1 or T2 (T1 through a known lens)")
     ho.add_argument("--out", type=Path, required=True, help="a new folder")
     ho.add_argument("--truth-root", type=Path, help="where the truth is kept (default: infrastructure/"
                     "factortest-truth beside this repository)")

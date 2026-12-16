@@ -30,12 +30,19 @@ def detector(dictionary: str):
     return cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params)
 
 
-def detect(image_path: Path, dictionary: str, det=None) -> dict[int, np.ndarray]:
-    """``{marker id: 4x2 corners}`` of one photo. A marker id seen twice in one photo is dropped (ambiguous)."""
+def detect(image_path: Path, dictionary: str, det=None, lens=None) -> dict[int, np.ndarray]:
+    """``{marker id: 4x2 corners}`` of one photo. A marker id seen twice in one photo is dropped (ambiguous).
+
+    ``lens`` (``(K, [k1, k2, p1, p2, k3])``, a known Brown-Conrady lens) undistorts the picture first, so the corners
+    are the pinhole's through K. The picture, not the corners: refinement fits straight edges, and a lens bends them
+    (an outer marker's corners come out a tenth of a pixel better this way)."""
     cv2 = _cv2()
     img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise FileNotFoundError(f"could not read {image_path}")
+    if lens is not None:
+        from tools.factortest.noise import undistort_image
+        img = undistort_image(img, *lens)
     corners, ids, _ = (det or detector(dictionary)).detectMarkers(img)
     out: dict[int, np.ndarray] = {}
     dup = set()
