@@ -166,9 +166,11 @@ def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref
               compare: str | None = None, gl: str = "d3d12", out_root: Path = RUNS, log=print) -> Path:
     compare_to = None
     if compare:
-        cs = Path(compare) / "summary.json"
-        if not cs.is_file():
-            raise SystemExit(f"--compare: no summary.json in {compare}")
+        # A suite of this harness, by name: only folders under the runs folder are read.
+        base = Path(out_root).resolve()
+        cs = (base / Path(compare).name / "summary.json").resolve()
+        if cs.parent.parent != base or not cs.is_file():
+            raise SystemExit(f"--compare: no suite {Path(compare).name!r} with a summary.json under {base}")
         compare_to = json.loads(cs.read_text(encoding="utf-8"))
         if compare_to.get("level") != level:
             raise SystemExit(f"--compare: {compare} is {compare_to.get('level')}, this suite is {level}")

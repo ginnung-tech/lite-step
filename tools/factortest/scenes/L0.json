@@ -4,7 +4,7 @@
   "tests": "Harness conventions; projection check",
   "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
   "captures": ["C1", "C2"],
-  "evidence": ["E1", "E5"],
+  "evidence": ["E1", "E2", "E5"],
   "noise": ["T0", "T1", "T2"],
   "image": {"width": 1280, "height": 960, "fovY": 50.0},
   "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979",
@@ -24,6 +24,8 @@
            "azimuth": "random"}
   },
   "control": {"markers": [0, 3, 8, 11, 5], "corner": 0, "sigma": 0.002, "checkpoints": 1},
+  "gnss": {"source": "RTK fix per photo (T0-T3: white noise only; a phone's correlated bias is T4)",
+           "sigma": [0.02, 0.02, 0.03], "heading": 0.0},
   "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85},
   "t2": {"k1": -0.12, "k2": 0.04, "p1": 0.0004, "p2": -0.0003, "k3": 0.0}
 }

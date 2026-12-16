@@ -449,6 +449,23 @@ def control_points(spec: dict, seed: int) -> tuple[list[dict], list[dict]]:
     return used, held
 
 
+def gnss_fixes(spec: dict, cameras: list[dict], seed: int) -> dict:
+    """E2: each photo's GNSS fix of its camera centre, noise drawn from ``seed``, as places on the earth
+    (``{"origin": [lat, lon], "heading", "fixes": [{"photo", "lat", "lon", "h", "sigma": [e, n, u]}]}``). The project
+    frame is the scene's: origin at ``geo`` (z = 0 there), +Y at compass ``gnss.heading``."""
+    from tools.factorgraph import place
+    g = spec["gnss"]
+    origin = [float(spec["geo"]["latitude"]), float(spec["geo"]["longitude"])]
+    sigma = [float(v) for v in g["sigma"]]
+    rng = np.random.default_rng([30_000, seed])
+    fixes = []
+    for c in cameras:
+        lat, lon, h = place.from_project(np.asarray(c["centre"], float) + rng.normal(0.0, sigma), origin,
+                                         float(g["heading"]))
+        fixes.append({"photo": c["id"], "lat": lat, "lon": lon, "h": h, "sigma": sigma})
+    return {"origin": origin, "heading": float(g["heading"]), "fixes": fixes}
+
+
 def blind_seeds_used(truth_root: Path, level: str) -> set[int]:
     """The seeds of ``level`` already handed over: every truth set under ``truth_root`` (``scene.json``'s level
     and seed)."""

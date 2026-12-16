@@ -12,7 +12,8 @@ Two halves, kept apart:
   factor graph an evidence file, then measures the resulting graph against the original model. Only the harness knows
   the truth.
 
-Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1 and E5,
+Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1, **E2** (plus an RTK fix of each camera centre, the scene's `gnss`: the
+fixes alone give the project frame, scored absolute) and E5,
 noise tiers T0, T1 and **T2** (T1 on a picture remapped through a known Brown-Conrady lens, the scene's `t2`; the
 evidence carries the lens, and the front-end undistorts the picture before detecting). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
 graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches and T3 to T4 are not built yet.
@@ -553,7 +554,7 @@ run's row and, per model, the median and spread of each metric.
   `runs/oracle/`. A level with no oracle yet says so in `oracle` (`built: false`); none is made up.
 - **The ratchet**: per model and seed, the earlier suite of the level with the lowest median camera position error;
   this suite is compared with it, paired per seed. A metric that comes out `worse` is listed in `ratchet.<model>.failed`.
-- **`--compare <suite folder>`**: every metric against that suite, paired per seed: the mean over shared seeds of the
+- **`--compare <suite>`** (a suite's name under `runs/`): every metric against that suite, paired per seed: the mean over shared seeds of the
   difference of the runs' medians, with a 95 % bootstrap interval (runs resampled within each seed, seeds resampled when
   there are several), named `better`, `worse` or `unresolved`. Every metric is read lower-better: an error as it is, a
   scale error by its size, error over sigma by its distance from 1 in log terms.
