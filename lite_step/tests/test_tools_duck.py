@@ -433,8 +433,8 @@ def test_each_picture_is_an_item_of_its_own_so_looking_through_one_shows_no_othe
 
 
 def test_a_graph_camera_draws_a_point_on_the_pixel_the_factor_graph_puts_it():
-    """``graph_camera`` takes R camera to project (a camera_pose's R, not world to camera) and moves K's pixel
-    convention (the top-left pixel's centre at 0, 0) to the survey camera's (at 0.5, 0.5)."""
+    """``graph_camera`` takes R camera to project (a camera_pose's R, not world to camera); K, the factor graph's
+    and the survey camera's pixels are one convention (the top-left pixel's centre at 0.5, 0.5), so no shift."""
     from tools.duck import graph_camera
     from tools.factorgraph import se3
     from tools.survey.camera import camera_from_contract
