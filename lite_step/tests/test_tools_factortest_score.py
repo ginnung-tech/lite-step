@@ -47,7 +47,10 @@ def test_every_invalid_fixture_is_refused_with_its_reason():
             "agent_sigma_without_reason.json": "carries its reason", "v1_1_without_sigmas.json": "sigmas: required",
             "v1_2_without_status.json": "status: required in 1.2",
             "v1_2_camera_without_solution.json": "solution: required",
-            "inconsistent_without_why.json": "statusWhy: required", "status_unsolved.json": "not 'unsolved'"}
+            "inconsistent_without_why.json": "statusWhy: required", "status_unsolved.json": "not 'unsolved'",
+            "scale_none_with_residual.json": "scale.residual: not with reference none",
+            "scale_none_without_gauge.json": "scale.gauge: required",
+            "scale_none_in_metres.json": "scale.unit: not with reference none"}
     names = json.loads((CONTRACT / "invalid" / "index.json").read_text(encoding="utf-8"))
     assert sorted(names) == sorted(want)
     for name in names:

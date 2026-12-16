@@ -33,7 +33,7 @@
   },
   "handoff": {"about": "Photos of a building, taken walking round it.", "clockSigmaS": 60, "geoSigmaDeg": 0.001},
   "tape": {"between": ["hallc0", "hallc1"], "sigma": 0.01,
-           "what": "along the foot of the building's longest wall, from corner to corner",
+           "what": "along the foot of the low block's long wall, from corner to corner",
            "note": "E1's scale: one tape measurement, drawn with its sigma per seed"},
   "control": {"points": ["hallc0", "hallc3", "towerc5", "towerc6", "towerc7"], "sigma": 0.01, "checkpoints": 1},
   "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}

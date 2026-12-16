@@ -30,6 +30,9 @@ SUFFIXES = ("corners", "size", "centre", "radius", "centreline", "at")
 FAMILY_KINDS = ("measurement", "uncalibrated", "prior")
 UNUSED_WHY = ("far from every part", "kind unsure", "disagrees", "awaiting look", "no tool measures it")
 CAMERA_ORDER = ["rx", "ry", "rz", "cx", "cy", "cz"]
+#: the scale references a handoff can hold; ``NO_SCALE`` is what a result says when it held none
+SCALE_REFERENCES = ("tape", "figure")
+NO_SCALE = "none"
 SHAPE_NAME = re.compile(r"^[A-Za-z0-9_-]+\.(corners|size|centre|radius|centreline|at)$")
 PHOTO = re.compile(r"^photo-(\d+)$")
 
@@ -209,10 +212,21 @@ def validate(doc: Any) -> list[str]:
         v = doc["scale"]
         if not isinstance(v, dict):
             errs.append("scale: an object")
+        elif v.get("reference") == NO_SCALE:
+            # the handoff held no scale: the unit is the run's own, fixed by its gauge, and is never called metres
+            for k in ("residual", "unit"):
+                if k in v:
+                    errs.append(f"scale.{k}: not with reference none (no scale was handed over: there is no "
+                                "residual, and the model's unit is the gauge's, not metres)")
+            _keys({k: x for k, x in v.items() if k not in ("residual", "unit")}, "scale", ("reference", "gauge"),
+                  ("reference", "gauge"), errs)
+            if "gauge" in v and not (isinstance(v["gauge"], str) and len(v["gauge"]) >= 10):
+                errs.append("scale.gauge: in words, what fixes the model's unit")
         else:
             _keys(v, "scale", ("reference", "residual", "unit"), ("reference", "residual", "unit"), errs)
-            if "reference" in v and v["reference"] not in ("tape", "figure"):
-                errs.append("scale.reference: tape or figure")
+            if "reference" in v and v["reference"] not in SCALE_REFERENCES:
+                errs.append(f"scale.reference: {' or '.join(SCALE_REFERENCES)}, or {NO_SCALE} with its gauge when "
+                            "the handoff held no scale")
             if "residual" in v and not _is_num(v["residual"]):
                 errs.append("scale.residual: a number")
             if "unit" in v and v["unit"] != "m":

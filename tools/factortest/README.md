@@ -384,7 +384,17 @@ as a list, `c` for `centre`, a covariance of another order or side, and a family
 - **Cameras**: `photo-NN` is the NN-th true camera. They are aligned to the true ones by a similarity, and every
   place the run gives is moved by it. Each camera's 6-dof error is whitened by its own covariance.
 - **Boxes** (`<block>.corners`, `<block>.size`): corners after the alignment; sizes in the run's own metres (a wrong
-  scale shows there and in `alignment.scaleErrorOfTheRun`).
+  scale shows there and in `alignment.scaleErrorOfTheRun`) and at the shape's own scale (`givenScaledM`), the three
+  paired with the true axes one to one.
+- **The shape alone** (`shapeFit`): the run's shape fitted to the true one by a similarity found from the shape
+  only, no camera in it (boxes: each part one true block, corners one to one; spheres: 3 centres or more; the tube:
+  its centreline, end to end). `scale` (truth metres per unit of the run), `rmsM`, `rmsOverSize` (over the true shape's largest
+  extent: the same whatever the run's unit), and the cameras' errors after that fit. A right building with wrong
+  cameras is still a right building here.
+- **The scale** (`scaleVerdict`): what the handoff held (the truth's `spec`: a tape, the figure, or neither), what
+  the result's `scale.reference` says, whether they agree (`flag` says how they do not), and the run's unit against
+  the metre. A result with reference `none` claims no metres: its unit is a fact, and no scale error is counted
+  for it, here or in a suite's summary and ratchet.
 - **Spheres** (`<sphere>.centre`, `<sphere>.radius`): the centre after the alignment; radius, crown and share above
   the ground in the run's metres, from its z = 0; the distance between every two centres.
 - **The tube** (`<tube>.centreline`, `<tube>.radius`): each centreline point across the true line (along it is no

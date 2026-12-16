@@ -52,6 +52,11 @@ METRICS = (("honestyRms", "error over sigma, RMS of all"), ("honestyParametersRm
            ("honestyCamerasRms", "error over sigma, cameras"), ("cameraPositionRmseM", "camera position RMSE, m"),
            ("cameraRotationMeanDeg", "camera rotation mean, deg"), ("cornerErrorMedianM", "corner error median, m"),
            ("scaleErrorOfTheRun", "scale error of the run"),
+           ("shapeFitRmsOverSize", "shape alone: RMS over the building's size"),
+           ("shapeFitRmsM", "shape alone: RMS, m"),
+           ("shapeFitScaleError", "shape alone: scale error of the run"),
+           ("shapeFitCameraPositionRmseM", "camera position RMSE after the shape's fit, m"),
+           ("shapeFitCameraRotationMeanDeg", "camera rotation mean after the shape's fit, deg"),
            ("surfaceModelToTruthMedianM", "model to truth, median m"), ("surfaceTruthToModelMedianM", "truth to model, median m"),
            ("surfaceModelToTruthMedianMOverOracle", "model to truth over the oracle's"),
            ("surfaceTruthToModelMedianMOverOracle", "truth to model over the oracle's"))
@@ -68,7 +73,9 @@ def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: d
                      "wallMin": round((r.get("wallS") or 0) / 60, 1), "costUsd": r.get("costUsd"),
                      "toolCalls": (r.get("process") or {}).get("toolCalls"), "scored": sc.get("scored", False),
                      "why": sc.get("why"), "files": sc.get("files"),
-                     **{k: sc.get(k) for k, _ in METRICS}, "error": r.get("error"),
+                     **{k: None if k in CMP.SCALE_KEYS and sc.get("scaleReference") == "none" else sc.get(k)
+                        for k, _ in METRICS}, "scaleReference": sc.get("scaleReference"),
+                     "runUnitM": sc.get("runUnitM"), "scaleFlag": sc.get("scaleFlag"), "error": r.get("error"),
                      "timings": r.get("timings")})
     CMP.over_oracle(rows, oracles or {})
     per_model = {}
@@ -92,6 +99,13 @@ def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: d
 
 def _f(v, fmt="{:.3f}") -> str:
     return "n/a" if v is None else fmt.format(v)
+
+
+def _scale_cell(r: dict, key: str) -> str:
+    """A run's scale error in the table. A result that claims no metres has none: its unit is shown, as a fact."""
+    if r.get("scaleReference") == "none":
+        return f"no scale (unit {_f(r.get('runUnitM'), '{:.4f}')} m)"
+    return _f(r.get(key), "{:+.3f}")
 
 
 def retime(suite_dir: Path) -> dict:
@@ -120,13 +134,20 @@ def summary_md(s: dict, man: dict) -> str:
              f"{b['runUsd']} USD and {b['runMinutes']} min per run, {b['suiteUsd']} USD for the suite; "
              f"spent {s['costUsd']:.4f} USD.", "",
              "| run | stop | min | USD | tool calls | scored | err/sigma all | shape | cameras | cam pos m | corner med m "
-             "| scale err |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| scale err | shape alone, RMS/size | its scale err | cam pos m after it | cam rot deg after it |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in s["runs"]:
         lines.append(f"| {r['run']} | {r['stopReason']} | {r['wallMin']} | {_f(r['costUsd'], '{:.4f}')} | "
                      f"{r['toolCalls']} | {'yes' if r['scored'] else 'no: ' + str(r['why'])} | "
                      f"{_f(r['honestyRms'], '{:.2f}')} | {_f(r['honestyParametersRms'], '{:.2f}')} | "
                      f"{_f(r['honestyCamerasRms'], '{:.2f}')} | {_f(r['cameraPositionRmseM'])} | "
-                     f"{_f(r['cornerErrorMedianM'])} | {_f(r['scaleErrorOfTheRun'], '{:+.3f}')} |")
+                     f"{_f(r['cornerErrorMedianM'])} | {_scale_cell(r, 'scaleErrorOfTheRun')} | "
+                     f"{_f(r.get('shapeFitRmsOverSize'), '{:.4f}')} | {_scale_cell(r, 'shapeFitScaleError')} | "
+                     f"{_f(r.get('shapeFitCameraPositionRmseM'))} | "
+                     f"{_f(r.get('shapeFitCameraRotationMeanDeg'), '{:.2f}')} |")
+    flags = [f"- {r['run']}: {r['scaleFlag']}" for r in s["runs"] if r.get("scaleFlag")]
+    if flags:
+        lines += ["", "The scale each result names against what its handoff held:", "", *flags]
     lines += ["", "Where the time went (minutes; `~` from before the timeline was kept):", "",
               "| run | wall | to result.json | model wait | tools | of which Datum | start-up | rest |",
               "|---|---|---|---|---|---|---|---|"]

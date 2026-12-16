@@ -2,5 +2,6 @@
  "result_spheres.json": "#",
  "result_boxes.json": "#",
  "result_spheres_1_1.json": "#",
- "result_spheres_1_2.json": "#"
+ "result_spheres_1_2.json": "#",
+ "result_boxes_no_scale.json": "#"
 }
