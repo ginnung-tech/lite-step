@@ -14,7 +14,10 @@ mostly sky has no skyline to trust, and neither has one whose sky ran through a 
 picture's foot (``leaked``). ``separable`` is false for both: trace it by eye or ask the person.
 
 **What it cannot tell.** A body as pale as the sky behind it does not stop the growth: the skyline passes
-below it and still reads ``clear`` where it meets the ground. Nothing here detects that. Look at
+below it and reads ``clear`` where it meets the ground. When that body carries fine detail (window bands,
+joints, mullions) the "sky" just above the skyline is rougher than the open sky at the picture's top: such a
+column is ``paleAbove``, its definition is ``camouflaged``, and a photo with more than ``PALE_MAX`` of its
+columns so is not ``separable``. A smooth pale shell has no such detail and is still not detected. Look at
 ``skyline-check.png`` before any use: the line must run along the subject's own top.
 The thresholds (``STEP_CLEAR``, ``STEP_SOFT``) are not calibrated against a known scene: a factor made from a
 detected skyline is ``kind="uncalibrated"``.
@@ -49,6 +52,11 @@ LEAK_ROW = 0.9        # ... and its median row is above this share of the height
 STEP_CLEAR = 25.0     # Lab colour step across the skyline: at least this is "clear"
 STEP_SOFT = 10.0      # at least this is "soft"; less is "camouflaged"
 CAP = 0.06            # a column's cost is capped at this share of the picture's height
+PALE_TEX = 4.0        # "sky" just above the skyline this many times rougher than the open sky's top: a pale body
+PALE_FLOOR = 1.0      # ... and rougher by at least this (grey levels of |Laplacian|), so a flawless sky flags nothing
+PALE_GAP = 6          # rows left between the skyline and the stretch of "sky" looked at for a pale body
+PALE_RUN = 7          # at least this many neighbouring columns (working width) before a pale body is called
+PALE_MAX = 0.15       # more than this share of the skyline's columns under a pale body: not separable
 TILT_GAIN = 0.8       # a tilted camera is kept only when its cost is under this share of the best level camera's
 PITCH_MAX = 60.0      # degrees either way a tilted camera may look up or down
 ROLL_MAX = 30.0       # degrees either way it may be turned about its view
@@ -116,10 +124,26 @@ def skyline(img) -> dict:
     have = definition != ""
     shares = {k: (float((definition[have] == k).mean()) if have.any() else 0.0) for k in ("clear", "soft", "camouflaged")}
     top = float(sky[: max(2, hh // 10)].mean())
+    # a pale body the growth went through: the "sky" over the skyline is rough where the open sky is smooth
+    rough = cv2.blur(np.abs(cv2.Laplacian(grey, cv2.CV_32F)), (5, 5))
+    head = sky[: max(2, hh // 10)]
+    calm = float(np.median(rough[: max(2, hh // 10)][head])) if head.any() else 0.0
+    run = max(4, hh // 20)
+    pale = np.zeros(ww, bool)
+    for x in np.flatnonzero(have):
+        r = int(first[x])
+        if r - run - PALE_GAP >= 0:   # clear of the skyline's own step (the Laplacian and the blur spread it)
+            pale[x] = float(rough[r - run - PALE_GAP: r - PALE_GAP, x].mean()) > max(PALE_TEX * calm, calm + PALE_FLOOR)
+    # a body is wider than a few columns; a lone rough column is a vertical edge's spill beside it
+    pale = cv2.morphologyEx(pale.astype(np.uint8)[None, :], cv2.MORPH_OPEN, np.ones((1, PALE_RUN), np.uint8))[0].astype(bool)
+    definition[pale] = "camouflaged"
+    shares = {k: (float((definition[have] == k).mean()) if have.any() else 0.0) for k in ("clear", "soft", "camouflaged")}
+    pale_share = float(pale[have].mean()) if have.any() else 0.0
     # sky that reaches the picture's foot came through a horizon too faint to stop it (haze over pale ground)
     leaked = bool(to_foot.mean() > 0.5 or (have.any() and np.nanmedian(first) > LEAK_ROW * hh))
-    return {"v": first / s, "scale": s, "sky": sky, "separable": bool(top >= MIN_TOP_SKY and not leaked),
-            "leaked": leaked, "topSkyShare": top,
+    return {"v": first / s, "scale": s, "sky": sky,
+            "separable": bool(top >= MIN_TOP_SKY and not leaked and pale_share <= PALE_MAX),
+            "leaked": leaked, "topSkyShare": top, "paleAbove": pale, "paleShare": pale_share,
             "definition": definition, "shares": shares}
 
 
@@ -306,6 +330,7 @@ def run(image, out, *, model=None, eye=(1.2, 3.0)) -> dict:
     h, w = img.shape[:2]
     cols = (np.arange(len(sk["v"])) + 0.5) * w / len(sk["v"])          # column centres, corner convention
     res = {"image": str(image), "size": [w, h], "separable": sk["separable"], "leaked": sk["leaked"],
+           "paleShare": round(sk["paleShare"], 3),
            "topSkyShare": round(sk["topSkyShare"], 3),
            "shares": {k: round(v, 3) for k, v in sk["shares"].items()},
            "points": [[round(float(u), 1), round(float(v), 1), str(d)] for u, v, d in zip(cols, sk["v"], sk["definition"])

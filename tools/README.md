@@ -851,7 +851,10 @@ python -m tools.survey skyline --image P [--model output.ifc] [--eye 1.2,3.0] --
 Writes `skyline.json` (the skyline's points, each `clear`, `soft` or `camouflaged` by the colour step across it:
 the words a trace's `definition` uses) and `skyline-check.png`. `separable` is false when the picture's top is
 not sky or the sky ran through a faint horizon to the picture's foot (`leaked`): then trace by eye or ask.
-It cannot tell a body as pale as its sky from the sky: look at the check picture before any use.
+A body as pale as its sky lets the sky through. When that body has fine detail (window bands, joints), the "sky" just
+above the skyline is rougher than the open sky at the top: those columns are `paleAbove` and `camouflaged`, and
+over `PALE_MAX` (15%) of them make the photo not `separable` (`paleShare`). A smooth pale shell is still not
+detected: look at the check picture before any use.
 
 With `--model`, a level camera is searched whose skyline of the model matches the photo's (bearing, eye
 height within `--eye`, distance, pan, vertical shift, focal length; a grid of 7,200 cameras, the best refined).

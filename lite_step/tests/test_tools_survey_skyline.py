@@ -141,3 +141,30 @@ def test_the_tilt_and_roll_signs():
     v = S.point_skyline(wall, (0.0, 1.7, 100.0, 0.0, 0.0, 1.0, 0.0, 10.0), centre, size)
     seen = np.where(np.isfinite(v))[0]
     assert v[seen[-1]] < 100 < v[seen[0]]                              # higher on the right, lower on the left
+
+
+def _pale_block(img, x0=120, x1=380, y0=60, amp=6):
+    """A body the sky's own colour standing on the hump, with faint window bands every other row: too faint for
+    the sky's growth to stop at, rough where the open sky is smooth."""
+    out = img.copy()
+    sky = out[0, 0].astype(int)
+    for y in range(y0, out.shape[0]):
+        for x in range(x0, x1):
+            if (out[y, x] == sky).all():
+                out[y, x] = np.clip(sky + (amp if y % 2 else -amp), 0, 255)
+    return out
+
+
+def test_a_pale_body_over_the_skyline_is_flagged_and_not_separable():
+    """The growth passes through the pale block and stops on the hump below it, reading the hump as the skyline.
+    The columns under the block are flagged and the photo is not separable. Can fail: the plain photo flags none."""
+    img, _ = _photo()
+    plain = S.skyline(img)
+    assert plain["paleShare"] == 0.0 and plain["separable"]
+    sk = S.skyline(_pale_block(img))
+    cols = (np.arange(len(sk["v"])) + 0.5) * img.shape[1] / len(sk["v"])
+    under = (cols > 140) & (cols < 360)
+    assert sk["paleAbove"][under].mean() > 0.8
+    assert not sk["paleAbove"][(cols < 80) | (cols > 560)].any()
+    assert set(sk["definition"][sk["paleAbove"]]) == {"camouflaged"}
+    assert not sk["separable"] and sk["paleShare"] > S.PALE_MAX
