@@ -81,14 +81,45 @@ def _compute_vertex_normals(vertices: List[Point], faces: List[Tuple[int, int, i
 # 1. SUBDIVISION (1 -> 4 TRIANGLES)
 # =============================================================================
 
-def mesh_subdivide(mesh: "Mesh", *, height_map_only: bool = False) -> "Mesh":
+def _box(within) -> tuple[np.ndarray, np.ndarray]:
+    """``within`` as ``(lo, hi)`` arrays (mm, the mesh's own frame): two corners, each a ``Point`` or an
+    ``(x, y, z)``, in any order."""
+    try:
+        a, b = within
+    except (TypeError, ValueError):
+        raise ValueError("within= takes two corners, (corner_min, corner_max), each a Point or (x, y, z) in mm") from None
+
+    def xyz(p):
+        v = (p.x, p.y, p.z) if hasattr(p, "x") else tuple(p)
+        if len(v) != 3:
+            raise ValueError(f"within= corner {p!r} is not a 3D point (x, y, z) in mm")
+        return np.asarray(v, dtype=np.float64)
+    a, b = xyz(a), xyz(b)
+    return np.minimum(a, b), np.maximum(a, b)
+
+
+def _inside(V: np.ndarray, within) -> np.ndarray:
+    """Per vertex (N x 3), whether it lies in the ``within`` box (edges included); all True without one."""
+    if within is None:
+        return np.ones(len(V), dtype=bool)
+    lo, hi = _box(within)
+    return np.all((V >= lo) & (V <= hi), axis=1)
+
+
+def mesh_subdivide(mesh: "Mesh", *, height_map_only: bool = False, within=None) -> "Mesh":
     """Subdivides mesh triangles (1 -> 4 midpoint split).
+
+    ``within`` (two corners, mm): only the triangles whose three corners lie in that box are split; a neighbour
+    that shares a split edge is split in two or three (one or two of its edges cut), so no crack opens and a closed
+    mesh stays closed. Not for ``height_map_only`` (a grid is refined whole).
 
     Returns a new Mesh instance without mutating the input mesh.
     """
     from lite_step.models.elements import detached_copy
     out = detached_copy(mesh)
 
+    if height_map_only and within is not None:
+        raise ValueError("within= cannot refine part of a heightmap's grid: subdivide the explicit mesh, or all of it")
     if height_map_only:
         if mesh.heightmap is None:
             raise ValueError("height_map_only=True is only supported on meshes generated from a heightmap")
@@ -138,21 +169,45 @@ def mesh_subdivide(mesh: "Mesh", *, height_map_only: bool = False) -> "Mesh":
         edge_midpoints[edge] = idx
         return idx
 
+    inside = _inside(np.array([[p.x, p.y, p.z] for p in verts], dtype=np.float64), within)
+    chosen = [bool(inside[a] and inside[b] and inside[c]) for a, b, c in faces]
+    cut = {(min(i, j), max(i, j)) for (a, b, c), ch in zip(faces, chosen) if ch for i, j in ((a, b), (b, c), (c, a))}
+
     new_faces = []
-    for v0, v1, v2 in faces:
-        m01 = get_midpoint(v0, v1)
-        m12 = get_midpoint(v1, v2)
-        m20 = get_midpoint(v2, v0)
-        new_faces.append((v0, m01, m20))
-        new_faces.append((v1, m12, m01))
-        new_faces.append((v2, m20, m12))
-        new_faces.append((m01, m12, m20))
+    for (v0, v1, v2), ch in zip(faces, chosen):
+        edges = [(min(i, j), max(i, j)) in cut for i, j in ((v0, v1), (v1, v2), (v2, v0))]
+        if ch or all(edges):
+            m01 = get_midpoint(v0, v1)
+            m12 = get_midpoint(v1, v2)
+            m20 = get_midpoint(v2, v0)
+            new_faces.append((v0, m01, m20))
+            new_faces.append((v1, m12, m01))
+            new_faces.append((v2, m20, m12))
+            new_faces.append((m01, m12, m20))
+        elif not any(edges):
+            new_faces.append((v0, v1, v2))
+        else:
+            # a neighbour of the refined part: turn it so its first cut edge is (a, b), then split at that edge's
+            # midpoint (and the next one's, when two are cut); the winding is kept
+            k = edges.index(True)
+            a, b, c = ((v0, v1, v2), (v1, v2, v0), (v2, v0, v1))[k]
+            cut_bc = (min(b, c), max(b, c)) in cut
+            cut_ca = (min(c, a), max(c, a)) in cut
+            mab = get_midpoint(a, b)
+            if cut_bc:
+                mbc = get_midpoint(b, c)
+                new_faces += [(a, mab, c), (mab, mbc, c), (mab, b, mbc)]
+            elif cut_ca:
+                mca = get_midpoint(c, a)
+                new_faces += [(a, mab, mca), (mab, b, c), (mab, c, mca)]
+            else:
+                new_faces += [(a, mab, c), (mab, b, c)]
 
     out.vertices = verts
     out.faces = new_faces
 
     # If this mesh was a heightmap, also upsample its grid
-    if mesh.heightmap is not None:
+    if mesh.heightmap is not None and within is None:
         rows = len(mesh.heightmap)
         cols = len(mesh.heightmap[0])
         out.heightmap = sample_grid(
@@ -172,8 +227,12 @@ def mesh_subdivide(mesh: "Mesh", *, height_map_only: bool = False) -> "Mesh":
 # 2. SMOOTHING (LAPLACIAN)
 # =============================================================================
 
-def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = False) -> "Mesh":
+def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = False, within=None) -> "Mesh":
     """Applies Laplacian smoothing to the mesh.
+
+    ``within`` (two corners, mm): only the vertices in that box move (on a heightmap with ``height_map_only``,
+    the grid points whose x, y lie in the box's x, y); their neighbours outside are still averaged in, so the
+    smoothed part meets the rest without a step.
 
     Returns a new Mesh instance without mutating the input mesh.
     """
@@ -187,6 +246,13 @@ def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = Fal
 
         hm = np.array(mesh.heightmap, dtype=np.float64)
         rows, cols = hm.shape
+        if within is None:
+            movable = np.ones((rows, cols), dtype=bool)
+        else:
+            lo, hi = _box(within)
+            gx = np.linspace(mesh.corner_min.x, mesh.corner_max.x, cols)[None, :]
+            gy = np.linspace(mesh.corner_min.y, mesh.corner_max.y, rows)[:, None]
+            movable = (gx >= lo[0]) & (gx <= hi[0]) & (gy >= lo[1]) & (gy <= hi[1])
         iterations = max(1, strength // 10)
         factor = (strength / 100.0) * 0.5
 
@@ -203,7 +269,7 @@ def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = Fal
                         neighbors.append(hm[r, c - 1])
                     if c < cols - 1:
                         neighbors.append(hm[r, c + 1])
-                    if neighbors:
+                    if neighbors and movable[r, c]:
                         avg = sum(neighbors) / len(neighbors)
                         new_hm[r, c] = hm[r, c] + factor * (avg - hm[r, c])
             hm = new_hm
@@ -225,6 +291,7 @@ def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = Fal
     adj = _build_adjacency(faces, n_verts)
 
     V = np.array([[p.x, p.y, p.z] for p in verts], dtype=np.float64)
+    movable = _inside(V, within)
     iterations = max(1, strength // 10)
     factor = (strength / 100.0) * 0.5
 
@@ -232,7 +299,7 @@ def mesh_smooth(mesh: "Mesh", strength: int = 50, *, height_map_only: bool = Fal
         V_new = V.copy()
         for i in range(n_verts):
             nbrs = list(adj[i])
-            if nbrs:
+            if nbrs and movable[i]:
                 avg_pos = np.mean(V[nbrs], axis=0)
                 V_new[i] = V[i] + factor * (avg_pos - V[i])
         V = V_new
