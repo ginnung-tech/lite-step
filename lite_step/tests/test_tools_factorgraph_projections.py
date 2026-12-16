@@ -138,3 +138,116 @@ def test_one_lens_ambiguous_in_one_picture_is_decided_by_the_other():
     assert len(out.hypotheses) == 2          # one choice for the lens: never one projection per picture
     for cam in truth:
         assert out.solutions[cam]["camera"]["calibration"]["projection"] == "fisheye-equisolid"
+
+
+def test_a_rotated_masked_crop_refuses_points_outside_its_mask_and_its_outline_moves_no_principal_point():
+    """Test 13: the golden rotated, masked crop (a quarter turn, the corners cut). A pixel outside the mask is
+    refused when it is added, and the pixels inside solve the camera. The mask is the picture's area only: nothing
+    reads its outline as evidence of the principal point, and stage 3 leaves a turned picture's calibration as
+    stated, even with its focal length free."""
+    import json
+    from pathlib import Path
+
+    from tools.factorgraph import stage3 as S3
+
+    gd = json.loads((Path(__file__).resolve().parent / "fixtures" / "cameras" / "golden_masked.json").read_text(
+        encoding="utf-8"))
+    cam = gd["camera"]
+    g = G.Graph()
+    g.camera_models["cal"] = ("camera_calibration", ["golden"], cam["calibration"])
+    g.camera_models["geo"] = ("image_geometry", ["golden"], cam["imageGeometry"])
+    c = np.asarray(cam["pose"]["centreM"], float)
+    g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": cam["pose"]["R"], "c": (c + [0.05, -0.05, 0.02]).tolist()}))
+    refused = 0
+    for i, pt in enumerate(gd["points"]):
+        g.add_node(G.Node(f"p{i}", "control_point", ["golden"], {"p": pt["worldM"]}))
+        g.add_factor(G.Factor(f"p{i}/at", "control_prior", [f"p{i}"], pt["worldM"], 1e-3, "golden"))
+        f = G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], pt["pixel"], 0.5, "golden",
+                     camera={"calibration": "cal", "imageGeometry": "geo"})
+        if pt["inPicture"]:
+            g.add_factor(f)
+        else:
+            with pytest.raises(ValueError, match="outside the picture"):
+                g.add_factor(f)
+            refused += 1
+    assert refused == 3
+    sol = G.solve(g, max_iterations=200, marquardt=True)
+    assert np.linalg.norm(sol.estimates["cam"]["c"] - c) < 1e-3
+    g.free_focal = {"cal"}
+    assert S3.run(g, force=True)[1] == {}
+    sol = G.solve(g, max_iterations=200, marquardt=True)
+    assert float(sol.estimates["cal"]["v"][0]) == pytest.approx(cam["calibration"]["focalPx"][0], rel=1e-4)
+
+
+def test_a_fisheye_compared_under_two_projections_gives_one_verdict_in_angles_and_in_pixels():
+    """Test 24: an equisolid fisheye's points solved as equisolid and as equidistant (and as a pinhole): the order
+    of the fits is the same whether the residuals are read as pixels or as angles."""
+    from tools.factorgraph import stage3 as S3
+
+    rng = np.random.default_rng(13)
+    f = 1000.0 / (2 * np.sin(np.radians(170.0) / 4))
+    g = G.Graph()
+    g.camera_models["cal/fish"] = ("camera_calibration", ["EXIF"], _cal("fisheye-equisolid", f))
+    g.camera_models["geo/v1"] = ("image_geometry", ["none"], {"ops": [], "sizePx": [2000, 2000]})
+    _add_picture(g, "cam", "cal/fish", "geo/v1", heading=10.0, centre=[0, 0, 1.6], n=40, rng=rng, spread=80.0)
+    ranked = S3.compare_projections(g, "cal/fish", ["fisheye-equidistant", "fisheye-equisolid", "pinhole"])
+    assert ranked[0]["projection"] == "fisheye-equisolid"
+    assert [r["projection"] for r in ranked] == [r["projection"] for r in sorted(ranked, key=lambda r: r["angleCost"])]
+    assert ranked[0]["pixelCost"] < 0.5 * ranked[1]["pixelCost"]
+
+
+def test_screenshots_of_a_model_with_no_geo_are_placed_in_project_coordinates():
+    """Test 10: three cropped renders from a viewer whose origin is 12 m east and 5 m north of the project's and
+    turned 30 degrees, one of them a plan view. The two perspective screenshots, through their crops, put the viewer's
+    frame (``source_frame``) where it is; the plan comes out orthographic with its scale, its position along its
+    view free with no range. No geo node is made."""
+    from tools.factorgraph import lm, runs
+
+    rng = np.random.default_rng(21)
+    tie_true = runs.tie_value(lm.so3_exp(np.radians([0.0, 0.0, 30.0])), [12.0, 5.0, 0.0], 1.0)
+    pts = rng.uniform([-10, -10, 0], [10, 10, 12], (24, 3))
+    g = G.Graph()
+    g.add_node(G.Node("frame/viewer", "source_frame", ["viewer origin"], {"v": [0, 0, 0.3, 10.0, 3.0, 0.0, 0.0]}))
+    for i, p in enumerate(pts):
+        g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
+        g.add_factor(G.Factor(f"p{i}/at", "control_prior", [f"p{i}"], p.tolist(), 1e-3, "model"))
+    persp = _cal("pinhole", 900.0, size=(1600, 1200))
+    g.camera_models["cal/view"] = ("camera_calibration", ["viewer"], persp)
+    g.camera_models["geo/crop"] = ("image_geometry", ["screenshot"], {
+        "ops": [{"op": "crop", "originPx": [200, 100], "sizePx": [1200, 1000]}], "sizePx": [1200, 1000]})
+    plan = {"id": "plan", "projection": "orthographic", "sensorPx": [1600, 1200], "principalPx": [800.0, 600.0],
+            "distortion": {"model": "none", "coeffs": []}, "pixelsPerMetre": [40.0, 40.0]}
+    g.camera_models["cal/plan"] = ("camera_calibration", ["viewer"], dict(plan, pixelsPerMetre=[44.0, 44.0]))
+    g.camera_models["geo/plan"] = ("image_geometry", ["screenshot"], {"ops": [], "sizePx": [1600, 1200]})
+    down = np.array([[1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]])
+    views = {"shot0": (persp, "cal/view", "geo/crop", _look(20.0), np.array([-6.0, -30.0, 5.0])),
+             "shot1": (persp, "cal/view", "geo/crop", _look(-70.0), np.array([32.0, -4.0, 7.0])),
+             "plan": (plan, "cal/plan", "geo/plan", down, np.array([0.0, 0.0, 60.0]))}
+    for cam, (calib, cal, geo, R, c) in views.items():
+        geom = g.camera_models[geo][2]
+        Amap, size, _ = G._sensor_to_working(g, cal, geo)
+        model = CM.Camera({"calibration": calib, "imageGeometry": geom}, Amap, size, R, c)
+        g.add_node(G.Node(cam, "camera_pose", ["start"], {"R": R.tolist(), "c": (c + [0.5, -0.4, 0.3]).tolist()}))
+        for i, p in enumerate(pts):
+            uv, seen = model.project(p)
+            if seen[0] and model.in_picture(uv)[0]:
+                g.add_factor(G.Factor(f"{cam}/r{i}", "reprojection", [cam, f"p{i}"],
+                                      (uv[0] + rng.normal(0, 0.3, 2)).tolist(), 0.5, "screenshot",
+                                      camera={"calibration": cal, "imageGeometry": geo}))
+        if cam != "plan":
+            Rt, t, s = runs.tie_parts(tie_true)
+            g.add_factor(G.Factor(f"{cam}/saved", "stated_pose", [cam, "frame/viewer"],
+                                  {"R": (Rt.T @ R).tolist(), "c": (Rt.T @ (c - t) / s).tolist()}, [0.002, 0.05],
+                                  "viewer saved camera", kind="measurement"))
+    g.free_focal = {"cal/plan"}
+    out = A.align(g, round="r1", solve_version=1, path=False)
+    v = np.asarray(out.hypotheses[0].solution.estimates["frame/viewer"]["v"])
+    assert np.allclose(v[3:6], [12.0, 5.0, 0.0], atol=0.05) and np.allclose(v[:3], tie_true[:3], atol=2e-3)
+    assert not any(n.type == "geo" for n in g.nodes.values())
+    sol = out.solutions["plan"]
+    assert SOL.validate(sol) == []
+    assert sol["camera"]["calibration"]["pixelsPerMetre"][0] == pytest.approx(40.0, rel=2e-3)
+    (along,) = sol["candidates"][0]["free"]
+    assert along["range"] is None and abs(along["vector"][5]) > 0.99      # the centre's z: along its view
+    for cam in ("shot0", "shot1"):
+        assert np.linalg.norm(np.array(out.solutions[cam]["camera"]["pose"]["centreM"]) - views[cam][4]) < 0.05

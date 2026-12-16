@@ -208,6 +208,12 @@ class Graph:
         missing = [n for n in f.nodes if n not in self.nodes and n not in self.camera_models]
         if missing:
             raise ValueError(f"factor {f.id} names unknown nodes {missing}")
+        if f.type == "reprojection" and f.camera and f.camera.get("imageGeometry") in self.camera_models:
+            geo = self.camera_models[f.camera["imageGeometry"]][2]
+            if not picture_holds(geo, f.measurement):
+                raise ValueError(f"factor {f.id}: pixel {list(f.measurement)} is outside the picture "
+                                 f"({geo['sizePx']}{' and its mask' if 'maskPx' in geo else ''}): not in the picture, "
+                                 "so not seen in it")
         self.factors.append(f)
 
     def evidence_hash(self) -> str:
@@ -230,6 +236,19 @@ class Graph:
             return json.dumps(d, sort_keys=True)
         rows = sorted(row(f) for f in self.factors)
         return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
+
+
+def picture_holds(geo: dict, uv) -> bool:
+    """Whether a working-picture pixel is in the picture: inside its size and its mask (``maskPx``), edges included.
+    A pixel outside is no observation of it (spec test 13)."""
+    from tools.cameras import model as cam_model
+
+    u, v = (float(x) for x in uv)
+    w, h = geo["sizePx"]
+    if not (0.0 <= u <= w and 0.0 <= v <= h):
+        return False
+    mask = geo.get("maskPx")
+    return mask is None or bool(cam_model._inside(np.asarray(mask, float), np.array([[u, v]]))[0])
 
 
 def _plain(v):

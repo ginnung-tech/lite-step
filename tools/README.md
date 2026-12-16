@@ -739,11 +739,13 @@ Their reprojections carry no `K` (`document` refuses one typed in) and `graph.bu
 An equirectangular picture's horizontal error is taken the short way round its seam.
 
 A fisheye's path walks its own domain: `FISHEYE_FOV_START`, 100–220 degrees across the width, through
-`_fov_focal(width, fov, projection)`. An equirectangular or orthographic picture walks no path. A projection the
+`_fov_focal(width, fov, projection)`. An equirectangular or orthographic picture walks no path. A reprojection's pixel outside its picture (`sizePx`, `maskPx`) is
+refused when it is added (`graph.picture_holds`). `stage3.compare_projections` solves a calibration's pictures under
+several projections and scores each in pixels and in angles. A projection the
 lens may have is a `choice` whose values hold each picture's rows through a calibration of that projection: one
 choice for the lens, so no hypothesis gives two pictures different projections.
 
-Test: `test_tools_factorgraph_projections.py` covers spec tests 11, 12 and 30. The contract test reprojects every
+Test: `test_tools_factorgraph_projections.py` covers spec tests 10, 11, 12, 13, 24 and 30. The contract test reprojects every
 golden camera through the solve's factor.
 
 Stage 3 (`tools/factorgraph/stage3.py`) tests a free calibration's unknowns beyond its focal length, in the
