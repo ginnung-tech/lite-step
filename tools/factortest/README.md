@@ -337,6 +337,21 @@ python tools/factortest/calibrate_snap.py <render set seed 0> <seed 1> <seed 2> 
 python tools/factortest/simulate_trace.py <render set> --out <folder>
 ```
 
+**How good the cameras must be.** The shape fit is as good as its cameras (they are held; `wriggle`). L5 seed 4,
+simulated trace, cameras perturbed as `simulate_trace` does (seed 7), the hull's seed and one solve
+(2026-12-16):
+
+| Cameras off by | Seed, skin median | Fit, skin median |
+| --- | --- | --- |
+| 0 | 0.61 m | 0.19 m |
+| 0.2 deg, 1.0 m | 0.96 m | 0.64 m |
+| 0.3 deg, 1.5 m | 1.10 m | 0.84 m |
+
+Before `hull.contacts` weighed each contact by how sure its camera puts it on the ground, the seed at 0.2 and 0.3
+deg was 79 m and 215 m out. A contact seen from eye height at a grazing angle moved tens of metres and widened the
+hull's box to 500 m. Taking each camera's own uncertainty into the residual's sigma brings 0.84 m to 0.74 m. The
+camera step's target for this body stays 0.1 deg and 0.5 m.
+
 ## Scoring a result
 
 ```bash

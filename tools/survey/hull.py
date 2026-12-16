@@ -35,16 +35,38 @@ def lift_to_ground(K, R, C, px) -> np.ndarray:
     return C + U * t[:, None]
 
 
-def contacts(cams: dict, snapped: list[dict]) -> np.ndarray:
-    """Every contact stretch's found pixels, on the ground (N x 3)."""
-    out = []
+#: a contact whose place on the ground is less sure than this (m, from its camera's stated sigmas) does not bound
+#: the body: a ray from eye height meets the ground at a grazing angle, where a camera 0.3 deg off moves the point
+#: tens of metres (the L6 finding: the fit "could not move" at 0.3 deg / 1.5 m because the box, and so the hull
+#: and the seed, were hundreds of metres out)
+CONTACT_ERR_M = 5.0
+CONTACT_MIN = 10          # fewer survive: the surest tenth is kept instead (at least this many)
+
+
+def contacts(cams: dict, snapped: list[dict], *, sigma_rot_deg: float = 0.2, sigma_pos_m: float = 1.0,
+             max_err_m: float = CONTACT_ERR_M) -> np.ndarray:
+    """Every contact stretch's found pixels, on the ground (N x 3), when their place is sure enough: a point at
+    ground distance d from a camera h above the ground moves (d^2 sigma_rot + d sigma_pos) / h for the camera's
+    stated rotation and position sigmas (the defaults are ``wriggle.Photo``'s). Points less sure than
+    ``max_err_m`` are left out; when fewer than ``CONTACT_MIN`` remain, the surest tenth is kept instead."""
+    out, err = [], []
     for sn in snapped:
         K, R, C = cams[sn["photo"]]
         px = [p["found"] for p in sn["points"] if p["kind"] == "contact"]
         if px:
-            out.append(lift_to_ground(K, R, C, px))
-    P = np.vstack(out) if out else np.zeros((0, 3))
-    return P[np.isfinite(P).all(1)]
+            P = lift_to_ground(K, R, C, px)
+            d = np.hypot(P[:, 0] - C[0], P[:, 1] - C[1])
+            out.append(P)
+            err.append((d * d * np.radians(sigma_rot_deg) + d * sigma_pos_m) / max(float(C[2]), 0.1))
+    if not out:
+        return np.zeros((0, 3))
+    P, e = np.vstack(out), np.concatenate(err)
+    ok = np.isfinite(P).all(1) & np.isfinite(e)
+    P, e = P[ok], e[ok]
+    sure = e <= max_err_m
+    if sure.sum() < CONTACT_MIN:
+        sure = e <= np.sort(e)[min(len(e) - 1, max(CONTACT_MIN, len(e) // 10) - 1)] if len(e) else sure
+    return P[sure]
 
 
 def box(contact_points: np.ndarray, margin_m: float = 25.0, height_m: float = 50.0) -> tuple[np.ndarray, np.ndarray]:
