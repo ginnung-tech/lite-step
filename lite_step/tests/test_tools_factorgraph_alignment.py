@@ -1,6 +1,6 @@
 """The staged alignment's stage 1 and its answer (``tools/factorgraph/alignment.py``): paths over the focal length,
 candidates, hypotheses and the four outcomes, on scenes whose truth is known (spec "Camera models and staged
-alignment", tests 1-6, 20, 23, 25, 27, 29, 31)."""
+alignment", tests 1-6, 20, 23, 25, 27 (inconsistent, converged-set, non-converged), 29, 31)."""
 
 from __future__ import annotations
 
@@ -135,6 +135,25 @@ def test_a_surveyed_position_far_from_where_the_points_put_the_camera_is_inconsi
     assert sol["chi2"]["value"] > sol["chi2"]["quantile999"]
     named = [c["factor"] for c in sol["conflicts"]]
     assert "station" in named
+
+
+def test_a_scene_with_some_depth_and_loose_pixels_is_a_converged_set_ended_by_evidence_both_ways():
+    """Test 27, the converged-set outcome: points 100 to 160 m off measured to 4 px. Depth enough that the evidence
+    ends the path on both sides (a wider or a longer lens stops fitting), too little to make it a point. The set
+    holds the truth. Can fail: deeper (60 to 200 m at 3 px) it is a point, flat and far (test 2) its short side does
+    not end."""
+    pts = np.random.default_rng(5).uniform([-20, 100, -8], [20, 160, 12], (30, 3))
+    g = _scene(pts, start=(0.5, 2.0, 0.3), px_sigma=4.0)
+    sol = A.align(g, round="r1", solve_version=1).solutions["cam"]
+    assert SOL.validate(sol) == []
+    assert sol["status"] == "converged-set" and sol["set"]
+    (cand,) = sol["candidates"]
+    assert cand["representation"] == "path"
+    assert [e["kind"] for e in cand["path"]["ends"]] == ["evidence", "evidence"]
+    fs = [s["focalPx"] for s in cand["path"]["samples"]]
+    assert min(fs) < 1000.0 < max(fs)
+    near = min(cand["path"]["samples"], key=lambda s: abs(math.log(s["focalPx"] / 1000.0)))
+    assert np.linalg.norm(np.array(near["centreM"])) < 5.0
 
 
 def test_a_solve_stopped_by_its_iteration_cap_is_non_converged_and_names_the_cap():
