@@ -30,8 +30,9 @@ Every solve is ``graph.solve`` (``lm.py``); this module only decides what to sol
   marked points known in both frames; the evidence is not touched, only the solutions move. Without the marks it is
   unsolved, and says why.
 
-What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, fisheye and
-orthographic searches, and the ``split`` outcome of a prior's sensitivity.
+A fisheye walks its path over its own domain of fields of view; an equirectangular or orthographic picture walks
+none. What this does not do yet (it says so where it matters): branches of a path split by a jump in the pose, an
+orthographic camera's search along its view, and the ``split`` outcome of a prior's sensitivity.
 """
 
 from __future__ import annotations
@@ -55,6 +56,15 @@ PATH_STEP = 0.01
 FOV_START = (5.0, 100.0)
 #: the computational bounds: the narrowest and widest field of view searched, and the farthest distance in scenes
 FOV_LIMIT = (0.1, 170.0)
+#: a fisheye's own domain (spec test 11): its search starts between 100 and 220 degrees across the sensor's width
+#: and runs from 40 degrees to 330 (an orthographic fisheye sees at most a hemisphere: 179)
+FISHEYE_FOV_START = (100.0, 220.0)
+FISHEYE_FOV_LIMIT = {"fisheye-orthographic": (40.0, 179.0)}
+FISHEYE_FOV_LIMIT_DEFAULT = (40.0, 330.0)
+#: the projections a path is walked for: a focal length that trades with distance. An equirectangular picture's
+#: focal length is its width over 2 pi, and an orthographic one has none: no path (spec test 12)
+PATH_PROJECTIONS = ("pinhole", "fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic",
+                    "fisheye-orthographic")
 DISTANCE_LIMIT = 1000.0
 #: the profile's 95 % interval: half the chi-square quantile of one degree of freedom
 PROFILE_95 = 0.5 * 3.841458820694124
@@ -176,8 +186,13 @@ def scene_size(graph: G.Graph, cam: str) -> float:
     return float(max(np.linalg.norm(P.max(0) - P.min(0)), 1e-3))
 
 
-def _fov_focal(width: float, fov_deg: float) -> float:
-    return 0.5 * width / math.tan(math.radians(fov_deg) / 2)
+def _fov_focal(width: float, fov_deg: float, projection: str = "pinhole") -> float:
+    """The focal length that puts a field of view ``fov_deg`` across ``width`` pixels: half the width over the
+    projection's radius at half the angle."""
+    t = math.radians(fov_deg) / 2
+    r = {"pinhole": math.tan, "fisheye-equidistant": lambda a: a, "fisheye-equisolid": lambda a: 2 * math.sin(a / 2),
+         "fisheye-stereographic": lambda a: 2 * math.tan(a / 2), "fisheye-orthographic": math.sin}[projection](t)
+    return 0.5 * width / r
 
 
 # -- stage 1: the path ---------------------------------------------------------------------------------------------
@@ -218,14 +233,20 @@ def _set_start(g: G.Graph, sol: G.Solution) -> None:
 def focal_path(graph: G.Graph, cam: str, *, assignment: dict | None = None, step: float = PATH_STEP,
                fov_start: tuple = FOV_START, size: float | None = None, max_iterations: int = 100,
                start: G.Solution | None = None) -> Path:
-    """Stage 1 for a pinhole camera: its pose at each focal length along log f, the fit at each, and how the path
-    ends. Starts at ``start``'s focal length (default the calibration's stated one) and walks both ways."""
+    """Stage 1 for a pinhole or fisheye camera: its pose at each focal length along log f, the fit at each, and how
+    the path ends. Starts at ``start``'s focal length (default the calibration's stated one) and walks both ways, a
+    fisheye over its own domain of fields of view (``FISHEYE_FOV_START``)."""
     cal, _, _ = camera_model(graph, cam)
     if cal is None:
         raise ValueError(f"{cam}: no reprojection through a camera model; a path needs its calibration")
     model = graph.camera_models[cal][2]
-    if model["projection"] != "pinhole":
-        raise ValueError(f"{cal}: a {model['projection']} search is not built yet (pinhole only)")
+    proj = model["projection"]
+    if proj not in PATH_PROJECTIONS:
+        raise ValueError(f"{cal}: a {proj} picture has no path (its focal length does not trade with distance)")
+    if proj != "pinhole":
+        fov_start = FISHEYE_FOV_START if fov_start == FOV_START else fov_start
+    limit = FOV_LIMIT if proj == "pinhole" else FISHEYE_FOV_LIMIT.get(proj, FISHEYE_FOV_LIMIT_DEFAULT)
+    fov_start = (max(fov_start[0], limit[0]), min(fov_start[1], limit[1]))
     width = float(model["sensorPx"][0])
     size = size or scene_size(graph, cam)
     centre = _scene_centre(graph, cam)
@@ -234,8 +255,8 @@ def focal_path(graph: G.Graph, cam: str, *, assignment: dict | None = None, step
     g.factors = [f for f in g.factors if not (f.type == "focal_prior" and f.nodes[0] == cal)]
     pin = G.Factor("path/pin", "focal_prior", [cal], 1.0, 1.0, "the path's focal length", kind="prior")
     g.factors.append(pin)
-    f_lo, f_hi = _fov_focal(width, fov_start[1]), _fov_focal(width, fov_start[0])
-    f_min, f_max = _fov_focal(width, FOV_LIMIT[1]), _fov_focal(width, FOV_LIMIT[0])
+    f_lo, f_hi = _fov_focal(width, fov_start[1], proj), _fov_focal(width, fov_start[0], proj)
+    f_min, f_max = _fov_focal(width, limit[1], proj), _fov_focal(width, limit[0], proj)
     f0 = float(start.estimates[cal]["v"][0]) if start is not None and cal in start.estimates else float(model["focalPx"][0])
     f0 = min(max(f0, f_lo), f_hi)
     if start is not None:
@@ -273,7 +294,7 @@ def focal_path(graph: G.Graph, cam: str, *, assignment: dict | None = None, step
                 end = {"kind": "computational", "focalPx": f}
             elif sign < 0 and f <= f_min:
                 end = {"kind": "computational", "focalPx": f}
-            elif sign > 0 and _asymptote(out):
+            elif sign > 0 and proj == "pinhole" and _asymptote(out):
                 end = {"kind": "infinite", "focalPx": None, "asymptote": "orthographic"}
         walks[sign] = (out, end)
     samples = list(reversed(walks[-1][0][1:])) + walks[+1][0]
@@ -670,7 +691,7 @@ def candidate(graph: G.Graph, cam: str, h: Hypothesis, *, size: float | None = N
     size = size or scene_size(graph, cam)
     cal, _, _ = camera_model(graph, cam)
     walk = None
-    if path and cal is not None and graph.camera_models[cal][2]["projection"] == "pinhole":
+    if path and cal is not None and graph.camera_models[cal][2]["projection"] in PATH_PROJECTIONS:
         walk = focal_path(graph, cam, assignment=h.assignment or None, size=size, max_iterations=max_iterations,
                           start=h.solution if cal in h.solution.estimates else None)
     free_cal = cal in h.solution.estimates
@@ -824,7 +845,7 @@ def align(graph: G.Graph, *, round: str, solve_version: int, cameras: list | Non
         records.append(rec)
     if cameras is None:
         cameras = [n for n, node in graph.nodes.items() if node.type == "camera_pose"
-                   and camera_model(graph, n)[2] is not None]
+                   and any(x is not None for x in (camera_model(graph, n)[0], camera_model(graph, n)[2]))]
     solutions, paths = {}, {}
     for cam in cameras:
         size = scene_size(graph, cam)

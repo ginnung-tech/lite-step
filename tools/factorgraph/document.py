@@ -227,15 +227,17 @@ def _camera_K(f: dict, types: dict, values: dict) -> list:
     if types.get(cal_id) != "camera_calibration" or types.get(geo_id) != "image_geometry":
         raise ValueError(f"camera {f['camera']} must name a camera_calibration and an image_geometry node")
     cal, geo = values[cal_id], values[geo_id]
-    if cal["projection"] != "pinhole" or cal["distortion"]["model"] != "none":
-        raise ValueError(f"a {cal['projection']} camera with {cal['distortion']['model']} distortion is not solved "
-                         "yet (the staged alignment spec's stage 3 and other projections)")
     doc = {"version": "1.0", "calibration": cal, "imageGeometry": geo,
            "pose": {"frame": {"kind": "project"}, "R": np.eye(3).tolist(), "centreM": [0.0, 0.0, 0.0]}}
     A = cam_model.Camera.from_doc(doc).A
-    if abs(A[0, 1]) > 1e-12 or abs(A[1, 0]) > 1e-12 or np.abs(A[2] - [0, 0, 1]).max() > 1e-12:
-        raise ValueError("image operations other than crop and resize (a turn, a mirror, a warp) are not solved "
-                         "yet: their K would need the pose turned")
+    general = cal["projection"] != "pinhole" or cal["distortion"]["model"] != "none" or \
+        abs(A[0, 1]) > 1e-12 or abs(A[1, 0]) > 1e-12 or np.abs(A[2] - [0, 0, 1]).max() > 1e-12
+    if general:     # no K holds it: the solve projects through the camera model itself (``graph.built``)
+        if "K" in f:
+            raise ValueError(f"a K is given for a {cal['projection']} camera with {cal['distortion']['model']} "
+                             "distortion or turned, mirrored or warped picture, which no K holds: the K rule "
+                             "refuses it")
+        return None
     (fx, fy), (cx, cy) = cal["focalPx"], cal["principalPx"]
     K = (A @ np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])).tolist()
     if "K" in f:

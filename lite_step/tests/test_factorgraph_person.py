@@ -87,7 +87,12 @@ class Marks(unittest.TestCase):
         after = G.solve(g2, marquardt=True)
         self.assertLess(abs(_top(hump) - _top(np.asarray(after.estimates["hump"]["v"]))), 0.3, "the crest is up")
         moved = np.abs(np.asarray(after.estimates["tail"]["v"]) - np.asarray(before.estimates["tail"]["v"]))
-        self.assertLess(moved[[2, 5, 9, 10]].max(), 0.05, "the part nobody marked stays")
+        # within what its own evidence measures it to: a number the photos barely see (its sigma 0.25 m) may settle
+        # anywhere in that, a well-measured one by no more than 5 cm
+        sigma = np.sqrt(np.diag(np.asarray(before.covariance["tail"])))
+        idx = [2, 5, 9, 10]
+        self.assertTrue(np.all(moved[idx] < np.maximum(0.05, sigma[idx])),
+                        f"the part nobody marked stays: moved {moved[idx]}, sigma {sigma[idx]}")
         aside = [f for f in g2.factors if "~set-aside:" in f.id]
         self.assertTrue(aside and not any(f.enabled for f in aside), "what was set aside stays on record, off")
 

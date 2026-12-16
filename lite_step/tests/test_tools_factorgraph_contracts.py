@@ -213,12 +213,41 @@ def test_a_camera_model_gives_the_factor_its_effective_K():
     assert all("K" not in f for f in back["factors"])          # derived, never typed into the document
 
 
-def test_a_camera_model_the_solver_cannot_hold_yet_is_refused_with_the_reason():
+def test_a_camera_model_no_K_holds_is_solved_through_the_model_and_a_typed_K_for_it_is_refused():
     doc = json.loads((FIX / "factor-graph" / "graph_camera_model.json").read_text(encoding="utf-8"))
     cal = next(n for n in doc["nodes"] if n["type"] == "camera_calibration")
     cal["value"]["distortion"] = {"model": "brown-conrady", "coeffs": [0.1, 0, 0, 0, 0]}
+    assert document.validate(doc) == []
+    assert all(f.K is None for f in document.from_document(doc).factors)
+    doc["factors"][0]["K"] = [[1000.0, 0, 800.0], [0, 1000.0, 600.0], [0, 0, 1]]
     errs = document.validate(doc)
-    assert errs and all("not solved yet" in e for e in errs)
+    assert errs and all("no K holds" in e for e in errs)
+
+
+@pytest.mark.parametrize("golden", sorted(p.name for p in (FIX / "cameras").glob("golden_*.json")))
+def test_every_golden_camera_reprojects_its_points_through_the_solve(golden):
+    """Each golden camera (every projection, distortion, a crop, a resize, a turn, a mirror, a warp, a mask, other
+    frames) as calibration and image geometry nodes: its points reproject to their pixels, residual zero, through
+    the factor the solve uses."""
+    gd = json.loads((FIX / "cameras" / golden).read_text(encoding="utf-8"))
+    cam = gd["camera"]
+    g = G.Graph()
+    g.camera_models["cal"] = ("camera_calibration", ["golden"], cam["calibration"])
+    g.camera_models["geo"] = ("image_geometry", ["golden"], cam["imageGeometry"])
+    g.add_node(G.Node("cam", "camera_pose", ["golden"], {"R": cam["pose"]["R"], "c": cam["pose"]["centreM"]}))
+    n = 0
+    for i, pt in enumerate(gd["points"]):
+        if not pt["inPicture"]:
+            continue
+        g.add_node(G.Node(f"p{i}", "control_point", ["golden"], {"p": pt["worldM"]}))
+        g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], pt["pixel"], 0.5, "golden",
+                              K=gd["effectivePinhole"]["K"] if "effectivePinhole" in gd else None,
+                              camera={"calibration": "cal", "imageGeometry": "geo"}))
+        n += 1
+    assert n >= 4
+    values = {nid: G.node_value(node) for nid, node in g.nodes.items()}
+    for r in G.residual_rows(g, values):
+        assert max(abs(x) for x in r["whitened"]) < 1e-5, (golden, r["id"], r["whitened"])
 
 
 def test_a_1_0_document_is_written_back_as_1_0_never_relabelled():

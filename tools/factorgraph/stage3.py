@@ -172,7 +172,11 @@ def run(graph: G.Graph, *, force: bool | None = None, max_iterations: int = 200)
     is not opened here: stage 1 decides that."""
     base = common(graph)
     act = G.active_factors(base)
-    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)]
+    # a pinhole held by a K: a calibration seen through the full camera model (another projection, distortion, a
+    # turned or warped picture) keeps its stated numbers
+    cals = [c for c in G.free_calibrations(base, act) if pixel_factors(base, c)
+            and not any(f.K is None or G.general_model(base, c, f.camera.get("imageGeometry"))
+                        for f in pixel_factors(base, c))]
     if force is False or not cals:
         return graph, {}
     sol = G.solve(base, max_iterations=max_iterations, marquardt=True)
@@ -196,7 +200,8 @@ def calibration(graph: G.Graph, cal: str, sol: G.Solution) -> dict:
     unknowns (the principal point moved, fy from the aspect, Brown-Conrady k1 and k2)."""
     c = copy.deepcopy(graph.camera_models[cal][2])
     if cal in sol.estimates:
-        c["focalPx"] = [float(v) for v in sol.estimates[cal]["focalPx"]]
+        key = G._scale_key(c)
+        c[key] = [float(v) for v in sol.estimates[cal][key]]
     e = sol.estimates.get(G.intrinsics_id(cal))
     if e is None:
         return c
@@ -234,3 +239,60 @@ def image_geometry(graph: G.Graph, cal: str, geo: dict, sol: G.Solution) -> dict
     geo["ops"].append({"op": "warp", "H": [[1.0, a, -a * cyw], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
                        "sizePx": list(geo["sizePx"])})
     return geo
+
+
+def _angle_cost(graph: G.Graph, cal: str, sol: G.Solution) -> float:
+    """Half the sum of each reprojection's angle between its pixel's ray and the solved point, in sigmas: the angle
+    one pixel sigma spans at that pixel (as stage 0 whitens rays)."""
+    from tools.cameras import model as cam_model
+
+    c = calibration(graph, cal, sol)
+    total = 0.0
+    for f in pixel_factors(graph, cal):
+        A, size, geo = G._sensor_to_working(graph, cal, f.camera.get("imageGeometry"))
+        pose = sol.estimates[f.nodes[0]]
+        cam = cam_model.Camera({"calibration": c, "imageGeometry": geo}, A, size, np.asarray(pose["R"], float),
+                               np.asarray(pose["c"], float))
+        uv = np.asarray(f.measurement, float)
+        sig = float(np.max(np.atleast_1d(f.sigma)))
+        o, d = cam.rays(np.array([uv, uv + [sig, 0.0], uv + [0.0, sig]]))
+        to = np.asarray(sol.estimates[f.nodes[1]]["p"], float) - o[0]
+        ang = math.acos(float(np.clip(d[0] @ to / np.linalg.norm(to), -1.0, 1.0)))
+        one = max(math.acos(float(np.clip(d[0] @ d[k], -1.0, 1.0))) for k in (1, 2))
+        total += 0.5 * (ang / one) ** 2
+    return total
+
+
+def compare_projections(graph: G.Graph, cal: str, projections, *, max_iterations: int = 200) -> list:
+    """The pictures through ``cal`` solved under each projection in ``projections`` (its focal length free, from
+    where each projection puts the same field of view), and each fit scored in pixels and in angles: ``[{
+    "projection", "pixelCost", "angleCost"}]``, best by pixels first. Spec test 24: both orders agree."""
+    from tools.factorgraph import alignment as A
+
+    c0 = graph.camera_models[cal][2]
+    width = float(c0["sensorPx"][0])
+    fov = 2.0 * math.degrees(math.atan(0.5 * width / float(c0["focalPx"][0]))) if c0["projection"] == "pinhole" \
+        else None
+    out = []
+    for proj in projections:
+        g = copy.deepcopy(graph)
+        c = copy.deepcopy(c0)
+        c["projection"] = proj
+        if fov is None:     # carry the stated focal length's field of view from the stated projection over
+            half = 0.5 * width / float(c0["focalPx"][0])
+            fov_deg = {"fisheye-equidistant": lambda r: 2 * math.degrees(r),
+                       "fisheye-equisolid": lambda r: 4 * math.degrees(math.asin(min(r / 2, 1.0))),
+                       "fisheye-stereographic": lambda r: 4 * math.degrees(math.atan(r / 2)),
+                       "fisheye-orthographic": lambda r: 2 * math.degrees(math.asin(min(r, 1.0)))}[c0["projection"]](half)
+        else:
+            fov_deg = fov
+        f = A._fov_focal(width, min(fov_deg, 179.0) if proj == "pinhole" else fov_deg, proj)
+        c["focalPx"] = [f, f * float(c0["focalPx"][1]) / float(c0["focalPx"][0])]
+        g.camera_models[cal] = (graph.camera_models[cal][0], graph.camera_models[cal][1], c)
+        for fct in g.factors:
+            if (fct.camera or {}).get("calibration") == cal:
+                fct.K = None
+        g.free_focal = set(g.free_focal) | {cal}
+        sol = G.solve(g, max_iterations=max_iterations, marquardt=True)
+        out.append({"projection": proj, "pixelCost": float(sol.cost), "angleCost": _angle_cost(g, cal, sol)})
+    return sorted(out, key=lambda r: r["pixelCost"])

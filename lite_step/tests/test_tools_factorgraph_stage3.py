@@ -51,11 +51,10 @@ def _scene(*, shift=(0.0, 0.0), k1=0.0, noise=0.3, warp=None):
     return g
 
 
-def _corrected(pitch_deg=15.0, seed=4, crop=(0.0, 0.0)):
-    """Test 8's photo: tilted up 15 degrees at a facade, its verticals straightened (a level camera whose principal
-    point sits f tan(15) below the picture's centre), stood on the lower of two decks a caption names."""
+def _corrected(pitch_deg=20.0, seed=4, crop=(0.0, 0.0)):
+    """Test 8's photo: tilted up 20 degrees at a facade, its verticals straightened (a level camera whose principal
+    point sits f tan(20) below the picture's centre), stood on the lower of two decks a caption names."""
     rng = np.random.default_rng(seed)
-    pts = rng.uniform([-10, 25, 0], [10, 40, 30], (30, 3))
     c, R = np.array([0.0, 0.0, 1.5]), _look(0.0)
     cy = 600.0 + 1000.0 * np.tan(np.radians(pitch_deg))
     g = G.Graph()
@@ -70,13 +69,18 @@ def _corrected(pitch_deg=15.0, seed=4, crop=(0.0, 0.0)):
         {"id": "upper", "prior": 0.5}, {"id": "lower", "prior": 0.5}]})
     K = [[1050.0, 0, 800.0 - ox], [0, 1050.0, 600.0 - oy], [0, 0, 1]]
     g.add_node(G.Node("cam", "camera_pose", ["start"], {"R": R.tolist(), "c": [0.5, 0.5, 4.0]}))
-    for i, p in enumerate(pts):
+    i = 0
+    while i < 30:           # 30 points of the facade the picture holds
+        p = rng.uniform([-10, 25, 0], [10, 40, 40])
         q = R.T @ (p - c)
         uv = np.array([1000.0 * q[0] / q[2] + 800.0 - ox, 1000.0 * q[1] / q[2] + cy - oy]) + rng.normal(0, 0.5, 2)
+        if not (0.0 <= uv[0] <= size[0] and 0.0 <= uv[1] <= size[1]):
+            continue            # out of the picture: not seen in it
         g.add_node(G.Node(f"p{i}", "control_point", ["model"], {"p": p.tolist()}))
         g.add_factor(G.Factor(f"cp{i}", "control_prior", [f"p{i}"], p.tolist(), 0.02, "test"))
         g.add_factor(G.Factor(f"r{i}", "reprojection", ["cam", f"p{i}"], uv.tolist(), 1.0, "test", K=K,
                               camera={"calibration": "cal/lens", "imageGeometry": "geo/v1"}))
+        i += 1
     g.add_factor(G.Factor("lens", "focal_prior", ["cal/lens"], 1050.0, 100.0, "EXIF"))
     sq = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
     for name, z in (("upper", [5.9, 6.1]), ("lower", [1.4, 1.6])):
@@ -105,7 +109,7 @@ def test_a_perspective_corrected_photo_keeps_the_principal_point_and_gets_its_de
     assert {t["unknown"]: t["kept"] for t in model["tested"]} == {"principalPoint": True, "aspect": False,
                                                                   "distortion": False}
     assert np.linalg.norm(np.array(sol["camera"]["pose"]["centreM"]) - [0.0, 0.0, 1.5]) < 0.3
-    assert sol["camera"]["calibration"]["principalPx"][1] == pytest.approx(600.0 + 1000.0 * np.tan(np.radians(15)),
+    assert sol["camera"]["calibration"]["principalPx"][1] == pytest.approx(600.0 + 1000.0 * np.tan(np.radians(20)),
                                                                            rel=0.02)
 
 

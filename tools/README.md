@@ -728,6 +728,26 @@ solution.append_hypotheses(survey / "hypotheses.json", out.records)
   - `converged-point`: one point candidate with at least 95 % of the weight;
   - otherwise `converged-set`.
 
+Cameras other than a plain pinhole are solved through the camera model itself (`tools/cameras/model.py`):
+
+- fisheyes (each model), equirectangular, orthographic;
+- Brown-Conrady and Kannala-Brandt distortion;
+- turned, mirrored and warped pictures.
+
+Their reprojections carry no `K` (`document` refuses one typed in) and `graph.built` projects through
+`graph._reprojection_model_fn`. A free focal length scales `focalPx`, or an orthographic camera's `pixelsPerMetre`.
+An equirectangular picture's horizontal error is taken the short way round its seam.
+
+A fisheye's path walks its own domain: `FISHEYE_FOV_START`, 100–220 degrees across the width, through
+`_fov_focal(width, fov, projection)`. An equirectangular or orthographic picture walks no path. A reprojection's pixel outside its picture (`sizePx`, `maskPx`) is
+refused when it is added (`graph.picture_holds`). `stage3.compare_projections` solves a calibration's pictures under
+several projections and scores each in pixels and in angles. A projection the
+lens may have is a `choice` whose values hold each picture's rows through a calibration of that projection: one
+choice for the lens, so no hypothesis gives two pictures different projections.
+
+Test: `test_tools_factorgraph_projections.py` covers spec tests 10, 11, 12, 13, 24 and 30. The contract test reprojects every
+golden camera through the solve's factor.
+
 Stage 3 (`tools/factorgraph/stage3.py`) tests a free calibration's unknowns beyond its focal length, in the
 order `principalPoint`, `aspect`, `distortion` (Brown-Conrady k1, k2). They are `graph.intrinsics[cal]`, solved as a
 second node, `intrinsics_id(cal)`. `align` runs it under the first assignment when the calibration's pixel rows fit
@@ -749,7 +769,7 @@ Its skew is written as a `warp` op on `imageGeometry`. The candidate marginalise
 Not yet built:
 
 - a path split by a jump in the pose;
-- fisheye and orthographic searches;
+- an orthographic camera's search along its view;
 - the `split` sensitivity.
 
 `line_of_sight` is slow under LM, since its error is not smooth: a camera escaping a cut crawls. Cap the iterations
