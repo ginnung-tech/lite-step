@@ -181,3 +181,43 @@ class Correction18(unittest.TestCase):
             photo = rows["20261212T151500Z-photo-07"]
             self.assertIsNone(photo["points"][0]["covPx"])
             self.assertNotIn("places", photo)
+
+
+class PathRoundTrip(unittest.TestCase):
+    """A correction made on a path camera in Datum (native-control 0.52) is read back by lite-step as a point on the
+    path. ``datum-path/`` is a pair Datum's engine test wrote (GINNUNG_KEEP_CORRECTION, run_tests.gd
+    test_correction_path_slider_keeps_the_model_on_the_picture): the survey's cameras.json it was made on, and
+    the correction it wrote."""
+
+    def setUp(self):
+        d = FIX / "datum-path"
+        self.cameras = json.loads((d / "cameras.json").read_text(encoding="utf-8"))
+        self.doc = C.check(json.loads((d / "correction.json").read_text(encoding="utf-8")))
+
+    def test_datums_path_correction_is_a_point_on_the_path(self):
+        cam = self.doc["camera"]
+        got = C.on_path(self.doc, self.cameras)
+        self.assertEqual((got["source"], got["candidate"]), (self.doc["frame"]["frame"], cam["from"]["candidate"]))
+        self.assertEqual(got["focalPx"], cam["pathFocalPx"])
+        self.assertLess(got["offM"], 1e-3, "Datum's camera stands at path_point's place")
+        self.assertLess(got["turnRad"], 1e-5, "and looks its way")
+        f = [s["focalPx"] for s in next(k for c in self.cameras["cameras"] if c.get("method") == "solve"
+                                        for k in c["solution"]["candidates"] if k["id"] == got["candidate"])["path"]["samples"]]
+        self.assertTrue(f[0] < got["focalPx"] < f[-1], "inside the path, between two samples")
+
+    def test_a_camera_off_its_path_or_a_solve_not_there_is_refused(self):
+        moved = json.loads(json.dumps(self.doc))
+        moved["camera"]["viewPoint"][0] += 0.1
+        with self.assertRaises(C.Refused) as e:
+            C.on_path(moved, self.cameras)
+        self.assertEqual(e.exception.at, "camera.viewPoint")
+        other = json.loads(json.dumps(self.doc))
+        other["camera"]["from"]["solveVersion"] += 1
+        with self.assertRaises(C.Refused) as e:
+            C.on_path(other, self.cameras)
+        self.assertEqual(e.exception.at, "camera.from")
+        past = json.loads(json.dumps(self.doc))
+        past["camera"]["pathFocalPx"] = 1e9
+        with self.assertRaises(C.Refused) as e:
+            C.on_path(past, self.cameras)
+        self.assertEqual(e.exception.at, "camera.pathFocalPx")

@@ -27,7 +27,8 @@ Correction 1.8 (contract repo-files 1.10) adds, all optional, so a 1.7 file read
 - the camera: ``orthographic`` with its ``viewToWorldScale`` (a plan or an elevation), the picture's
   ``projection``, the solve it came from (``from``: round, solve version, candidate), whether the person set the
   field of view (``fieldOfViewFrom``, with the frame's own), and the point they chose on a path
-  (``pathFocalPx``; ``path_point`` reads that pose back off the candidate's path);
+  (``pathFocalPx``; ``path_point`` reads that pose back off the candidate's path, ``on_path`` the whole
+  correction through the survey's ``cameras.json``, refusing a camera that does not stand there);
 - per point the workspace's ``zoom`` and the view's ``screenToPicture`` (``point_cov``: the click's covariance in
   the picture's pixels; none without it);
 - ``places``, where the person clicked that the camera stood (``place_factors``: a region on the camera's
@@ -313,6 +314,52 @@ def path_point(candidate: dict, focal_px: float) -> dict:
     c = (1 - t) * np.asarray(a["centreM"], float) + t * np.asarray(b["centreM"], float)
     return {"focalPx": float(focal_px), "R": R.tolist(), "centreM": c.tolist(),
             "between": [a["focalPx"], b["focalPx"]], "t": t}
+
+
+#: How far a correction's camera may stand from the place its ``pathFocalPx`` names on the solve's path, and how far
+#: its direction may turn: Datum writes the camera it showed at that place, so they agree to rounding.
+ON_PATH_M = 0.005
+ON_PATH_RAD = 1e-4
+
+
+def on_path(doc: dict, cameras: dict) -> dict:
+    """A correction made on a path camera, read back as a point on the path. ``doc`` is a checked correction with
+    ``camera.from`` and ``camera.pathFocalPx``; ``cameras`` is the survey's ``cameras.json`` (contract ``survey``
+    1.10). The solve is the frame's source's camera version whose ``solution.solutionRef`` has ``from``'s round and
+    solve version; its candidate ``from.candidate``; the point ``path_point`` at ``pathFocalPx``. The correction's
+    own camera must stand there (``ON_PATH_M``, ``ON_PATH_RAD``): a camera elsewhere is refused, never averaged.
+
+    Returns ``{source, candidate, focalPx, R, centreM, offM, turnRad}``."""
+    cam = doc["camera"]
+    fr, f = cam.get("from"), cam.get("pathFocalPx")
+    if fr is None or f is None:
+        raise Refused("camera.pathFocalPx", "not a correction on a path (no from or pathFocalPx)")
+    if "frame" not in doc:
+        raise Refused("frame", "a path correction is on a survey photo's frame")
+    source = doc["frame"]["frame"]
+    found = None
+    for c in cameras.get("cameras", []):
+        ref = ((c.get("solution") or {}).get("solutionRef") or {})
+        if c.get("source") == source and c.get("method") == "solve" and \
+                ref.get("round") == fr["round"] and ref.get("solveVersion") == fr["solveVersion"]:
+            found = c
+    if found is None:
+        raise Refused("camera.from", f"no solve of {source!r} with round {fr['round']!r} and solve version {fr['solveVersion']} in cameras.json")
+    cand = next((k for k in found["solution"]["candidates"] if k.get("id") == fr["candidate"]), None)
+    if cand is None:
+        raise Refused("camera.from.candidate", f"the solve has no candidate {fr['candidate']!r}")
+    try:
+        at = path_point(cand, float(f))
+    except ValueError as e:
+        raise Refused("camera.pathFocalPx", str(e)) from e
+    R = np.asarray(at["R"], float)
+    off = float(np.linalg.norm(np.asarray(cam["viewPoint"], float) - np.asarray(at["centreM"], float)))
+    d = np.asarray(cam["direction"], float)
+    turn = float(math.atan2(float(np.linalg.norm(np.cross(d, R[:, 2]))), float(d @ R[:, 2])))   # exact near 0, as acos is not
+    if off > ON_PATH_M or turn > ON_PATH_RAD:
+        raise Refused("camera.viewPoint", f"the camera stands {off:.4f} m and {turn:.2e} rad from its path's place at {float(f):g} px")
+    return {"source": source, "candidate": cand["id"], "focalPx": float(f), "R": at["R"], "centreM": at["centreM"],
+            "offM": off, "turnRad": turn}
 
 
 def read(path: str | Path) -> dict:
