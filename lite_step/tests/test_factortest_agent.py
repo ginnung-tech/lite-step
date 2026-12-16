@@ -533,6 +533,9 @@ def test_a_runs_surface_error_is_divided_by_the_oracles(tmp_path):
     (scene / "scene.json").write_text(json.dumps({"spec": {"level": "L1"}, "seed": 4}), encoding="utf-8")
     assert C.oracle_floor("L1", 4, scene, "0" * 40, cache=tmp_path / "cache") == {
         "built": False, "why": "L1: the oracle is built for tube levels only so far (no tube in the scene)"}
+    # as a real box level's scene.json has it (L1 seeds 4-6, 2026-12-16): the key there, its value null
+    (scene / "scene.json").write_text(json.dumps({"spec": {"level": "L1"}, "seed": 4, "tube": None}), encoding="utf-8")
+    assert C.oracle_floor("L1", 4, scene, "0" * 40, cache=tmp_path / "cache")["built"] is False
 
 
 def test_a_suite_summary_carries_the_floor_the_ratchet_and_the_comparison(tmp_path):
