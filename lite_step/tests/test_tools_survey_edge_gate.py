@@ -89,8 +89,9 @@ def _trace(points: np.ndarray, kind: str = "sky") -> dict:
 
 
 def _true_outline() -> np.ndarray:
-    """The hall's outline as the true camera draws it, in the trace's pixels (top-left pixel's centre at 0, 0):
-    every 3rd boundary pixel of the hit mask, moved half a pixel onto the boundary."""
+    """The hall's outline as the true camera draws it: every 3rd boundary pixel of the hit mask, as
+    ``findContours`` gives it (a pixel index). Read as a trace (corner convention) it sits within a pixel of the
+    true boundary, well inside the gate this test is about."""
     hit = Raycaster(SCENE).render(CAM).hit.astype(np.uint8)
     c, _ = cv2.findContours(hit, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     return c[0][::3, 0, :].astype(np.float64)
