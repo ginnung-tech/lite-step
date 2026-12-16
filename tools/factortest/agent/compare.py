@@ -69,7 +69,10 @@ def paired_bootstrap(old: dict[int, list[float]], new: dict[int, list[float]], *
     Below 0 is better. ``unresolved`` when the interval holds 0 or no seed is shared."""
     seeds = sorted(set(old) & set(new))
     if not seeds:
-        return {"seeds": 0, "diff": None, "low": None, "high": None, "verdict": "unresolved", "why": "no shared seed"}
+        # say which: an earlier suite with nothing scored is not one run on other seeds
+        why = ("the earlier suite has no scored run with this figure" if not old else
+               "this suite has no scored run with this figure" if not new else "no shared seed")
+        return {"seeds": 0, "diff": None, "low": None, "high": None, "verdict": "unresolved", "why": why}
 
     def diff(sample_seeds, pick) -> float:
         return float(np.mean([np.median(pick(new[s])) - np.median(pick(old[s])) for s in sample_seeds]))

@@ -495,7 +495,9 @@ def test_the_paired_bootstrap_names_better_worse_and_unresolved():
     assert C.paired_bootstrap(old, {3: [1.5, 1.6, 1.4], 4: [2.6, 2.5, 2.7]})["verdict"] == "worse"
     noisy = C.paired_bootstrap(old, {3: [0.2, 1.9, 1.0], 4: [1.0, 3.0, 2.0]})
     assert noisy["verdict"] == "unresolved" and noisy["low"] < 0 < noisy["high"]
-    assert C.paired_bootstrap(old, {5: [0.1]})["verdict"] == "unresolved", "no seed in common: nothing to pair"
+    assert C.paired_bootstrap(old, {5: [0.1]})["why"] == "no shared seed", "no seed in common: nothing to pair"
+    assert C.paired_bootstrap({}, {4: [0.1]})["why"] == "the earlier suite has no scored run with this figure"
+    assert C.paired_bootstrap(old, {})["why"] == "this suite has no scored run with this figure"
 
 
 def test_honesty_is_judged_by_its_distance_from_one():
