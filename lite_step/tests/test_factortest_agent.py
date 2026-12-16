@@ -460,6 +460,23 @@ def test_check_result_refuses_a_point_called_corners_and_a_kind_off_the_list(mon
     assert any(e.startswith("shape.A0.corners.value: one box's 8 corners") for e in errs)
 
 
+def test_check_result_refuses_a_tubes_single_radius_as_the_scorer_does(monkeypatch):
+    """A tube's radius is one number per centreline point (score.score_tube); the check said "1 number" for every
+    radius, so an L5 run on Muse Spark (2026-12-16) passed the check and was refused by the scorer."""
+    import numpy as np
+
+    cr = _check_result_module(monkeypatch)
+    doc = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    line = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 2.0, 0.0], [15.0, 0.0, 0.0]]
+    doc["shape"]["serpent.centreline"] = {"value": line, "covariance": np.eye(12).tolist()}
+    doc["shape"]["serpent.radius"] = {"value": 1.0, "covariance": [[0.25]]}
+    errs = cr.problems(doc)
+    assert any(e.startswith("shape.serpent.radius.value: a tube's radius is one number per centreline point (4)")
+               for e in errs), errs
+    doc["shape"]["serpent.radius"] = {"value": [1.0, 1.1, 1.0, 0.9], "covariance": (0.25 * np.eye(4)).tolist()}
+    assert not [e for e in cr.problems(doc) if "serpent" in e]
+
+
 def test_the_clock_note_names_the_check():
     assert "python /opt/harness/check_result.py handoff/L1/result.json" in G.clock_note(36 * 60, 45,
                                                                                        "handoff/L1/result.json")

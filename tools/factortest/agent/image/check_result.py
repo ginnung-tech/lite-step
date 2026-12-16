@@ -17,7 +17,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), "/work"]
 #: numbers each part's value holds, by suffix (None: a multiple of 3, at least 2 points)
 SIZES = {"corners": 24, "size": 3, "centre": 3, "radius": 1, "centreline": None}
 WHAT = {"corners": "one box's 8 corners, 8 x 3 (a single point is not a box)", "size": "3 numbers",
-        "centre": "3 numbers", "radius": "1 number", "centreline": "N x 3 points, N at least 2"}
+        "centre": "3 numbers", "radius": "1 number (a sphere's; a tube's is one per centreline point)", "centreline": "N x 3 points, N at least 2"}
 
 
 def _count(v) -> int:
@@ -33,6 +33,14 @@ def problems(doc) -> list[str]:
         if suffix not in SIZES or not isinstance(p, dict) or "value" not in p:
             continue
         n, want = _count(p["value"]), SIZES[suffix]
+        line = shape.get(name.rsplit(".", 1)[0] + ".centreline") if suffix == "radius" else None
+        if isinstance(line, dict) and "value" in line:
+            # a tube: one radius per centreline point, as the scorer reads it (score.score_tube)
+            pts = _count(line["value"]) // 3
+            if n != pts:
+                errs.append(f"shape.{name}.value: a tube's radius is one number per centreline point ({pts}), "
+                            f"not {n}")
+            continue
         if (want is None and (n % 3 or n < 6)) or (want is not None and n != want):
             errs.append(f"shape.{name}.value: {WHAT[suffix]}, not {n} number(s)")
     return errs
