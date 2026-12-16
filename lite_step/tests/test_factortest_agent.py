@@ -660,3 +660,21 @@ def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_
     got = Path(seen["photos"]["C1-s5-00.png"])
     assert got.suffix == ".jpg" and truth not in got.parents and work not in got.parents
     assert np.abs(cv2.imread(str(got)).astype(int) - 128).max() > 0, "T1 adds sensor noise"
+
+
+def test_a_run_whose_model_never_answered_is_not_finished(tmp_path):
+    """The gate's ledger rows as a provider's model_not_found left them (L3, 2026-12-16): every call 404, pi ended
+    cleanly, no tool call. That is ``model unavailable``; one answered call among failures is a run that worked."""
+    import json
+    from tools.factortest.agent import plan as P
+    from tools.factortest.agent import run as RUN
+    row = {"id": None, "model": "meta/muse-spark-1.3-contributor", "status": 404, "seconds": 0.224,
+           "costUsd": None, "usageMissing": True, "spentUsd": 0.0}
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text("\n".join(json.dumps(row) for _ in range(3)) + "\n", encoding="utf-8")
+    assert RUN.model_answered(ledger) == {"ok": 0, "failed": {"404": 3}}
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.write(json.dumps({**row, "status": 200, "costUsd": 0.001}) + "\n")
+    assert RUN.model_answered(ledger) == {"ok": 1, "failed": {"404": 3}}
+    assert RUN.model_answered(tmp_path / "none.jsonl") == {"ok": 0, "failed": {}}
+    assert "model unavailable" in P.STOP_REASONS

@@ -187,6 +187,19 @@ def agent_env(model: dict, level: str) -> list[str]:
     return out
 
 
+def model_answered(ledger: Path) -> dict:
+    """The gate's model calls by HTTP status: ``{"ok": n answered (200), "failed": {status: n}}``. A run whose
+    model never answered is ``model unavailable`` (2026-12-16: a provider's model_not_found ran a suite's runs
+    to a clean exit with no tool call, then read as finished)."""
+    ok, failed = 0, {}
+    for row in read_jsonl(ledger) if ledger.is_file() else []:
+        st = row.get("status")
+        if st == 200:
+            ok += 1
+        else:
+            failed[str(st)] = failed.get(str(st), 0) + 1
+    return {"ok": ok, "failed": failed}
+
 def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str, budget_usd: float, minutes: float,
                    gl: str = "d3d12", prompt: str | None = None) -> dict:
     """Gate and agent up, the agent waited on until it ends, its budget is spent or its clock runs out; then
@@ -244,6 +257,11 @@ def run_containers(rd: Path, work: Path, *, image: str, model: dict, level: str,
             reason = "finished" if proc.returncode == 0 else "agent error"
             if (gate_dir / "stop.json").is_file():
                 reason = "budget"
+        answered = model_answered(gate_dir / "ledger.jsonl")
+        rec["modelCalls"] = answered
+        if reason == "finished" and answered["ok"] == 0:
+            # the agent ends cleanly when every call fails: that is the model's provider, not a finished run
+            reason = "model unavailable"
         rec["stopReason"] = reason
         rec["gateLog"] = _docker("logs", "--tail", "200", n["gate"], check=False).stderr[-4000:]
     finally:

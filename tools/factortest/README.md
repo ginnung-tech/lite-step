@@ -542,6 +542,8 @@ python tools/factortest/cli.py agent-suite --level L1 --seeds 4 --models qwen/qw
    (`datumCheck`: a small `stage.render`, its GL renderer and seconds), then runs pi 1.3.0 (Gróa's harness and
    version) with the model over the gate. pi's key is a dummy.
 4. The run stops when pi ends, when the gate has written `stop.json` (`budget`), or at `--run-minutes` (`wall clock`).
+   A run whose model never answered (no 200 in the gate's ledger; `modelCalls` in `run.json` counts them by status)
+   is `model unavailable`, not `finished`: pi ends cleanly when every call fails.
    Two heavy slots (`worktrees/heavy-slot.sh`) are held for the run's life.
 5. Kept in `runs/agent/<suite>/<run>/`: `work/` (the blind copy with `handoff/<level>/result.json`, the IFC, the deck,
    `WRITEUP.md` and pi's session), `transcript.jsonl` (pi's events), `gate/`, `score.json`, and `run.json`: the stop
