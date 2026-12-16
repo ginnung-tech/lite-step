@@ -46,7 +46,7 @@
       ]
     },
     "from": {
-      "round": 3,
+      "round": "round-3",
       "solveVersion": 2,
       "candidate": "path:4f2a9c"
     },

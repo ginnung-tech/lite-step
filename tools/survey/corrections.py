@@ -132,8 +132,9 @@ def _camera(cam: dict) -> None:
     if "from" in cam:
         fr = cam["from"]
         _need(isinstance(fr, dict) and set(fr) == {"round", "solveVersion", "candidate"}, "camera.from", "needs round, solveVersion and candidate")
-        for k in ("round", "solveVersion"):
-            _need(isinstance(fr[k], int) and not isinstance(fr[k], bool) and fr[k] >= 1, f"camera.from.{k}", "a whole number, 1 or more")
+        _need(isinstance(fr["round"], str) and 0 < len(fr["round"]) <= 200, "camera.from.round", "the solve's round id, as its solutionRef wrote it")
+        sv = fr["solveVersion"]
+        _need(isinstance(sv, int) and not isinstance(sv, bool) and sv >= 0, "camera.from.solveVersion", "a whole number, 0 or more")
         _need(isinstance(fr["candidate"], str) and 0 < len(fr["candidate"]) <= 200, "camera.from.candidate", "not a candidate's id")
     if "fieldOfViewFrom" in cam:
         _need(cam["fieldOfViewFrom"] in ("frame", "person"), "camera.fieldOfViewFrom", "not frame or person")

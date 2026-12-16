@@ -31,6 +31,15 @@ class Corrections(unittest.TestCase):
                     C.check(doc)
                 self.assertIn(e.exception.at, at if isinstance(at, list) else [at], f"{name}: {e.exception}")
 
+    def test_camera_from_is_the_solves_solution_ref_as_written(self):
+        doc = json.loads((FIX / "valid" / "from-a-fisheye-path.json").read_text(encoding="utf-8"))
+        doc["camera"]["from"] = {"round": "round-3", "solveVersion": 0, "candidate": "c-5b07d4"}
+        C.check(doc)
+        doc["camera"]["from"]["round"] = 3
+        with self.assertRaises(C.Refused) as e:
+            C.check(doc)
+        self.assertEqual(e.exception.at, "camera.from.round")
+
     def test_listed_traced_and_marked_used(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / C.FOLDER
