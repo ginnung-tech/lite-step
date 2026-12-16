@@ -52,6 +52,12 @@ KINDS = ("wall", "roof", "floor", "window", "door")
 GAP_M = 0.05
 #: A window or a door may sit this far into its wall, seen from the room.
 REVEAL_M = 0.6
+#: An element that touches a room face covers it, too, where its own surface curves away from it by up to this
+#: much while still looking into the room (metres): a round log touches a flat room only along a line, and the
+#: rest of its height is still the wall there (lite-step#193: 37 m2 of the cabin's log walls read as bare).
+ROUND_M = 0.3
+#: ... looking into the room at least this much (the cosine of the angle off the face's normal, about 70 deg)
+ROUND_COS = 0.35
 #: At most this many layers are looked for behind a surface.
 MAX_LAYERS = 6
 #: Another room this close behind a face is on its other side.
@@ -445,6 +451,7 @@ def _on_face(face: dict, near: dict, openings: np.ndarray, skins: Optional[np.nd
     along = near["normals"] @ face["n"]
     depth = (near["middle"] - face["origin"]) @ face["n"]
     facing = (along < -COS) & (depth >= -GAP_M) & (depth <= near["reach"])
+    curving = (along < -ROUND_COS) & (depth >= -GAP_M) & (depth <= ROUND_M)
     seen = []
     for owner in np.unique(near["owner"][facing]).tolist():
         mine = near["owner"] == owner
@@ -457,14 +464,19 @@ def _on_face(face: dict, near: dict, openings: np.ndarray, skins: Optional[np.nd
     taken = []
     for is_opening, front, owner, region in sorted(seen, key=lambda x: (not x[0], x[1], x[2])):
         mine = near["owner"] == owner
+        touching = region                   # where it lies on the face: what its thickness is measured over
+        if not is_opening:                  # and where it curves away from the face while still looking in
+            region = region.union(_region(near["tris"][curving & mine], face).intersection(face["shape"]))
         if not is_opening and taken:
             region = region.difference(unary_union(taken))
+            touching = touching.difference(unary_union(taken))
             if region.area < MIN_AREA_M2:
                 continue
         if not is_opening:
             taken.append(region)
-        thickness = _thickness(region, near, mine, along, depth, facing & mine, face)
-        found[owner] = {"region": region, "thicknessM": thickness, "partAreas": _part_areas(region, near, facing & mine, face),
+        thickness = _thickness(touching if touching.area >= MIN_AREA_M2 else region, near, mine, along, depth, facing & mine, face)
+        found[owner] = {"region": region, "thicknessM": thickness,
+                        "partAreas": _part_areas(region, near, (facing | (curving & ~openings)) & mine, face),
                         "nearSliceM": None if is_opening else _near_slice(region, near, mine, along, depth, facing & mine, face),
                         "behind": [] if is_opening or thickness is None
                         else _stack(region, owner, front + thickness, near, along, depth, face,
@@ -817,21 +829,40 @@ def _surface_entry(entry: dict, part_areas: dict) -> dict:
     """The element as one surface of it sees it. An element of several materials and no layer set (round logs
     and the moss between them) says nothing as a whole; where the pieces that lie on the surface are of one
     material that states its conductivity, the surface is of that material, and its thickness is measured
-    through them. Else the element as it is."""
+    through them. Where they are of several that all state it, the surface is of them side by side
+    (``side_by_side``). Else the element as it is."""
     if entry.get("layers") or len(entry["materials"]) <= 1 or not part_areas:
         return entry
     named: dict[str, dict] = {}
+    share: dict[str, float] = {}
     kinds = entry.get("partMaterials") or []
-    for pid in part_areas:
+    for pid, area in part_areas.items():
         at = entry["meshIds"].index(pid) if pid in entry["meshIds"] else None
         if at is None or at >= len(kinds):
             return entry
         material = kinds[at]
         named[material["name"]] = material
-    if len(named) != 1:
-        return entry
-    material = next(iter(named.values()))
-    return {**entry, "materials": [material]} if material["conductivity"] else entry
+        share[material["name"]] = share.get(material["name"], 0.0) + float(area)
+    if len(named) == 1:
+        material = next(iter(named.values()))
+        return {**entry, "materials": [material]} if material["conductivity"] else entry
+    return {**entry, "materials": [side_by_side(named, share)]} if all(m["conductivity"] for m in named.values()) else entry
+
+
+def side_by_side(named: dict[str, dict], share: dict[str, float]) -> dict:
+    """Materials that lie beside each other across a surface (round logs and the moss between them) as one: heat
+    goes through each by its share of the area, in parallel (EN ISO 6946's upper limit: the conductivity is the
+    area-weighted mean). Density and specific heat are weighted the same way when every one states them."""
+    total = sum(share.values())
+    w = {k: share[k] / total for k in named}
+    order = sorted(named, key=lambda k: -w[k])
+
+    def mean(key):
+        vals = [named[k][key] for k in order]
+        return float(f"{sum(w[k] * named[k][key] for k in order):.6g}") if all(v is not None for v in vals) else None
+    return {"name": " beside ".join(f"{k} {100 * w[k]:.0f}%" for k in order) + " (side by side)",
+            "conductivity": mean("conductivity"), "densityKgPerM3": mean("densityKgPerM3"),
+            "specificHeatJPerKgK": mean("specificHeatJPerKgK")}
 
 
 def _surface(s: dict, entries: list[dict], refs: list[str], north: Optional[list[float]]) -> tuple[dict, Optional[str]]:
@@ -1031,7 +1062,9 @@ def export(model: Any) -> dict:
     assumptions = [
         f"a room's surfaces are the parts of walls, slabs, coverings, roofs, windows and doors that lie within {GAP_M * 100:g} cm of "
         f"the room's own boundary (its IfcSpace solid) and face it, the nearest where two lie one behind the other; a window or a "
-        f"door may sit up to {REVEAL_M:g} m into its wall",
+        f"door may sit up to {REVEAL_M:g} m into its wall; an element that touches the boundary also covers it where its surface "
+        f"curves up to {ROUND_M:g} m away while still looking into the room (a round log), and materials that lie side by side "
+        f"on a surface (logs and moss) conduct in parallel by their shares of it",
         f"what lies behind a surface counts with it, layer by layer: the elements that face the room within {GAP_M * 100:g} cm of "
         "the far side of the layer before and together cover at least half of the surface, each layer by the mean of their "
         "resistances by the share each covers; what covers the rest of a layer (a beam, a batten) is not counted, and a gap "
