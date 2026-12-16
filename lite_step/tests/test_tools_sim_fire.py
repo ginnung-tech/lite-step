@@ -81,8 +81,8 @@ def test_the_materials_export_reads_each_number_from_the_ifc_and_fills_in_none(t
     assert (frame["densityKgPerM3"], frame["conductivityWPerMK"], frame["specificHeatJPerKgK"], frame["emissivity"]) == (420.0, 0.12, 1600.0, 0.9)
     assert frame["burning"] == {"fuelFormula": "CH1.7O0.74N0.002", "heatOfCombustionJPerKg": 14.5e6, "charYield": 0.18,
                                 "sootYield": 0.015, "coYield": 0.004}
-    assert (glass["conductivityWPerMK"], glass["emissivity"], glass["burning"]) == (1.0, None, None), \
-        "glass states no emissivity in the library yet: it stays None, never a guess"
+    assert (glass["conductivityWPerMK"], glass["emissivity"], glass["burning"]) == (1.0, 0.837, None), \
+        "glass states its emissivity in the library (EN 673, Pset_MaterialOptical) and nothing that burns"
     assert (concrete["densityKgPerM3"], concrete["conductivityWPerMK"], concrete["burning"]) == (2400.0, 2.0, None)
     assert all(m["thicknessM"] is None for m in by_name.values()), "none of these is a layer set"
 

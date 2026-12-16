@@ -1532,11 +1532,56 @@ def test_a_surface_of_an_element_of_several_materials_takes_the_material_of_the_
     u, u_from, _assumed = heat.u_value(seen, "wall", "outside", 0.36)
     assert u == pytest.approx(1 / (0.13 + 0.36 / 0.12 + 0.04), rel=1e-5)
     assert "Timber_Log_Pine" in u_from
-    assert heat._surface_entry(wall, {11: 1.0, 12: 0.2}) is wall, "logs and moss on it: the element says nothing as a whole"
+    both = heat._surface_entry(wall, {11: 1.0, 12: 0.2})["materials"]
+    assert len(both) == 1 and both[0]["conductivity"] == pytest.approx((1.0 * 0.12 + 0.2 * 0.04) / 1.2, rel=1e-5), \
+        "logs and moss on it: side by side, by their shares of the surface"
+    assert both[0]["name"] == "Timber_Log_Pine 83% beside Moss_Chinking 17% (side by side)"
     assert heat._surface_entry(wall, {99: 1.0}) is wall, "a piece the element does not have"
     assert heat.u_value(wall, "wall", "outside", 0.36) == (None, None, None), "the whole wall still says nothing"
     unsaid = {**wall, "partMaterials": [{**pine, "conductivity": None}, moss, pine]}
     assert heat._surface_entry(unsaid, {11: 1.0}) is unsaid, "a material with no conductivity is not taken"
+
+def _cylinder(y0, y1, x, z, r, n=24):
+    """A closed round log along Y (triangles, N x 3 x 3)."""
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    ring = np.c_[x + r * np.cos(a), z + r * np.sin(a)]
+    tris = []
+    for i in range(n):
+        j = (i + 1) % n
+        p0, p1 = ring[i], ring[j]
+        q = [[p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]]]
+        tris += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+        tris += [[[x, y0, z], [p1[0], y0, p1[1]], [p0[0], y0, p0[1]]], [[x, y1, z], [p0[0], y1, p0[1]], [p1[0], y1, p1[1]]]]
+    return np.asarray(tris, float)
+
+
+def test_round_logs_that_touch_a_room_only_along_lines_cover_its_face(monkeypatch):
+    """lite-step#193: a room is a flat box and a round log touches it along a line; the rest of the log's height
+    is the wall there too. Ten logs of 0.15 m radius stacked against a 4 x 3 m face cover it, and the thickness
+    is a log's diameter. Can fail: with ``ROUND_M`` at 0 only the strips the logs touch along are covered."""
+    from tools.sim import heat
+
+    r, logs = 0.15, 10
+    room = np.asarray([[[0, 0, 0], [4, 0, 0], [4, 4, 0]], [[0, 0, 0], [4, 4, 0], [0, 4, 0]],
+                       [[0, 0, 3], [4, 4, 3], [4, 0, 3]], [[0, 0, 3], [0, 4, 3], [4, 4, 3]],
+                       [[4, 0, 0], [4, 0, 3], [4, 4, 3]], [[4, 0, 0], [4, 4, 3], [4, 4, 0]],
+                       [[0, 0, 0], [0, 4, 3], [0, 0, 3]], [[0, 0, 0], [0, 4, 0], [0, 4, 3]],
+                       [[0, 0, 0], [0, 0, 3], [4, 0, 3]], [[0, 0, 0], [4, 0, 3], [4, 0, 0]],
+                       [[0, 4, 0], [4, 4, 3], [0, 4, 3]], [[0, 4, 0], [4, 4, 0], [4, 4, 3]]], float)
+    faces, _volume = heat._faces(room)
+    east = next(f for f in faces if f["n"][0] > 0.9)
+    meshes = {k: ("IfcWall", t.reshape(-1, 3), np.arange(len(t) * 3).reshape(-1, 3))
+              for k, t in enumerate(_cylinder(-0.5, 4.5, 4 + r, r * (2 * i + 1), r) for i in range(logs))}
+    entry = {"ifcClass": "IfcWall", "meshIds": list(meshes), "paneIds": []}
+    near = heat._near(heat._soup([entry], meshes), room)
+    covered = heat._on_face(east, near, np.zeros(len(near["owner"]), bool))[0]
+    assert covered["region"].area > 0.95 * 12.0          # all but the bands that look past ROUND_COS
+    assert covered["thicknessM"] == pytest.approx(2 * r, abs=0.02)
+    assert sum(covered["partAreas"].values()) == pytest.approx(covered["region"].area, rel=0.02)
+    monkeypatch.setattr(heat, "ROUND_M", 0.0)
+    strips = heat._on_face(east, near, np.zeros(len(near["owner"]), bool))[0]
+    assert strips["region"].area < 4.0, "the lines the logs touch along, without what curves away"
+
 
 def test_a_doorway_with_no_leaf_is_named_as_the_door_that_does_not_close(tmp_path):
     s = run_leak(_box_project(tmp_path / "doorway", "whole", doorway=True), tmp_path, "doorway", {})
