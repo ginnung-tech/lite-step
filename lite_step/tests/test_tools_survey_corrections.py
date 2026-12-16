@@ -1,9 +1,12 @@
 """A person's corrections from Datum (tools/survey/corrections.py) against the contract's own fixtures
-(repo-files 1.7, copied to fixtures/corrections/)."""
+(repo-files 1.10, correction 1.8, copied to fixtures/corrections/)."""
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
+
+import numpy as np
 
 from tools.survey import corrections as C
 
@@ -87,3 +90,85 @@ class Corrections(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _rz(deg):
+    a = math.radians(deg)
+    return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+
+
+class Correction18(unittest.TestCase):
+    """Correction 1.8: the click's covariance, the places where the camera stood, the point on a path."""
+
+    def _doc(self, name):
+        return C.check(json.loads((FIX / "valid" / name).read_text(encoding="utf-8")))
+
+    def test_a_point_carries_its_covariance_only_with_the_views_mapping(self):
+        plan = self._doc("from-a-plan.json")
+        near, far = (C.point_cov(p) for p in plan["points"])
+        self.assertAlmostEqual(near[0][0], (0.5 * 0.15625) ** 2)      # zoomed in 8x: a sixty-fourth of the area
+        self.assertAlmostEqual(far[0][0], (0.5 * 1.25) ** 2)
+        self.assertEqual(near[0][1], 0.0)
+        fish = self._doc("from-a-fisheye-path.json")["points"][0]
+        J = np.asarray(fish["screenToPicture"])
+        cov = np.asarray(C.point_cov(fish))
+        np.testing.assert_allclose(cov, 0.25 * J @ J.T)
+        self.assertNotEqual(cov[0][1], 0.0, "a remapped view's sigma leans")
+        photo = self._doc("from-a-photo.json")["points"][0]
+        self.assertIsNone(C.point_cov(photo), "a 1.7 file says nothing of its view's scale")
+        self.assertIsNone(C.point_cov({**photo, "zoom": 8}), "the zoom alone gives no sigma")
+
+    def test_a_place_bounds_the_cameras_centre_and_reads_through_the_staged_factor(self):
+        from tools.factorgraph import staged
+        plan = self._doc("from-a-plan.json")
+        (f,) = C.place_factors(plan, "cam/plan-01")
+        m = f["measurement"]
+        self.assertEqual((f["type"], f["nodes"], m["shape"]), ("place_region", ["cam/plan-01"], "polygon"))
+        self.assertTrue(m["provenance"].startswith("person:"))
+        self.assertIn("slab:terrace", f["source"])
+        on = staged.region_rows(m, [2.1, -3.4, 1.6])                  # standing on the terrace, eye height
+        self.assertEqual(on.tolist(), [0.0, 0.0])
+        off = staged.region_rows(m, [6.1, -3.4, 5.0])                 # 3 m past the square, 2 m over the band
+        self.assertAlmostEqual(off[0], 3.0, places=6)
+        self.assertAlmostEqual(off[1], 2.0, places=6)
+        self.assertEqual(C.place_factors(self._doc("from-a-photo.json"), "cam/x"), [])
+
+    def test_the_point_on_a_path_lies_between_its_samples_in_log_f(self):
+        cand = {"id": "path:4f2a9c", "path": {"samples": [
+            {"focalPx": 1000.0, "R": _rz(40).tolist(), "centreM": [0.0, -40.0, 2.0], "cost": 3.0},
+            {"focalPx": 500.0, "R": _rz(0).tolist(), "centreM": [0.0, -20.0, 2.0], "cost": 1.0},
+            {"focalPx": 2000.0, "R": _rz(80).tolist(), "centreM": [0.0, -80.0, 2.0], "cost": 9.0}]}}
+        mid = C.path_point(cand, 707.1067811865476)                   # halfway between 500 and 1000 in log f
+        self.assertEqual(mid["between"], [500.0, 1000.0])
+        self.assertAlmostEqual(mid["t"], 0.5, places=9)
+        np.testing.assert_allclose(mid["centreM"], [0.0, -30.0, 2.0], atol=1e-9)
+        np.testing.assert_allclose(mid["R"], _rz(20), atol=1e-9)
+        end = C.path_point(cand, 2000.0)
+        np.testing.assert_allclose(end["R"], _rz(80), atol=1e-9)
+        for f in (499.0, 2001.0):
+            with self.assertRaises(ValueError):
+                C.path_point(cand, f)                                 # past its ends the path says nothing
+        with self.assertRaises(ValueError):
+            C.path_point({"id": "pose:1"}, 700.0)
+
+    def test_a_18_file_is_listed_with_its_camera_places_and_sigmas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / C.FOLDER
+            folder.mkdir(parents=True)
+            for name in ("from-a-plan.json", "from-a-fisheye-path.json", "from-a-photo.json"):
+                doc = json.loads((FIX / "valid" / name).read_text(encoding="utf-8"))
+                (folder / f"{doc['id']}.json").write_text(json.dumps(doc), encoding="utf-8")
+            out = C.listing(tmp)
+            self.assertEqual(out["refused"], [])
+            rows = {r["id"]: r for r in out["corrections"]}
+            plan = rows["20261216T101500Z-plan-01"]
+            self.assertEqual(plan["camera"], {"kind": "orthographic", "viewToWorldScale": 30.0})
+            self.assertEqual(plan["places"][0]["on"], "slab:terrace")
+            self.assertEqual(plan["points"][0]["zoom"], 8)
+            self.assertIsNotNone(plan["points"][0]["covPx"])
+            fish = rows["20261216T102000Z-video-0412"]
+            self.assertEqual(fish["camera"]["pathFocalPx"], 612.5)
+            self.assertEqual(fish["camera"]["from"]["candidate"], "path:4f2a9c")
+            photo = rows["20261212T151500Z-photo-07"]
+            self.assertIsNone(photo["points"][0]["covPx"])
+            self.assertNotIn("places", photo)

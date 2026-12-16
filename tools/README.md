@@ -520,6 +520,21 @@ Datum saves a correction in the project it has open. When that is a deck reposit
 (`handoff/L7/deck`), the listing from the working folder is empty and says so under `elsewhere`: each such
 project's folder with its count of new and used corrections, to be read with `--workdir`.
 
+A correction 1.8 (contract `repo-files` 1.10; a 1.7 file reads as before) also says what the person looked
+through and where they stood. The listing shows the `camera`: `orthographic` with its scale (a plan or an
+elevation), the picture's `projection`, the solve it came from, the field of view the person set, and the point
+chosen on a path. It shows each point's `zoom` and `covPx`, and the `places`. In Python:
+
+```python
+from tools.survey import corrections as C
+C.point_cov(point)                       # sigma² J Jᵀ in picture px², J the view's screenToPicture; None without it
+C.place_factors(doc, "cam-01")           # places as place_region factors on the camera's centre: 1 m square, 0-3 m up
+C.path_point(candidate, doc["camera"]["pathFocalPx"])  # the pose on the candidate's path, interpolated in log f
+```
+
+A place is where the camera stood: a region on its centre, never a pixel. A point's sigma comes only from the
+view's mapping, which only Datum knows at the click. The zoom alone gives none.
+
 ### A person's marks in the graph
 
 `tools/factorgraph/person.py` puts a person's points into the factor graph that already holds the cameras and the
