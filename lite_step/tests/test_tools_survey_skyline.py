@@ -106,3 +106,65 @@ def test_run_writes_the_skyline_and_its_check_picture(tmp_path):
     saved = json.loads((tmp_path / "out" / "skyline.json").read_text(encoding="utf-8"))
     assert len(saved["points"]) > 500
     assert saved["points"][0][2] in ("clear", "soft", "camouflaged")
+
+
+def test_a_known_tilted_camera_comes_back_tilted():
+    """A phone held up and turned: pitched 14 degrees, rolled 5, no lens shift. The level search alone cannot fit
+    the rolled skyline; the tilted stage finds the roll and the pitch. Can fail: a level camera's best cost stays
+    well above the tilted one's (``levelCost``)."""
+    P = _body_points()
+    size = (S.FIT_W, 200)
+    centre = (P.min(0) + P.max(0)) / 2
+    true = (215.0, 1.7, 130.0, 6.0, 0.0, 1.1, 14.0, 5.0)
+    photo = S.point_skyline(P[P[:, 2] > 0.5], true, centre, size)
+    got = S.search(P, photo, size)
+    assert got["model"] == "tilted", got
+    assert abs((got["pose"][0] - true[0] + 180) % 360 - 180) < 3.0
+    assert abs(got["pose"][7] - true[7]) < 1.0
+    assert abs(got["pose"][6] - true[6]) < 3.0
+    assert got["medianPx"] < 1.5
+    assert got["cost"] < 0.5 * got["levelCost"]
+    R = np.asarray(S.as_camera(got["pose"], got["centre"], size, (1280, 800))["R"])
+    np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-9)
+    assert np.degrees(np.arcsin(R[2, 2])) == pytest.approx(true[6], abs=3.0)   # the view's rise above level
+
+
+def test_the_tilt_and_roll_signs():
+    """Pitch + looks up (a point ahead at eye height lands below the middle); roll + turns the camera's top to its
+    right, so a level wall's top rises to the picture's right."""
+    centre, size = np.zeros(3), (320, 200)
+    ahead = np.array([[0.0, 0.0, 1.7]])                                # the camera at bearing 0 looks at the centre
+    v = S.point_skyline(ahead, (0.0, 1.7, 100.0, 0.0, 0.0, 1.0, 10.0, 0.0), centre, size)
+    assert np.nanmax(v) == pytest.approx(100 + 320 * np.tan(np.radians(10)), abs=1.0)
+    y = np.linspace(-60, 60, 400)
+    wall = np.stack([np.full_like(y, -50.0), y, np.full_like(y, 1.7)], axis=1)
+    v = S.point_skyline(wall, (0.0, 1.7, 100.0, 0.0, 0.0, 1.0, 0.0, 10.0), centre, size)
+    seen = np.where(np.isfinite(v))[0]
+    assert v[seen[-1]] < 100 < v[seen[0]]                              # higher on the right, lower on the left
+
+
+def _pale_block(img, x0=120, x1=380, y0=60, amp=6):
+    """A body the sky's own colour standing on the hump, with faint window bands every other row: too faint for
+    the sky's growth to stop at, rough where the open sky is smooth."""
+    out = img.copy()
+    sky = out[0, 0].astype(int)
+    for y in range(y0, out.shape[0]):
+        for x in range(x0, x1):
+            if (out[y, x] == sky).all():
+                out[y, x] = np.clip(sky + (amp if y % 2 else -amp), 0, 255)
+    return out
+
+
+def test_a_pale_body_over_the_skyline_is_flagged_and_not_separable():
+    """The growth passes through the pale block and stops on the hump below it, reading the hump as the skyline.
+    The columns under the block are flagged and the photo is not separable. Can fail: the plain photo flags none."""
+    img, _ = _photo()
+    plain = S.skyline(img)
+    assert plain["paleShare"] == 0.0 and plain["separable"]
+    sk = S.skyline(_pale_block(img))
+    cols = (np.arange(len(sk["v"])) + 0.5) * img.shape[1] / len(sk["v"])
+    under = (cols > 140) & (cols < 360)
+    assert sk["paleAbove"][under].mean() > 0.8
+    assert not sk["paleAbove"][(cols < 80) | (cols > 560)].any()
+    assert set(sk["definition"][sk["paleAbove"]]) == {"camouflaged"}
+    assert not sk["separable"] and sk["paleShare"] > S.PALE_MAX

@@ -851,10 +851,16 @@ python -m tools.survey skyline --image P [--model output.ifc] [--eye 1.2,3.0] --
 Writes `skyline.json` (the skyline's points, each `clear`, `soft` or `camouflaged` by the colour step across it:
 the words a trace's `definition` uses) and `skyline-check.png`. `separable` is false when the picture's top is
 not sky or the sky ran through a faint horizon to the picture's foot (`leaked`): then trace by eye or ask.
-It cannot tell a body as pale as its sky from the sky: look at the check picture before any use.
+A body as pale as its sky lets the sky through. When that body has fine detail (window bands, joints), the "sky" just
+above the skyline is rougher than the open sky at the top: those columns are `paleAbove` and `camouflaged`, and
+over `PALE_MAX` (15%) of them make the photo not `separable` (`paleShare`). A smooth pale shell is still not
+detected: look at the check picture before any use.
 
 With `--model`, a level camera is searched whose skyline of the model matches the photo's (bearing, eye
 height within `--eye`, distance, pan, vertical shift, focal length; a grid of 7,200 cameras, the best refined).
+The best four are then refined once more as tilted cameras (pitch and roll free, no lens shift: a phone held up or
+turned, a drone looking down), kept only when the cost falls under `TILT_GAIN` (0.8) of the level one's; the
+result says `"model": "level"` or `"tilted"` and gives `levelCost`.
 For a photo nobody placed: a first camera, before points or an outline refine it. Known cameras come back
 within about 2 degrees of bearing; distance and focal length trade against each other. `runnerUp` near 1 means
 another camera fits as well. It is never a measure of the model: a free camera hides the model's error.
