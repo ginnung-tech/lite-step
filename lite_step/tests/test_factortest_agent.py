@@ -698,3 +698,11 @@ def test_the_containers_check_runs_the_copys_own_result_check(monkeypatch, capsy
         assert "the scorer refuses this file" in capsys.readouterr().out
     finally:
         shutil.rmtree(tmp)
+
+
+def test_a_brief_with_no_tape_in_its_handoff_names_no_tape():
+    """Seed 5 rerun with the tape taken away (2026-12-16): nothing in the brief may say there is one."""
+    from tools.factortest.agent import brief as B
+    photos = {"photos": [], "where": {}, "when": {}}
+    assert "tape" in B.brief("L1", {**photos, "tape": {"lengthM": 8.0, "sigmaM": 0.01}}).lower()
+    assert "tape" not in B.brief("L1", photos).lower()
