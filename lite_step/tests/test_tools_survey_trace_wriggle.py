@@ -219,6 +219,26 @@ class HullAndWriggle(unittest.TestCase):
         self.assertLess(float(np.median(np.abs(t.surface_distance(V)))), 0.8, "the seed's skin is near the body's")
         self.assertEqual(list(spans), ["all"])
 
+    def test_a_contact_seen_at_a_grazing_angle_does_not_bound_the_body(self):
+        """A drone 45 m up sees the ground contact 20 m off steeply; a camera at eye height sees it 60 m off along
+        the ground, where 0.2 deg of camera moves it tens of metres. Only the drone's contacts bound the box. Can
+        fail: with no limit (``max_err_m`` infinite) the grazing ones are kept."""
+        def contacts_of(cam, ground):
+            K, R, C = cam
+            q = (ground - C) @ R.T
+            return [{"kind": "contact", "found": (q[i, :2] / q[i, 2] * K[0, 0] + K[:2, 2]).tolist()} for i in range(len(q))]
+        y = np.linspace(-5, 5, 12)
+        steep, grazing = np.c_[np.full(12, 20.0), y, np.zeros(12)], np.c_[np.full(12, -60.0), y, np.zeros(12)]
+        cams = {"drone": look([0, 0, 45.0], [20, 0, 0]), "eye": look([0, 0, 1.6], [-60, 0, 0])}
+        sn = [{"photo": "drone", "points": contacts_of(cams["drone"], steep)},
+              {"photo": "eye", "points": contacts_of(cams["eye"], grazing)}]
+        kept = hull.contacts(cams, sn)
+        self.assertEqual(len(kept), 12)
+        np.testing.assert_allclose(kept[:, 0], 20.0, atol=1e-6)
+        self.assertEqual(len(hull.contacts(cams, sn, max_err_m=np.inf)), 24)
+        only_eye = hull.contacts(cams, sn[1:])               # too few sure ones: the surest tenth, at least ten
+        self.assertEqual(len(only_eye), hull.CONTACT_MIN)
+
     def test_the_wriggle_recovers_the_tube_from_its_traced_outline_and_says_why_it_stopped(self):
         t = arch()
         cams = _ring_of_cameras()

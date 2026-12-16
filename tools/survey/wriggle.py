@@ -23,8 +23,10 @@ its sigma). Jacobians are numerical over the shape (forward differences) and ove
 200 m a camera moved 2 m sideways shifts the outline almost as one turned 0.6 deg does, and fitting the cameras
 with the shape moved them further off (L5 factor test, 2026-12-12: with the true shape held, a camera fitted to
 the outline alone ended up to 3.4 m off). The cameras come from the camera step (markers, the figure, the ground).
-The shape fit is then as good as they are: with the true cameras L5 seed 0 came to a median 0.18 m, with cameras
-0.3 deg / 1.5 m off it could not move at all. A photo whose chi-squared per point stays far above the others' is
+The shape fit is then as good as they are (L5 seed 4, one solve, 2026-12-16): 0.19 m median with the true cameras,
+0.64 m with cameras 0.2 deg / 1 m off, 0.84 m at 0.3 deg / 1.5 m (``tools/factortest/README.md``, L6). It once
+"could not move at all" at 0.3 deg: that was the seed, not the fit. Contacts lifted at a grazing angle put the
+hull's box hundreds of metres out; ``hull.contacts`` now leaves out the ones its camera cannot place. A photo whose chi-squared per point stays far above the others' is
 flagged (``suspectCamera``, more than ``SUSPECT_RATIO`` times the photos' median): send its camera back to the
 camera step; do not bend the shape to it.
 
