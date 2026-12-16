@@ -51,10 +51,11 @@ def test_a_boundary_marked_only_by_its_pattern_is_found_as_one_smooth_path():
     assert (np.abs(found - 120.3) <= 3).mean() >= 0.9
 
 
-@pytest.mark.xfail(strict=True, reason="lite-step#257: found 1.55 px toward the prediction (118.75 for 120.3)")
 def test_the_path_follows_the_picture_not_the_model():
     """The twin: the same prediction over a picture whose boundary lies 10 px further left. What is found moves
-    with the picture; a search that leant on the prediction would find the same place twice."""
+    with the picture; a search that leant on the prediction would find the same place twice. It once found 118.75
+    for 120.3 (lite-step#257): not a lean on the prediction (a prediction at 113 gave the same) but a path cheap
+    enough to chase the fine pattern's own gradients; the evidence is now averaged along the outline first."""
     pts, nrm = _vertical_prediction(116.0)
     found = {}
     for edge in (120.3, 110.3):
@@ -107,3 +108,18 @@ def test_a_prediction_without_its_normals_is_refused(tmp_path, capsys):
     pred.write_text(json.dumps({"points": [[1, 2], [3, 4]], "normals": [[1, 0]]}), encoding="utf-8")
     assert main(["edges", "--image", str(pic), "--out", str(tmp_path / "o"), "--predict", str(pred)]) == 2
     assert "normals" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_the_path_is_not_drawn_into_a_fine_pattern_from_any_prediction():
+    """The same boundary from predictions on both sides and on three patterns: the path lands on it each time. Can
+    fail: with each point's own evidence (``along=0``) seed 3 from 113 lands 1.55 px into the fine side."""
+    for seed in (3, 4, 5):
+        img = _two_patterns(120.3, seed)
+        for pred in (113.0, 116.0, 126.0):
+            pts, nrm = _vertical_prediction(pred)
+            ts, scores = E.evidence_profiles(img, pts, nrm, band=12)
+            found = np.median(np.array([p[0] for p in pts]) + E.smooth_outline(ts, scores))
+            assert abs(found - 120.3) <= 0.75, (seed, pred, found)
+    pts, nrm = _vertical_prediction(113.0)
+    ts, scores = E.evidence_profiles(_two_patterns(120.3, 3), pts, nrm, band=12)
+    assert abs(np.median(np.array([p[0] for p in pts]) + E.smooth_outline(ts, scores, along=0)) - 120.3) > 1.0
