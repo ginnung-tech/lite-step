@@ -12,7 +12,7 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "factortest-result"
 
 
 def _run(path: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", "tools.results", "check", str(path)], cwd=ROOT,
+    return subprocess.run([sys.executable, "-m", "tools.results", "check", str(path)], check=False, cwd=ROOT,
                           capture_output=True, text=True, env={**__import__("os").environ, "PYTHONPATH": str(ROOT)})
 
 
@@ -47,3 +47,15 @@ def test_a_blind_copy_keeps_the_check_and_alignment_no_longer_needs_the_scorer()
         assert "tools.factortest" not in f.read_text(encoding="utf-8"), f
     src = (ROOT / "tools" / "factorgraph" / "alignment.py").read_text(encoding="utf-8")
     assert "from tools.factortest" not in src
+
+
+def test_the_check_refuses_a_boxs_corners_as_a_flat_list():
+    """DeepSeek's L1 seed-4 and seed-6 runs (2026-12-16) wrote the 8 corners as 24 numbers: the check said ok and
+    the scorer refused the file (8 x 3, not 24)."""
+    from tools.results import contract
+    doc = json.loads((FIX / "result_boxes.json").read_text(encoding="utf-8"))
+    name = next(k for k in doc["shape"] if k.endswith(".corners"))
+    assert contract.check(doc) == []
+    doc["shape"][name]["value"] = [x for row in doc["shape"][name]["value"] for x in row]
+    problems = contract.check(doc)
+    assert any(name in p and "rows" in p for p in problems), problems

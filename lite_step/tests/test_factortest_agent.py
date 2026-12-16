@@ -330,7 +330,8 @@ def test_sse_usage_reads_the_last_chunk_with_a_usage():
 
 def test_the_shipped_models_are_small_vision_and_tools():
     models = P.load_models()
-    assert len(models) == 6 and "google/gemma-4-26b-a4b-it" not in models
+    assert len(models) == 7 and "google/gemma-4-26b-a4b-it" not in models
+    assert models["deepseek/deepseek-v4.1-flash-1214"]["check"]["pass"]
     assert models["meta/muse-spark-1.3-contributor"]["weights"] == "closed"
     assert P.cheapest(models) == "qwen/qwen4-35b-a3b"
 
