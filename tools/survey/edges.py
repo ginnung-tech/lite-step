@@ -314,16 +314,40 @@ def corners(normals) -> np.ndarray:
     return np.sum(n * np.roll(n, k, axis=0), axis=1) < np.cos(np.radians(CORNER_DEG))
 
 
+#: each point's evidence is averaged with this many neighbours either side before the path is searched (not across
+#: a corner): the per-point noise of a textured surface, which a cheap path otherwise chases to its side, averages
+#: out, while an edge that runs along the outline stays (lite-step#257: 1.55 px into a fine pattern)
+ALONG = 2
+
+
+def _along(scores: np.ndarray, brk: np.ndarray, closed: bool, k: int = ALONG) -> np.ndarray:
+    """``scores`` averaged over ``k`` points either side, within each run between corners."""
+    n = scores.shape[0]
+    if k <= 0 or n < 3:
+        return scores
+    seg = np.cumsum(brk)                # the run between corners each point is in
+    if closed and brk.any():            # a closed outline: the run before the first corner is the last one's
+        seg[seg == 0] = seg[-1]
+    out = np.empty_like(scores)
+    for i in range(n):
+        idx = [(i + d) % n if closed else i + d for d in range(-k, k + 1)]
+        idx = [j for j in idx if 0 <= j < n and seg[j] == seg[i]]
+        out[i] = scores[idx].mean(axis=0)
+    return out
+
+
 def smooth_outline(offsets: np.ndarray, scores: np.ndarray, max_jump_px: float = 0.5, penalty: float = 1.0,
-                   closed: bool = False, breaks=None) -> np.ndarray:
+                   closed: bool = False, breaks=None, along: int = ALONG) -> np.ndarray:
     """The one path through the points' profiles (one offset per point) with the most evidence, where neighbouring
     points move at most ``max_jump_px`` apart and each pixel of change costs ``penalty``: the outline as one
     smooth curve, not each point's own strongest edge (Viterbi). For a closed outline the path is solved twice,
     the second time starting where the first one ended, so the seam has no say. ``breaks`` (per point, ``corners``):
     where the outline turns, the offsets before and after are measured along different normals, so the path may jump
     there by any amount, each pixel at ``CORNER_PRICE`` of the ``penalty`` (lite-step#257: across a corner the smoothness held a
-    side 8 px off to 1.5 px)."""
+    side 8 px off to 1.5 px). ``along``: each point's evidence is first averaged with this many neighbours either
+    side, within a run between corners (``ALONG``; 0 keeps each point's own, as the calibrated snap does)."""
     brk = np.zeros(scores.shape[0], bool) if breaks is None else np.asarray(breaks, bool)
+    scores = _along(np.asarray(scores, np.float64), brk, closed, along)
     n, m = scores.shape
     step = float(offsets[1] - offsets[0]) if m > 1 else 1.0
     jump = max(1, int(round(max_jump_px / step)))
