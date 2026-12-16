@@ -14,7 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-TIERS = ("T0", "T1", "T2")
+TIERS = ("T0", "T1", "T2", "T4")
+#: T4 is a sensor tier: its pictures are T2's until T3 (exposure, motion blur, rolling shutter: sub-frame renders
+#: from Datum) is built; its sensors (a phone's GNSS, a hand-drawn sketch) are drawn in scene.py
 #: T2's lens when the scene names none: a phone's mild barrel (OpenCV's k1, k2, p1, p2, k3, on the focal length)
 T2_DEFAULT = {"k1": -0.12, "k2": 0.04, "p1": 0.0004, "p2": -0.0003, "k3": 0.0}
 
@@ -31,6 +33,8 @@ def apply(tier: str, spec: dict, src_dir: Path, images: list[str], seed: int, ou
     """``{image name: path}`` of the photos at ``tier``. T0 is the render itself."""
     if tier == "T0":
         return {name: src_dir / name for name in images}
+    if tier == "T4":
+        tier = "T2"
     if tier not in ("T1", "T2"):
         raise ValueError(f"noise tier {tier} is not built yet (built: {', '.join(TIERS)})")
     import cv2
@@ -64,7 +68,7 @@ def coeffs(spec: dict) -> list[float]:
 def distortion(tier: str, spec: dict) -> dict | None:
     """What the evidence says of the lens at ``tier``: None, or ``{"model": "brown-conrady", "coeffs": [...]}`` (the
     lens is known, as from a calibration: T2 tests that the solve takes it, not that it finds it)."""
-    return {"model": "brown-conrady", "coeffs": coeffs(spec)} if tier == "T2" else None
+    return {"model": "brown-conrady", "coeffs": coeffs(spec)} if tier in ("T2", "T4") else None
 
 
 def _K_of(spec: dict) -> np.ndarray:

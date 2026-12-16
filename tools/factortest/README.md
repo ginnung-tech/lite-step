@@ -13,10 +13,14 @@ Two halves, kept apart:
   the truth.
 
 Built so far: test scene **L0** (a marker board on a ground plane), captures C1 and C2, evidence mixes E1, **E2** (plus an RTK fix of each camera centre, the scene's `gnss`: the
-fixes alone give the project frame, scored absolute) and E5,
+fixes alone give the project frame, scored absolute), **E4** (plus a sketch of the board's outline: four sides and two
+diagonals as `length` factors, the scene's `sketch`) and E5,
 noise tiers T0, T1 and **T2** (T1 on a picture remapped through a known Brown-Conrady lens, the scene's `t2`; the
-evidence carries the lens, and the front-end undistorts the picture before detecting). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
-graph's front-end detects markers only. L2 to L6, video, IMU, scans, sketches and T3 to T4 are not built yet.
+evidence carries the lens, and the front-end undistorts the picture before detecting) and **T4**'s sensors (a phone's
+GNSS fix with one bias per seed shared by every photo, a hand-drawn sketch 5-15 % off with two dimensions missing; its
+pictures are T2's until T3 is built). **L1** (a building of two blocks) is rendered and handed over, but not yet run or scored: the factor
+graph's front-end detects markers only. L2 to L6, video, IMU, scans (E3) and T3 (exposure, motion blur and rolling shutter: sub-frame renders from Datum) are not built yet. A
+render is cached under the scene keys the pictures depend on (`scene.AFTER_RENDER` lists those that are not).
 
 ## Setting up
 

@@ -274,3 +274,67 @@ def test_e2_fixes_are_drawn_from_the_seed_at_the_scenes_sigma():
     off = np.array([place.to_project(f["lat"], f["lon"], f["h"], a["origin"], a["heading"]) - c["centre"]
                     for f, c in zip(a["fixes"], cams)])
     assert np.allclose(off.std(axis=0), spec["gnss"]["sigma"], rtol=0.15), off.std(axis=0)
+
+
+def test_e4_a_sketch_gives_the_scale_a_print_of_unknown_size_does_not(monkeypatch, tmp_path):
+    """E4: with the print's stated size 3 % wrong and held loosely (sigma a metre), the precise sketch's six
+    dimensions set the board's scale to within a centimetre over its width (the wrong size alone is 4 cm off)."""
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import model as M
+    from tools.factortest import scene as S
+
+    seed = 1
+    spec, ev, _, corners = _l0_detections(monkeypatch, seed=seed)
+    ev["markers"]["sizeSigma"] = 1.0
+    ev["markers"]["size"] *= 1.03
+    ev["sketch"] = S.sketch_dimensions(spec, seed)
+    assert len(ev["sketch"]) == 6
+    g, rep = M.build(ev, tmp_path, log=lambda *_: None)
+    assert rep["sketchDimensions"] == 6
+    sol = G.solve(g)
+    for d in ev["sketch"]:
+        a, b = (np.asarray(sol.estimates[k]["p"]) for k in (d["a"], d["b"]))
+        true = np.linalg.norm(S.truth_points(spec["board"], S.print_scale(spec, seed))[d["a"]]
+                              - S.truth_points(spec["board"], S.print_scale(spec, seed))[d["b"]])
+        assert abs(np.linalg.norm(a - b) - true) < 0.01, (d, np.linalg.norm(a - b), true)
+
+
+def test_t4_draws_a_phones_shared_bias_and_a_hand_drawn_sketch():
+    """T4: every phone fix shares one bias of the stated size (the evidence states only per-fix sigma), and the
+    hand-drawn sketch is 5-15 % off with two dimensions missing; below T4 neither happens."""
+    from tools.factorgraph import place
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    cams = [{"id": f"c{i}", "centre": np.array([np.cos(i), np.sin(i), 1.6]) * 3} for i in range(300)]
+
+    def offsets(tier, seed):
+        a = S.gnss_fixes(spec, cams, seed, tier)
+        return a, np.array([place.to_project(f["lat"], f["lon"], f["h"], a["origin"], a["heading"]) - c["centre"]
+                            for f, c in zip(a["fixes"], cams)])
+
+    biases = []
+    for seed in range(8):
+        a, off = offsets("T4", seed)
+        assert a["fixes"][0]["sigma"] == spec["gnss"]["phone"]["sigma"]
+        assert np.allclose(off.std(axis=0), spec["gnss"]["phone"]["white"], rtol=0.2)
+        biases.append(off.mean(axis=0))
+    assert np.abs(np.array(biases)).max() > 1.0        # a bias, not white noise averaging away
+    _, off = offsets("T1", 0)
+    assert np.abs(off.mean(axis=0)).max() < 0.01
+    true = {(d["a"], d["b"]): d["length"] for d in S.sketch_dimensions(spec, 0, "T1")}
+    hand = S.sketch_dimensions(spec, 0, "T4")
+    assert len(hand) == 4
+    for d in hand:
+        rel = abs(d["length"] / true[(d["a"], d["b"])] - 1.0)
+        assert 0.04 < rel < 0.16, rel
+
+
+def test_a_render_is_kept_across_noise_and_evidence_changes_not_across_the_board():
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    h = S.spec_hash(spec)
+    assert S.spec_hash({**spec, "noise": ["T0"], "gnss": {}, "sketch": {}, "t2": {"k1": 0.0}}) == h
+    assert S.spec_hash({**spec, "board": {**spec["board"], "markerSize": 0.3}}) != h
+    assert S.spec_hash({**spec, "image": {**spec["image"], "fovY": 60.0}}) != h

@@ -9,6 +9,8 @@ The evidence is what a person on site would hand over, as one JSON file (``evide
      "gnss":     {"origin": [lat, lon], "heading": deg, "fixes": [{"photo", "lat", "lon", "h", "sigma": [e, n, u] m}]}
                  (optional: each camera centre's fix, as camera_geo factors; the project frame is the origin's
                  east-north-up turned by the heading, held by tight heading and geo priors: the person's choice)
+     "sketch":   [{"a": "m<marker>c<corner>", "b": ..., "length": metres, "sigma": metres}]
+                 (optional: a sketch's dimensions between marker corners, as length factors)
      "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)
 
 ``markers.size`` is the printed marker's side as measured once on the print, ``sizeSigma`` that measurement's
@@ -158,7 +160,7 @@ def load_evidence(path: Path) -> dict:
     for key in ("photos", "markers"):
         if key not in ev:
             raise ValueError(f"{path}: evidence has no {key!r}")
-    unknown = set(ev) - {"photos", "markers", "control", "gnss", "settings"}
+    unknown = set(ev) - {"photos", "markers", "control", "gnss", "sketch", "settings"}
     if unknown:
         raise ValueError(f"{path}: unknown evidence keys {sorted(unknown)}")
     return ev
@@ -250,6 +252,11 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
         for k in range(4):
             a, b = corner_id(m, k), corner_id(m, (k + 1) % 4)
             g.add_factor(G.Factor(f"size/{a}-{b}", "marker_size", [a, b], size, side_sigma, "markers:print"))
+    sketch = [d for d in evidence.get("sketch") or [] if d["a"] in pts and d["b"] in pts]
+    report["sketchDimensions"] = len(sketch)
+    for d in sketch:
+        g.add_factor(G.Factor(f"sketch/{d['a']}-{d['b']}", "length", [d["a"], d["b"]], float(d["length"]),
+                              float(d["sigma"]), "sketch"))
     if control:
         for c in control:
             if c["point"] in pts:

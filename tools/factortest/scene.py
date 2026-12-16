@@ -321,8 +321,14 @@ def pattern_image(r: dict, path: Path) -> Path:
     return path
 
 
+#: scene keys read only after the render (noise, evidence, sensors): a change to them draws the same pictures
+AFTER_RENDER = ("noise", "evidence", "seeds", "t1", "t2", "gnss", "sketch", "control")
+
+
 def spec_hash(spec: dict) -> str:
-    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
+    """The render cache's key of a scene: every key the pictures depend on (``AFTER_RENDER`` left out)."""
+    drawn = {k: v for k, v in spec.items() if k not in AFTER_RENDER}
+    return hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def board_size(b: dict) -> tuple[float, float]:
@@ -449,21 +455,56 @@ def control_points(spec: dict, seed: int) -> tuple[list[dict], list[dict]]:
     return used, held
 
 
-def gnss_fixes(spec: dict, cameras: list[dict], seed: int) -> dict:
+def gnss_fixes(spec: dict, cameras: list[dict], seed: int, tier: str = "T0") -> dict:
     """E2: each photo's GNSS fix of its camera centre, noise drawn from ``seed``, as places on the earth
     (``{"origin": [lat, lon], "heading", "fixes": [{"photo", "lat", "lon", "h", "sigma": [e, n, u]}]}``). The project
-    frame is the scene's: origin at ``geo`` (z = 0 there), +Y at compass ``gnss.heading``."""
+    frame is the scene's: origin at ``geo`` (z = 0 there), +Y at compass ``gnss.heading``. At T4 the fix is a
+    phone's (``gnss.phone``): one bias per seed shared by every photo, plus white noise, and the evidence states only
+    ``phone.sigma`` per fix, as a phone does: the shared bias is what the honesty metrics are to catch."""
     from tools.factorgraph import place
     g = spec["gnss"]
     origin = [float(spec["geo"]["latitude"]), float(spec["geo"]["longitude"])]
-    sigma = [float(v) for v in g["sigma"]]
     rng = np.random.default_rng([30_000, seed])
+    if tier == "T4":
+        ph = g["phone"]
+        sigma = [float(v) for v in ph["sigma"]]
+        bias, white = rng.normal(0.0, ph["bias"]), [float(v) for v in ph["white"]]
+    else:
+        sigma = [float(v) for v in g["sigma"]]
+        bias, white = np.zeros(3), sigma
     fixes = []
     for c in cameras:
-        lat, lon, h = place.from_project(np.asarray(c["centre"], float) + rng.normal(0.0, sigma), origin,
+        lat, lon, h = place.from_project(np.asarray(c["centre"], float) + bias + rng.normal(0.0, white), origin,
                                          float(g["heading"]))
         fixes.append({"photo": c["id"], "lat": lat, "lon": lon, "h": h, "sigma": sigma})
     return {"origin": origin, "heading": float(g["heading"]), "fixes": fixes}
+
+
+def sketch_dimensions(spec: dict, seed: int, tier: str = "T0") -> list[dict]:
+    """E4: a sketch of the board's outline, ``[{"a", "b", "length", "sigma"}]`` between the outermost marker corners
+    (its four sides and two diagonals), from the true print. Precise below T4 (``sketch.precise`` metres); at T4
+    hand-drawn: each off by ``handDrawn.relative`` either way and ``handDrawn.missing`` of them not written, the
+    sigma stated as ``sigmaRelative`` of the length."""
+    sk = spec["sketch"]
+    pts = truth_points(spec["board"], print_scale(spec, seed))
+    xy = {k: v[:2] for k, v in pts.items()}
+    hull = [min(xy, key=lambda k: sx * xy[k][0] + sy * xy[k][1]) for sx, sy in ((1, -1), (-1, -1), (-1, 1), (1, 1))]
+    pairs = [(hull[i], hull[j]) for i in range(4) for j in range(i + 1, 4)]
+    rng = np.random.default_rng([40_000, seed])
+    out = []
+    for a, b in pairs:
+        true = float(np.linalg.norm(pts[a] - pts[b]))
+        if tier == "T4":
+            hd = sk["handDrawn"]
+            off = rng.uniform(*hd["relative"]) * rng.choice([-1.0, 1.0])
+            out.append({"a": a, "b": b, "length": true * (1.0 + off), "sigma": hd["sigmaRelative"] * true})
+        else:
+            out.append({"a": a, "b": b, "length": true + float(rng.normal(0.0, sk["precise"])),
+                        "sigma": float(sk["precise"])})
+    if tier == "T4":
+        drop = set(rng.choice(len(out), size=int(sk["handDrawn"]["missing"]), replace=False).tolist())
+        out = [d for i, d in enumerate(out) if i not in drop]
+    return out
 
 
 def blind_seeds_used(truth_root: Path, level: str) -> set[int]:

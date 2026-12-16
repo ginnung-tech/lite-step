@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 RUNS = HERE / "runs"
 BASELINES = HERE / "baselines"
-EVIDENCE_MIXES = ("E1", "E2", "E5")
+EVIDENCE_MIXES = ("E1", "E2", "E4", "E5")
 
 #: lower is better; the ratchet compares each group's median over seeds with the baseline's
 RATCHET_LOWER = ("cameraPositionRmseM", "cameraRotationMeanDeg", "pointErrorMedianM", "pointErrorP95M",
@@ -76,7 +76,9 @@ def evidence_for(spec: dict, set_dir: Path, rs: dict, mix: str, tier: str, seed:
         used, held = S.control_points(spec, seed)
         ev["control"] = [{"point": p["node"], "p": p["surveyed"].tolist(), "sigma": p["sigma"]} for p in used]
     elif mix == "E2":
-        ev["gnss"] = S.gnss_fixes(spec, rs["cameras"], seed)
+        ev["gnss"] = S.gnss_fixes(spec, rs["cameras"], seed, tier)
+    elif mix == "E4":
+        ev["sketch"] = S.sketch_dimensions(spec, seed, tier)
     elif mix != "E1":
         raise ValueError(f"evidence mix {mix} is not built yet (built: {', '.join(EVIDENCE_MIXES)})")
     out.mkdir(parents=True, exist_ok=True)
