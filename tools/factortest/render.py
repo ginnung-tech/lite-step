@@ -51,6 +51,13 @@ def datum():
 PORT_ENV = "LITE_STEP_DATUM_PORT"
 
 
+def datum_port() -> int:
+    """The control port renders are drawn on: ``LITE_STEP_DATUM_PORT`` when set, else the Datum's default."""
+    from tools.datum import cli as datum_cli
+    named = os.environ.get(PORT_ENV)
+    return int(named) if named else datum_cli.DEFAULT_PORT
+
+
 def draw_job(job: Path, log=print) -> None:
     """Draws a job through this computer's Datum (``stage.render``), on its control port: the engine that shows
     the model, started as ``lite-step datum open`` starts it when none runs. Its reply and errors go to
@@ -62,7 +69,7 @@ def draw_job(job: Path, log=print) -> None:
     from tools.datum import cli as datum_cli
     d = datum()
     named = os.environ.get(PORT_ENV)
-    port = int(named) if named else datum_cli.DEFAULT_PORT
+    port = datum_port()
     datum_cli.ensure_running(d, port, out=log, launch=not named)
     proc = datum_cli.datum_cli(d, ["stage", str(job), "--port", str(port), "--json"], timeout=1200)
     (job.parent / "datum.log").write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")

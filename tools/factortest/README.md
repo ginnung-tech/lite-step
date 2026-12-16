@@ -141,7 +141,9 @@ truth. L1 has no figure: its one scale is the tape, so the process meets a scale
 **The truth is kept by the handoff itself.** It copies the render set's truth to
 `infrastructure/factortest-truth/<level>[-<variant>]-<capture>-s<seed>/` beside this repository (`--truth-root` to
 give another): `renders/`, `cameras.json`, `cameras.godot.json`, `scene.json`, `job.json` and the meshes, and adds
-the set's row to that folder's `README.md`. A kept set is never overwritten. Commit it in `infrastructure`.
+the set's row to that folder's `README.md`. A kept set is never overwritten. Commit it in `infrastructure`. The set's
+`noise.json` names the tier its photos were handed over at (`--noise`); an agent run (`agent/run.py prepare`)
+gives its agent the same tier on the clean renders, made outside the blind copy.
 
 **Seeds.** 0 to 2 are for calibrating the measuring tools (`scene.CALIBRATION_SEEDS`). A blind handoff takes 3 and
 up, and never one that a kept truth set of the scene has used: `--seed next` picks the lowest free one, so

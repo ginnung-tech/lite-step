@@ -614,3 +614,44 @@ def test_t3_exposes_each_photo_in_linear_light_and_the_corners_hold(tmp_path):
         got[ev] = frontend.detect(tmp_path / f"e{ev}.png", "DICT_4X4_50")[3]
     assert np.abs(got[-1.0] - got[0.0]).max() < 0.01
     assert 0.1 < np.abs(got[1.0] - got[0.0]).max() < 0.3
+
+
+def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_at(tmp_path, monkeypatch):
+    """A kept truth set with noise.json T1: the agent's handoff photos are the noisy ones, made outside the
+    blind copy; without noise.json they are the clean renders (T0), as before."""
+    import json
+    import cv2
+    import numpy as np
+    from tools.factortest.agent import run as RUN
+
+    truth = tmp_path / "truth"
+    (truth / "renders").mkdir(parents=True)
+    cv2.imwrite(str(truth / "renders" / "C1-s5-00.png"), np.full((24, 32, 3), 128, np.uint8))
+    spec = {"level": "L1", "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}}
+    (truth / "scene.json").write_text(json.dumps({"spec": spec, "seed": 5}), encoding="utf-8")
+    (truth / "cameras.json").write_text(json.dumps({"cameras": [{"image": "C1-s5-00.png"}]}), encoding="utf-8")
+    work = tmp_path / "work"
+
+    def make(w, ref):
+        (w / ".git" / "info").mkdir(parents=True)
+        return "abc1234"
+    seen = {}
+
+    def write_handoff(spec_, cams, seed, photos, out):
+        seen["photos"] = photos
+        return {"photos": list(photos)}, []
+    from tools.factortest import cli as CLI
+    monkeypatch.setattr(RUN.BC, "make", make)
+    monkeypatch.setattr(CLI, "write_handoff", write_handoff)
+    monkeypatch.setattr(RUN.BRIEF, "brief", lambda level, ev: "brief")
+
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T0"
+    assert seen["photos"]["C1-s5-00.png"] == truth / "renders" / "C1-s5-00.png"
+
+    (truth / "noise.json").write_text(json.dumps({"tier": "T1"}), encoding="utf-8")
+    import shutil
+    shutil.rmtree(work)
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T1"
+    got = Path(seen["photos"]["C1-s5-00.png"])
+    assert got.suffix == ".jpg" and truth not in got.parents and work not in got.parents
+    assert np.abs(cv2.imread(str(got)).astype(int) - 128).max() > 0, "T1 adds sensor noise"
