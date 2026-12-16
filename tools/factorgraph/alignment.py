@@ -515,8 +515,16 @@ def _log_mass(graph: G.Graph, a: dict, sol: G.Solution) -> tuple[float, int]:
 
 
 def _agree(graph: G.Graph, x: Hypothesis, y: Hypothesis) -> bool:
-    """Two hypotheses whose cameras (and free focal lengths) agree within their sigmas."""
+    """Two hypotheses whose cameras, free focal lengths and other numbers (a clock, a place, a heading, the sun's
+    angles: every vector node) agree within their sigmas. Points are not compared: they follow the cameras."""
     for nid, node in graph.nodes.items():
+        if node.type in G.SCALAR_NODES and nid in x.solution.estimates and nid in y.solution.estimates:
+            vx, vy = (np.asarray(h.solution.estimates[nid]["v"], float) for h in (x, y))
+            cs = [h.solution.covariance.get(nid) for h in (x, y)]
+            tol = max(math.sqrt(max(float(np.max(np.diag(np.atleast_2d(c)))), 0.0)) for c in cs) \
+                if all(c is not None for c in cs) else 1e-6 * (1.0 + float(np.max(np.abs(vx))))
+            if float(np.max(np.abs(vx - vy))) > tol:
+                return False
         if node.type != "camera_pose":
             continue
         cx, cy = x.solution.covariance.get(nid), y.solution.covariance.get(nid)

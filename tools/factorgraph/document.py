@@ -34,10 +34,11 @@ POINT_TYPES = tuple(TYPES["pointTypes"])
 
 def register_all() -> None:
     """Import every module that registers a type, so a document of any listed type can be read."""
-    from tools.factorgraph import levels, place, runs, staged  # noqa: F401
+    from tools.factorgraph import levels, place, runs, sky, staged  # noqa: F401
     levels.register()
     runs.register()
     staged.register()
+    sky.register()
     try:
         from tools.survey import corners, horizon, parts
     except ImportError:          # the survey tools need cv2; a graph without their types is read without them

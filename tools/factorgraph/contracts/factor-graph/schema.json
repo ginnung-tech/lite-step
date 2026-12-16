@@ -44,7 +44,10 @@
             "camera_calibration",
             "image_geometry",
             "choice",
-            "source_frame"
+            "source_frame",
+            "latitude",
+            "declination",
+            "hour_angle"
           ]
         },
         "evidence": {
@@ -586,6 +589,100 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "latitude"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": -90,
+                      "maximum": 90
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "declination"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": -23.5,
+                      "maximum": 23.5
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "hour_angle"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -646,7 +743,13 @@
             "line_of_sight",
             "rotation_prior",
             "stated_pose",
-            "scale_gauge"
+            "scale_gauge",
+            "sun_angles",
+            "hour_clock",
+            "geo_latitude",
+            "declination_prior",
+            "clock_link",
+            "latitude_prior"
           ]
         },
         "nodes": {
@@ -2412,6 +2515,172 @@
               },
               "kind": {
                 "const": "gauge"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sun_angles"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {}
+              },
+              "nodes": {
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "hour_clock"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "when"
+                ],
+                "properties": {
+                  "when": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:\\d{2})$"
+                  }
+                }
+              },
+              "nodes": {
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "geo_latitude"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {}
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "declination_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "date"
+                    ],
+                    "properties": {
+                      "date": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "degrees"
+                    ],
+                    "properties": {
+                      "degrees": {
+                        "type": "number",
+                        "minimum": -23.5,
+                        "maximum": 23.5
+                      }
+                    }
+                  }
+                ]
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "clock_link"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number"
+              },
+              "nodes": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "latitude_prior"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "measurement": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "nodes": {
+                "minItems": 1,
+                "maxItems": 1
               }
             }
           }

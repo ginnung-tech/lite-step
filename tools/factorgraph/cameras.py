@@ -28,7 +28,7 @@ from tools.factorgraph import (
     staged,  # noqa: F401
 )
 
-VERSION = "1.1"
+VERSION = "1.2"
 SCHEMA = json.loads((Path(__file__).resolve().parent / "contracts" / "camera-evidence" / "schema.json")
                     .read_text(encoding="utf-8"))
 #: the z sigma of a position with no stated height: it says nothing of z
