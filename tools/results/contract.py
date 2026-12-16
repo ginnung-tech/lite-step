@@ -307,6 +307,10 @@ def _count(v) -> int:
     return sum(_count(x) for x in v) if isinstance(v, list) else 1
 
 
+def _rows_of_three(v) -> bool:
+    return isinstance(v, list) and all(isinstance(r, list) and len(r) == 3 for r in v)
+
+
 def check(doc: Any) -> list[str]:
     """``validate`` and the value shapes the scorer then asks of each part (a box's 8 corners, a tube's radius
     one number per centreline point): every problem, or an empty list when the scorer takes the file."""
@@ -317,6 +321,9 @@ def check(doc: Any) -> list[str]:
         if suffix not in SIZES or not isinstance(p, dict) or "value" not in p:
             continue
         n, want = _count(p["value"]), SIZES[suffix]
+        if suffix in ("corners", "centreline") and not _rows_of_three(p["value"]):
+            errs.append(f"shape.{name}.value: {WHAT[suffix]}: a list of [x, y, z] rows, not a flat list of numbers")
+            continue
         line = shape.get(name.rsplit(".", 1)[0] + ".centreline") if suffix == "radius" else None
         if isinstance(line, dict) and "value" in line:
             pts = _count(line["value"]) // 3

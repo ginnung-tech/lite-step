@@ -137,6 +137,29 @@
     "answer": "COLOUR=red DIGIT=7",
     "costUsd": 0.00036
    }
+  },
+  {
+   "id": "deepseek/deepseek-v4.1-flash-1214",
+   "huggingFace": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
+   "input": [
+    "text",
+    "image"
+   ],
+   "tools": true,
+   "priceUsdPerToken": {
+    "prompt": 3.5e-08,
+    "completion": 2.2e-07
+   },
+   "contextTokens": 1048576,
+   "maxOutputTokens": 131072,
+   "note": "a stronger open-weight model than the small ones above, read from the models endpoint 2026-12-16",
+   "check": {
+    "on": "2026-12-16",
+    "pass": true,
+    "answer": "COLOUR=red DIGIT=7",
+    "costUsd": 0.00046
+   }
   }
  ],
  "dropped": [
