@@ -5,6 +5,7 @@
                       [--builtin-only] [--runs DIR]
     lite-step sim check RESULT_DIR
     lite-step sim keep RUN_DIR --project DIR [--name NAME]
+    lite-step sim ask RUN --value ID --at element:REF [--room REF] [--depth-mm MM] [--time S|YYYY-MM-DDTHH:MM] [--project DIR] [--runs DIR]
     lite-step sim export --ifc output.ifc --out DIR [--needs spaces openings walkable voxels materials] [--cell 0.25] [--floor Z] [--owners]
 
 A scenario is ``model/simulations/<name>.json``; a kept result is ``model/simulations/results/<name>/``,
@@ -150,6 +151,48 @@ def _cmd_keep(a: argparse.Namespace) -> int:
     return 0
 
 
+def _seconds(given: str, folder: Path) -> float:
+    """``--time``: seconds of the run, or a date where the result has ``time.calendar``."""
+    try:
+        return float(given)
+    except ValueError:
+        pass
+    from datetime import datetime    # noqa: PLC0415
+    record = json.loads((folder / "out" / "result.json").read_text(encoding="utf-8"))
+    start = (record["time"].get("calendar") or {}).get("start")
+    if start is None:
+        raise SimError("question.t", f"'{given}' is a date, and this run has no calendar: give seconds")
+    try:
+        return (datetime.strptime(given, "%Y-%m-%dT%H:%M") - datetime.strptime(start, "%Y-%m-%dT%H:%M")).total_seconds()
+    except ValueError:
+        raise SimError("question.t", f"'{given}' is neither seconds nor YYYY-MM-DDTHH:MM") from None
+
+
+def _cmd_ask(a: argparse.Namespace) -> int:
+    if a.runs:
+        os.environ["LITE_STEP_SIM_RUNS"] = str(Path(a.runs).resolve())
+    kind, _, ref = a.at.partition(":")
+    if kind != "element" or not ref:
+        raise SimError("question.at", "--at is element:<ref or GlobalId> (a ref may hold ':' itself: element:wall:north)")
+    at: dict = {"element": ref}
+    if a.room:
+        at["room"] = a.room
+    if a.depth_mm is not None:
+        at["depthMm"] = a.depth_mm
+    question: dict = {"ask": "1.0", "value": a.value, "at": at}
+    if a.time is not None:
+        question["t"] = _seconds(a.time, runner.find_run(a.run))
+    project = Path(a.project).resolve() if a.project else None
+    answer = runner.ask(a.run, question, project=project)
+    if a.json:
+        print(json.dumps(answer, indent=2, ensure_ascii=False))
+    elif answer["value"] is None:
+        print(f"no value: {answer['why']}  ({answer['solver']} {answer['version']}: {answer['method']})\n  {answer['where']}")
+    else:
+        print(f"{answer['value']:g} {answer['unit']}  ({answer['solver']} {answer['version']}: {answer['method']})\n  {answer['where']}")
+    return 0
+
+
 def _cmd_export(a: argparse.Namespace) -> int:
     model = sim_model.load(Path(a.ifc).resolve())
     needs = [{"export": n, **({"cellM": a.cell} if n in ("walkable", "voxels") and a.cell else {}),
@@ -205,6 +248,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--into", help="keep in this folder instead")
     p.add_argument("--name")
     p.set_defaults(fn=_cmd_keep)
+
+    p = sub.add_parser("ask", parents=[common], help="ask the solver that made a run for a value at a place (sim-solver 1.17)")
+    p.add_argument("run", help="a run folder, a kept result's folder, or a run id")
+    p.add_argument("--value", required=True, help="the value's id, as the solver's ask lists it (ginnung.heat-loss: t)")
+    p.add_argument("--at", required=True, help="element:<ref or GlobalId>")
+    p.add_argument("--room", help="the room whose side is meant, when the element bounds more than one")
+    p.add_argument("--depth-mm", type=float, help="how far in from the room's side (default: the room's side itself)")
+    p.add_argument("--time", help="seconds of the run, or YYYY-MM-DDTHH:MM on a run with a calendar (default: its start)")
+    p.add_argument("--project", help="the project, for a solver of its own")
+    p.add_argument("--runs", help="where run folders are kept (default: the user's cache)")
+    p.set_defaults(fn=_cmd_ask)
 
     p = sub.add_parser("export", parents=[common], help="write the model inputs a solver reads (for solver authors)")
     p.add_argument("--ifc", required=True)

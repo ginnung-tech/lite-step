@@ -4,8 +4,8 @@
   "tests": "Harness conventions; projection check",
   "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
   "captures": ["C1", "C2"],
-  "evidence": ["E1", "E5"],
-  "noise": ["T0", "T1"],
+  "evidence": ["E1", "E2", "E4", "E5"],
+  "noise": ["T0", "T1", "T2", "T4"],
   "image": {"width": 1280, "height": 960, "fovY": 50.0},
   "geo": {"latitude": 55.6761, "longitude": 12.5683, "height": 12.0, "crs": "EPSG:4979",
           "note": "a stand-in anchor: L0 does not use geo"},
@@ -24,5 +24,14 @@
            "azimuth": "random"}
   },
   "control": {"markers": [0, 3, 8, 11, 5], "corner": 0, "sigma": 0.002, "checkpoints": 1},
-  "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85}
+  "gnss": {"source": "RTK fix per photo (T0-T3: white noise only; a phone's correlated bias is T4)",
+           "sigma": [0.02, 0.02, 0.03], "heading": 0.0,
+           "phone": {"note": "T4: a phone's fix, one bias per seed shared by every photo plus white noise; the evidence states sigma",
+                     "bias": [3.0, 3.0, 5.0], "white": [1.0, 1.0, 2.0], "sigma": [4.0, 4.0, 6.0]}},
+  "sketch": {"source": "a sketch of the board's outline: its four sides and two diagonals, corner to corner",
+             "precise": 0.005,
+             "handDrawn": {"note": "T4: each dimension off by 5-15 % either way, some not written",
+                           "relative": [0.05, 0.15], "missing": 2, "sigmaRelative": 0.10}},
+  "t1": {"pixelSigmaDN": 2.0, "jpegQuality": 85},
+  "t2": {"k1": -0.12, "k2": 0.04, "p1": 0.0004, "p2": -0.0003, "k3": 0.0}
 }

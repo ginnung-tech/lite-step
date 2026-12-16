@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 RUNS = HERE / "runs"
 BASELINES = HERE / "baselines"
-EVIDENCE_MIXES = ("E1", "E5")
+EVIDENCE_MIXES = ("E1", "E2", "E4", "E5")
 
 #: lower is better; the ratchet compares each group's median over seeds with the baseline's
 RATCHET_LOWER = ("cameraPositionRmseM", "cameraRotationMeanDeg", "pointErrorMedianM", "pointErrorP95M",
@@ -69,12 +69,16 @@ def evidence_for(spec: dict, set_dir: Path, rs: dict, mix: str, tier: str, seed:
                      set_dir / "noise" / f"{tier}-s{seed}-{N.version(spec)}")
     b = spec["board"]
     ev = {"photos": [{"id": c["id"], "image": str(photos[c["image"]]), "K": np.asarray(c["K"]).tolist(),
-                      "distortion": None} for c in rs["cameras"]],
+                      "distortion": N.distortion(tier, spec)} for c in rs["cameras"]],
           "markers": {"dictionary": b["dictionary"], "size": b["markerSize"], "sizeSigma": b["sizeSigma"]}}
     held = []
     if mix == "E5":
         used, held = S.control_points(spec, seed)
         ev["control"] = [{"point": p["node"], "p": p["surveyed"].tolist(), "sigma": p["sigma"]} for p in used]
+    elif mix == "E2":
+        ev["gnss"] = S.gnss_fixes(spec, rs["cameras"], seed, tier)
+    elif mix == "E4":
+        ev["sketch"] = S.sketch_dimensions(spec, seed, tier)
     elif mix != "E1":
         raise ValueError(f"evidence mix {mix} is not built yet (built: {', '.join(EVIDENCE_MIXES)})")
     out.mkdir(parents=True, exist_ok=True)
@@ -111,7 +115,7 @@ def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path
         plates = PL.fit_plates(sol.estimates, spec["board"]["markerSize"])
         script = PL.write_model(plates, out / "model" / "model.py", name=f"{run_id}: the resulting model")
         model_ifc = PL.compile_model(script, REPO) if compile_models else None
-        metrics = EV.evaluate(sol, truth, absolute=(mix == "E5"), checkpoint=cp, plates=plates)
+        metrics = EV.evaluate(sol, truth, absolute=(mix in ("E2", "E5")), checkpoint=cp, plates=plates)
         rec["resultingModel"] = {"script": str(script.relative_to(out)),
                                  "ifc": str(model_ifc.relative_to(out)) if model_ifc else None,
                                  "plates": len(plates)}

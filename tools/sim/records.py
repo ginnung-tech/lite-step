@@ -230,7 +230,7 @@ def check_schema(schema: Any, path: str = "inputs", in_list: bool = False) -> No
 
 def check_solver(doc: Any) -> dict:
     d = _keys(doc, ("simSolver", "id", "version", "title", "author", "licence", "source", "method", "level", "needs",
-                    "inputs", "outputs", "budget", "run"), ("requires",), "")
+                    "inputs", "outputs", "budget", "run"), ("requires", "ask"), "")
     if d["simSolver"] != VERSION:
         raise SimError("simSolver", f"must be \"{VERSION}\"")
     _match(d["id"], _SOLVER_ID, "id", "<vendor>.<name>, each part of a-z, 0-9 and -")
@@ -311,6 +311,8 @@ def check_solver(doc: Any) -> dict:
             for name in _PROGRAM_IN_ARGV.findall(arg):
                 if name not in programs:
                     raise SimError(f"run.argv[{i}]", f"names the program '{name}', which requires does not list")
+    if "ask" in d:
+        check_ask(d["ask"], builtin=run["env"] == "builtin", programs=check_requires(d.get("requires", [])))
     if d["budget"] is not None:
         if not isinstance(d["budget"], dict) or not d["budget"]:
             raise SimError("budget", "must be an object or null")
@@ -420,6 +422,92 @@ def with_defaults(schema: dict, value: Any) -> Any:
     if schema.get("type") == "array" and isinstance(value, list):
         return [with_defaults(schema["items"], v) for v in value]
     return value
+
+
+# ------------------------------------------------------------------------ asking a solver (1.17)
+
+ASK_VERSION = "1.0"
+#: What a question may name, in 1.17.
+ASK_AT = ("element",)
+
+
+def check_ask(ask: Any, *, builtin: bool, programs: Sequence[str] = ()) -> dict:
+    """A solver.json's ``ask``: the values it answers, what a question may name, and how it is asked."""
+    a = _keys(ask, ("values", "at"), ("argv",), "ask")
+    if not isinstance(a["values"], list) or not 1 <= len(a["values"]) <= 8:
+        raise SimError("ask.values", "must be a list of 1 to 8 values")
+    seen: set[str] = set()
+    for i, v in enumerate(a["values"]):
+        one = _keys(v, ("id", "quantity", "unit"), (), f"ask.values[{i}]")
+        _match(one["id"], _ITEM_ID, f"ask.values[{i}].id", "an item id")
+        _one_of(one["quantity"], QUANTITIES, f"ask.values[{i}].quantity")
+        _one_of(one["unit"], UNITS, f"ask.values[{i}].unit")
+        if one["id"] in seen:
+            raise SimError(f"ask.values[{i}].id", USED_TWICE)
+        seen.add(one["id"])
+    if not isinstance(a["at"], list) or not a["at"]:
+        raise SimError("ask.at", MUST_BE_FULL_LIST)
+    for i, kind in enumerate(a["at"]):
+        _one_of(kind, ASK_AT, f"ask.at[{i}]")
+    if len(set(a["at"])) != len(a["at"]):
+        raise SimError("ask.at", "names a place twice")
+    if builtin:
+        if "argv" in a:
+            raise SimError("ask.argv", "a built-in solver has no argv: the runner asks its library")
+    else:
+        argv = a.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x for x in argv):
+            raise SimError("ask.argv", "must be a non-empty list of strings")
+        for i, arg in enumerate(argv):
+            for name in _PROGRAM_IN_ARGV.findall(arg):
+                if name not in programs:
+                    raise SimError(f"ask.argv[{i}]", f"names the program '{name}', which requires does not list")
+    return a
+
+
+def check_question(doc: Any, ask: Optional[dict] = None) -> dict:
+    """A question to a solver (``ask/question.json``); against the solver's ``ask`` when given."""
+    d = _keys(doc, ("ask", "value", "at"), ("t",), "")
+    if d["ask"] != ASK_VERSION:
+        raise SimError("ask", f"must be \"{ASK_VERSION}\"")
+    _match(d["value"], _ITEM_ID, "value", "a value's id")
+    at = _keys(d["at"], ("element",), ("room", "depthMm"), "at")
+    _text(at["element"], "at.element")
+    if "room" in at:
+        _text(at["room"], "at.room")
+    if "depthMm" in at and _num(at["depthMm"], "at.depthMm") < 0:
+        raise SimError("at.depthMm", "must be 0 or more")
+    if "t" in d and _num(d["t"], "t") < 0:
+        raise SimError("t", "must be 0 or more")
+    if ask is not None:
+        ids = [v["id"] for v in ask["values"]]
+        if d["value"] not in ids:
+            raise SimError("value", f"this solver answers {', '.join(ids)}")
+        if "element" not in ask["at"]:
+            raise SimError("at", f"this solver is asked at {', '.join(ask['at'])}")
+    return d
+
+
+def check_answer(doc: Any) -> dict:
+    """A solver's answer (``ask/answer.json``): a value with its method, or none with why."""
+    d = _keys(doc, ("ask", "value", "unit", "quantity", "t", "where", "method"), ("why",), "")
+    if d["ask"] != ASK_VERSION:
+        raise SimError("ask", f"must be \"{ASK_VERSION}\"")
+    _one_of(d["unit"], UNITS, "unit")
+    _one_of(d["quantity"], QUANTITIES, "quantity")
+    if _num(d["t"], "t") < 0:
+        raise SimError("t", "must be 0 or more")
+    _text(d["where"], "where")
+    _text(d["method"], "method")
+    if d["value"] is None:
+        if "why" not in d:
+            raise SimError("why", "an answer with no value says why")
+        _text(d["why"], "why")
+    else:
+        _num(d["value"], "value")
+        if "why" in d:
+            raise SimError("why", "only an answer with no value says why")
+    return d
 
 
 def check_scenario(doc: Any, solver: Optional[dict] = None) -> dict:

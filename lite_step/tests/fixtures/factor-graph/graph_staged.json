@@ -493,6 +493,46 @@
    "kind": "gauge",
    "kernel": "none",
    "enabled": true
+  },
+  {
+   "id": "rig@cam/v12-cam/shot",
+   "type": "rig_offset",
+   "nodes": [
+    "cam/v12",
+    "cam/shot"
+   ],
+   "measurement": {
+    "R": [
+     [
+      -1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      -1
+     ]
+    ],
+    "c": [
+     0.0,
+     0.0,
+     -0.03
+    ]
+   },
+   "sigma": [
+    0.002,
+    0.001
+   ],
+   "source": "a dual-fisheye rig's own calibration: the back lens turned half round, 30 mm behind the front",
+   "kind": "measurement",
+   "kernel": "none",
+   "enabled": true
   }
  ]
 }

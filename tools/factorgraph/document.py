@@ -255,7 +255,8 @@ def _rows(f: dict) -> int:
              "heading_prior": 1, "clock_prior": 1, "geo_prior": 2, "sun_shadow": 3, "station": 3,
              "sun_direction": 3, "sun_ephemeris": 2, "camera_geo": 3, "camera_height": 1, "run_member": 6,
              "run_point": 3, "run_prior": 7, "part_prior": 11, "horizon_line": 2, "line_offset_prior": 1,
-             "level_prior": 1, "corner_on_level": 3, "focal_prior": 1, "place_region": 1, "stated_pose": 2}
+             "level_prior": 1, "corner_on_level": 3, "focal_prior": 1, "place_region": 1, "stated_pose": 2,
+             "rig_offset": 2}
     if f["type"] in fixed:
         return fixed[f["type"]]
     m = f["measurement"]

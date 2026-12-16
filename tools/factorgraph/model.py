@@ -2,9 +2,15 @@
 
 The evidence is what a person on site would hand over, as one JSON file (``evidence.json``):
 
-    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, corner-convention pixels), "distortion": null}],
+    {"photos":   [{"id", "image" (path, relative to the file), "K" (3x3, corner-convention pixels),
+                   "distortion": null | {"model": "brown-conrady", "coeffs": [k1, k2, p1, p2, k3]} (a known lens)}],
      "markers":  {"dictionary": "DICT_4X4_50", "size": metres, "sizeSigma": metres},
      "control":  [{"point": "m<marker>c<corner>", "p": [x, y, z] project frame, "sigma": metres}],   (optional)
+     "gnss":     {"origin": [lat, lon], "heading": deg, "fixes": [{"photo", "lat", "lon", "h", "sigma": [e, n, u] m}]}
+                 (optional: each camera centre's fix, as camera_geo factors; the project frame is the origin's
+                 east-north-up turned by the heading, held by tight heading and geo priors: the person's choice)
+     "sketch":   [{"a": "m<marker>c<corner>", "b": ..., "length": metres, "sigma": metres}]
+                 (optional: a sketch's dimensions between marker corners, as length factors)
      "settings": {"reprojectionSigmaPx": 0.07, "kernel": "huber"}}                                (optional)
 
 ``markers.size`` is the printed marker's side as measured once on the print, ``sizeSigma`` that measurement's
@@ -154,7 +160,7 @@ def load_evidence(path: Path) -> dict:
     for key in ("photos", "markers"):
         if key not in ev:
             raise ValueError(f"{path}: evidence has no {key!r}")
-    unknown = set(ev) - {"photos", "markers", "control", "settings"}
+    unknown = set(ev) - {"photos", "markers", "control", "gnss", "sketch", "settings"}
     if unknown:
         raise ValueError(f"{path}: unknown evidence keys {sorted(unknown)}")
     return ev
@@ -168,10 +174,14 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
     det = frontend.detector(mk["dictionary"])
     detections, Ks = {}, {}
     for ph in evidence["photos"]:
-        if ph.get("distortion"):
-            raise ValueError(f"photo {ph['id']}: distortion is not modelled yet")
-        detections[ph["id"]] = frontend.detect(base / ph["image"], mk["dictionary"], det)
         Ks[ph["id"]] = np.asarray(ph["K"], dtype=np.float64)
+        lens = ph.get("distortion")
+        if lens and (lens.get("model") != "brown-conrady" or len(lens.get("coeffs", [])) != 5):
+            raise ValueError(f"photo {ph['id']}: distortion must be brown-conrady with 5 coefficients")
+        # A known lens (a calibration's) is taken out of the picture before detection, so the graph sees pinhole
+        # pixels through K. A lens to be found is the staged alignment's stage 3, not this front-end.
+        detections[ph["id"]] = frontend.detect(base / ph["image"], mk["dictionary"], det,
+                                               lens=(Ks[ph["id"]], lens["coeffs"]) if lens else None)
     # A marker seen in one photo only is left out: no other photo can confirm it (a false detection in a
     # textured surface looks like this), and one view cannot fix its four corners.
     seen: dict[int, int] = {}
@@ -188,6 +198,9 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
               "markersSeenOnce": once,
               "initialization": init, "settings": settings}
     control = evidence.get("control") or []
+    gnss = evidence.get("gnss")
+    if control and gnss:
+        raise ValueError("evidence: control and gnss together are not modelled yet (one frame source per run)")
     # Points: every corner of every placed marker, in the initialization frame.
     pts = {corner_id(m, k): R @ p + t for m, (R, t) in markers.items() for k, p in enumerate(_marker_object(size))}
     if control:
@@ -199,6 +212,17 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
         pts = {k: Ra @ v + ta for k, v in pts.items()}
         cams = {k: (Ra @ R, Ra @ c + ta) for k, (R, c) in cams.items()}
         report["frame"] = "project (control points)"
+    elif gnss:
+        # Move the initialization onto the fixes (rigid: the printed size fixes the scale).
+        from tools.factorgraph import place
+        at = {f["photo"]: place.to_project(f["lat"], f["lon"], f["h"], gnss["origin"], gnss["heading"])
+              for f in gnss["fixes"] if f["photo"] in cams}
+        if len(at) < 3:
+            raise ValueError(f"gnss: {len(at)} of the fixes are on placed photos; 3 are needed")
+        _, Ra, ta = se3.umeyama([cams[p][1] for p in at], list(at.values()), with_scale=False)
+        pts = {k: Ra @ v + ta for k, v in pts.items()}
+        cams = {k: (Ra @ R, Ra @ c + ta) for k, (R, c) in cams.items()}
+        report["frame"] = "project (GNSS fixes)"
     else:
         report["frame"] = "local: the first placed photo's initial pose; scale from the printed marker size"
     g = G.Graph()
@@ -228,11 +252,30 @@ def build(evidence: dict, base: Path, *, log=print) -> tuple[G.Graph, dict]:
         for k in range(4):
             a, b = corner_id(m, k), corner_id(m, (k + 1) % 4)
             g.add_factor(G.Factor(f"size/{a}-{b}", "marker_size", [a, b], size, side_sigma, "markers:print"))
+    sketch = [d for d in evidence.get("sketch") or [] if d["a"] in pts and d["b"] in pts]
+    report["sketchDimensions"] = len(sketch)
+    for d in sketch:
+        g.add_factor(G.Factor(f"sketch/{d['a']}-{d['b']}", "length", [d["a"], d["b"]], float(d["length"]),
+                              float(d["sigma"]), "sketch"))
     if control:
         for c in control:
             if c["point"] in pts:
                 g.add_factor(G.Factor(f"control/{c['point']}", "control_prior", [c["point"]], list(c["p"]),
                                       float(c["sigma"]), "survey"))
+    elif gnss:
+        from tools.factorgraph import place  # noqa: F401  (registers camera_geo)
+        g.add_node(G.Node("heading", "heading", [], {"v": [float(gnss["heading"])]}))
+        g.add_node(G.Node("geo", "geo", [], {"v": [float(v) for v in gnss["origin"]]}))
+        # The project frame is the person's choice, not a measurement: held as tight priors.
+        g.add_factor(G.Factor("project/heading", "heading_prior", ["heading"], float(gnss["heading"]), 1e-7,
+                              "project frame: its stated heading"))
+        g.add_factor(G.Factor("project/geo", "geo_prior", ["geo"], [float(v) for v in gnss["origin"]], 1e-10,
+                              "project frame: its stated origin"))
+        for f in gnss["fixes"]:
+            if f["photo"] in cams:
+                g.add_factor(G.Factor(f"gnss/{f['photo']}", "camera_geo", [f["photo"], "heading", "geo"],
+                                      {"lat": f["lat"], "lon": f["lon"], "h": f["h"]},
+                                      [float(v) for v in f["sigma"]], f"gnss:{f['photo']}"))
     else:
         first = next(p["id"] for p in evidence["photos"] if p["id"] in cams)
         R, c = cams[first]

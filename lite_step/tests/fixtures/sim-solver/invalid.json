@@ -87,6 +87,17 @@
     { "base": "warm-wall/result.json", "why": "a cloud value without a tolerance", "delete": ["items[0].values[0].tolerance"], "path": "items[0].values[0].tolerance" },
     { "base": "warm-wall/result.json", "why": "a cloud of no values", "set": { "items[0].values": [] }, "path": "items[0].values" },
     { "base": "warm-wall/result.json", "why": "a cloud value of an unknown quantity", "set": { "items[0].values[0].quantity": "warmth" }, "path": "items[0].values[0].quantity" },
-    { "base": "warm-wall/result.json", "why": "a cloud range below its points (checked against the arrays)", "set": { "items[0].values[0].range": [0.0, 10.0] }, "path": "items[0].values[0].range" }
+    { "base": "warm-wall/result.json", "why": "a cloud range below its points (checked against the arrays)", "set": { "items[0].values[0].range": [0.0, 10.0] }, "path": "items[0].values[0].range" },
+    { "base": "airflow-solver.json", "why": "an ask with no values", "set": { "ask.values": [] }, "path": "ask.values" },
+    { "base": "airflow-solver.json", "why": "an ask about a place it cannot name", "set": { "ask.at": ["point"] }, "path": "ask.at[0]" },
+    { "base": "airflow-solver.json", "why": "an ask with no argv on a solver that is not built in", "delete": ["ask.argv"], "path": "ask.argv" },
+    { "base": "airflow-solver.json", "why": "an ask value of an unknown quantity", "set": { "ask.values[0].quantity": "warmth" }, "path": "ask.values[0].quantity" },
+    { "base": "ask-question.json", "why": "an unknown key in a question", "set": { "at.depth": 40 }, "path": "at.depth" },
+    { "base": "ask-question.json", "why": "a depth below 0", "set": { "at.depthMm": -1 }, "path": "at.depthMm" },
+    { "base": "ask-question.json", "why": "a question that names no element", "delete": ["at.element"], "path": "at.element" },
+    { "base": "ask-question.json", "why": "a question that asks for no value", "delete": ["value"], "path": "value" },
+    { "base": "ask-answer.json", "why": "no value and no why", "set": { "value": null }, "path": "why" },
+    { "base": "ask-answer.json", "why": "a why beside a value", "set": { "why": "it is warm" }, "path": "why" },
+    { "base": "ask-answer.json", "why": "an answer with no method", "set": { "method": "" }, "path": "method" }
   ]
 }

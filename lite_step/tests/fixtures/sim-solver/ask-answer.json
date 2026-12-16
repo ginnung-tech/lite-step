@@ -1,0 +1,9 @@
+{
+  "ask": "1.0",
+  "value": 14.02,
+  "unit": "degC",
+  "quantity": "temperature",
+  "t": 0.0,
+  "where": "wall_north, 40 mm in from space:living's side, of 300 mm",
+  "method": "steady; straight through the construction between its faces, 17.92 °C on the room's side and -11.36 °C on the far side"
+}

@@ -197,6 +197,25 @@ class AgainstGtsam(unittest.TestCase):
                 np.testing.assert_allclose(a["whitened"], b["whitened"], atol=1e-3, err_msg=a["id"])  # both stop at 1e-10
         return ours, ref
 
+    def test_isam2_one_photo_at_a_time_ends_where_the_batch_solve_does(self):
+        """Spec "iSAM2 against batch": the photos arrive one by one (the first two with every point, so the points
+        are seen twice from the start) and iSAM2 updates after each; at the end it agrees with the batch solve. Can
+        fail: a factor left out of the steps, or a camera never relinearised, leaves it short of the batch optimum."""
+        from tools.factorgraph import graph as G, gtsam_reference as GR
+        g, _ = _graph(np.random.default_rng(5), control=True)
+        batch = G.solve(g)
+        cams = [n for n, node in g.nodes.items() if node.type == "camera_pose"]
+        points = [n for n, node in g.nodes.items() if node.type != "camera_pose"]
+        values, errors = GR.solve_incremental(g, [cams[:2] + points] + [[c] for c in cams[2:]])
+        self.assertEqual(len(errors), len(cams) - 1)
+        self.assertAlmostEqual(errors[-1], batch.cost, delta=1e-3 * max(1.0, batch.cost))
+        for nid in cams:
+            np.testing.assert_allclose(values[nid][1], batch.estimates[nid]["c"], atol=1e-4, err_msg=nid)
+        for nid in points:
+            np.testing.assert_allclose(values[nid], batch.estimates[nid]["p"], atol=1e-4, err_msg=nid)
+        with self.assertRaises(ValueError):
+            GR.solve_incremental(g, [cams])
+
     def test_markers_with_control_points_and_a_huber_kernel(self):
         for seed in range(3):
             g, _ = _graph(np.random.default_rng(seed), control=True)

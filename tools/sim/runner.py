@@ -24,8 +24,8 @@ from typing import Any, Optional
 
 from tools.sim import envs
 from tools.sim import model as sim_model
-from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_result, check_scenario, check_solver,
-                               INPUT_FILES, file_inputs, with_defaults, write_json)
+from tools.sim.records import (LEVELS, SimError, canonical_sha256, check_answer, check_question, check_result,
+                               check_scenario, check_solver, INPUT_FILES, file_inputs, with_defaults, write_json)
 
 #: A file a scenario names (``x-file``) is at most this large.
 MAX_INPUT_FILE_BYTES = 64_000_000
@@ -47,6 +47,10 @@ GRANTED: dict[str, str] = {}
 ENV_PASSED = envs.ENV_PASSED
 ZERO_COMMIT = "0" * 40
 KEEP_WARN_BYTES = 50 * 1024 * 1024
+#: An outside solver answers a question within this (sim-solver 1.17).
+ASK_TIMEOUT_S = 60
+#: The exit code of a solver that refuses a question (its reason on its last line of output).
+ASK_REFUSED = 2
 
 
 @dataclass
@@ -516,3 +520,110 @@ def run_scenario(scenario_path: Path, *, ifc: Path, project: Optional[Path] = No
     if into is not None:
         out["kept"] = str(keep(run.folder, into, keep_as))
     return out
+
+
+# ------------------------------------------------------------------------------- asking (1.17)
+
+def find_run(given: str) -> Path:
+    """A run's folder from its path, its ``out/``, a kept result (by the run id it names), or a run id."""
+    path = Path(given)
+    if (path / "in" / "run.json").is_file():
+        return path
+    if (path / "result.json").is_file():
+        if (path.parent / "in" / "run.json").is_file():
+            return path.parent
+        given = str(json.loads((path / "result.json").read_text(encoding="utf-8")).get("runId", ""))
+    if re.fullmatch(r"run-[0-9a-f]{12}", given):
+        folder = runs_dir() / given
+        if (folder / "in" / "run.json").is_file():
+            return folder
+        raise SimError("run", f"{given}'s folder is not on this machine ({folder}): run the scenario again; the same "
+                              "scenario on the same model with the same solver is the same run")
+    raise SimError("run", f"'{given}' is no run folder, kept result or run id")
+
+
+def _prefixed(exc: SimError, prefix: str) -> SimError:
+    return SimError(f"{prefix}.{exc.path}" if exc.path else prefix, exc.reason)
+
+
+def ask(given: str, question: dict, *, project: Optional[Path] = None) -> dict:
+    """Asks the solver that made a run a question about it (sim-solver 1.17). Returns the checked answer,
+    with ``solver`` and ``version`` beside it. Refused with the path of the offence, the question's as
+    ``question.<path>``; a solver that changed since the run is refused at ``run`` (its answer would be
+    another solver's)."""
+    folder = find_run(given)
+    info = json.loads((folder / "in" / "run.json").read_text(encoding="utf-8"))
+    made_by = info["solver"]
+    solver = next((s for s in solvers(project)[0] if s.id == made_by["id"]), None)
+    if solver is None:
+        raise SimError("run", f"the run was made by {made_by['id']}, which is not here"
+                              + ("" if project else " (name the project for one of its own)"))
+    if solver.sha256 != made_by["sha256"]:
+        raise SimError("run", f"the run was made by {made_by['id']} {made_by['version']} ({made_by['sha256'][:12]}); here it is "
+                              f"{solver.record['version']} ({solver.sha256[:12]}): run the scenario again to ask this one")
+    spec = solver.record.get("ask")
+    if spec is None:
+        raise SimError("ask", f"{solver.id} answers no questions")
+    try:
+        q = check_question(question, spec)
+    except SimError as exc:
+        raise _prefixed(exc, "question") from None
+    record = json.loads((folder / "out" / "result.json").read_text(encoding="utf-8"))
+    t0, dt, frames = (float(record["time"]["t0"]), float(record["time"]["dt"]), int(record["time"]["frames"]))
+    t = float(q.get("t", t0))
+    if not t0 - 1e-9 <= t <= t0 + (frames - 1) * dt + 1e-9:
+        raise SimError("question.t", f"the run holds {t0:g} to {t0 + (frames - 1) * dt:g} s")
+    q = {**q, "t": t}
+    asked = folder / "ask"
+    asked.mkdir(exist_ok=True)
+    write_json(asked / "question.json", q)
+    (asked / "answer.json").unlink(missing_ok=True)
+    if solver.record["run"]["env"] == "builtin":
+        answer = importlib.import_module(BUILTINS[solver.id][0]).ask(folder, q)
+    else:
+        answer = _ask_outside(solver, folder, asked)
+    try:
+        answer = check_answer(answer)
+    except SimError as exc:
+        raise _prefixed(exc, "answer") from None
+    value = next(v for v in spec["values"] if v["id"] == q["value"])
+    if (answer["unit"], answer["quantity"]) != (value["unit"], value["quantity"]):
+        raise SimError("answer.unit", f"{q['value']} is {value['quantity']} in {value['unit']}, the answer {answer['quantity']} in {answer['unit']}")
+    write_json(asked / "answer.json", answer)
+    return {**answer, "solver": solver.id, "version": solver.record["version"]}
+
+
+def _ask_outside(solver: Solver, folder: Path, asked: Path) -> dict:
+    """Runs an outside solver's ``ask.argv`` in the run folder, as its run was run."""
+    spec = solver.record["run"]
+    programs = envs.find_programs(solver.record.get("requires", []))
+    built = envs.ensure_build(solver.folder, runs_dir() / "builds", spec["env"], ENV_PASSED) if spec["env"] in envs.BUILD_TOOLS else None
+    argv = []
+    for arg in solver.record["ask"]["argv"]:
+        if built is not None:
+            arg = arg.replace("{bin}", str(built["bin"])).replace("{dll}", str(built["dll"]))
+        for found in programs:
+            arg = arg.replace("{program:%s}" % found["program"], found["path"])
+        argv.append(arg.replace("{run}", str(folder)).replace("{solver}", str(solver.folder))
+                    .replace("{question}", str(asked / "question.json")).replace("{answer}", str(asked / "answer.json")))
+    env = {k: v for k, v in os.environ.items() if k.upper() in ENV_PASSED}
+    if spec["env"] == "uv":
+        argv, env = envs.in_env(envs.ensure_env(solver.folder, runs_dir() / "envs", ENV_PASSED), argv, env)
+    log = asked / "log.txt"
+    with log.open("wb") as sink:
+        try:
+            code = subprocess.run(argv, cwd=str(folder), env=env, stdout=sink, stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL, timeout=ASK_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            raise SimError("ask", f"{solver.id} did not answer within {ASK_TIMEOUT_S} s") from None
+        except OSError as exc:
+            raise SimError("ask.argv", f"could not start {argv[0]} ({exc})") from exc
+    if code == ASK_REFUSED:
+        said = _tail(log, 1).strip() or "no reason given"
+        raise SimError("question", f"{solver.id} refused the question: {said}")
+    if code != 0 or not (asked / "answer.json").is_file():
+        raise SimError("ask", f"{solver.id} exited with code {code} and {'no' if not (asked / 'answer.json').is_file() else 'an'} answer\n{_tail(log)}")
+    try:
+        return json.loads((asked / "answer.json").read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SimError("answer", f"is not JSON ({exc})") from exc

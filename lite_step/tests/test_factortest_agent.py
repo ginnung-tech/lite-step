@@ -463,3 +463,104 @@ def test_check_result_refuses_a_point_called_corners_and_a_kind_off_the_list(mon
 def test_the_clock_note_names_the_check():
     assert "python /opt/harness/check_result.py handoff/L1/result.json" in G.clock_note(36 * 60, 45,
                                                                                        "handoff/L1/result.json")
+
+
+# -- baselines: the paired bootstrap, the ratchet, the oracle floor (agent/compare.py) ------------------------------
+
+def _row(model, seed, pos, honesty=1.0, scored=True, **more):
+    return {"model": model, "seed": seed, "scored": scored, "cameraPositionRmseM": pos, "honestyRms": honesty, **more}
+
+
+def test_the_paired_bootstrap_names_better_worse_and_unresolved():
+    from tools.factortest.agent import compare as C
+    old = {3: [1.0, 1.1, 0.9], 4: [2.0, 2.1, 1.9]}
+    assert C.paired_bootstrap(old, {3: [0.5, 0.55, 0.45], 4: [1.0, 1.05, 0.95]})["verdict"] == "better"
+    assert C.paired_bootstrap(old, {3: [1.5, 1.6, 1.4], 4: [2.6, 2.5, 2.7]})["verdict"] == "worse"
+    noisy = C.paired_bootstrap(old, {3: [0.2, 1.9, 1.0], 4: [1.0, 3.0, 2.0]})
+    assert noisy["verdict"] == "unresolved" and noisy["low"] < 0 < noisy["high"]
+    assert C.paired_bootstrap(old, {5: [0.1]})["verdict"] == "unresolved", "no seed in common: nothing to pair"
+
+
+def test_honesty_is_judged_by_its_distance_from_one():
+    from tools.factortest.agent import compare as C
+    assert C.badness("honesty", 1.0) == 0.0 and C.badness("honesty", 2.0) == pytest.approx(C.badness("honesty", 0.5))
+    assert C.badness("size", -0.3) == 0.3 and C.badness("error", None) is None
+
+
+def test_the_ratchet_fails_a_suite_worse_than_the_previous_best(tmp_path):
+    from tools.factortest.agent import compare as C
+    for name, pos in (("L5-old-good", [0.10, 0.11, 0.09]), ("L5-old-bad", [0.9, 1.0, 1.1])):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "summary.json").write_text(json.dumps(
+            {"suite": name, "level": "L5", "runs": [_row("m", 4, p) for p in pos]}), encoding="utf-8")
+    assert C.previous_best(tmp_path, "L5", "m", 4)[0] == "L5-old-good"
+    worse = C.ratchet([_row("m", 4, p) for p in (0.5, 0.55, 0.45)], tmp_path, "L5", ["m"], "L5-new")
+    assert worse["m"]["against"] == {4: "L5-old-good"} and "cameraPositionRmseM" in worse["m"]["failed"]
+    same = C.ratchet([_row("m", 4, p) for p in (0.10, 0.11, 0.09)], tmp_path, "L5", ["m"], "L5-new")
+    assert same["m"]["failed"] == []
+    assert C.ratchet([_row("x", 4, 0.1)], tmp_path, "L5", ["x"], "L5-new")["x"]["why"].startswith("no earlier suite")
+
+
+def test_a_runs_surface_error_is_divided_by_the_oracles(tmp_path):
+    from tools.factortest.agent import compare as C
+    rows = [_row("m", 4, 0.1, surfaceModelToTruthMedianM=0.30, surfaceTruthToModelMedianM=0.2), _row("m", 5, 0.1)]
+    C.over_oracle(rows, {4: {"built": True, "modelToTruthMedianM": 0.1, "truthToModelMedianM": 0.1},
+                         5: {"built": False, "why": "no tube"}})
+    assert rows[0]["surfaceModelToTruthMedianMOverOracle"] == pytest.approx(3.0)
+    assert rows[0]["surfaceTruthToModelMedianMOverOracle"] == pytest.approx(2.0)
+    assert "surfaceModelToTruthMedianMOverOracle" not in rows[1], "no floor, no ratio"
+    scene = tmp_path / "set"
+    scene.mkdir()
+    (scene / "scene.json").write_text(json.dumps({"spec": {"level": "L1"}, "seed": 4}), encoding="utf-8")
+    assert C.oracle_floor("L1", 4, scene, "0" * 40, cache=tmp_path / "cache") == {
+        "built": False, "why": "L1: the oracle is built for tube levels only so far (no tube in the scene)"}
+
+
+def test_a_suite_summary_carries_the_floor_the_ratchet_and_the_comparison(tmp_path):
+    from tools.factortest.agent import suite as S
+    man = {"suite": "L5-new", "level": "L5", "commit": "c" * 40, "models": ["m"], "seeds": [4], "runsPerSeed": 2,
+           "budget": {"runUsd": 1, "runMinutes": 45, "suiteUsd": 10}}
+    recs = [{"runId": f"r{i}", "model": "m", "seed": 4, "stopReason": "done", "wallS": 60, "costUsd": 0.1,
+             "score": {"scored": True, "cameraPositionRmseM": p, "honestyRms": 1.1, "surfaceModelToTruthMedianM": 0.2}}
+            for i, p in enumerate((0.2, 0.25))]
+    old = {"suite": "L5-old", "level": "L5", "commit": "b" * 40, "runs": [_row("m", 4, p) for p in (0.1, 0.12)]}
+    (tmp_path / "L5-old").mkdir()
+    (tmp_path / "L5-old" / "summary.json").write_text(json.dumps(old), encoding="utf-8")
+    s = S.summarize(man, recs, [], oracles={4: {"built": True, "modelToTruthMedianM": 0.1, "truthToModelMedianM": 0.1}},
+                    history=tmp_path, compare_to=old)
+    assert s["runs"][0]["surfaceModelToTruthMedianMOverOracle"] == pytest.approx(2.0)
+    assert s["ratchet"]["m"]["against"] == {4: "L5-old"} and s["compare"]["with"] == "L5-old"
+    md = S.summary_md(s, man)
+    assert "Oracle floor" in md and "Against the previous best" in md and "Against L5-old" in md and "Not built yet" not in md
+
+
+def test_t2_lens_is_taken_back_to_the_pinhole_corners(tmp_path):
+    """T2: a sheet of markers through a known Brown-Conrady lens, detected with the evidence's lens, lands on the
+    corners the pinhole picture has (to a fifth of a pixel at the frame's corners); detected without it, the outer
+    corners are off by pixels, so the lens is not a no-op. The lens maps are exact inverses."""
+    import cv2
+    import numpy as np
+
+    from tools.factorgraph import frontend
+    from tools.factortest import noise as N
+
+    spec = {"image": {"width": 1280, "height": 960, "fovY": 50}}
+    K = np.asarray(N._K_of(spec), float)
+    dist = N.coeffs(spec)
+    assert N.distortion("T2", spec) == {"model": "brown-conrady", "coeffs": dist}
+    assert N.distortion("T1", spec) is None
+    px = np.array([[3.0, 2.0], [640.0, 480.0], [1277.0, 958.0]])
+    assert np.abs(N.undistort_px(N._distort(px - 0.5, N._cv(K), dist) + 0.5, K, dist) - px).max() < 1e-9
+    d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    sheet = np.full((960, 1280), 255, np.uint8)
+    for k, (x, y) in enumerate([(160, 120), (1000, 120), (160, 700), (1000, 700), (580, 400)]):
+        sheet[y:y + 140, x:x + 140] = cv2.aruco.generateImageMarker(d, k, 140)
+    sheet = cv2.GaussianBlur(sheet, (0, 0), 1.0)   # band-limited, as a render is: a hard-edged sheet aliases on remap
+    cv2.imwrite(str(tmp_path / "pin.png"), sheet)
+    cv2.imwrite(str(tmp_path / "lens.png"), N.distort_image(sheet, K, dist))
+    pin = frontend.detect(tmp_path / "pin.png", "DICT_4X4_50")
+    raw = frontend.detect(tmp_path / "lens.png", "DICT_4X4_50")
+    back = frontend.detect(tmp_path / "lens.png", "DICT_4X4_50", lens=(K, dist))
+    assert set(pin) == set(raw) == set(back) == set(range(5))
+    assert max(np.abs(raw[m] - pin[m]).max() for m in pin) > 5.0
+    assert max(np.abs(back[m] - pin[m]).max() for m in pin) < 0.2

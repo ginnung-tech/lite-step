@@ -2,8 +2,8 @@
 a time, under the suite's dollar cap; each run scored by ``score.py``. Writes ``runs/agent/<suite>/``:
 ``manifest.json``, one folder per run, ``summary.json`` and ``summary.md``.
 
-Not built yet (a second PR): the oracle factor graph (the floor each truth metric is divided by), the previous
-best run as a ratchet, and ``--compare``'s paired bootstrap.
+Beside each run's scores: its surface errors over the oracle floor, the ratchet against the previous best of each
+model and seed, and with ``--compare`` a paired bootstrap against an earlier suite (``agent/compare.py``).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from tools.factortest import blind_copy as BC
+from tools.factortest.agent import compare as CMP
 from tools.factortest.agent import plan as P
 from tools.factortest.agent import run as RUN
 
@@ -50,10 +51,16 @@ def _stats(vals: list[float]) -> dict | None:
 METRICS = (("honestyRms", "error over sigma, RMS of all"), ("honestyParametersRms", "error over sigma, shape"),
            ("honestyCamerasRms", "error over sigma, cameras"), ("cameraPositionRmseM", "camera position RMSE, m"),
            ("cameraRotationMeanDeg", "camera rotation mean, deg"), ("cornerErrorMedianM", "corner error median, m"),
-           ("scaleErrorOfTheRun", "scale error of the run"))
+           ("scaleErrorOfTheRun", "scale error of the run"),
+           ("surfaceModelToTruthMedianM", "model to truth, median m"), ("surfaceTruthToModelMedianM", "truth to model, median m"),
+           ("surfaceModelToTruthMedianMOverOracle", "model to truth over the oracle's"),
+           ("surfaceTruthToModelMedianMOverOracle", "truth to model over the oracle's"))
 
 
-def summarize(man: dict, records: list[dict], skipped: list[dict]) -> dict:
+def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: dict | None = None,
+              history: Path | None = None, compare_to: dict | None = None) -> dict:
+    """``oracles``: per seed, ``compare.oracle_floor``; ``history``: the folder of earlier suites, for the ratchet;
+    ``compare_to``: an earlier suite's summary (``--compare``)."""
     rows = []
     for r in records:
         sc = r.get("score") or {}
@@ -63,6 +70,7 @@ def summarize(man: dict, records: list[dict], skipped: list[dict]) -> dict:
                      "why": sc.get("why"), "files": sc.get("files"),
                      **{k: sc.get(k) for k, _ in METRICS}, "error": r.get("error"),
                      "timings": r.get("timings")})
+    CMP.over_oracle(rows, oracles or {})
     per_model = {}
     for m in man["models"]:
         mine = [x for x in rows if x["model"] == m]
@@ -71,10 +79,15 @@ def summarize(man: dict, records: list[dict], skipped: list[dict]) -> dict:
                                         if any(x["stopReason"] == s for x in mine)},
                         "costUsd": sum(x["costUsd"] or 0 for x in mine),
                         **{k: _stats([x[k] for x in mine]) for k, _ in METRICS}}
-    return {"suite": man["suite"], "level": man["level"], "commit": man["commit"], "runs": rows, "skipped": skipped,
-            "perModel": per_model, "costUsd": sum(x["costUsd"] or 0 for x in rows),
-            "deferred": ["oracle factor graph (ratio to the floor)", "previous best (ratchet)",
-                         "--compare paired bootstrap"]}
+    out = {"suite": man["suite"], "level": man["level"], "commit": man["commit"], "runs": rows, "skipped": skipped,
+           "perModel": per_model, "costUsd": sum(x["costUsd"] or 0 for x in rows),
+           "oracle": {str(k): v for k, v in (oracles or {}).items()}}
+    if history is not None:
+        out["ratchet"] = CMP.ratchet(rows, history, man["level"], man["models"], man["suite"])
+    if compare_to is not None:
+        out["compare"] = {"with": compare_to["suite"], "commit": compare_to.get("commit"),
+                          "models": CMP.compare_rows(rows, compare_to.get("runs", []), man["models"])}
+    return out
 
 
 def _f(v, fmt="{:.3f}") -> str:
@@ -92,8 +105,9 @@ def retime(suite_dir: Path) -> dict:
         rj.write_text(json.dumps(rec, indent=1), encoding="utf-8")
         recs.append(rec)
     old = suite_dir / "summary.json"
-    skipped = json.loads(old.read_text(encoding="utf-8")).get("skipped", []) if old.is_file() else []
-    s = summarize(man, recs, skipped)
+    before = json.loads(old.read_text(encoding="utf-8")) if old.is_file() else {}
+    oracles = {int(k): v for k, v in (before.get("oracle") or {}).items()}
+    s = summarize(man, recs, before.get("skipped", []), oracles=oracles, history=suite_dir.parent)
     old.write_text(json.dumps(s, indent=1), encoding="utf-8")
     (suite_dir / "summary.md").write_text(summary_md(s, man), encoding="utf-8")
     return s
@@ -132,15 +146,34 @@ def summary_md(s: dict, man: dict) -> str:
                 lines.append(f"  - {label}: {st['median']:.3f} ({st['min']:.3f} to {st['max']:.3f}, n {st['n']})")
     if s["skipped"]:
         lines += ["", "Not started:", *[f"- {x['run']}: {x['why']}" for x in s["skipped"]]]
-    lines += ["", "Not built yet: " + "; ".join(s["deferred"]) + "."]
+    if s.get("oracle"):
+        lines += ["", "Oracle floor (the true outline snapped, true cameras, the true shape to start):", ""]
+        for seed, o in s["oracle"].items():
+            lines.append(f"- seed {seed}: " + (f"model to truth {o['modelToTruthMedianM']} m, truth to model "
+                                                f"{o['truthToModelMedianM']} m (median)" if o.get("built") else o["why"]))
+    if "ratchet" in s:
+        lines += CMP.compare_md("Against the previous best", s["ratchet"])
+        failed = {m: r["failed"] for m, r in s["ratchet"].items() if r.get("failed")}
+        lines += ["", "Ratchet: " + ("**worse** than the previous best on " + "; ".join(f"{m}: {', '.join(f)}" for m, f in failed.items())
+                                     if failed else "nothing worse than the previous best.")]
+    if "compare" in s:
+        lines += CMP.compare_md(f"Against {s['compare']['with']}", s["compare"]["models"])
     return "\n".join(lines) + "\n"
 
 
 def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref: str, image: str,
               suite_budget: float, run_budget: float, run_minutes: float, truth_root: Path,
               compare: str | None = None, gl: str = "d3d12", out_root: Path = RUNS, log=print) -> Path:
+    compare_to = None
     if compare:
-        raise SystemExit("--compare (the paired bootstrap against an earlier suite) is not built yet: a second PR")
+        # A suite of this harness, by name: only folders under the runs folder are read.
+        base = Path(out_root).resolve()
+        cs = (base / Path(compare).name / "summary.json").resolve()
+        if cs.parent.parent != base or not cs.is_file():
+            raise SystemExit(f"--compare: no suite {Path(compare).name!r} with a summary.json under {base}")
+        compare_to = json.loads(cs.read_text(encoding="utf-8"))
+        if compare_to.get("level") != level:
+            raise SystemExit(f"--compare: {compare} is {compare_to.get('level')}, this suite is {level}")
     known = P.load_models()
     bad = [m for m in models if m not in known]
     if bad:
@@ -171,7 +204,8 @@ def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref
                           budget, on_event=on_event)
     records = [o.record for o in outcomes if o.started]
     skipped = [{"run": o.run_id, "why": o.skipped} for o in outcomes if not o.started]
-    s = summarize(man, records, skipped)
+    oracles = {seed: CMP.oracle_floor(level, seed, truth_root / name, commit, log=log) for seed, name in sets.items()}
+    s = summarize(man, records, skipped, oracles=oracles, history=out_root, compare_to=compare_to)
     (sd / "summary.json").write_text(json.dumps(s, indent=1), encoding="utf-8")
     md = summary_md(s, man)
     (sd / "summary.md").write_text(md, encoding="utf-8")

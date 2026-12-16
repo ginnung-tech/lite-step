@@ -194,3 +194,147 @@ def test_the_snap_calibration_gives_each_kind_its_line_spread_and_correlation_le
     assert kinds["shadow"]["points"] == 0 and not kinds["shadow"]["inGraph"]
     filled = SRC._snap_kinds({"sigmaLinePx": 9.0, "correlationPx": 99.0}, {"kinds": kinds})
     assert filled["sky"]["sigmaLinePx"] == st["sigmaLinePx"] and filled["sky"]["correlationPx"] == st["correlationPx"]
+
+
+def _l0_detections(monkeypatch, seed: int, px_sigma: float = 0.3):
+    """L0's planned photos as the front-end would see them: each marker's true corners projected, plus pixel noise
+    (detections, not pictures: the photos themselves come from Datum)."""
+    import json
+
+    import numpy as np
+
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import model as M
+    from tools.factortest import capture as C
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    K = C.intrinsics(spec["image"])
+    cams = C.plan(spec, "C1", seed)
+    corners = S.marker_corners(spec["board"], S.print_scale(spec, seed))
+    rng = np.random.default_rng(seed)
+    dets = {}
+    for c in cams:
+        dets[c["id"]] = {m: np.array([G.project(K, c["R"], c["c"], p)[0] for p in cs]) + rng.normal(0, px_sigma, (4, 2))
+                         for m, cs in corners.items()}
+    monkeypatch.setattr(M.frontend, "detect", lambda path, *a, **k: dets[Path(path).stem])
+    cameras = [{"id": c["id"], "centre": c["c"]} for c in cams]
+    b = spec["board"]
+    ev = {"photos": [{"id": c["id"], "image": f"{c['id']}.png", "K": K.tolist(), "distortion": None} for c in cams],
+          "markers": {"dictionary": b["dictionary"], "size": b["markerSize"], "sizeSigma": b["sizeSigma"]}}
+    return spec, ev, cameras, corners
+
+
+def test_e2_gnss_fixes_put_the_board_where_it_stands(monkeypatch, tmp_path):
+    """E2: RTK fixes of the camera centres give the project frame. The board's corners come out where they stand
+    (to a few centimetres, from 2 cm fixes), with no control point; moving every fix a metre east moves the board a
+    metre east, so the fixes, not a gauge, hold the frame."""
+    import numpy as np
+
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import model as M
+    from tools.factortest import scene as S
+
+    spec, ev, cameras, corners = _l0_detections(monkeypatch, seed=0)
+    ev["gnss"] = S.gnss_fixes(spec, cameras, seed=0)
+
+    def solve(e):
+        g, rep = M.build(e, tmp_path, log=lambda *_: None)
+        sol = G.solve(g)
+        err = np.array([sol.estimates[S.point_id(m, k)]["p"] - p for m, cs in corners.items() for k, p in enumerate(cs)])
+        return rep, sol, err
+
+    rep, sol, err = solve(ev)
+    assert rep["frame"] == "project (GNSS fixes)"
+    assert "gaugePhoto" not in rep
+    assert np.linalg.norm(err, axis=1).max() < 0.05, err
+    from tools.factorgraph import place
+    shifted = {**ev["gnss"], "fixes": []}
+    for f in ev["gnss"]["fixes"]:
+        p = place.to_project(f["lat"], f["lon"], f["h"], ev["gnss"]["origin"], ev["gnss"]["heading"]) + [1.0, 0, 0]
+        lat, lon, h = place.from_project(p, ev["gnss"]["origin"], ev["gnss"]["heading"])
+        shifted["fixes"].append({**f, "lat": lat, "lon": lon, "h": h})
+    _, _, moved = solve({**ev, "gnss": shifted})
+    assert np.allclose((moved - err).mean(axis=0), [1.0, 0.0, 0.0], atol=0.02), (moved - err).mean(axis=0)
+
+
+def test_e2_fixes_are_drawn_from_the_seed_at_the_scenes_sigma():
+    import json
+
+    import numpy as np
+
+    from tools.factorgraph import place
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    cams = [{"id": f"c{i}", "centre": np.array([np.cos(i), np.sin(i), 1.6]) * 3} for i in range(400)]
+    a, b = S.gnss_fixes(spec, cams, 1), S.gnss_fixes(spec, cams, 1)
+    assert a == b
+    assert a != S.gnss_fixes(spec, cams, 2)
+    off = np.array([place.to_project(f["lat"], f["lon"], f["h"], a["origin"], a["heading"]) - c["centre"]
+                    for f, c in zip(a["fixes"], cams)])
+    assert np.allclose(off.std(axis=0), spec["gnss"]["sigma"], rtol=0.15), off.std(axis=0)
+
+
+def test_e4_a_sketch_gives_the_scale_a_print_of_unknown_size_does_not(monkeypatch, tmp_path):
+    """E4: with the print's stated size 3 % wrong and held loosely (sigma a metre), the precise sketch's six
+    dimensions set the board's scale to within a centimetre over its width (the wrong size alone is 4 cm off)."""
+    from tools.factorgraph import graph as G
+    from tools.factorgraph import model as M
+    from tools.factortest import scene as S
+
+    seed = 1
+    spec, ev, _, corners = _l0_detections(monkeypatch, seed=seed)
+    ev["markers"]["sizeSigma"] = 1.0
+    ev["markers"]["size"] *= 1.03
+    ev["sketch"] = S.sketch_dimensions(spec, seed)
+    assert len(ev["sketch"]) == 6
+    g, rep = M.build(ev, tmp_path, log=lambda *_: None)
+    assert rep["sketchDimensions"] == 6
+    sol = G.solve(g)
+    for d in ev["sketch"]:
+        a, b = (np.asarray(sol.estimates[k]["p"]) for k in (d["a"], d["b"]))
+        true = np.linalg.norm(S.truth_points(spec["board"], S.print_scale(spec, seed))[d["a"]]
+                              - S.truth_points(spec["board"], S.print_scale(spec, seed))[d["b"]])
+        assert abs(np.linalg.norm(a - b) - true) < 0.01, (d, np.linalg.norm(a - b), true)
+
+
+def test_t4_draws_a_phones_shared_bias_and_a_hand_drawn_sketch():
+    """T4: every phone fix shares one bias of the stated size (the evidence states only per-fix sigma), and the
+    hand-drawn sketch is 5-15 % off with two dimensions missing; below T4 neither happens."""
+    from tools.factorgraph import place
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    cams = [{"id": f"c{i}", "centre": np.array([np.cos(i), np.sin(i), 1.6]) * 3} for i in range(300)]
+
+    def offsets(tier, seed):
+        a = S.gnss_fixes(spec, cams, seed, tier)
+        return a, np.array([place.to_project(f["lat"], f["lon"], f["h"], a["origin"], a["heading"]) - c["centre"]
+                            for f, c in zip(a["fixes"], cams)])
+
+    biases = []
+    for seed in range(8):
+        a, off = offsets("T4", seed)
+        assert a["fixes"][0]["sigma"] == spec["gnss"]["phone"]["sigma"]
+        assert np.allclose(off.std(axis=0), spec["gnss"]["phone"]["white"], rtol=0.2)
+        biases.append(off.mean(axis=0))
+    assert np.abs(np.array(biases)).max() > 1.0        # a bias, not white noise averaging away
+    _, off = offsets("T1", 0)
+    assert np.abs(off.mean(axis=0)).max() < 0.01
+    true = {(d["a"], d["b"]): d["length"] for d in S.sketch_dimensions(spec, 0, "T1")}
+    hand = S.sketch_dimensions(spec, 0, "T4")
+    assert len(hand) == 4
+    for d in hand:
+        rel = abs(d["length"] / true[(d["a"], d["b"])] - 1.0)
+        assert 0.04 < rel < 0.16, rel
+
+
+def test_a_render_is_kept_across_noise_and_evidence_changes_not_across_the_board():
+    from tools.factortest import scene as S
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "tools/factortest/scenes/L0.json").read_text("utf-8"))
+    h = S.spec_hash(spec)
+    assert S.spec_hash({**spec, "noise": ["T0"], "gnss": {}, "sketch": {}, "t2": {"k1": 0.0}}) == h
+    assert S.spec_hash({**spec, "board": {**spec["board"], "markerSize": 0.3}}) != h
+    assert S.spec_hash({**spec, "image": {**spec["image"], "fovY": 60.0}}) != h

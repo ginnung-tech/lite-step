@@ -336,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--capture", help="comma list, e.g. C1,C2 (default: the scene's)")
         p.add_argument("--seeds", help="e.g. 0-9 or 0,3 (default: the scene's)")
         if name != "render":
-            p.add_argument("--evidence", help="comma list, e.g. E1,E5 (default: the scene's)")
+            p.add_argument("--evidence", help="comma list, e.g. E1,E2,E5 (default: the scene's)")
             p.add_argument("--noise", help="comma list, e.g. T0,T1 (default: the scene's)")
         if name == "render":
             p.add_argument("--force", action="store_true", help="render again even when cached")
@@ -351,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     ho.add_argument("--seed", required=True, help="a blind seed (3 and up) or next: the lowest no kept truth set "
                     "of the scene has used")
     ho.add_argument("--calibration", action="store_true", help="hand over a calibration seed (0 to 2)")
-    ho.add_argument("--noise", default="T0", help="T0 or T1")
+    ho.add_argument("--noise", default="T0", help="T0, T1 or T2 (T1 through a known lens)")
     ho.add_argument("--out", type=Path, required=True, help="a new folder")
     ho.add_argument("--truth-root", type=Path, help="where the truth is kept (default: infrastructure/"
                     "factortest-truth beside this repository)")
@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_argument("--models", required=True, help="comma list of agent/models.json ids")
     ag.add_argument("--runs", type=int, default=1, help="runs per model and seed")
     ag.add_argument("--ref", default="HEAD", help="the Lite-STEP commit the agents get (a blind copy of it)")
-    ag.add_argument("--compare", help="an earlier suite folder (not built yet: a second PR)")
+    ag.add_argument("--compare", help="an earlier suite of the same level, by its name under runs/ (a path is read as its last part): each metric paired per seed, with a bootstrap interval")
     ag.add_argument("--budget", type=float, default=10.0, help="the suite's dollars, at most 10")
     ag.add_argument("--run-budget", type=float, default=1.0, help="each run's dollars")
     ag.add_argument("--run-minutes", type=float, default=45.0, help="each run's wall clock")

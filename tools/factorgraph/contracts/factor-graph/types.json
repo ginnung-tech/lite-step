@@ -292,6 +292,13 @@
    ],
    "K": false
   },
+  "rig_offset": {
+   "nodes": [
+    "camera_pose",
+    "camera_pose"
+   ],
+   "K": false
+  },
   "sun_angles": {
    "nodes": [
     "sun",
@@ -358,6 +365,7 @@
    "rotation_prior",
    "stated_pose",
    "scale_gauge",
+   "rig_offset",
    "sun_angles",
    "hour_clock",
    "geo_latitude",
