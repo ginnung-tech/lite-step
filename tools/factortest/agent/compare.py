@@ -150,7 +150,7 @@ def oracle_floor(level: str, seed: int, truth_set: Path, commit: str, *, cache: 
     """The oracle's errors for one level and seed at one harness commit, cached. ``built: false`` with why when the
     level has no oracle yet."""
     scene = json.loads((truth_set / "scene.json").read_text(encoding="utf-8"))
-    if "tube" not in scene:
+    if not scene.get("tube"):            # a box or sphere level's scene.json has "tube": null
         return {"built": False, "why": f"{level}: the oracle is built for tube levels only so far (no tube in the scene)"}
     cache.mkdir(parents=True, exist_ok=True)
     kept = cache / f"{level}-s{seed}-{commit[:12]}.json"
