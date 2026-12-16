@@ -21,20 +21,46 @@ comment, the picture and the model together and decide; say in the round's notes
 
 A file that breaks its contract is listed under ``refused`` with the place and the reason, never skipped
 silently.
+
+Correction 1.8 (contract repo-files 1.10) adds, all optional, so a 1.7 file reads as before:
+
+- the camera: ``orthographic`` with its ``viewToWorldScale`` (a plan or an elevation), the picture's
+  ``projection``, the solve it came from (``from``: round, solve version, candidate), whether the person set the
+  field of view (``fieldOfViewFrom``, with the frame's own), and the point they chose on a path
+  (``pathFocalPx``; ``path_point`` reads that pose back off the candidate's path);
+- per point the workspace's ``zoom`` and the view's ``screenToPicture`` (``point_cov``: the click's covariance in
+  the picture's pixels; none without it);
+- ``places``, where the person clicked that the camera stood (``place_factors``: a region on the camera's
+  centre, never a pixel);
+- ``pixelConvention`` ``corner``.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
 FOLDER = "survey/corrections"
 _ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
 _KEYS = {"schema", "id", "at", "by", "model", "source", "frame", "screen", "camera", "imageOpacity", "points",
-         "comment", "status", "round"}
+         "comment", "status", "round", "places", "pixelConvention"}
 _CAMERA = {"kind", "viewPoint", "direction", "upVector", "fieldOfView", "imageW", "imageH", "principalPointPx",
-           "distortion"}
+           "distortion", "viewToWorldScale", "projection", "from", "fieldOfViewFrom", "frameFieldOfView", "pathFocalPx"}
+_FISHEYE = ("fisheye-equidistant", "fisheye-equisolid", "fisheye-stereographic", "fisheye-orthographic", "kannala-brandt")
+_PROJECTIONS = ("pinhole", *_FISHEYE, "equirectangular")
+
+#: a click's sigma on the screen, in screen pixels (a person's): carried to the picture by ``screenToPicture``
+CLICK_SIGMA_SCREEN_PX = 0.5
+#: a place the person clicked as where the camera stood: a square this far (metres) each way around it ...
+PLACE_HALF_M = 1.0
+#: ... and the camera's centre from the clicked point up to this far above it (metres; a person's eye, a tripod)
+PLACE_UP_M = (0.0, 3.0)
+#: the region's sigma (metres): a person's click on the place, not a survey
+PLACE_SIGMA_M = 0.5
 
 
 class Refused(ValueError):
@@ -64,6 +90,73 @@ def _size(d, at: str) -> tuple[int, int]:
     return d["imageW"], d["imageH"]
 
 
+def _positive(v) -> bool:
+    return _num(v) and v > 0
+
+
+def _camera(cam: dict) -> None:
+    """The camera of correction 1.8: perspective (a field of view; a projection, the solve it came from, the path's
+    focal length) or orthographic (a scale, nothing of a lens)."""
+    _need(isinstance(cam, dict), "camera", "not an object")
+    _need(cam.get("kind") in ("perspective", "orthographic"), "camera.kind", "not a perspective or orthographic camera")
+    for k in cam:
+        _need(k in _CAMERA, f"camera.{k}", "not a key of a camera")
+    for k in ("viewPoint", "direction", "upVector"):
+        _need(_xyz(cam.get(k)), f"camera.{k}", "not three numbers")
+    if cam["kind"] == "orthographic":
+        _need(_positive(cam.get("viewToWorldScale")), "camera.viewToWorldScale", "an orthographic camera needs its scale, above 0")
+        for k in ("fieldOfView", "projection", "fieldOfViewFrom", "frameFieldOfView", "pathFocalPx"):
+            _need(k not in cam, f"camera.{k}", "an orthographic camera has no lens")
+    else:
+        _need("viewToWorldScale" not in cam, "camera.viewToWorldScale", "only an orthographic camera has a scale")
+        _need(_num(cam.get("fieldOfView")) and 0 < cam["fieldOfView"] < 180, "camera.fieldOfView", "not between 0 and 180")
+    if "projection" in cam:
+        pr = cam["projection"]
+        _need(isinstance(pr, dict) and set(pr) <= {"model", "focalPx", "principalPx", "coeffs"}, "camera.projection",
+              "not model, focalPx, principalPx and coeffs")
+        _need(pr.get("model") in _PROJECTIONS, "camera.projection.model", f"not one of {', '.join(_PROJECTIONS)}")
+        if pr["model"] == "equirectangular":
+            for k in ("focalPx", "principalPx"):
+                _need(k not in pr, f"camera.projection.{k}", "a 360 picture has no focal length or principal point")
+        _need("focalPx" in pr or pr["model"] not in _FISHEYE, "camera.projection.focalPx", "a fisheye needs its focal length")
+        if "focalPx" in pr:
+            _need(_positive(pr["focalPx"]), "camera.projection.focalPx", "not above 0")
+        if "principalPx" in pr:
+            _need(isinstance(pr["principalPx"], list) and len(pr["principalPx"]) == 2 and all(_num(v) for v in pr["principalPx"]),
+                  "camera.projection.principalPx", "not two numbers")
+        if pr["model"] == "kannala-brandt":
+            c = pr.get("coeffs")
+            _need(isinstance(c, list) and len(c) == 4 and all(_num(v) for v in c), "camera.projection.coeffs", "Kannala-Brandt needs four coefficients")
+        else:
+            _need("coeffs" not in pr, "camera.projection.coeffs", "only Kannala-Brandt has coefficients")
+    if "from" in cam:
+        fr = cam["from"]
+        _need(isinstance(fr, dict) and set(fr) == {"round", "solveVersion", "candidate"}, "camera.from", "needs round, solveVersion and candidate")
+        for k in ("round", "solveVersion"):
+            _need(isinstance(fr[k], int) and not isinstance(fr[k], bool) and fr[k] >= 1, f"camera.from.{k}", "a whole number, 1 or more")
+        _need(isinstance(fr["candidate"], str) and 0 < len(fr["candidate"]) <= 200, "camera.from.candidate", "not a candidate's id")
+    if "fieldOfViewFrom" in cam:
+        _need(cam["fieldOfViewFrom"] in ("frame", "person"), "camera.fieldOfViewFrom", "not frame or person")
+    if cam.get("fieldOfViewFrom") == "person":
+        _need(_num(cam.get("frameFieldOfView")) and 0 < cam["frameFieldOfView"] < 180, "camera.frameFieldOfView",
+              "the person set the field of view: the frame's own, between 0 and 180, goes with it")
+    else:
+        _need("frameFieldOfView" not in cam, "camera.frameFieldOfView", "only where the person set the field of view")
+    if "pathFocalPx" in cam:
+        _need("from" in cam, "camera.from", "a point on a path names the solve the path came from")
+        _need(_positive(cam["pathFocalPx"]), "camera.pathFocalPx", "not above 0")
+
+
+def _matrix2(v) -> bool:
+    return isinstance(v, list) and len(v) == 2 and all(isinstance(r, list) and len(r) == 2 and all(_num(x) for x in r) for r in v)
+
+
+def _element(hit, at: str, keys: set) -> None:
+    _need(isinstance(hit, dict) and set(hit) == keys, at, f"not {', '.join(sorted(keys))}")
+    for k in ("globalId", "name"):
+        _need(hit[k] is None or (isinstance(hit[k], str) and hit[k]), f"{at}.{k}", "not a name or null")
+
+
 def check(doc: dict, name: str | None = None) -> dict:
     """``doc`` checked against the contract, and returned. ``name``: the file's name, which must be ``<id>.json``."""
     _need(isinstance(doc, dict), "", "not an object")
@@ -86,13 +179,7 @@ def check(doc: dict, name: str | None = None) -> dict:
     _need(set(src) <= {"kind", "presentation", "slide"}, "source", "an unknown key")
     _need(("presentation" in src) == ("slide" in src), "source.presentation", "presentation and slide go together")
     cam = doc["camera"]
-    _need(isinstance(cam, dict), "camera", "not an object")
-    _need(cam.get("kind") == "perspective", "camera.kind", "not a perspective camera")
-    for k in cam:
-        _need(k in _CAMERA, f"camera.{k}", "not a key of a camera")
-    for k in ("viewPoint", "direction", "upVector"):
-        _need(_xyz(cam.get(k)), f"camera.{k}", "not three numbers")
-    _need(_num(cam.get("fieldOfView")) and 0 < cam["fieldOfView"] < 180, "camera.fieldOfView", "not between 0 and 180")
+    _camera(cam)
     cw, ch = _size(cam, "camera")
     if src["kind"] == "view":
         _need("screen" not in doc, "screen", "a correction from a view has no captured screen")
@@ -116,7 +203,11 @@ def check(doc: dict, name: str | None = None) -> dict:
     _need(isinstance(pts, list) and len(pts) <= 500, "points", "not a list of at most 500")
     for i, p in enumerate(pts):
         at = f"points[{i}]"
-        _need(isinstance(p, dict) and set(p) <= {"px", "hit"}, at, "not px and hit")
+        _need(isinstance(p, dict) and set(p) <= {"px", "hit", "zoom", "screenToPicture"}, at, "not px, hit, zoom and screenToPicture")
+        if "zoom" in p:
+            _need(_num(p["zoom"]) and 1 <= p["zoom"] <= 40, f"{at}.zoom", "not 1 to 40")
+        if "screenToPicture" in p:
+            _need(_matrix2(p["screenToPicture"]), f"{at}.screenToPicture", "not 2 x 2 numbers")
         px = p.get("px")
         _need(isinstance(px, list) and len(px) == 2 and all(_num(v) for v in px), f"{at}.px", "not two numbers")
         for k, lim in enumerate((w, h)):
@@ -124,19 +215,103 @@ def check(doc: dict, name: str | None = None) -> dict:
         _need("hit" in p, f"{at}.hit", "missing (null on sky or ground)")
         hit = p["hit"]
         if hit is not None:
-            _need(isinstance(hit, dict) and set(hit) == {"globalId", "name", "pointMm"}, f"{at}.hit", "not globalId, name and pointMm")
+            _element(hit, f"{at}.hit", {"globalId", "name", "pointMm"})
             _need(_xyz(hit["pointMm"]), f"{at}.hit.pointMm", "not three numbers")
-            for k in ("globalId", "name"):
-                _need(hit[k] is None or (isinstance(hit[k], str) and hit[k]), f"{at}.hit.{k}", "not a name or null")
+    if "places" in doc:
+        pl = doc["places"]
+        _need(isinstance(pl, list) and 1 <= len(pl) <= 20, "places", "not a list of 1 to 20")
+        for i, q in enumerate(pl):
+            at = f"places[{i}]"
+            _need(isinstance(q, dict) and set(q) <= {"pointMm", "hit"}, at, "not pointMm and hit")
+            _need(_xyz(q.get("pointMm")), f"{at}.pointMm", "not three numbers")
+            _need("hit" in q, f"{at}.hit", "missing: the element the place is on")
+            _element(q["hit"], f"{at}.hit", {"globalId", "name"})
+    if "pixelConvention" in doc:
+        _need(doc["pixelConvention"] == "corner", "pixelConvention", "not corner")
     if "comment" in doc:
         _need(isinstance(doc["comment"], str) and 0 < len(doc["comment"]) <= 500, "comment", "empty, or over 500 characters")
-    _need(bool(pts) or "comment" in doc, "", "neither a point nor a comment")
+    _need(bool(pts) or "comment" in doc or "places" in doc, "", "neither a point, a place nor a comment")
     _need(doc["status"] in ("new", "used"), "status", "not new or used")
     if doc["status"] == "used":
         _need(isinstance(doc.get("round"), int) and not isinstance(doc.get("round"), bool) and doc["round"] >= 1, "round", "a used correction names its round")
     else:
         _need("round" not in doc, "round", "only a used correction has a round")
     return doc
+
+
+def point_cov(point: dict, sigma_screen: float = CLICK_SIGMA_SCREEN_PX) -> list | None:
+    """The 2 x 2 covariance (picture px²) of a clicked point: ``sigma² J Jᵀ``, J its ``screenToPicture``. None
+    when the file does not carry J (a 1.7 file, or a 1.8 writer that left it out): the zoom alone does not say how
+    a screen pixel maps to the picture's, so no sigma is made up from it."""
+    J = point.get("screenToPicture")
+    if J is None:
+        return None
+    J = np.asarray(J, float)
+    return (sigma_screen ** 2 * J @ J.T).tolist()
+
+
+def place_factors(doc: dict, camera: str) -> list[dict]:
+    """The correction's ``places`` as ``place_region`` factors on ``camera``'s centre (``tools.factorgraph.staged``):
+    per place a square ``PLACE_HALF_M`` each way around the clicked point (project metres) and the centre from the
+    point up to ``PLACE_UP_M`` above it, sigma ``PLACE_SIGMA_M``, provenance the person's correction. A place
+    is where the camera stood, never a pixel. Read it as the person meant it before adding it to a graph."""
+    out = []
+    for i, q in enumerate(doc.get("places", [])):
+        x, y, z = (v / 1000.0 for v in q["pointMm"])
+        h = PLACE_HALF_M
+        on = q["hit"]["name"] or q["hit"]["globalId"] or "nothing named"
+        out.append({"id": f"place-{i}@{camera}/{doc['id']}", "type": "place_region", "nodes": [camera],
+                    "measurement": {"shape": "polygon", "provenance": f"person:{FOLDER}/{doc['id']}.json",
+                                    "outline": [[x - h, y - h], [x + h, y - h], [x + h, y + h], [x - h, y + h]],
+                                    "z": [z + PLACE_UP_M[0], z + PLACE_UP_M[1]]},
+                    "sigma": PLACE_SIGMA_M, "source": f"{doc['by']} clicked where the camera stood, on {on}",
+                    "kind": "prior", "kernel": "huber", "enabled": True})
+    return out
+
+
+def _log_r(R: np.ndarray) -> np.ndarray:
+    c = max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0))
+    a = math.acos(c)
+    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    if a < 1e-9:
+        return 0.5 * w
+    if a > math.pi - 1e-6:                               # half a turn: the axis from R + I
+        k = int(np.argmax(np.diag(R)))
+        v = (R[:, k] + np.eye(3)[:, k]) / math.sqrt(2.0 * (1.0 + R[k, k]))
+        return a * v / np.linalg.norm(v)
+    return a / (2.0 * math.sin(a)) * w
+
+
+def _exp_r(w: np.ndarray) -> np.ndarray:
+    a = float(np.linalg.norm(w))
+    K = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]])
+    if a < 1e-12:
+        return np.eye(3) + K
+    K = K / a
+    return np.eye(3) + math.sin(a) * K + (1.0 - math.cos(a)) * K @ K
+
+
+def path_point(candidate: dict, focal_px: float) -> dict:
+    """The pose on a candidate's path (contract ``cameras``, ``path.samples``) at ``focal_px``, the focal length a
+    person chose with the path slider (``camera.pathFocalPx``): between the two samples around it, the centre
+    and the rotation interpolated in log f (the rotation along the shortest turn between them). Refused outside
+    the path's samples: past its ends the path says nothing."""
+    path = candidate.get("path")
+    if not path or not path.get("samples"):
+        raise ValueError(f"candidate {candidate.get('id')}: no path")
+    smp = sorted(path["samples"], key=lambda q: q["focalPx"])
+    lo, hi = smp[0]["focalPx"], smp[-1]["focalPx"]
+    if not lo <= focal_px <= hi:
+        raise ValueError(f"candidate {candidate.get('id')}: {focal_px:g} px is off its path ({lo:g} to {hi:g} px)")
+    j = next(k for k in range(1, len(smp)) if smp[k]["focalPx"] >= focal_px) if len(smp) > 1 else 0
+    a, b = smp[max(j - 1, 0)], smp[j]
+    t = 0.0 if a is b or b["focalPx"] == a["focalPx"] else \
+        math.log(focal_px / a["focalPx"]) / math.log(b["focalPx"] / a["focalPx"])
+    Ra, Rb = np.asarray(a["R"], float), np.asarray(b["R"], float)
+    R = Ra @ _exp_r(t * _log_r(Ra.T @ Rb))
+    c = (1 - t) * np.asarray(a["centreM"], float) + t * np.asarray(b["centreM"], float)
+    return {"focalPx": float(focal_px), "R": R.tolist(), "centreM": c.tolist(),
+            "between": [a["focalPx"], b["focalPx"]], "t": t}
 
 
 def read(path: str | Path) -> dict:
@@ -184,7 +359,14 @@ def listing(workdir: str | Path = ".", *, every: bool = False) -> dict:
             "asSeen": f"{FOLDER}/{seen.name}" if seen.is_file() else None,
             "comment": c.get("comment"),
             "points": [{"px": p["px"], "on": None if p["hit"] is None else (p["hit"]["name"] or p["hit"]["globalId"]),
-                        "atMm": None if p["hit"] is None else p["hit"]["pointMm"]} for p in c["points"]],
+                        "atMm": None if p["hit"] is None else p["hit"]["pointMm"],
+                        **({"zoom": p["zoom"]} if "zoom" in p else {}),
+                        "covPx": point_cov(p)} for p in c["points"]],
+            "camera": {k: c["camera"][k] for k in ("kind", "viewToWorldScale", "projection", "from", "fieldOfViewFrom",
+                                                   "frameFieldOfView", "pathFocalPx") if k in c["camera"]},
+            **({"places": [{"atMm": q["pointMm"], "on": q["hit"]["name"] or q["hit"]["globalId"],
+                            "note": "where the camera stood: a region on its centre (place_factors), never a pixel"}
+                           for q in c["places"]]} if "places" in c else {}),
             "modelCommit": commit,
             "modelChanged": None if commit is None or head is None else bool(head != commit or c["model"]["dirty"]),
             "file": f"{FOLDER}/{f.name}"})

@@ -22,7 +22,18 @@
     ],
     "bad-id.json": "id",
     "unknown-key.json": "meaning",
-    "wrong-schema.json": "schema"
+    "wrong-schema.json": "schema",
+    "ortho-with-field-of-view.json": "camera.fieldOfView",
+    "ortho-without-scale.json": "camera.viewToWorldScale",
+    "perspective-with-scale.json": "camera.viewToWorldScale",
+    "zoom-past-forty.json": "points[0].zoom",
+    "fisheye-person-fov-without-frame-fov.json": "camera.frameFieldOfView",
+    "fisheye-path-without-from.json": "camera.from",
+    "fisheye-without-focal.json": "camera.projection.focalPx",
+    "equirect-with-focal.json": "camera.projection.focalPx",
+    "place-without-hit.json": "places[0].hit",
+    "pixel-convention-centre.json": "pixelConvention",
+    "screen-to-picture-one-row.json": "points[0].screenToPicture"
   },
   "reader": {
     "pixel-beyond-the-picture.json": "points[0].px[0]",

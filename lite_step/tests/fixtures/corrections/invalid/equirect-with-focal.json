@@ -1,0 +1,84 @@
+{
+  "schema": "correction/1",
+  "id": "20261216T102000Z-video-0412",
+  "at": "2026-12-16T10:20:00Z",
+  "by": "person",
+  "model": {
+    "commit": "3d215397a1c0e4b8f6d2a9c5e7b1034f8d6a2c9e",
+    "dirty": false
+  },
+  "source": {
+    "kind": "view",
+    "presentation": "l6-review",
+    "slide": 8
+  },
+  "frame": {
+    "layer": "video",
+    "frame": "video-0412",
+    "imageW": 2000,
+    "imageH": 2000
+  },
+  "camera": {
+    "kind": "perspective",
+    "viewPoint": [
+      12.4,
+      -8.2,
+      1.6
+    ],
+    "direction": [
+      -0.62,
+      0.74,
+      0.26
+    ],
+    "upVector": [
+      0,
+      0,
+      1
+    ],
+    "fieldOfView": 90.0,
+    "imageW": 2000,
+    "imageH": 2000,
+    "projection": {
+      "model": "equirectangular",
+      "focalPx": 300.0
+    },
+    "from": {
+      "round": 3,
+      "solveVersion": 2,
+      "candidate": "path:4f2a9c"
+    },
+    "fieldOfViewFrom": "person",
+    "frameFieldOfView": 120.0,
+    "pathFocalPx": 612.5
+  },
+  "imageOpacity": 0.55,
+  "points": [
+    {
+      "px": [
+        412.5,
+        96.0
+      ],
+      "hit": {
+        "globalId": "2O2Fr$t4X7Zf8NOew3FLOH",
+        "name": "roof:shell",
+        "pointMm": [
+          4210.0,
+          -1180.5,
+          9120.25
+        ]
+      },
+      "zoom": 12.5
+    },
+    {
+      "px": [
+        1011.0,
+        88.25
+      ],
+      "hit": null,
+      "zoom": 12.5
+    }
+  ],
+  "comment": "the top outline needs to be raised",
+  "status": "new",
+  "pixelConvention": "corner"
+}
