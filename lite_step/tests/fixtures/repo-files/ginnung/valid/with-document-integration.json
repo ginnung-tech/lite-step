@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "projectId": "P0004",
+  "repository": {
+    "skill": "ginnung-aec",
+    "version": "1.0.0"
+  },
+  "integrations": [
+    {
+      "id": "thatopen-1",
+      "kind": "thatopen",
+      "branch": "main"
+    }
+  ]
+}
