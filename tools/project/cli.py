@@ -34,16 +34,20 @@ SECRET_ENV = "GINNUNG_GIT_SECRET"
 ATTRIBUTES = "project/** -text"
 
 
-# ginnung.json, as contract repo-files 1.8 ``ginnung.schema.json`` states it (from git-workspace's ``ginnungManifest``).
+# ginnung.json, as contract repo-files 1.12 ``ginnung.schema.json`` states it (from git-workspace's ``ginnungManifest``).
 # Checked here by hand, as ``survey layer|scene`` check theirs: the schema would only add a jsonschema dependency.
 # The contract's fixtures are vendored in lite_step/tests/fixtures/repo-files/ginnung and must be refused at their paths.
-_DESCRIPTOR_KEYS = {"schemaVersion", "projectId", "name", "ifcSchema", "bcf", "files", "git", "resolver", "upstream"}
+_DESCRIPTOR_KEYS = {"schemaVersion", "projectId", "name", "ifcSchema", "bcf", "files", "git", "resolver", "upstream", "repository", "integrations"}
 _DESCRIPTOR_ID = re.compile(r"^P[0-9]{4,6}$")
 _IFC_SCHEMAS = ("IFC4X3_ADD2", "IFC4X3", "IFC4", "IFC2X3")
 _BCF_URL = re.compile(r"^(?:https://[^?#@]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?(?:/[^?#@]*)?)/bcf/2\.1$")
 _FILES_ORIGIN = re.compile(r"^https://[^/?#@]+$")
 _SHA1 = re.compile(r"^[0-9a-f]{40}$")
 _TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?$")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+_BRANCH = re.compile(r"^(?!.*\.\.)(?!.*//)(?:[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._/-]{0,198}[A-Za-z0-9_-])$")
+_INTEGRATION_KINDS = ("thatopen",)
 
 
 def _str(v: object) -> bool:
@@ -113,6 +117,27 @@ def descriptor_problems(doc: object) -> list[tuple[str, str]]:
         mv = up.get("litestepMetaVersion")
         if "litestepMetaVersion" in up and not (isinstance(mv, int) and not isinstance(mv, bool) and mv >= 1):
             out.append(("upstream.litestepMetaVersion", "must be a whole number of at least 1"))
+    # repo-files 1.12 (git-workspace, P16): the repository skill and the connected document systems. No secrets.
+    rep = doc.get("repository")
+    if "repository" in doc and _object(rep, "repository", ("skill", "version"), {"skill", "version"}, out):
+        if "skill" in rep and not (_str(rep["skill"]) and _SLUG.fullmatch(rep["skill"])):
+            out.append(("repository.skill", "must be a lower-case id such as ginnung-aec"))
+        if "version" in rep and not (_str(rep["version"]) and _SEMVER.fullmatch(rep["version"])):
+            out.append(("repository.version", "must be a version such as 1.0.0"))
+    if "integrations" in doc:
+        ints = doc["integrations"]
+        if not isinstance(ints, list) or len(ints) > 8:
+            out.append(("integrations", "must be a list of at most 8"))
+        else:
+            for i, it in enumerate(ints):
+                p = f"integrations[{i}]"
+                if _object(it, p, ("id", "kind", "branch"), {"id", "kind", "branch"}, out):
+                    if "id" in it and not (_str(it["id"]) and _SLUG.fullmatch(it["id"])):
+                        out.append((f"{p}.id", "must be a lower-case id"))
+                    if "kind" in it and it["kind"] not in _INTEGRATION_KINDS:
+                        out.append((f"{p}.kind", f"must be one of {', '.join(_INTEGRATION_KINDS)}"))
+                    if "branch" in it and not (_str(it["branch"]) and _BRANCH.fullmatch(it["branch"])):
+                        out.append((f"{p}.branch", "must be a branch name"))
     return out
 
 
