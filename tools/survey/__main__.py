@@ -11,7 +11,7 @@ python -m tools.survey plan begin --workdir DIR --request R [--model output.ifc]
 python -m tools.survey parity --workdir DIR --model M.ifc [--cameras CAMS.json] [--size 640x400] [--datum SRC --godot BIN] [--out R.json]
 python -m tools.survey edges --image P [--out DIR] [--predict OUTLINE.json] [--band PX]   (false colours, edge maps, an outline searched)
 python -m tools.survey outline --ifc M.ifc --camera CAM.json --photo P --refs A,B --out DIR   (the model's own outline against a photo)
-python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/SKILL.md carries them)
+python -m tools.survey plan fields   (the plan's fields and allowed values, as agents/heimdal/references/fields.md carries them)
 python -m tools.survey person --photo P --drawing P-outline.png --out DIR   (a person's drawn outline, read back as lines)
 python -m tools.survey trace --image P --trace T.json --out DIR   (a traced outline snapped to the photo's edge, per kind)
 python -m tools.survey seed --cameras C.json --snapped DIR --order a,b,c --out seed.json   (visual hull -> a tube)

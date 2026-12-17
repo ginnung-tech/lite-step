@@ -82,8 +82,7 @@ Then do three things with the result:
 Finally, write up how it went.
 
 This is a test of the tools, the skills and their documentation as much as of the model. **How** to do each
-step is the repository's job, not this brief's. Follow the skills and the docs (start at `AGENTS.md`,
-`agents/heimdal/SKILL.md`, `tools/README.md` and `tools/factortest/README.md`). Where they are missing, wrong or
+step is the repository's job, not this brief's. Follow the skills and the docs (start at `AGENTS.md` and follow the evidence handoff route). Where they are missing, wrong or
 misleading, that is a finding. Write it down; don't just work around it.
 
 ## What you are given
