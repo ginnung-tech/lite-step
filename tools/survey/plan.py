@@ -133,7 +133,7 @@ def append_iteration(workdir: Path, plan: Plan, at: str, model_sha256: str | Non
 # -- one plan on its own (the schema's rules) ---------------------------------------------------------------
 #
 # The allowed values live in the tuples at the top of this file and nowhere else: the checker's messages, the
-# field list Heimdal is given (``field_rules``, embedded verbatim in agents/heimdal/SKILL.md) and the
+# field list Heimdal is given (``field_rules``, embedded verbatim in agents/heimdal/references/fields.md) and the
 # normalisation below all read them. 2026-11-27 and 2026-12-01: a plan carried units outside the set and open
 # entries without a kind, the repair run was told only "needs kind and text", and fixed none of them.
 
@@ -156,7 +156,7 @@ def _one_of(values: tuple[str, ...]) -> str:
 
 def field_rules() -> list[str]:
     """The fields of plan.json and their allowed values, as Heimdal is told them. Generated from the same tuples the
-    checker refuses on; agents/heimdal/SKILL.md carries this text verbatim (a test holds them equal)."""
+    checker refuses on; agents/heimdal/references/fields.md carries this text verbatim (a test holds them equal)."""
     return [
         f'- `version` is "{PLAN_VERSION}"; `purpose` is one of {_one_of(PURPOSES)}.',
         "- `items[]`: `id` (lowercase letters, digits, - or _), `name` (3 to 120 characters), `value`, `source` "

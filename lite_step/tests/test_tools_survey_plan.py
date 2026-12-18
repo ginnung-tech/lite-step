@@ -323,7 +323,7 @@ def test_check_without_begin_says_how_to_start(tmp_path, capsys):
 # never what it had written, and fixed none of them. The skill never named an open entry's `kind` and `text`.
 # The plan itself was not kept; this is its shape rebuilt from the four problems the round failed with.
 
-SKILL = Path(__file__).resolve().parents[2] / "agents" / "heimdal" / "SKILL.md"
+SKILL = Path(__file__).resolve().parents[2] / "agents" / "heimdal" / "references" / "fields.md"
 
 
 def _plan_2026_12_01() -> dict:
@@ -347,7 +347,7 @@ def test_the_skill_carries_the_checkers_field_list_verbatim():
     text = SKILL.read_text(encoding="utf-8")
     begin = text.index("<!-- plan-fields:begin")
     body = text[text.index("\n", begin) + 1:text.index("<!-- plan-fields:end -->")].rstrip("\n").split("\n")
-    assert body == sp.field_rules(), "regenerate the block in agents/heimdal/SKILL.md: python -m tools.survey plan fields"
+    assert body == sp.field_rules(), "regenerate the block in agents/heimdal/references/fields.md: python -m tools.survey plan fields"
 
 
 def test_the_field_list_names_every_allowed_value():
@@ -812,7 +812,7 @@ def test_988_a_text_entry_named_request_is_the_request_itself(tmp_path):
 
 def test_heimdal_may_call_a_pressure_test_and_is_told_when_not_to():
     """Decided 2026-12-02: the pressure test runs on command or by Heimdal's judgement, never by itself."""
-    text = SKILL.read_text(encoding="utf-8")
+    text = SKILL.with_name("round.md").read_text(encoding="utf-8")
     assert "A pressure test is yours to call, by judgement" in text
     assert "Then pressure-test the model and report every hole." in text, "the words Gróa's instructions send to the solver"
     assert "never run by itself" in text
