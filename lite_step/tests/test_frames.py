@@ -426,3 +426,28 @@ def test_opening_axes_rejects_a_non_vertical_contour():
     assert opening_axes(body) is None
 
 
+
+
+@pytest.mark.parametrize("occupied_first", [False, True])
+def test_baked_anchor_in_occupied_bounds_only(monkeypatch, occupied_first):
+    from lite_step.compiler import frames
+
+    wall = _wall("host", 0, 0, 20, 2)
+    child = Box(start=Point(x=-5, y=0, z=0), end=Point(x=1, y=1, z=1))
+    wall.add(child)
+    child._anchor_resolved = True
+    expected = element_aabb(wall)
+    monkeypatch.setattr(frames, "_BASIS_MEMO", {})
+    if occupied_first:
+        assert element_aabb(wall) == expected
+    assert frames.frame_basis_aabb(wall)[0][0] == 0
+    assert element_aabb(wall) == expected
+    assert expected[0][0] == -5
+
+
+def test_bounds_accept_a_single_pass_of_points():
+    from lite_step.compiler.frames import _aabb_of
+
+    assert _aabb_of(iter(())) is None
+    points = [Point(x=1, y=-2, z=0), Point(x=-3, y=4, z=5)]
+    assert _aabb_of(iter(points)) == ((-3, -2, 0), (1, 4, 5))
