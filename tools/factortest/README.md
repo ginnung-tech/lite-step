@@ -390,11 +390,17 @@ as a list, `c` for `centre`, a covariance of another order or side, and a family
   only, no camera in it (boxes: each part one true block, corners one to one; spheres: 3 centres or more; the tube:
   its centreline, end to end). `scale` (truth metres per unit of the run), `rmsM`, `rmsOverSize` (over the true shape's largest
   extent: the same whatever the run's unit), and the cameras' errors after that fit. A right building with wrong
-  cameras is still a right building here.
+  cameras is still a right building here. For a partial box match each missing or extra box adds eight errors
+  of one true scene span to the RMS and maximum. `points` includes `penaltyPoints`. `matchedRmsM` and
+  `matchedMaxM` preserve the measured residuals. The penalty is a scoring convention and never enters the
+  similarity solve or NEES. Re-score incomplete historical runs before comparing them.
 - **The scale** (`scaleVerdict`): what the handoff held (the truth's `spec`: a tape, the figure, or neither), what
   the result's `scale.reference` says, whether they agree (`flag` says how they do not), and the run's unit against
   the metre. A result with reference `none` claims no metres: its unit is a fact, and no scale error is counted
-  for it, here or in a suite's summary and ratchet.
+  for it, here or in a suite's summary and ratchet. Use `score --without-tape` for a handoff whose tape was
+  removed manually. `agent-suite --without-tape` removes it before writing evidence and brief, records the
+  intervention, scores consistently and keeps its comparison history under `runs/agent/without-tape/`.
+  The original truth, noise and figure stay intact. The scorer never trusts the agent to declare the intervention.
 - **Spheres** (`<sphere>.centre`, `<sphere>.radius`): the centre after the alignment; radius, crown and share above
   the ground in the run's metres, from its z = 0; the distance between every two centres.
 - **The tube** (`<tube>.centreline`, `<tube>.radius`): each centreline point across the true line (along it is no

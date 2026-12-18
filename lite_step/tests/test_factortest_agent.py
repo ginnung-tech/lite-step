@@ -639,6 +639,7 @@ def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_
     seen = {}
 
     def write_handoff(spec_, cams, seed, photos, out):
+        seen["spec"] = spec_
         seen["photos"] = photos
         return {"photos": list(photos)}, []
     from tools.factortest import cli as CLI
@@ -652,7 +653,11 @@ def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_
     (truth / "noise.json").write_text(json.dumps({"tier": "T1"}), encoding="utf-8")
     import shutil
     shutil.rmtree(work)
-    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T1"
+    spec["tape"] = {"what": "the withheld tape"}
+    (truth / "scene.json").write_text(json.dumps({"spec": spec, "seed": 5}), encoding="utf-8")
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth, without_tape=True)["noise"] == "T1"
+    assert "tape" not in seen["spec"]
+    assert "tape" in json.loads((truth / "scene.json").read_text())["spec"]
     got = Path(seen["photos"]["C1-s5-00.png"])
     assert got.suffix == ".jpg" and truth not in got.parents and work not in got.parents
     assert np.abs(cv2.imread(str(got)).astype(int) - 128).max() > 0, "T1 adds sensor noise"

@@ -123,7 +123,7 @@ class HeavySlot:
 # ── the blind copy ───────────────────────────────────────────────────────────
 
 
-def prepare(work: Path, *, ref: str, level: str, truth_set: Path) -> dict:
+def prepare(work: Path, *, ref: str, level: str, truth_set: Path, without_tape: bool = False) -> dict:
     """The blind copy at ``ref`` in ``work``, with ``handoff/<level>/`` (from the kept truth set: the renders as
     the photos, the evidence as ``cli.py handoff`` writes it) and ``BRIEF.md``; both uncommitted."""
     from tools.factortest import cli as CLI
@@ -145,6 +145,9 @@ def prepare(work: Path, *, ref: str, level: str, truth_set: Path) -> dict:
         made = N.apply(tier, spec, truth_set / "renders", [c["image"] for c in cams], seed,
                        Path(tempfile.mkdtemp(prefix=f"noise-{tier}-")))
         photos = {k: Path(v) for k, v in made.items()}
+    if without_tape:
+        if not spec.pop("tape", None):
+            raise ValueError("cannot withhold a tape absent from the source scene")
     ev, said = CLI.write_handoff(spec, cams, seed, photos, handoff)
     (work / "BRIEF.md").write_text(BRIEF.brief(level, ev), encoding="utf-8", newline="\n")
     with open(work / ".git" / "info" / "exclude", "a", encoding="utf-8") as f:
@@ -449,7 +452,7 @@ def find_ifc(work: Path, level: str) -> Path | None:
     return max(pref, key=lambda p: p.stat().st_mtime) if pref else None
 
 
-def score_run(rd: Path, level: str, truth_set: Path) -> dict:
+def score_run(rd: Path, level: str, truth_set: Path, *, without_tape: bool = False) -> dict:
     from tools.factortest import score as SC
     work = rd / "work"
     result = work / "handoff" / level / "result.json"
@@ -462,7 +465,7 @@ def score_run(rd: Path, level: str, truth_set: Path) -> dict:
         return out
     ifc = find_ifc(work, level)
     try:
-        s = SC.score(truth_set, result, ifc)
+        s = SC.score(truth_set, result, ifc, without_tape=without_tape)
     except SC.ResultError as e:
         out.update(scored=False, why=f"refused by the scorer: {e}")
         return out
@@ -527,7 +530,8 @@ def execute(run: dict, *, suite_dir: Path, ref: str, image: str, models: dict, t
                  "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     truth_set = truth_root / run["truthSet"]
     try:
-        rec["prepared"] = prepare(work, ref=ref, level=run["level"], truth_set=truth_set)
+        rec["prepared"] = prepare(work, ref=ref, level=run["level"], truth_set=truth_set,
+                                  without_tape=run.get("withoutTape", False))
         with HeavySlot(f"agent-harness: {run['id']}", 2):
             rec.update(run_containers(rd, work, image=image, model=models[run["model"]], level=run["level"],
                                       budget_usd=run["budgetUsd"], minutes=run["minutes"], gl=gl))
@@ -542,8 +546,8 @@ def execute(run: dict, *, suite_dir: Path, ref: str, image: str, models: dict, t
     rec.update(run_lines(rd))
     rec["process"] = tools_used(read_jsonl(rd / "transcript.jsonl"))
     rec["timings"] = timings(rd, rec)
-    rec["score"] = score_run(rd, run["level"], truth_set) if (rd / "work").is_dir() else {"scored": False,
-                                                                                         "why": "no blind copy"}
+    rec["score"] = (score_run(rd, run["level"], truth_set, without_tape=run.get("withoutTape", False))
+                    if (rd / "work").is_dir() else {"scored": False, "why": "no blind copy"})
     (rd / "run.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     log(f"{run['id']}: {rec['stopReason']}, {rec.get('wallS', 0) / 60:.1f} min, {rec['costUsd']:.4f} USD, "
         f"scored {rec['score'].get('scored')}" + (f" (honesty {rec['score']['honestyRms']:.2f})"

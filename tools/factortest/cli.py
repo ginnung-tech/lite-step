@@ -370,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     rv = sub.add_parser("review", help="the rubber-ducky review of one run")
     rv.add_argument("run_dir", type=Path)
     so = sub.add_parser("score", help="a run's result (factortest-result 1.0) against the truth, any level")
+    so.add_argument("--without-tape", action="store_true", help="withhold the tape from the handoff and score")
     so.add_argument("--truth", type=Path, required=True, help="the render set (scene.json, cameras.json)")
     so.add_argument("--result", type=Path, required=True, help="the run's result.json")
     so.add_argument("--ifc", type=Path, help="the run's resulting model: the tube's surface both ways")
@@ -377,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
     so.add_argument("--out", type=Path, help="write the score here (JSON)")
     ag = sub.add_parser("agent-suite", help="weak models on blind seeds, each in its own container (README \"Agent runs\")")
     ag.add_argument("--level", required=True, help="L1, L3, L4 or L5")
+    ag.add_argument("--without-tape", action="store_true", help="withhold the tape from the handoff and score")
     ag.add_argument("--seeds", required=True, help="blind seeds (3 and up), e.g. 4 or 3-7; each needs a kept truth set")
     ag.add_argument("--models", required=True, help="comma list of agent/models.json ids")
     ag.add_argument("--runs", type=int, default=1, help="runs per model and seed")
@@ -407,7 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         AS.run_suite(level=ap_args.level, seeds=_seeds(ap_args.seeds, []), models=_list(ap_args.models, []),
                      runs=ap_args.runs, ref=ap_args.ref, image=ap_args.image, suite_budget=ap_args.budget,
                      run_budget=ap_args.run_budget, run_minutes=ap_args.run_minutes,
-                     truth_root=truth_root(ap_args.truth_root), compare=ap_args.compare, gl=ap_args.gl)
+                     truth_root=truth_root(ap_args.truth_root), compare=ap_args.compare, gl=ap_args.gl,
+                     without_tape=ap_args.without_tape)
         return 0
     if ap_args.cmd == "agent-check":
         from tools.factortest.agent import check as AC
@@ -421,7 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     if ap_args.cmd == "score":
         from tools.factortest import score as SC
         try:
-            r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc, traces=ap_args.traces)
+            r = SC.score(ap_args.truth, ap_args.result, ap_args.ifc, traces=ap_args.traces,
+                         without_tape=ap_args.without_tape)
         except SC.ResultError as e:
             print(f"refused: {e}", file=sys.stderr)
             return 2
