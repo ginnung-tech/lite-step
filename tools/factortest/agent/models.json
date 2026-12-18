@@ -114,31 +114,6 @@
    }
   },
   {
-   "id": "meta/muse-spark-1.3-contributor",
-   "weights": "closed",
-   "name": "Meta: Muse Spark 1.3 (contributor)",
-   "input": [
-    "text",
-    "image",
-    "video",
-    "file"
-   ],
-   "tools": true,
-   "priceUsdPerToken": {
-    "prompt": 1e-07,
-    "completion": 2e-07
-   },
-   "contextTokens": 1048576,
-   "maxOutputTokens": 943718,
-   "note": "closed weights; the contributor tier shares prompts with the provider, 12.5x/21x cheaper than meta/muse-spark-1.3. Read from the models endpoint 2026-12-14.",
-   "check": {
-    "on": "2026-12-14",
-    "pass": true,
-    "answer": "COLOUR=red DIGIT=7",
-    "costUsd": 0.00036
-   }
-  },
-  {
    "id": "deepseek/deepseek-v4.1-flash-1214",
    "huggingFace": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
    "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
@@ -185,6 +160,32 @@
     "costUsd": 6.7e-05
    },
    "droppedBecause": "twice it answered that it cannot see pictures and never called the read tool (agent-check, 2026-12-13), though OpenRouter lists image input"
+  },
+  {
+   "id": "meta/muse-spark-1.3-contributor",
+   "weights": "closed",
+   "name": "Meta: Muse Spark 1.3 (contributor)",
+   "input": [
+    "text",
+    "image",
+    "video",
+    "file"
+   ],
+   "tools": true,
+   "priceUsdPerToken": {
+    "prompt": 1e-07,
+    "completion": 2e-07
+   },
+   "contextTokens": 1048576,
+   "maxOutputTokens": 943718,
+   "note": "closed weights; the contributor tier shares prompts with the provider, 12.5x/21x cheaper than meta/muse-spark-1.3. Read from the models endpoint 2026-12-14.",
+   "check": {
+    "on": "2026-12-14",
+    "pass": true,
+    "answer": "COLOUR=red DIGIT=7",
+    "costUsd": 0.00036
+   },
+   "droppedBecause": "retired upstream: Meta ended the contributor tier on 2026-12-16; OpenRouter no longer lists the id and answers 400 \"not a valid model ID\" (Gróa E6 on staging, 2026-12-18). The standard meta/muse-spark-1.3 is 12.5x/21x the price."
   }
  ]
 }
