@@ -635,6 +635,15 @@ tools/factortest/agent/image/build.sh --datum <Datum source clone> --commit <the
     --godot <Godot_v4.7.2-stable_linux.x86_64> --templates <Godot_v4.7.2-stable_export_templates.tpz> --tag ah-run:latest
 ```
 
+The build stamps the image with `harness.digest` (`agent/harness_digest.py`: the gate, the entry script, the result
+check and the rest of what goes in the image). `agent-suite` and `agent-check` refuse an image whose digest is not
+this checkout's: on 2026-12-18 a no-tape L1 ran on a two-day-old image whose result check did not yet take "no
+scale", and the agent wrote a made-up scale as a figure to pass it. A change to any of those files means a rebuild.
+
+A model may run at a reasoning level: `"reasoningEffort": "medium"` in `models.json` (OpenRouter's `reasoning.effort`:
+minimal, low, medium or high). The gate sets it on every chat request of the run, as it sets the model; pi declares
+no reasoning model, so nothing of pi's own decides it. Without it the provider's default applies.
+
 From Windows, the harness runs Docker through `wsl.exe -d Ubuntu` (`AH_WSL_DISTRO`) and maps `C:\` to `/mnt/c`.
 
 ## Files

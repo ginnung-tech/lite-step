@@ -32,6 +32,10 @@ class PlanError(ValueError):
 # ── models ───────────────────────────────────────────────────────────────────
 
 
+#: OpenRouter's ``reasoning.effort`` values a model may be run at (models.json ``reasoningEffort``)
+REASONING_EFFORTS = ("minimal", "low", "medium", "high")
+
+
 def validate_models(doc: object) -> list[str]:
     """Every reason ``models.json`` does not hold; empty when it does. Each model is small, takes pictures and calls
     tools, and states its price per token; it has open weights (a Hugging Face id) or says ``"weights": "closed"``,
@@ -67,6 +71,9 @@ def validate_models(doc: object) -> list[str]:
         if not isinstance(p, dict) or not all(isinstance(p.get(k), (int, float)) and not isinstance(p.get(k), bool)
                                               and 0 < p[k] < 1e-4 for k in ("prompt", "completion")):
             errs.append(f"{w}.priceUsdPerToken: prompt and completion, USD per token, above 0 and below 1e-4")
+        if "reasoningEffort" in m and m["reasoningEffort"] not in REASONING_EFFORTS:
+            errs.append(f"{w}.reasoningEffort: one of {', '.join(REASONING_EFFORTS)} (OpenRouter's reasoning.effort; "
+                        f"absent: the provider's default), got {m['reasoningEffort']!r}")
         for k in ("contextTokens", "maxOutputTokens"):
             if not isinstance(m.get(k), int) or isinstance(m.get(k), bool) or m[k] <= 0:
                 errs.append(f"{w}.{k}: a positive integer")

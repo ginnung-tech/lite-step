@@ -4,8 +4,8 @@
 
 Each model gets the run's whole path (the internal network, the gate, pi), a folder holding one picture (a filled
 square of one colour with a digit on it) and one instruction: open the picture with the read tool, then say the
-colour and the digit. It passes when pi called ``read`` on the picture and the answer names both. 0.05 USD and four
-minutes per model. Writes ``runs/agent/checks/<time>/`` with each model's folder and ``checks.json``.
+colour and the digit. It passes when pi called ``read`` on the picture and the answer names both. 0.05 USD (more for a
+model whose answers are dear: ``check_budget``) and four minutes per model. Writes ``runs/agent/checks/<time>/`` with each model's folder and ``checks.json``.
 """
 from __future__ import annotations
 
@@ -66,8 +66,18 @@ def verdict(events: list[dict], colour: str, digit: int) -> dict:
             "answer": text.strip()[-300:]}
 
 
+def check_budget(model: dict) -> float:
+    """What one model's check may spend: 0.05 USD, or room for three answers at the model's longest answer when
+    that is more. The gate sets aside a request's longest possible answer before sending it, so a model whose
+    output is dear was refused before its first call at a flat 0.05 (2026-12-18: Gemini Helium, $7.50 per 1M
+    out, 0.25 USD held per request)."""
+    hold = min(int(model["maxOutputTokens"]), 32768) * model["priceUsdPerToken"]["completion"]
+    return round(max(0.05, 3 * hold), 4)
+
+
 def check(models: list[str], *, image: str, out_root: Path, gl: str = "d3d12", log=print) -> dict:
     known = P.load_models()
+    RUN.check_image(image)
     root = out_root / "checks" / time.strftime("%Y%m%dT%H%M%S")
     root.mkdir(parents=True)
     results = {}
@@ -76,15 +86,16 @@ def check(models: list[str], *, image: str, out_root: Path, gl: str = "d3d12", l
         rd = root / re.sub(r"[^A-Za-z0-9.-]+", "-", m)
         (rd / "work").mkdir(parents=True)
         picture(rd / "work" / "check.png", colour, digit)
-        rec: dict = {"model": m, "colour": colour, "digit": digit}
+        budget = check_budget(known[m])
+        rec: dict = {"model": m, "colour": colour, "digit": digit, "budgetUsd": budget}
         try:
-            rec.update(RUN.run_containers(rd, rd / "work", image=image, model=known[m], level="check", budget_usd=0.05,
+            rec.update(RUN.run_containers(rd, rd / "work", image=image, model=known[m], level="check", budget_usd=budget,
                                           minutes=4, gl=gl, prompt=PROMPT))
         except Exception as e:  # noqa: BLE001 - a model that cannot be run fails its check, with why
             rec["error"] = f"{type(e).__name__}: {e}"
         events = RUN.read_jsonl(rd / "transcript.jsonl")
         rec.update(verdict(events, colour, digit))
-        rec["cost"] = RUN.cost(rd, 0.05)
+        rec["cost"] = RUN.cost(rd, budget)
         rec.update(RUN.run_lines(rd))
         errors = [ev for ev in events if ev.get("type") in ("error",) or (ev.get("message") or {}).get("errorMessage")]
         if errors:
