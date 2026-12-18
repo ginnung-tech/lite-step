@@ -465,9 +465,9 @@ def build_log_mesh(
                 material=material)
 
 
-def raytrace_log_z_surfaces(
-    log: dict, flip: bool, rot: float, z0: float, s: float, x: float, y: float
-) -> tuple[float, float]:
+def log_section(
+    log: dict, flip: bool, rot: float, z0: float, s: float, x: float
+) -> list[tuple[float, float]]:
     u = (x + log["length"] / 2.0) / log["length"]
     u_log = (1.0 - u) if flip else u
 
@@ -476,13 +476,14 @@ def raytrace_log_z_surfaces(
     yc = raw_dy * cos_rot - raw_dz * sin_rot
     zc = raw_dy * sin_rot + raw_dz * cos_rot + z0 + s * x
 
-    theta_vals = np.linspace(0, 2 * math.pi, 180, endpoint=False)
-    pts = [
-        (yc + log_raw_radius(log, u_log, th - rot) * math.cos(th),
-         zc + log_raw_radius(log, u_log, th - rot) * math.sin(th))
-        for th in theta_vals
-    ]
+    pts = []
+    for th in np.linspace(0, 2 * math.pi, 180, endpoint=False):
+        radius = log_raw_radius(log, u_log, th - rot)
+        pts.append((yc + radius * math.cos(th), zc + radius * math.sin(th)))
+    return pts
 
+
+def raytrace_log_z_surfaces(pts: list[tuple[float, float]], y: float) -> tuple[float, float]:
     z_hits = []
     num_pts = len(pts)
     for i in range(num_pts):
@@ -512,14 +513,11 @@ def build_moss_meshes(
     EMBED_MM = 3.0
 
     moss_meshes = []
+    # The upper surface of this tier is the lower boundary of the next
+    # joint. Keep just the front/back hits for one row of stations.
+    lower = [(foundation_top, foundation_top)] * len(x_vals)
     for cav_idx in range(len(logs)):
         name = f"moss_{prefix}_foundation_joint" if cav_idx == 0 else f"moss_{prefix}_cavity_tier_{cav_idx}_to_{cav_idx + 1}"
-
-        if cav_idx > 0:
-            low_log = logs[best_perm[cav_idx - 1]]
-            low_flip = best_flips[cav_idx - 1]
-            low_rot = best_rots[cav_idx - 1]
-            low_z0, low_s = best_placements[cav_idx - 1]
 
         high_log = logs[best_perm[cav_idx]]
         high_flip = best_flips[cav_idx]
@@ -529,15 +527,12 @@ def build_moss_meshes(
         verts: list[Point] = []
         faces: list[tuple[int, int, int]] = []
 
-        for x in x_vals:
-            if cav_idx == 0:
-                z_low_f = z_low_b = foundation_top
-            else:
-                z_low_f, _ = raytrace_log_z_surfaces(low_log, low_flip, low_rot, low_z0, low_s, x, y_front)
-                z_low_b, _ = raytrace_log_z_surfaces(low_log, low_flip, low_rot, low_z0, low_s, x, y_back)
-
-            _, z_high_f = raytrace_log_z_surfaces(high_log, high_flip, high_rot, high_z0, high_s, x, y_front)
-            _, z_high_b = raytrace_log_z_surfaces(high_log, high_flip, high_rot, high_z0, high_s, x, y_back)
+        for station, x in enumerate(x_vals):
+            pts = log_section(high_log, high_flip, high_rot, high_z0, high_s, x)
+            top_f, z_high_f = raytrace_log_z_surfaces(pts, y_front)
+            top_b, z_high_b = raytrace_log_z_surfaces(pts, y_back)
+            z_low_f, z_low_b = lower[station]
+            lower[station] = (top_f, top_b)
 
             z_lf = z_low_f - (0.0 if cav_idx == 0 else EMBED_MM)
             z_lb = z_low_b - (0.0 if cav_idx == 0 else EMBED_MM)
