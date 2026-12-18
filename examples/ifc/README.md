@@ -4,8 +4,8 @@ Each `examples/NN_*.py` compiled to IFC4X3 with `lite-step examples/NN_name.py -
 at the commit that added this folder. Recompile after changing an example; the files are not rebuilt
 by CI.
 
-Open one in the browser, without signing in, by putting the Ginnung app's address in front of its raw
-GitHub link: `<app>/ginnung/https://raw.githubusercontent.com/ginnung-tech/lite-step/main/examples/ifc/<file>`.
+Open one in the browser, without signing in, by putting the Ginnung site's address in front of its raw
+GitHub link: `<site>/https://raw.githubusercontent.com/ginnung-tech/lite-step/main/examples/ifc/<file>`.
 
 | Example | IFC |
 |---|---|
