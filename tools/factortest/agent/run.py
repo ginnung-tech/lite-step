@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:
 
 from tools.factortest import blind_copy as BC  # noqa: E402
 from tools.factortest.agent import brief as BRIEF  # noqa: E402
+from tools.factortest.agent import harness_digest as HD  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WINDOWS = os.name == "nt"
@@ -171,6 +172,8 @@ def gate_config(model: dict, budget_usd: float, *, level: str | None = None, min
     cfg = {"model": model["id"], "price": model["priceUsdPerToken"], "contextTokens": int(model["contextTokens"]),
            "budgetUsd": budget_usd, "port": GATE_PORT,
            "ledgerDir": "/gate", "policy": "/opt/harness/netpolicy.json", "timeoutS": 600}
+    if model.get("reasoningEffort"):
+        cfg["reasoningEffort"] = model["reasoningEffort"]
     if minutes and deadline_epoch:
         cfg.update({"minutes": float(minutes), "deadlineEpoch": float(deadline_epoch), "warnMinutesLeft": 10.0,
                     "resultPath": f"handoff/{level}/result.json" if level else "result.json"})
@@ -188,6 +191,23 @@ def agent_env(model: dict, level: str) -> list[str]:
     for k, v in env.items():
         out += ["-e", f"{k}={v}"]
     return out
+
+
+def image_mismatch(label: str | None, here: str) -> str | None:
+    """Why an image built from other harness files than this checkout's cannot run it; None when it can."""
+    if label == here:
+        return None
+    seen = f"harness {label}" if label else "no harness.digest label (built before 2026-12-18)"
+    return (f"the image has {seen}, this checkout's harness is {here}: rebuild it with "
+            "tools/factortest/agent/image/build.sh, or its runs use another gate, entry script or result check")
+
+
+def check_image(image: str) -> None:
+    """Refuses an image whose harness files are not this checkout's (harness_digest.py)."""
+    p = _docker("image", "inspect", image, "--format", '{{index .Config.Labels "harness.digest"}}')
+    why = image_mismatch(p.stdout.strip() or None, HD.digest())
+    if why:
+        raise SystemExit(f"{image}: {why}")
 
 
 def model_answered(ledger: Path) -> dict:

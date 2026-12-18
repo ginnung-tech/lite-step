@@ -13,6 +13,7 @@ What it does to each request from the agent:
   environment only; the agent's container never has it);
 - on a chat completion, refuses another model than the run's (403) and asks OpenRouter for the usage with its
   cost (``usage: {include: true}``; streamed, ``stream_options.include_usage``);
+- sets the model's reasoning level when models.json gives one (``reasoning: {effort}``, config ``reasoningEffort``);
 - refuses the request (402) when the dollars spent plus what this request could cost (``reserve_usd``) would pass
   the run's budget, and writes ``stop.json`` (``reason: budget``), which the harness reads to end the run;
 - tells the agent the run's clock (``clock_note``): given the config's ``deadlineEpoch``, each chat request
@@ -217,6 +218,7 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
     minutes = cfg.get("minutes")
     result_path = cfg.get("resultPath") or "result.json"
     warn_left = float(cfg.get("warnMinutesLeft", 10.0))
+    effort = cfg.get("reasoningEffort")
 
     def default_connect():
         ctx = ssl.create_default_context()
@@ -273,6 +275,10 @@ def make_handler(cfg: dict, policy: dict, ledger: Ledger, key: str, connect=None
                 if doc.get("model") != model:
                     return self._refuse(403, f"model {doc.get('model')!r} is not this run's ({model})")
                 doc["usage"] = {"include": True}
+                if effort:
+                    # the run's reasoning level is the gate's, like its model: pi declares no reasoning model
+                    # (entry.sh), so whatever it sent is replaced, and every request of the run thinks alike
+                    doc["reasoning"] = {"effort": effort}
                 note = None
                 if deadline and minutes and isinstance(doc.get("messages"), list):
                     elapsed = time.time() - (float(deadline) - float(minutes) * 60.0)

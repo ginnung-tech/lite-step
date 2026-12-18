@@ -135,6 +135,29 @@
     "answer": "COLOUR=red DIGIT=7",
     "costUsd": 0.00046
    }
+  },
+  {
+   "id": "google/gemini-helium",
+   "weights": "closed",
+   "name": "Google: Gemini Helium",
+   "input": [
+    "text",
+    "image"
+   ],
+   "tools": true,
+   "priceUsdPerToken": {
+    "prompt": 1.5e-06,
+    "completion": 7.5e-06
+   },
+   "contextTokens": 1048576,
+   "maxOutputTokens": 65536,
+   "reasoningEffort": "medium",
+   "check": {
+    "on": "2026-12-18",
+    "pass": true,
+    "answer": "COLOUR=red DIGIT=7",
+    "costUsd": 0.008922
+   }
   }
  ],
  "dropped": [

@@ -77,6 +77,10 @@ cp "$REPO/requirements.txt" "$CTX/requirements.txt"
 grep -v '^-r ' "$REPO/tools/factorgraph/requirements.txt" > "$CTX/factorgraph-requirements.txt"
 cp "$HERE/Dockerfile" "$HERE/override.cfg" "$HERE/shim.py" "$HERE/godot-wrapper.sh" "$HERE/entry.sh" "$HERE/datum_check.py" "$HERE/check_result.py" "$CTX/"
 cp "$HERE/../gate.py" "$HERE/../netpolicy.json" "$CTX/"
-docker build -t "$TAG" --label "datum.commit=$FULL" --label "lite-step.commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)" "$CTX"
+# harness.digest: what a suite checks before it runs on this image (harness_digest.py, run.check_image). The commit
+# is read with safe.directory set: WSL's git refuses a Windows checkout under /mnt/c, which read as "unknown".
+docker build -t "$TAG" --label "datum.commit=$FULL" \
+  --label "lite-step.commit=$(git -c safe.directory='*' -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)" \
+  --label "harness.digest=$(python3 "$HERE/../harness_digest.py")" "$CTX"
 rm -rf "$CTX"
 echo "built $TAG (Datum $FULL)"

@@ -204,6 +204,7 @@ def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref
         if compare_to.get("level") != level:
             raise SystemExit(f"--compare: {compare} is {compare_to.get('level')}, this suite is {level}")
     known = P.load_models()
+    RUN.check_image(image)
     bad = [m for m in models if m not in known]
     if bad:
         raise SystemExit(f"not in agent/models.json: {bad}")

@@ -320,6 +320,73 @@ def test_gate_config_carries_the_clock_for_a_level_run_only():
     assert cfg["resultPath"] == "handoff/L1/result.json" and cfg["minutes"] == 45 and cfg["warnMinutesLeft"] == 10
 
 
+def test_gate_sets_the_models_reasoning_level_on_every_request(tmp_path):
+    """A run at reasoningEffort medium thinks at medium on every call, whatever pi sent; a model without one is
+    sent as pi sent it (the provider's default)."""
+    up = _serve(_Upstream)
+    pol = G.load_policy()
+    base = {"model": "google/gemini-helium", "price": {"prompt": 1e-8, "completion": 1e-8}}
+    gates = [_serve(G.make_handler(c, pol, G.Ledger(tmp_path / str(i), 1.0), "k",
+                                   connect=lambda: http.client.HTTPConnection("127.0.0.1", up.server_port)))
+             for i, c in enumerate((base, {**base, "reasoningEffort": "medium"}))]
+    try:
+        sent = []
+        for g in gates:
+            c = http.client.HTTPConnection("127.0.0.1", g.server_port, timeout=10)
+            c.request("POST", "/api/v1/chat/completions", headers={"Content-Type": "application/json"},
+                      body=json.dumps({"model": "google/gemini-helium", "messages": [],
+                                       "reasoning": {"effort": "high"}}))
+            r = c.getresponse()
+            assert r.status == 200
+            r.read()
+            sent.append(_Upstream.seen[-1]["body"])
+        assert sent[0]["reasoning"] == {"effort": "high"}        # no level of the run's: left as sent
+        assert sent[1]["reasoning"] == {"effort": "medium"}      # the run's level replaces pi's
+    finally:
+        for g in gates:
+            g.shutdown()
+        up.shutdown()
+
+
+def test_gate_config_carries_a_models_reasoning_level():
+    from tools.factortest.agent import run as R
+    m = {"id": "g/h", "priceUsdPerToken": {"prompt": 1e-7, "completion": 1e-7}, "contextTokens": 1000}
+    assert "reasoningEffort" not in R.gate_config(m, 1.0)
+    assert R.gate_config({**m, "reasoningEffort": "medium"}, 1.0)["reasoningEffort"] == "medium"
+
+
+def test_models_json_refuses_a_reasoning_level_openrouter_does_not_have():
+    doc = json.loads(P.MODELS.read_text(encoding="utf-8"))
+    m = doc["models"][0]
+    assert not P.validate_models({"models": [{**m, "reasoningEffort": "medium"}]})
+    for bad in ("Medium", "max", "", None, 2):
+        assert P.validate_models({"models": [{**m, "reasoningEffort": bad}]}), bad
+
+
+# ── the image: built from this checkout's harness ────────────────────────────
+
+
+def test_an_image_from_other_harness_files_is_refused():
+    from tools.factortest.agent import run as R
+    assert R.image_mismatch("abc", "abc") is None
+    why = R.image_mismatch("old", "new")
+    assert "harness old" in why and "build.sh" in why
+    assert "no harness.digest label" in R.image_mismatch(None, "new")   # built before the label existed
+
+
+def test_harness_digest_follows_the_files_and_not_their_line_ends(tmp_path):
+    from tools.factortest.agent import harness_digest as HD
+    for rel in HD.FILES:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"a\nb\n")
+    d = HD.digest(tmp_path)
+    (tmp_path / "gate.py").write_bytes(b"a\r\nb\r\n")            # a Windows checkout of the same file
+    assert HD.digest(tmp_path) == d
+    (tmp_path / "image/check_result.py").write_bytes(b"a\nc\n")   # a changed result check
+    assert HD.digest(tmp_path) != d
+    assert len(HD.digest()) == 16                                      # this checkout's files are all there
+
+
 def test_sse_usage_reads_the_last_chunk_with_a_usage():
     lines = [b'data: {"id":"gen-9","choices":[]}', b'data: {"id":"gen-9","usage":{"cost":0.01}}', b"data: [DONE]"]
     assert G.sse_usage(lines) == ({"cost": 0.01}, "gen-9")
@@ -330,7 +397,8 @@ def test_sse_usage_reads_the_last_chunk_with_a_usage():
 
 def test_the_shipped_models_are_small_vision_and_tools():
     models = P.load_models()
-    assert len(models) == 6 and "google/gemma-4-26b-a4b-it" not in models
+    assert len(models) == 7 and "google/gemma-4-26b-a4b-it" not in models
+    assert models["google/gemini-helium"]["reasoningEffort"] == "medium"
     assert models["deepseek/deepseek-v4.1-flash-1214"]["check"]["pass"]
     # retired upstream 2026-12-16 (OpenRouter 400): dropped, with why
     assert "meta/muse-spark-1.3-contributor" not in models
@@ -732,3 +800,14 @@ def test_metric_version_blocks_legacy_comparisons(tmp_path):
     (folder / "summary.json").write_text(json.dumps({"suite": "L1-old", "level": "L1", "runs": [old]}))
     assert compare.previous_best(tmp_path, "L1", "m", 1) is not None
     assert compare.ratchet([new], tmp_path, "L1", ["m"], "current")["m"]["against"] == {}
+
+
+def test_a_models_check_can_afford_its_first_answer():
+    """The gate holds a request's longest answer before sending it; a check budget below that refuses every call."""
+    from tools.factortest.agent import check as C
+    from tools.factortest.agent import gate as G
+    models = P.load_models()
+    for mid, m in models.items():
+        hold = G.reserve_usd(2000, min(m["maxOutputTokens"], 32768), m["priceUsdPerToken"], m["contextTokens"])
+        assert C.check_budget(m) > 2 * hold, mid
+    assert C.check_budget(models["qwen/qwen4-35b-a3b"]) == 0.05        # a cheap model keeps the flat budget
