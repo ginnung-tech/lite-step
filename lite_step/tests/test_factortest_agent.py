@@ -330,9 +330,10 @@ def test_sse_usage_reads_the_last_chunk_with_a_usage():
 
 def test_the_shipped_models_are_small_vision_and_tools():
     models = P.load_models()
-    assert len(models) == 7 and "google/gemma-4-26b-a4b-it" not in models
+    assert len(models) == 6 and "google/gemma-4-26b-a4b-it" not in models
     assert models["deepseek/deepseek-v4.1-flash-1214"]["check"]["pass"]
-    assert models["meta/muse-spark-1.3-contributor"]["weights"] == "closed"
+    # retired upstream 2026-12-16 (OpenRouter 400): dropped, with why
+    assert "meta/muse-spark-1.3-contributor" not in models
     assert P.cheapest(models) == "qwen/qwen4-35b-a3b"
 
 
@@ -343,6 +344,9 @@ def test_models_json_refuses_a_model_without_pictures_weights_or_price():
                    {**m, "priceUsdPerToken": {"prompt": 0, "completion": 1e-7}}, {**m, "id": "no-vendor"}):
         assert P.validate_models({"models": [broken]}), broken
     assert P.validate_models({"models": [m, m]})                # the same id twice
+    # closed weights stand in for a Hugging Face id (a contributor tier: Lite-STEP is MIT)
+    closed = {k: v for k, v in m.items() if k != "huggingFace"} | {"id": "meta/some-closed-model", "weights": "closed"}
+    assert not P.validate_models({"models": [closed]}), closed
 
 
 def test_a_closed_model_says_so_instead_of_a_hugging_face_id():
