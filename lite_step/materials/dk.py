@@ -331,7 +331,8 @@ MATERIALS: dict[str, MaterialDef] = {
         geometry=MassGeometry(form="mass", cast_in_place=True,
                               default_thickness_mm={"foundation_slab": 300,
                                                     "strip_footing": 400, "wall": 150}),
-        surface=Surface(asset="gravel_concrete", size_mm=(2000, 2000),
+        surface=Surface(asset="gravel_concrete",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 2000),
                         repeat=Repeat(kind="stochastic")),
     ),
     "Concrete_C25-30": MaterialDef(
@@ -347,7 +348,8 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#BBBBB6", alpha=1.0, finish="matt"),
         geometry=MassGeometry(form="mass", cast_in_place=True,
                               default_thickness_mm={"inner_wall": 150, "deck": 180}),
-        surface=Surface(asset="gravel_concrete", size_mm=(2000, 2000),
+        surface=Surface(asset="gravel_concrete",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 2000),
                         repeat=Repeat(kind="stochastic")),
     ),
 
@@ -364,7 +366,8 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#55585E", alpha=1.0, finish="matt"),
         geometry=BarGeometry(form="bar", stock_diameters_mm=[6, 8, 10, 12, 16, 20, 25, 32],
                              stock_length_mm=12000, bend_rule="EC2_8.1N"),
-        surface=Surface(asset="rusty_metal_04", size_mm=(1000, 1000)),
+        surface=Surface(asset="rusty_metal_04",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000)),
     ),
 
     # Red clay brick — DS/EN 771-1 / EC6, bloedstroegen
@@ -428,7 +431,8 @@ MATERIALS: dict[str, MaterialDef] = {
                                 stock_lengths_mm=list(range(2400, 5401, 300))),
         # The planks, and so the grain, run along the image's U: the long
         # real dimension is u.
-        surface=Surface(asset="wooden_floor_02", size_mm=(2000, 300), grain="u"),
+        surface=Surface(asset="wooden_floor_02",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 300), grain="u"),
     ),
 
     # Glulam — DS/EN 14080 GL24h (long spans, ridge beams)
@@ -451,7 +455,8 @@ MATERIALS: dict[str, MaterialDef] = {
                                 max_length_mm=12000),
         # The boards, and so the grain, run along the image's U: the long
         # real dimension is u.
-        surface=Surface(asset="coated_pine_02", size_mm=(2000, 300), grain="u"),
+        surface=Surface(asset="coated_pine_02",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 300), grain="u"),
     ),
 
     # Glulam — DS/EN 14080 GL28h. The HEAVY long-span grade: homogeneous
@@ -491,7 +496,8 @@ MATERIALS: dict[str, MaterialDef] = {
                                 max_length_mm=18000),
         # The boards, and so the grain, run along the image's U: the long
         # real dimension is u.
-        surface=Surface(asset="coated_pine_02", size_mm=(2000, 300), grain="u"),
+        surface=Surface(asset="coated_pine_02",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 300), grain="u"),
     ),
 
     # Round log, peeled and air-dried — pine (furu), the stock of a laft cabin.
@@ -635,7 +641,8 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#A8ADB5", alpha=1.0, finish="metallic"),
         geometry=SheetGeometry(form="sheet", thicknesses_mm=[2, 3],
                                min_bend_radius_factor_t=1.0),
-        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
+        surface=Surface(asset="blue_metal_plate",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000)),
     ),
 
     # Sålbænk / inddækning — titanium zinc to EN 988, the classic DK flashing
@@ -661,7 +668,8 @@ MATERIALS: dict[str, MaterialDef] = {
         render=Render(rgb="#7D8A90", alpha=1.0, finish="satin"),
         geometry=SheetGeometry(form="sheet", thicknesses_mm=[1],
                                min_bend_radius_factor_t=1.75),
-        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
+        surface=Surface(asset="blue_metal_plate",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000)),
     ),
 
     # Ironmongery — stainless steel EN 1.4301 / AISI 304. Door and window
@@ -684,7 +692,8 @@ MATERIALS: dict[str, MaterialDef] = {
         # product. The empty stock list is the made-to-order declaration, so
         # `Material(profile_mm=)` is unconstrained here.
         geometry=MemberGeometry(form="member", stock_profiles_mm=[]),
-        surface=Surface(asset="blue_metal_plate", size_mm=(1000, 1000)),
+        surface=Surface(asset="blue_metal_plate",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000)),
     ),
 
     # Gypsum boards — loft/sloped-wall cladding
@@ -789,7 +798,8 @@ MATERIALS: dict[str, MaterialDef] = {
         },
         render=Render(rgb="#9B9284", alpha=1.0, finish="matt"),
         geometry=FillGeometry(form="fill", layer_thickness_min_mm=150),
-        surface=Surface(asset="clean_pebbles", size_mm=(1000, 1000),
+        surface=Surface(asset="clean_pebbles",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000),
                         repeat=Repeat(kind="stochastic")),
     ),
 
@@ -810,7 +820,8 @@ MATERIALS: dict[str, MaterialDef] = {
                                batten_spacing_mm=(320, 345), cover_width_mm=300,
                                tiles_per_m2=10, min_roof_pitch_centideg=2500),
         # A grid of tiles: its rows run along the image's U.
-        surface=Surface(asset="worn_tile_floor", size_mm=(1000, 1000), grain="u"),
+        surface=Surface(asset="worn_tile_floor",
+                        maps=("diff", "nor_gl", "arm"), size_mm=(1000, 1000), grain="u"),
     ),
 
     # --- Gaps vs. source list — needed for a complete typical DK house ---

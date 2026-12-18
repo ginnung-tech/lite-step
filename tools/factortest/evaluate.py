@@ -1,7 +1,7 @@
 """Metrics of one run against the harness's ground truth (README "Metrics and pass criteria").
 
 Uncertainty honesty is the headline: an accurate solve that is overconfident fails. NEES and ellipsoid coverage
-are computed only where the solve is absolute (control points, E5): without control the estimates and their
+are computed only where the solve is absolute (GNSS, E2 or control points, E5): without an absolute reference the estimates and their
 covariances are defined up to the gauge, and the evaluator only aligns (Sim3) before comparing positions.
 """
 
@@ -19,6 +19,80 @@ def _chi2_bounds(dof: int, n: int, p: float = 0.95) -> tuple[float, float]:
     from scipy.stats import chi2
     a = (1.0 - p) / 2.0
     return float(chi2.ppf(a, dof * n) / n), float(chi2.ppf(1.0 - a, dof * n) / n)
+
+
+def rigid_diagnostics(estimated, true, covariance) -> dict | None:
+    """A sensitivity check only. Fit truth to the estimate in its own frame,
+    keeping scale fixed. Reuse its covariance without claiming chi-square
+    bounds for a residual from which we have fitted six parameters.
+    """
+    src, dst = np.asarray(true), np.asarray(estimated)
+    if len(src) < 3 or any(np.linalg.matrix_rank(p - p.mean(axis=0)) < 2 for p in (src, dst)):
+        return None
+    _, rotation, translation = se3.umeyama(src, dst, with_scale=False)
+    delta = dst - (src @ rotation.T + translation)
+    weighted = delta.ravel() @ np.linalg.solve(covariance, delta.ravel())
+    return {"angleDeg": float(se3.rotation_angle_deg(rotation, np.eye(3))),
+            "centroidShiftM": float(np.linalg.norm(dst.mean(axis=0) - src.mean(axis=0))),
+            "alignedRmsM": float(np.sqrt(np.mean(np.sum(delta ** 2, axis=1)))),
+            "alignedQuadraticPerCoordinate": float(weighted / delta.size)}
+
+
+def fix_diagnostics(gnss: dict, truth: dict) -> dict:
+    """Separate the fixes' mean shift from their spread in project coordinates."""
+    from tools.factorgraph import place
+
+    offsets, unknown = [], []
+    for f in gnss["fixes"]:
+        if f["photo"] not in truth["cameras"]:
+            unknown.append(f["photo"])
+            continue
+        p = place.to_project(f["lat"], f["lon"], f["h"], gnss["origin"], gnss["heading"])
+        offsets.append(p - truth["cameras"][f["photo"]]["c"])
+    return {"fixes": len(offsets), "unmatchedPhotos": unknown, "meanOffsetM": np.mean(offsets, axis=0).tolist() if offsets else None,
+            "stdM": np.std(offsets, axis=0).tolist() if offsets else None}
+
+
+def corner_diagnostics(factors, truth: dict) -> dict:
+    """Compare L0 observations with true pinhole pixels, independent of the fit.
+
+    A translation shared by a marker's four corners can move its inferred
+    pose while leaving a small post-fit residual. Report both the group
+    translation and the remaining scatter in pixel units.
+    """
+    groups = {}
+    unknown = []
+    for f in factors:
+        if f.type != "reprojection" or not f.enabled:
+            continue
+        photo, point = f.nodes
+        cam = truth["cameras"].get(photo)
+        if cam is None or point not in truth["points"]:
+            unknown.append(f.id)
+            continue
+        uv, depth = se3.project_points(f.K, cam["R"], cam["c"], [truth["points"][point]])
+        if depth[0] <= 0:
+            unknown.append(f.id)
+            continue
+        error = np.asarray(f.measurement) - uv[0]
+        marker = truth.get("markerByPoint", {}).get(point)
+        if marker is None:
+            unknown.append(f.id)
+            continue
+        groups.setdefault((photo, marker), []).append((error, error / f.sigma))
+
+    rows, normalized = [], []
+    for (photo, marker), values in sorted(groups.items()):
+        errors, z = map(np.asarray, zip(*values))
+        normalized.extend(z)
+        mean = errors.mean(axis=0)
+        rows.append({"photo": photo, "marker": marker, "corners": len(values),
+                     "meanOffsetPx": mean.tolist(),
+                     "withinMarkerRmsPx": float(np.sqrt(np.mean((errors - mean) ** 2))),
+                     "maxDistancePx": float(np.linalg.norm(errors, axis=1).max())})
+    return {"corners": len(normalized), "unmatchedFactors": unknown,
+            "rmsPerAxisOverSigma": float(np.sqrt(np.mean(np.square(normalized)))) if normalized else None,
+            "byPhotoMarker": rows}
 
 
 def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None = None,
@@ -91,11 +165,13 @@ def evaluate(solution, truth: dict, *, absolute: bool, checkpoint: dict | None =
             C = solution.point_joint[np.ix_(sel, sel)]
             e = pt_err.ravel()
             out["jointNees"] = {"value": float(e @ np.linalg.solve(C, e)), "dof": int(len(e))}
+            out["rigidDiagnostics"] = rigid_diagnostics([est[p]["p"] for p in pts],
+                                                       [truth["points"][p] for p in pts], C)
     else:
         out["nees"] = None
         out["jointNees"] = None
         out["ellipsoidCoverage95"] = None
-        out["neesWhyNot"] = ("no control points: estimates and covariances are defined up to the gauge"
+        out["neesWhyNot"] = ("no absolute reference: estimates and covariances are defined up to the gauge"
                              if not absolute else "no points" if not len(pts)
                              else f"the solve has no covariance: {solution.settings.get('covarianceWhyNot', '')[:200]}")
     out["gaugeFixed"] = bool(solution.settings.get("gaugeFixed"))

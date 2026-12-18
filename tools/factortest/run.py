@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tools.factorgraph import graph as G
 from tools.factorgraph import model as M
 from tools.factorgraph import plates as PL
 from tools.factortest import evaluate as EV
@@ -99,7 +100,9 @@ def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path
     _, held = evidence_for(spec, set_dir, rs, mix, tier, seed, out)
     t0 = time.perf_counter()
     try:
-        sol, report = M.model_scene(out / "evidence.json", log=lambda m: None)
+        evidence = M.load_evidence(out / "evidence.json")
+        graph, report = M.build(evidence, out, log=lambda m: None)
+        sol = G.solve(graph)
         error = None
     except Exception as e:  # a run that fails is a result: recorded, not raised
         sol, report, error = None, None, f"{type(e).__name__}: {e}"
@@ -113,12 +116,19 @@ def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path
         log(f"{run_id}: FAILED {error}")
     else:
         truth = {"cameras": {c["id"]: {"R": c["R_project_cam"], "c": c["centre"]} for c in rs["cameras"]},
-                 "points": S.truth_points(spec["board"], rs["printScale"])}
+                 "points": S.truth_points(spec["board"], rs["printScale"]),
+                 "markerByPoint": {S.point_id(m, k): m for m, corners in S.marker_corners(spec["board"]).items()
+                                   for k in range(len(corners))}}
+        rec["cornerDiagnostics"] = EV.corner_diagnostics(graph.factors, truth)
+        if mix == "E2":
+            rec["fixDiagnostics"] = EV.fix_diagnostics(evidence["gnss"], truth)
         cp = {"node": held[0]["node"], "p": held[0]["true"]} if held else None
         plates = PL.fit_plates(sol.estimates, spec["board"]["markerSize"])
         script = PL.write_model(plates, out / "model" / "model.py", name=f"{run_id}: the resulting model")
         model_ifc = PL.compile_model(script, REPO) if compile_models else None
         metrics = EV.evaluate(sol, truth, absolute=(mix in ("E2", "E5")), checkpoint=cp, plates=plates)
+        if mix == "E2":
+            metrics["alignment"] = "absolute (GNSS)"
         rec["resultingModel"] = {"script": str(script.relative_to(out)),
                                  "ifc": str(model_ifc.relative_to(out)) if model_ifc else None,
                                  "plates": len(plates)}
@@ -156,9 +166,11 @@ def summarize(spec: dict, runs: list[dict], baseline: dict | None) -> dict:
         for r in rs:
             if "error" in r:
                 out["failures"].append({"group": g, "what": "run failed", "run": r["runId"], "detail": r["error"]})
-            if "metrics" in r and r["evidence"] == "E5" and r["metrics"].get("nees") is None:
+            if "metrics" in r and r["evidence"] in ("E2", "E5") and r["metrics"].get("nees") is None:
                 out["failures"].append({"group": g, "what": "no covariance", "run": r["runId"],
                                         "detail": r["metrics"].get("neesWhyNot")})
+            elif "metrics" in r and r["evidence"] in ("E2", "E5") and not r["metrics"].get("jointNees"):
+                out["failures"].append({"group": g, "what": "no joint covariance", "run": r["runId"]})
             if not r["projectionCheck"]["pass"]:
                 out["failures"].append({"group": g, "what": "projection check", "run": r["runId"],
                                         "detail": r["projectionCheck"]})

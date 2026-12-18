@@ -4,7 +4,7 @@ All texture maps included in `lite_step/assets/textures/` are sourced from [Poly
 
 These assets are distributed in Lite-STEP at 1024×1024 resolution (Lanczos downscaled from the upstream 4K sources) to provide crisp PBR viewport presentation while keeping repository and bundle size lightweight (~2 MB of colour maps).
 
-Two textures also ship their normal map (`_nor_gl_`, OpenGL convention) and their `arm` map (ambient occlusion, roughness, metalness in R, G, B): the log cabin's `wood_floor_worn` and `red_brick`. These four files are Poly Haven's own 1k JPEGs, byte for byte (md5 checked against Poly Haven's API on 2026-12-04; licence CC0 1.0 checked on https://polyhaven.com/license the same day):
+The first two textures to ship their normal map (`_nor_gl_`, OpenGL convention) and their `arm` map (ambient occlusion, roughness, metalness in R, G, B) were the log cabin's `wood_floor_worn` and `red_brick`. These four files are Poly Haven's own 1k JPEGs, byte for byte (md5 checked against Poly Haven's API on 2026-12-04; licence CC0 1.0 checked on https://polyhaven.com/license the same day):
 
 | Local Filename | Bytes | Real size of one repeat (Poly Haven) |
 | :--- | ---: | :--- |
@@ -13,7 +13,35 @@ Two textures also ship their normal map (`_nor_gl_`, OpenGL convention) and thei
 | `red_brick_nor_gl_1k.jpg` | 1052038 | 1400 × 1400 mm |
 | `red_brick_arm_1k.jpg` | 701031 | 1400 × 1400 mm |
 
-The other textures' maps come in through `lite-step textures add <slug>` (the project's lock), which fetches them at the resolution asked for; shipping all of them here would add about 13 MB.
+Additional Poly Haven 1k JPEGs checked against the API MD5 on 2026-12-18.
+Use the same UVs as the corresponding colour asset below. The unchanged Poly Haven
+gravel_concrete_me_arm_1k.png is named gravel_concrete_arm_1k.png locally.
+Its red and green channels match the separate 1k AO and Rough PNGs exactly,
+with zero metalness in blue.
+
+Packaging decision, 2026-12-18. Include these 10,898,348 additional bytes
+so every built-in material renders consistently on offline machines, including
+the Blender and Datum workflows. This supersedes fetching companion maps on
+first use. Only used textures are staged alongside the model. A project lock
+can still supply another resolution.
+
+| Local Filename | Bytes |
+| :--- | ---: |
+| `coated_pine_02_nor_gl_1k.jpg` | 472487 |
+| `coated_pine_02_arm_1k.jpg` | 302858 |
+| `wooden_floor_02_nor_gl_1k.jpg` | 434460 |
+| `wooden_floor_02_arm_1k.jpg` | 575240 |
+| `worn_tile_floor_nor_gl_1k.jpg` | 555083 |
+| `worn_tile_floor_arm_1k.jpg` | 889614 |
+| `blue_metal_plate_nor_gl_1k.jpg` | 238025 |
+| `blue_metal_plate_arm_1k.jpg` | 419910 |
+| `rusty_metal_04_nor_gl_1k.jpg` | 896980 |
+| `rusty_metal_04_arm_1k.jpg` | 787679 |
+| `clean_pebbles_nor_gl_1k.jpg` | 1417930 |
+| `clean_pebbles_arm_1k.jpg` | 993133 |
+| `gravel_concrete_nor_gl_1k.jpg` | 1238896 |
+| `gravel_concrete_arm_1k.png` | 1676053 |
+
 
 ---
 

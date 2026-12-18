@@ -82,6 +82,15 @@ storey is unnamed; once it is named, pass `wall:north:storey:ground`.
    carves earlier. A solid wholly inside a later one is carved to nothing; that
    warns loudly and names the fix. `placement=`, `.anchor()` and
    `.add(child, carve="none")` opt out, subtree and all.
+   On a Project or Storey, `add(cutter, carve="cut", target=beam, retain="start")`
+   trims the named earlier member past the cutter's far face as well. Use `"end"`
+   to keep the opposite endpoint. A Box uses its unique longest axis and the
+   authored corner order. A Sweep, Pipe, Bar or Revolve follows its path.
+   For an Extrude, Mesh, compound target or ambiguous axis, supply
+   `cut_axis=(start_point, end_point)` in authored millimetres. Both ends
+   must lie outside. The last exit sets the plane. Straight pipes and bars use the
+   cylinder tangent or cap. Other curves follow the tessellated surface. Shift the axis off sharp edges.
+   Mesh cutters must be closed and outward oriented. Other siblings carve normally.
 5. **Meshes must be closed watertight solids with thickness.** An open,
    zero-thickness sheet breaks `.difference()`, vanishes from underneath to
    backface culling, and has zero BIM volume. Author a plate with top, bottom

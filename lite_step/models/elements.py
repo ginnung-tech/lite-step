@@ -728,6 +728,8 @@ class BimElement(BaseModel):
     #: and the carve report counts those separately so the number can trend
     #: to zero as a corpus migrates.
     _carve: Optional[str] = PrivateAttr(default=None)
+    # Earlier sibling name and retained end. No back-reference into the tree.
+    _end_cut: Optional[tuple[str, str, tuple]] = PrivateAttr(default=None)
     # Shared joint ids from ``miter()`` — two elements are an authored joint (and
     # must NOT auto-carve each other under displacement) iff their id sets
     # intersect. A plain int survives normalize's deepcopy verbatim (unlike

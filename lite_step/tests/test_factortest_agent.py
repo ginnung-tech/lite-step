@@ -643,6 +643,7 @@ def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_
     seen = {}
 
     def write_handoff(spec_, cams, seed, photos, out):
+        seen["spec"] = spec_
         seen["photos"] = photos
         return {"photos": list(photos)}, []
     from tools.factortest import cli as CLI
@@ -656,7 +657,11 @@ def test_an_agent_run_gets_the_photos_at_the_tier_its_truth_set_was_handed_over_
     (truth / "noise.json").write_text(json.dumps({"tier": "T1"}), encoding="utf-8")
     import shutil
     shutil.rmtree(work)
-    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth)["noise"] == "T1"
+    spec["tape"] = {"what": "the withheld tape"}
+    (truth / "scene.json").write_text(json.dumps({"spec": spec, "seed": 5}), encoding="utf-8")
+    assert RUN.prepare(work, ref="HEAD", level="L1", truth_set=truth, without_tape=True)["noise"] == "T1"
+    assert "tape" not in seen["spec"]
+    assert "tape" in json.loads((truth / "scene.json").read_text())["spec"]
     got = Path(seen["photos"]["C1-s5-00.png"])
     assert got.suffix == ".jpg" and truth not in got.parents and work not in got.parents
     assert np.abs(cv2.imread(str(got)).astype(int) - 128).max() > 0, "T1 adds sensor noise"
@@ -710,3 +715,20 @@ def test_a_brief_with_no_tape_in_its_handoff_names_no_tape():
     photos = {"photos": [], "where": {}, "when": {}}
     assert "tape" in B.brief("L1", {**photos, "tape": {"lengthM": 8.0, "sigmaM": 0.01}}).lower()
     assert "tape" not in B.brief("L1", photos).lower()
+
+
+def test_metric_version_blocks_legacy_comparisons(tmp_path):
+    from tools.factortest.agent import compare
+    from tools.factortest.score import METRIC_VERSION
+
+    old = {"model": "m", "seed": 1, "scored": True, compare.HEADLINE: 0.1}
+    new = dict(old, metricVersion=METRIC_VERSION)
+    with pytest.raises(ValueError, match="metric versions"):
+        compare.compare_rows([new], [old], ["m"])
+    with pytest.raises(ValueError, match="metric versions"):
+        compare.ratchet([old, new], tmp_path, "L1", ["m"], "current")
+    folder = tmp_path / "L1-old"
+    folder.mkdir()
+    (folder / "summary.json").write_text(json.dumps({"suite": "L1-old", "level": "L1", "runs": [old]}))
+    assert compare.previous_best(tmp_path, "L1", "m", 1) is not None
+    assert compare.ratchet([new], tmp_path, "L1", ["m"], "current")["m"]["against"] == {}

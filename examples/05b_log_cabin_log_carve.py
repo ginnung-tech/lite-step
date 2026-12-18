@@ -31,6 +31,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 from lite_step import compile_main, param
+from lite_step.content.log_joints import build_moss_meshes
 from lite_step.models import Box, Door, Element, Lay, Material, Mesh, Point, Point2D, Product, Project, Site, Space, Sweep, Wall, Window, miter
 from lite_step.optimization import jit_compile, solve_sequence
 
@@ -508,111 +509,6 @@ def build_round_log(
                 material=material)
 
 
-def raytrace_log_z_surfaces(
-    log: dict, flip: bool, rot: float, z0: float, s: float, x: float, y: float
-) -> tuple[float, float]:
-    u = (x + log["length"] / 2.0) / log["length"]
-    u_log = (1.0 - u) if flip else u
-
-    raw_dy, raw_dz = log_camber(log, u_log)
-    cos_rot, sin_rot = math.cos(rot), math.sin(rot)
-    yc = raw_dy * cos_rot - raw_dz * sin_rot
-    zc = raw_dy * sin_rot + raw_dz * cos_rot + z0 + s * x
-
-    theta_vals = np.linspace(0, 2 * math.pi, 180, endpoint=False)
-    pts = [
-        (yc + log_raw_radius(log, u_log, th - rot) * math.cos(th),
-         zc + log_raw_radius(log, u_log, th - rot) * math.sin(th))
-        for th in theta_vals
-    ]
-
-    z_hits = []
-    num_pts = len(pts)
-    for i in range(num_pts):
-        y1, z1 = pts[i]
-        y2, z2 = pts[(i + 1) % num_pts]
-        if (y1 <= y <= y2) or (y2 <= y <= y1):
-            if abs(y2 - y1) > 1e-6:
-                z_hits.append(z1 + (y - y1) / (y2 - y1) * (z2 - z1))
-            else:
-                z_hits.append(z1)
-
-    if len(z_hits) >= 2:
-        return max(z_hits), min(z_hits)
-    if len(z_hits) == 1:
-        return z_hits[0], z_hits[0]
-    cpz = min(pts, key=lambda p: abs(p[0] - y))[1]
-    return cpz, cpz
-
-
-def build_moss_meshes(
-    foundation_top: float, logs: list, best_perm: list[int], best_flips: list[bool],
-    best_rots: list[float], best_placements: list[tuple[float, float]], prefix: str, axis: str,
-    origin_x: float, origin_y: float, origin_z: float, x_min: float, x_max: float,
-) -> list[Mesh]:
-    x_vals = np.linspace(x_min, x_max, NUM_X_STATIONS)
-    y_front, y_back = -MOSS_WIDTH / 2.0, MOSS_WIDTH / 2.0
-    EMBED_MM = 3.0
-
-    moss_meshes = []
-    for cav_idx in range(len(logs)):
-        name = f"moss_{prefix}_foundation_joint" if cav_idx == 0 else f"moss_{prefix}_cavity_tier_{cav_idx}_to_{cav_idx + 1}"
-
-        if cav_idx > 0:
-            low_log = logs[best_perm[cav_idx - 1]]
-            low_flip = best_flips[cav_idx - 1]
-            low_rot = best_rots[cav_idx - 1]
-            low_z0, low_s = best_placements[cav_idx - 1]
-
-        high_log = logs[best_perm[cav_idx]]
-        high_flip = best_flips[cav_idx]
-        high_rot = best_rots[cav_idx]
-        high_z0, high_s = best_placements[cav_idx]
-
-        verts: list[Point] = []
-        faces: list[tuple[int, int, int]] = []
-
-        for x in x_vals:
-            if cav_idx == 0:
-                z_low_f = z_low_b = foundation_top
-            else:
-                z_low_f, _ = raytrace_log_z_surfaces(low_log, low_flip, low_rot, low_z0, low_s, x, y_front)
-                z_low_b, _ = raytrace_log_z_surfaces(low_log, low_flip, low_rot, low_z0, low_s, x, y_back)
-
-            _, z_high_f = raytrace_log_z_surfaces(high_log, high_flip, high_rot, high_z0, high_s, x, y_front)
-            _, z_high_b = raytrace_log_z_surfaces(high_log, high_flip, high_rot, high_z0, high_s, x, y_back)
-
-            z_lf = z_low_f - (0.0 if cav_idx == 0 else EMBED_MM)
-            z_lb = z_low_b - (0.0 if cav_idx == 0 else EMBED_MM)
-            z_hf = max(z_lf + 1.0, z_high_f + EMBED_MM)
-            z_hb = max(z_lb + 1.0, z_high_b + EMBED_MM)
-
-            for py, pz in ((y_front, z_lf), (y_front, z_hf), (y_back, z_hb), (y_back, z_lb)):
-                wx = origin_x + (x if axis == "X" else py)
-                wy = origin_y + (py if axis == "X" else x)
-                verts.append(Point(x=I(wx), y=I(wy), z=I(origin_z + pz)))
-
-        for i in range(NUM_X_STATIONS - 1):
-            s0, s1 = i * 4, (i + 1) * 4
-            for j in range(4):
-                jn = (j + 1) % 4
-                if axis == "X":
-                    faces.extend([(s0 + j, s1 + j, s1 + jn), (s0 + j, s1 + jn, s0 + jn)])
-                else:
-                    faces.extend([(s0 + j, s1 + jn, s1 + j), (s0 + j, s0 + jn, s1 + jn)])
-
-        last = (NUM_X_STATIONS - 1) * 4
-        if axis == "X":
-            faces.extend([(0, 1, 2), (0, 2, 3), (last, last + 3, last + 2), (last, last + 2, last + 1)])
-        else:
-            faces.extend([(0, 2, 1), (0, 3, 2), (last, last + 2, last + 3), (last, last + 1, last + 2)])
-
-        moss_meshes.append(Mesh(name=name, vertices=verts, faces=faces, is_watertight=True, color=MOSS_COLOR,
-                                material="Moss_Chinking"))
-
-    return moss_meshes
-
-
 def door_stoop(door_x0: float, door_x1: float, wall_logs: list[Mesh], sill_z: float) -> Element:
     """The concrete stoop in front of the door: a landing level with the door sill and as
     many equal steps down to the ground as keep every rise <= STOOP_MAX_RISER.
@@ -857,7 +753,8 @@ def generate_project() -> Project:
     for prefix, w_logs, opt, axis, ox, oy, xmin, xmax, pal in wall_configs:
         facade = Wall(name=f"log_wall_{prefix}")
         parts = build_moss_meshes(
-            SLAB_HEIGHT, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax
+            SLAB_HEIGHT, w_logs, opt[0], opt[1], opt[2], opt[3], prefix, axis, ox, oy, 0.0, xmin, xmax,
+            stations=NUM_X_STATIONS, width=MOSS_WIDTH, color=MOSS_COLOR, camber=log_camber, radius_at=log_raw_radius,
         )
         for part in parts:
             facade.add(part, carve="none")

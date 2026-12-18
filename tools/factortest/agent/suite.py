@@ -72,7 +72,7 @@ def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: d
         rows.append({"run": r["runId"], "model": r["model"], "seed": r["seed"], "stopReason": r.get("stopReason"),
                      "wallMin": round((r.get("wallS") or 0) / 60, 1), "costUsd": r.get("costUsd"),
                      "toolCalls": (r.get("process") or {}).get("toolCalls"), "scored": sc.get("scored", False),
-                     "why": sc.get("why"), "files": sc.get("files"),
+                     "why": sc.get("why"), "files": sc.get("files"), "metricVersion": sc.get("metricVersion"),
                      **{k: None if k in CMP.SCALE_KEYS and sc.get("scaleReference") == "none" else sc.get(k)
                         for k, _ in METRICS}, "scaleReference": sc.get("scaleReference"),
                      "runUnitM": sc.get("runUnitM"), "scaleFlag": sc.get("scaleFlag"), "error": r.get("error"),
@@ -89,6 +89,8 @@ def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: d
     out = {"suite": man["suite"], "level": man["level"], "commit": man["commit"], "runs": rows, "skipped": skipped,
            "perModel": per_model, "costUsd": sum(x["costUsd"] or 0 for x in rows),
            "oracle": {str(k): v for k, v in (oracles or {}).items()}}
+    if man.get("withoutTape"):
+        out["withoutTape"] = True
     if history is not None:
         out["ratchet"] = CMP.ratchet(rows, history, man["level"], man["models"], man["suite"])
     if compare_to is not None:
@@ -136,6 +138,8 @@ def summary_md(s: dict, man: dict) -> str:
              "| run | stop | min | USD | tool calls | scored | err/sigma all | shape | cameras | cam pos m | corner med m "
              "| scale err | shape alone, RMS/size | its scale err | cam pos m after it | cam rot deg after it |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    if man.get("withoutTape"):
+        lines.insert(2, "**Tape withheld from the handoff.**")
     for r in s["runs"]:
         lines.append(f"| {r['run']} | {r['stopReason']} | {r['wallMin']} | {_f(r['costUsd'], '{:.4f}')} | "
                      f"{r['toolCalls']} | {'yes' if r['scored'] else 'no: ' + str(r['why'])} | "
@@ -184,7 +188,11 @@ def summary_md(s: dict, man: dict) -> str:
 
 def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref: str, image: str,
               suite_budget: float, run_budget: float, run_minutes: float, truth_root: Path,
-              compare: str | None = None, gl: str = "d3d12", out_root: Path = RUNS, log=print) -> Path:
+              compare: str | None = None, gl: str = "d3d12", out_root: Path = RUNS, log=print,
+              without_tape: bool = False) -> Path:
+    if without_tape:
+        # Never choose a taped run as the previous best for this experiment.
+        out_root = Path(out_root) / "without-tape"
     compare_to = None
     if compare:
         # A suite of this harness, by name: only folders under the runs folder are read.
@@ -208,6 +216,10 @@ def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref
     errs = P.validate_manifest(man)
     if errs:
         raise SystemExit("; ".join(errs))
+    if without_tape:
+        man["withoutTape"] = True
+        for run in man["runs"]:
+            run["withoutTape"] = True
     sd = out_root / suite
     sd.mkdir(parents=True)
     (sd / "manifest.json").write_text(json.dumps(man, indent=1), encoding="utf-8")
@@ -225,7 +237,7 @@ def run_suite(*, level: str, seeds: list[int], models: list[str], runs: int, ref
                           budget, on_event=on_event)
     records = [o.record for o in outcomes if o.started]
     skipped = [{"run": o.run_id, "why": o.skipped} for o in outcomes if not o.started]
-    oracles = {seed: CMP.oracle_floor(level, seed, truth_root / name, commit, log=log) for seed, name in sets.items()}
+    oracles = {} if without_tape else {seed: CMP.oracle_floor(level, seed, truth_root / name, commit, log=log) for seed, name in sets.items()}
     s = summarize(man, records, skipped, oracles=oracles, history=out_root, compare_to=compare_to)
     (sd / "summary.json").write_text(json.dumps(s, indent=1), encoding="utf-8")
     md = summary_md(s, man)

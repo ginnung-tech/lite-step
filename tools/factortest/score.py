@@ -473,7 +473,15 @@ def shape_fit(parts: dict, scene: dict) -> tuple[dict, _Align | None, dict]:
         if missing:
             out["blocksWithoutAPart"] = missing
         if left or missing:
-            out["note"] = "the RMS is over the fitted corners only: " + "; ".join(
+            # Keep the similarity and the real corner errors independent of
+            # coverage. Charge one truth span for each unpaired corner.
+            count = 8 * (len(left) + len(missing))
+            n, span = out["points"], out["sizeM"]
+            out.update(matchedRmsM=out["rmsM"], matchedMaxM=out["maxM"], penaltyPoints=count,
+                       penaltyPerPointM=span)
+            rms = ((n * out["rmsM"] ** 2 + count * span ** 2) / (n + count)) ** 0.5
+            out.update(rmsM=rms, rmsOverSize=rms / span, maxM=max(span, out["maxM"]), points=n + count)
+            out["note"] = "RMS includes one scene span per unpaired corner: " + "; ".join(
                 x for x in (f"no true block for {', '.join(left)}" if left else "",
                             f"no part for the true {', '.join(missing)}" if missing else "") if x)
         return out, al, {part: (bid, pairing) for part, bid, pairing in matches}
@@ -1010,8 +1018,13 @@ def score_kept_lines(res_dir: Path, truth: dict, traces_dir: Path | None = None)
 
 # --- the whole -----------------------------------------------------------------------------------------------
 
+# v2 charges unmatched boxes eight scene-span errors. Unversioned scores
+# predate that penalty and cannot establish a v2 baseline.
+METRIC_VERSION = 2
+
+
 def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Path | None = None,
-          spacing: float = 0.25) -> dict:
+          spacing: float = 0.25, without_tape: bool = False) -> dict:
     """The result at ``result`` against the render set at ``truth_dir`` (module docstring)."""
     res = load_result(result)
     res_dir = Path(result).resolve().parent
@@ -1026,7 +1039,12 @@ def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Pat
     fit_doc, fit, fitted = shape_fit(parts, scene)
     if fit is not None:
         fit_doc["cameras"] = cameras_after(fit, _camera_pairs(res, truth)[0])
-    verdict = scale_verdict(res, scene, al, fit)
+    handoff = scene
+    if without_tape:
+        handoff = {**scene, "spec": {**scene["spec"], "tape": None}}
+    verdict = scale_verdict(res, handoff, al, fit)
+    if without_tape:
+        verdict["tapeWithheld"] = True
     metres = verdict["claimsMetres"]
     shape: dict[str, Any] = {}
     for name, (got, its) in (("boxes", score_boxes(parts, scene, al, fit, fitted, metres=metres)),
@@ -1046,6 +1064,7 @@ def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Pat
     for u in res["unused"]:
         unused[u["why"]] = unused.get(u["why"], 0) + 1
     return {
+        "metricVersion": METRIC_VERSION,
         "level": res["level"], "result": str(Path(result).resolve()), "truth": str(truth["dir"]),
         "truthSeed": scene.get("seed"), "frame": res["frame"],
         "alignment": {"scale": al.s, "scaleErrorOfTheRun": 1.0 / al.s - 1.0, "cameras": cams["matched"],

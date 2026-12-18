@@ -187,9 +187,22 @@ def test_a_part_with_no_true_block_and_a_block_with_no_part_are_named(tmp_path):
     r = _score(tmp_path, truth, _result(truth, fr, shape))
     # the hall alone (8 x 4 x 4) is the tower's box as well: one of the two true blocks stays without a part
     left = r["shapeFit"]["blocksWithoutAPart"]
-    assert r["shapeFit"]["rmsM"] < 1e-9 and len(left) == 1 and left[0] in ("hall", "tower")
+    assert r["shapeFit"]["matchedRmsM"] < 1e-9 and len(left) == 1 and left[0] in ("hall", "tower")
     assert f"no part for the true {left[0]}" in r["shapeFit"]["note"]
-    assert r["shapeFit"]["points"] == 8
+    assert r["shapeFit"]["points"] == 16
+    assert r["shapeFit"]["penaltyPoints"] == 8
+    assert r["shapeFit"]["rmsOverSize"] == pytest.approx(0.5 ** 0.5)
+
+
+def test_tape_override_preserves_truth_and_does_not_trust_run(tmp_path):
+    truth = _with_tape(_truth(tmp_path, boxes=BOXES))
+    doc = _result(truth, Frame(), _box_shape(Frame())) | {"scale": GAUGE}
+    path = _write(tmp_path, doc)
+    a = SC.score(truth, path, without_tape=True)
+    b = SC.score(truth, path)
+    assert a["scaleVerdict"]["tapeWithheld"] and a["scaleVerdict"]["agree"]
+    assert b["scaleVerdict"]["handoffHeld"] == ["tape"] and not b["scaleVerdict"]["agree"]
+    assert a["shapeFit"] == b["shapeFit"]
 
 
 def test_spheres_fit_by_their_centres_when_three_are_not_on_one_line(tmp_path):
@@ -345,7 +358,7 @@ def test_a_suite_counts_the_shape_alone_and_no_scale_error_for_a_run_without_a_s
     # an earlier suite: a tighter shape, and a scale error that only runs claiming metres are held against
     old = {"suite": "L1-old", "level": "L1", "commit": "b" * 40,
            "runs": [{"model": "m", "seed": 4, "scored": True, "cameraPositionRmseM": 0.1, "scaleErrorOfTheRun": 0.001,
-                     "shapeFitRmsOverSize": 1e-6, "scaleReference": "tape"}]}
+                     "shapeFitRmsOverSize": 1e-6, "scaleReference": "tape", "metricVersion": taped["metricVersion"]}]}
     (tmp_path / "L1-old").mkdir()
     (tmp_path / "L1-old" / "summary.json").write_text(json.dumps(old), encoding="utf-8")
     s = SU.summarize(man, recs, [], history=tmp_path)

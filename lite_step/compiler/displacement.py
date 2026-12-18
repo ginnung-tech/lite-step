@@ -687,6 +687,10 @@ def apply_displacement(project):
     # report and by ``Project.assert_carved`` — see ``carve_pairs``.
     pairs: List[Tuple[str, str, str]] = []
 
+    from .end_cut import plan_end_cuts
+    end_cuts = plan_end_cuts(project)
+    mesh_wins = {(id(t), id(c)) for targets, cutters, _ in end_cuts
+                 for t in targets for c in cutters if tx.is_mesh(c)}
     frames = _collect_frames(project)
     # Every mesh hosts. A mesh is matter, and a solid sunk into matter
     # displaces it — there is no second rule for which matter (see _collect).
@@ -887,7 +891,15 @@ def apply_displacement(project):
             # AFTER the solids for this `j`, exactly as `solids + meshes` did.
             for host, host_aabb in meshes:
                 if _overlaps(host_aabb, occ_aabb):
-                    _mc(host)[1].append(occ)
+                    if (id(occ), id(host)) in mesh_wins:
+                        # Only an explicitly targeted mesh wins over a solid.
+                        _carve_solid_host(occ, host)
+                        pairs.append((_carve_label(occ), _carve_label(host), "inferred"))
+                        realised.append((occ, host))
+                    else:
+                        _mc(host)[1].append(occ)
+                        if end_cuts:
+                            realised.append((host, occ))
 
         # MESH against MESH. Two meshes that overlap inside an ``.add()`` tree
         # are resolved exactly as two solids are: the LATER one carves the
@@ -907,6 +919,10 @@ def apply_displacement(project):
                     continue
                 loser, winner = ((occ, host) if _carve_direction(occ) == "self"
                                  else (host, occ))
+                if (id(winner), id(loser)) in mesh_wins:
+                    loser, winner = winner, loser
+                if end_cuts:
+                    realised.append((loser, winner))
                 for m in (loser, winner):
                     if id(m) not in authored_mesh:
                         authored_mesh[id(m)] = _occupant_mesh(m)
@@ -914,6 +930,12 @@ def apply_displacement(project):
                 if (_carve_direction(occ) is None
                         and _carve_direction(host) is None):
                     undeclared[0] += 1
+
+    for targets, cutters, plane in end_cuts:
+        if not any(a is t and b is c for a, b in realised for t in targets for c in cutters):
+            raise DisplacementError('carve="cut": cutter did not carve the requested target')
+        for target in targets:
+            target._clips.append(plane)
 
     # A ``.void()`` on a SPATIAL container (an IfcSpatialStructureElement — Site/
     # Space) can't host an IfcOpeningElement, so it is realised by carving the
