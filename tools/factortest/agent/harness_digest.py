@@ -13,7 +13,6 @@ checkout and the WSL build read the same digest.
 from __future__ import annotations
 
 import hashlib
-import sys
 from pathlib import Path
 
 AGENT = Path(__file__).resolve().parent
@@ -30,4 +29,4 @@ def digest(agent: Path = AGENT) -> str:
 
 
 if __name__ == "__main__":
-    print(digest(Path(sys.argv[1]) if len(sys.argv) > 1 else AGENT))
+    print(digest())
