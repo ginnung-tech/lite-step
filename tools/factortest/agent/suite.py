@@ -72,7 +72,7 @@ def summarize(man: dict, records: list[dict], skipped: list[dict], *, oracles: d
         rows.append({"run": r["runId"], "model": r["model"], "seed": r["seed"], "stopReason": r.get("stopReason"),
                      "wallMin": round((r.get("wallS") or 0) / 60, 1), "costUsd": r.get("costUsd"),
                      "toolCalls": (r.get("process") or {}).get("toolCalls"), "scored": sc.get("scored", False),
-                     "why": sc.get("why"), "files": sc.get("files"),
+                     "why": sc.get("why"), "files": sc.get("files"), "metricVersion": sc.get("metricVersion"),
                      **{k: None if k in CMP.SCALE_KEYS and sc.get("scaleReference") == "none" else sc.get(k)
                         for k, _ in METRICS}, "scaleReference": sc.get("scaleReference"),
                      "runUnitM": sc.get("runUnitM"), "scaleFlag": sc.get("scaleFlag"), "error": r.get("error"),

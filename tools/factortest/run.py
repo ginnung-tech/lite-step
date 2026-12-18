@@ -116,7 +116,9 @@ def run_one(spec: dict, capture: str, mix: str, tier: str, seed: int, root: Path
         log(f"{run_id}: FAILED {error}")
     else:
         truth = {"cameras": {c["id"]: {"R": c["R_project_cam"], "c": c["centre"]} for c in rs["cameras"]},
-                 "points": S.truth_points(spec["board"], rs["printScale"])}
+                 "points": S.truth_points(spec["board"], rs["printScale"]),
+                 "markerByPoint": {S.point_id(m, k): m for m, corners in S.marker_corners(spec["board"]).items()
+                                   for k in range(len(corners))}}
         rec["cornerDiagnostics"] = EV.corner_diagnostics(graph.factors, truth)
         if mix == "E2":
             rec["fixDiagnostics"] = EV.fix_diagnostics(evidence["gnss"], truth)

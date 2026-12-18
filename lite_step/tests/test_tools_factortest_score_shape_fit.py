@@ -358,7 +358,7 @@ def test_a_suite_counts_the_shape_alone_and_no_scale_error_for_a_run_without_a_s
     # an earlier suite: a tighter shape, and a scale error that only runs claiming metres are held against
     old = {"suite": "L1-old", "level": "L1", "commit": "b" * 40,
            "runs": [{"model": "m", "seed": 4, "scored": True, "cameraPositionRmseM": 0.1, "scaleErrorOfTheRun": 0.001,
-                     "shapeFitRmsOverSize": 1e-6, "scaleReference": "tape"}]}
+                     "shapeFitRmsOverSize": 1e-6, "scaleReference": "tape", "metricVersion": taped["metricVersion"]}]}
     (tmp_path / "L1-old").mkdir()
     (tmp_path / "L1-old" / "summary.json").write_text(json.dumps(old), encoding="utf-8")
     s = SU.summarize(man, recs, [], history=tmp_path)

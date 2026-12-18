@@ -14,8 +14,9 @@ def observation(point, xy, enabled=True):
 
 def test_common_translation_and_local_scatter():
     truth = {"cameras": {"cam": {"R": np.eye(3), "c": [1, 0, 0]}},
-             "points": {"m1c0": [1, 0, 10], "m1c1": [2, 0, 10], "m2c0": [2, 1, 10]}}
-    out = corner_diagnostics([observation("m1c0", [41, 29]), observation("m1c1", [51, 31]),
+             "markerByPoint": {"m1c0": 1, "other": 1, "m2c0": 2},
+             "points": {"m1c0": [1, 0, 10], "other": [2, 0, 10], "m2c0": [2, 1, 10]}}
+    out = corner_diagnostics([observation("m1c0", [41, 29]), observation("other", [51, 31]),
                               observation("m2c0", [50, 40])], truth)
     a, b = out["byPhotoMarker"]
     assert a["meanOffsetPx"] == [1, 0] and b["meanOffsetPx"] == [0, 0]
@@ -105,3 +106,9 @@ if __name__ == "__main__":
               "median error (m)", np.median([m["pointErrorMedianM"] for m in metrics]),
               "mean aligned quadratic per coordinate",
               np.mean([m["rigidDiagnostics"]["alignedQuadraticPerCoordinate"] for m in metrics]))
+
+
+def test_unknown_fix_is_recorded():
+    from tools.factortest.evaluate import fix_diagnostics
+    out = fix_diagnostics({"fixes": [{"photo": "missing"}]}, {"cameras": {}})
+    assert out["unmatchedPhotos"] == ["missing"] and out["fixes"] == 0

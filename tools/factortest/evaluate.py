@@ -42,11 +42,14 @@ def fix_diagnostics(gnss: dict, truth: dict) -> dict:
     """Separate the fixes' mean shift from their spread in project coordinates."""
     from tools.factorgraph import place
 
-    offsets = []
+    offsets, unknown = [], []
     for f in gnss["fixes"]:
+        if f["photo"] not in truth["cameras"]:
+            unknown.append(f["photo"])
+            continue
         p = place.to_project(f["lat"], f["lon"], f["h"], gnss["origin"], gnss["heading"])
         offsets.append(p - truth["cameras"][f["photo"]]["c"])
-    return {"fixes": len(offsets), "meanOffsetM": np.mean(offsets, axis=0).tolist() if offsets else None,
+    return {"fixes": len(offsets), "unmatchedPhotos": unknown, "meanOffsetM": np.mean(offsets, axis=0).tolist() if offsets else None,
             "stdM": np.std(offsets, axis=0).tolist() if offsets else None}
 
 
@@ -72,7 +75,11 @@ def corner_diagnostics(factors, truth: dict) -> dict:
             unknown.append(f.id)
             continue
         error = np.asarray(f.measurement) - uv[0]
-        groups.setdefault((photo, point.rsplit("c", 1)[0]), []).append((error, error / f.sigma))
+        marker = truth.get("markerByPoint", {}).get(point)
+        if marker is None:
+            unknown.append(f.id)
+            continue
+        groups.setdefault((photo, marker), []).append((error, error / f.sigma))
 
     rows, normalized = [], []
     for (photo, marker), values in sorted(groups.items()):

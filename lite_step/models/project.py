@@ -135,7 +135,7 @@ class Storey(BaseModel):
             )
         return v
 
-    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None) -> None:
+    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None, cut_axis=None) -> None:
         """Add one or more elements to this storey.
 
         ``carve`` names who loses material in the overlaps this add creates —
@@ -174,10 +174,10 @@ class Storey(BaseModel):
         reject_opening_children(self, elements)
         if carve == "cut":
             from lite_step.compiler.end_cut import declare
-            declare(self.elements, elements, target, retain)
+            declare(self.elements, elements, target, retain, cut_axis)
             carve = "other"
-        elif target is not None or retain is not None:
-            raise ValueError('target and retain require carve="cut"')
+        elif target is not None or retain is not None or cut_axis is not None:
+            raise ValueError('target, retain and cut_axis require carve="cut"')
         if carve is not None and carve not in CARVE_DIRECTIONS:
             raise ValueError(
                 f"add(carve={carve!r}) is not a direction — use "
@@ -399,7 +399,7 @@ class Project(BaseModel):
     #: there is nothing here for the mm -> m pass to miss.
     _groupings: list = PrivateAttr(default_factory=list)
 
-    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None) -> None:
+    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None, cut_axis=None) -> None:
         """Add one or more elements, for example ``proj.add(south, north)``.
         For an end trim pass one cutter, carve="cut", target=earlier and
         retain="start" or "end". Other overlaps retain normal subtraction.
@@ -434,7 +434,7 @@ class Project(BaseModel):
         """
         _reject_storey_as_element(elements)
         reject_opening_children(self, elements)
-        if carve == "cut" or target is not None or retain is not None:
+        if carve == "cut" or target is not None or retain is not None or cut_axis is not None:
             if not self.storeys or any(isinstance(e, Site) for e in elements):
                 raise ValueError('carve="cut" requires a previous target on the same storey')
         non_site = []
@@ -450,7 +450,7 @@ class Project(BaseModel):
             # Forwarded, not dropped: this is the wrapper trap the spec names
             # for skill helpers like place(), and it would be the same silent
             # loss of an exemption here.
-            self.storeys[0].add(*non_site, carve=carve, target=target, retain=retain)
+            self.storeys[0].add(*non_site, carve=carve, target=target, retain=retain, cut_axis=cut_axis)
 
     def add_storey(self, storey: Storey) -> None:
         """Add a storey to the project."""

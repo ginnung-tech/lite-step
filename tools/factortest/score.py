@@ -1018,6 +1018,11 @@ def score_kept_lines(res_dir: Path, truth: dict, traces_dir: Path | None = None)
 
 # --- the whole -----------------------------------------------------------------------------------------------
 
+# v2 charges unmatched boxes eight scene-span errors. Unversioned scores
+# predate that penalty and cannot establish a v2 baseline.
+METRIC_VERSION = 2
+
+
 def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Path | None = None,
           spacing: float = 0.25, without_tape: bool = False) -> dict:
     """The result at ``result`` against the render set at ``truth_dir`` (module docstring)."""
@@ -1059,6 +1064,7 @@ def score(truth_dir: Path, result: Path, ifc: Path | None = None, *, traces: Pat
     for u in res["unused"]:
         unused[u["why"]] = unused.get(u["why"], 0) + 1
     return {
+        "metricVersion": METRIC_VERSION,
         "level": res["level"], "result": str(Path(result).resolve()), "truth": str(truth["dir"]),
         "truthSeed": scene.get("seed"), "frame": res["frame"],
         "alignment": {"scale": al.s, "scaleErrorOfTheRun": 1.0 / al.s - 1.0, "cameras": cams["matched"],

@@ -226,11 +226,12 @@ def _sample(tree, image, layout, normal=False):
     for weight in weights:
         row = []
         for i in range(0, len(colors), 2):
-            mix = tree.nodes.new("ShaderNodeMixRGB")
-            tree.links.new(weight, mix.inputs[0])
-            tree.links.new(colors[i], mix.inputs[1])
-            tree.links.new(colors[i + 1], mix.inputs[2])
-            row.append(mix.outputs[0])
+            mix = tree.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            tree.links.new(weight, mix.inputs["Factor"])
+            tree.links.new(colors[i], mix.inputs["A"])
+            tree.links.new(colors[i + 1], mix.inputs["B"])
+            row.append(mix.outputs["Result"])
         colors = row
     return colors[0]
 

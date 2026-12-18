@@ -96,8 +96,16 @@ def paired_bootstrap(old: dict[int, list[float]], new: dict[int, list[float]], *
     return {"seeds": len(seeds), "diff": point, "low": low, "high": high, "verdict": verdict}
 
 
+def _version(rows):
+    versions = {r.get("metricVersion") for r in rows if r.get("scored", True)}
+    if len(versions) > 1:
+        raise ValueError("incompatible metric versions: rescore both suites with the same scorer")
+    return next(iter(versions), None)
+
+
 def compare_rows(new_rows: list[dict], old_rows: list[dict], models: list[str]) -> dict:
     """Per model and metric, ``paired_bootstrap`` of the new rows against the old."""
+    _version([*new_rows, *old_rows])
     out: dict = {}
     for m in models:
         per = {}
@@ -118,12 +126,13 @@ def _suites(root: Path, level: str, exclude: str | None) -> list[tuple[str, dict
     return found
 
 
-def previous_best(root: Path, level: str, model: str, seed: int, exclude: str | None = None) -> tuple[str, list[dict]] | None:
+def previous_best(root: Path, level: str, model: str, seed: int, exclude: str | None = None, *, metric_version=None) -> tuple[str, list[dict]] | None:
     """The earlier suite of ``level`` whose scored runs of ``model`` on ``seed`` have the lowest median headline, and
     those runs; None when there is none."""
     best = None
     for name, s in _suites(root, level, exclude):
         rows = [r for r in s.get("runs", []) if r.get("model") == model and r.get("seed") == seed and r.get("scored")
+                and r.get("metricVersion") == metric_version
                 and badness("error", r.get(HEADLINE)) is not None]
         if not rows:
             continue
@@ -137,16 +146,17 @@ def ratchet(rows: list[dict], root: Path, level: str, models: list[str], suite: 
     """Per model: this suite against the previous best of each seed (spec: a change fails when it is worse by more
     than the paired bootstrap interval allows). ``failed`` names the metrics that came out ``worse``."""
     out: dict = {}
+    version = _version(rows)
     for m in models:
         seeds = sorted({int(r["seed"]) for r in rows if r.get("model") == m})
         old_rows, against = [], {}
         for s in seeds:
-            pb = previous_best(root, level, m, s, exclude=suite)
+            pb = previous_best(root, level, m, s, exclude=suite, metric_version=version)
             if pb:
                 against[s] = pb[0]
                 old_rows += pb[1]
         if not old_rows:
-            out[m] = {"against": {}, "metrics": {}, "failed": [], "why": "no earlier suite of this level, model and seed"}
+            out[m] = {"against": {}, "metrics": {}, "failed": [], "why": "no earlier suite of this level, model, seed and metric version"}
             continue
         per = compare_rows([r for r in rows if r.get("model") == m], old_rows, [m])[m]
         out[m] = {"against": against, "metrics": per, "failed": [k for k, v in per.items() if v["verdict"] == "worse"]}

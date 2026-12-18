@@ -5622,6 +5622,20 @@ def _create_operand_base_solid(model, hole: 'BimElement', parent_min: tuple, par
     if frame is None:
         frame = HostFrame.translation(parent_center)
 
+    if isinstance(hole, Mesh) and hole._carve_pair:
+        # A tessellated face set is not a legal IFC boolean operand. Preserve
+        # the validated closed triangular shell as an IfcSolidModel instead.
+        nodes = [model.create_entity("IfcCartesianPoint",
+                                     Coordinates=list(map(float, frame.pt((p.x, p.y, p.z)))))
+                 for p in hole.vertices]
+        faces = []
+        for tri in hole.faces:
+            loop = model.create_entity("IfcPolyLoop", Polygon=[nodes[i] for i in tri])
+            bound = model.create_entity("IfcFaceOuterBound", Bound=loop, Orientation=True)
+            faces.append(model.create_entity("IfcFace", Bounds=[bound]))
+        shell = model.create_entity("IfcClosedShell", CfsFaces=faces)
+        return model.create_entity("IfcFacetedBrep", Outer=shell)
+
     # v1.5 primitives as operands (WS1 PR-E). Their geometry is authored in
     # world coords and emitted through the host frame.
     if isinstance(hole, Revolve):
@@ -5949,7 +5963,9 @@ def tessellate_solid_to_mesh(elem):
     """
     import ifcopenshell.geom
 
-    builder = _curved_solid_builders().get(type(elem).__name__)
+    builder = {Box: _create_box, Extrude: _create_extrude}.get(type(elem))
+    if builder is None:
+        builder = _curved_solid_builders().get(type(elem).__name__)
     if builder is None:
         return None
 

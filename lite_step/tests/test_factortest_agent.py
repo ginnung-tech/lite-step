@@ -711,3 +711,20 @@ def test_a_brief_with_no_tape_in_its_handoff_names_no_tape():
     photos = {"photos": [], "where": {}, "when": {}}
     assert "tape" in B.brief("L1", {**photos, "tape": {"lengthM": 8.0, "sigmaM": 0.01}}).lower()
     assert "tape" not in B.brief("L1", photos).lower()
+
+
+def test_metric_version_blocks_legacy_comparisons(tmp_path):
+    from tools.factortest.agent import compare
+    from tools.factortest.score import METRIC_VERSION
+
+    old = {"model": "m", "seed": 1, "scored": True, compare.HEADLINE: 0.1}
+    new = dict(old, metricVersion=METRIC_VERSION)
+    with pytest.raises(ValueError, match="metric versions"):
+        compare.compare_rows([new], [old], ["m"])
+    with pytest.raises(ValueError, match="metric versions"):
+        compare.ratchet([old, new], tmp_path, "L1", ["m"], "current")
+    folder = tmp_path / "L1-old"
+    folder.mkdir()
+    (folder / "summary.json").write_text(json.dumps({"suite": "L1-old", "level": "L1", "runs": [old]}))
+    assert compare.previous_best(tmp_path, "L1", "m", 1) is not None
+    assert compare.ratchet([new], tmp_path, "L1", ["m"], "current")["m"]["against"] == {}

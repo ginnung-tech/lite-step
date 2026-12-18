@@ -793,11 +793,11 @@ def test_every_map_a_registry_surface_names_is_bundled_with_the_same_size_as_its
     notice = (TEXTURES_DIR / "NOTICE.md").read_text(encoding="utf-8")
     from lite_step.surfaces.bundled import BUNDLED
     for slug in BUNDLED:
-        kinds = ("nor_gl",) if slug == "gravel_concrete" else ("nor_gl", "arm")
+        kinds = ("nor_gl", "arm")
         surfaces = [m.surface for m in MATERIALS.values() if m.surface and m.surface.asset == slug]
         assert surfaces and all(s.maps == ("diff", *kinds) for s in surfaces)
         for kind in kinds:
-            path = TEXTURES_DIR / f"{slug}_{kind}_1k.jpg"
+            path = bundled_file(slug, kind)
             assert f"| `{path.name}` | {path.stat().st_size} |" in notice
 
 

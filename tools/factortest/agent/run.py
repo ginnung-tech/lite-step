@@ -458,7 +458,7 @@ def score_run(rd: Path, level: str, truth_set: Path, *, without_tape: bool = Fal
     result = work / "handoff" / level / "result.json"
     steps = {f: (work / "handoff" / level / f).exists() for f in ("result.json", "WRITEUP.md", "deck", "review")}
     steps["ifc"] = find_ifc(work, level) is not None
-    out: dict = {"files": steps}
+    out: dict = {"files": steps, "metricVersion": SC.METRIC_VERSION}
     if not result.is_file():
         out["scored"] = False
         out["why"] = "no result.json"

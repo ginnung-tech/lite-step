@@ -332,7 +332,7 @@ MATERIALS: dict[str, MaterialDef] = {
                               default_thickness_mm={"foundation_slab": 300,
                                                     "strip_footing": 400, "wall": 150}),
         surface=Surface(asset="gravel_concrete",
-                        maps=("diff", "nor_gl"), size_mm=(2000, 2000),
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 2000),
                         repeat=Repeat(kind="stochastic")),
     ),
     "Concrete_C25-30": MaterialDef(
@@ -349,7 +349,7 @@ MATERIALS: dict[str, MaterialDef] = {
         geometry=MassGeometry(form="mass", cast_in_place=True,
                               default_thickness_mm={"inner_wall": 150, "deck": 180}),
         surface=Surface(asset="gravel_concrete",
-                        maps=("diff", "nor_gl"), size_mm=(2000, 2000),
+                        maps=("diff", "nor_gl", "arm"), size_mm=(2000, 2000),
                         repeat=Repeat(kind="stochastic")),
     ),
 

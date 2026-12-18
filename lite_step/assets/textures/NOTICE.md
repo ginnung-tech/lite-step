@@ -14,9 +14,16 @@ The first two textures to ship their normal map (`_nor_gl_`, OpenGL convention) 
 | `red_brick_arm_1k.jpg` | 701031 | 1400 × 1400 mm |
 
 Additional Poly Haven 1k JPEGs checked against the API MD5 on 2026-12-18.
-Use the same UVs as the corresponding colour asset below. Gravel concrete
-has no upstream 1k ARM JPEG and keeps its material finish. Only used textures
-are staged alongside the model. A project lock can supply another resolution.
+Use the same UVs as the corresponding colour asset below. The unchanged Poly Haven
+gravel_concrete_me_arm_1k.png is named gravel_concrete_arm_1k.png locally.
+Its red and green channels match the separate 1k AO and Rough PNGs exactly,
+with zero metalness in blue.
+
+Packaging decision, 2026-12-18. Include these 10,898,348 additional bytes
+so every built-in material renders consistently on offline machines, including
+the Blender and Datum workflows. This supersedes fetching companion maps on
+first use. Only used textures are staged alongside the model. A project lock
+can still supply another resolution.
 
 | Local Filename | Bytes |
 | :--- | ---: |
@@ -33,6 +40,7 @@ are staged alongside the model. A project lock can supply another resolution.
 | `clean_pebbles_nor_gl_1k.jpg` | 1417930 |
 | `clean_pebbles_arm_1k.jpg` | 993133 |
 | `gravel_concrete_nor_gl_1k.jpg` | 1238896 |
+| `gravel_concrete_arm_1k.png` | 1676053 |
 
 
 ---
