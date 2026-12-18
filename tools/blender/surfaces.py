@@ -150,9 +150,89 @@ def lay_arguments(doc: dict, mapping: Any, global_id: str, material: str) -> dic
     return mapping.element_arguments(entry, lay, global_id, material)
 
 
-#: Repeat kinds drawn in Blender as the contract says. ``random_offset`` and ``stochastic`` need not
-#: match between consumers; Blender draws them as plain tiling and says so.
-DRAWN_REPEATS = ("plain", "per_unit", "row_offset")
+DRAWN_REPEATS = ("plain", "per_unit", "row_offset", "stochastic")
+
+
+def _tiles(tree, uv, grain):
+    """Four lattice corners. Neighbours share the same hash on either side of a seam."""
+    import math
+
+    def vector(op, a, b=None):
+        n = tree.nodes.new("ShaderNodeVectorMath")
+        n.operation = op
+        tree.links.new(a, n.inputs[0])
+        if isinstance(b, tuple):
+            n.inputs[1].default_value = b
+        elif b is not None:
+            tree.links.new(b, n.inputs[1])
+        return n.outputs[0]
+
+    base = vector("FLOOR", uv)
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(vector("FRACTION", uv), split.inputs[0])
+    weights = []
+    for axis in "XY":
+        ramp = tree.nodes.new("ShaderNodeMapRange")
+        ramp.interpolation_type = "SMOOTHSTEP"
+        ramp.inputs["From Min"].default_value = 0.25
+        ramp.inputs["From Max"].default_value = 0.75
+        tree.links.new(split.outputs[axis], ramp.inputs[0])
+        weights.append(ramp.outputs[0])
+    samples = []
+    for x, y in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        noise = tree.nodes.new("ShaderNodeTexWhiteNoise")
+        noise.noise_dimensions = "3D"
+        tree.links.new(vector("ADD", base, (x, y, 0)), noise.inputs["Vector"])
+        offset = vector("MULTIPLY", noise.outputs["Color"], (grain != "v", grain != "u", 0))
+        angle = None
+        if grain == "none":
+            # Use a separate hash component for rotation.
+            rgb = tree.nodes.new("ShaderNodeSeparateXYZ")
+            tree.links.new(noise.outputs["Color"], rgb.inputs[0])
+            angle = rgb.outputs["Z"]
+            for op, value in (("MULTIPLY", 4), ("FLOOR", 0), ("MULTIPLY", math.pi / 2)):
+                m = tree.nodes.new("ShaderNodeMath")
+                m.operation = op
+                tree.links.new(angle, m.inputs[0])
+                m.inputs[1].default_value = value
+                angle = m.outputs[0]
+        samples.append((vector("ADD", _rotate(tree, uv, angle), offset), angle))
+    return samples, weights
+
+
+def _rotate(tree, source, angle, normal=False):
+    if angle is None:
+        return source
+    n = tree.nodes.new("ShaderNodeVectorRotate")
+    n.rotation_type = "Z_AXIS"
+    n.invert = normal
+    if normal:
+        n.inputs["Center"].default_value = (0.5, 0.5, 0.5)
+    tree.links.new(source, n.inputs["Vector"])
+    tree.links.new(angle, n.inputs["Angle"])
+    return n.outputs[0]
+
+
+def _sample(tree, image, layout, normal=False):
+    samples, weights = layout
+    colors = []
+    for uv, angle in samples:
+        n = tree.nodes.new("ShaderNodeTexImage")
+        n.image = image
+        n.extension = "REPEAT"
+        tree.links.new(uv, n.inputs["Vector"])
+        color = n.outputs["Color"]
+        colors.append(_rotate(tree, color, angle, True) if normal else color)
+    for weight in weights:
+        row = []
+        for i in range(0, len(colors), 2):
+            mix = tree.nodes.new("ShaderNodeMixRGB")
+            tree.links.new(weight, mix.inputs[0])
+            tree.links.new(colors[i], mix.inputs[1])
+            tree.links.new(colors[i + 1], mix.inputs[2])
+            row.append(mix.outputs[0])
+        colors = row
+    return colors[0]
 
 
 # ------------------------------------------------------------------ inside Blender
@@ -175,36 +255,27 @@ def _surface_material(bpy: Any, name: str, entry: dict, image_path: str, extra: 
     uv_map.location = (-900, 0)
     uv_map.uv_map = UV_LAYER
     uv = _row_offset(tree, uv_map, entry["repeat"])
-    picture = tree.nodes.new("ShaderNodeTexImage")
-    picture.location = (-250, 0)
-    picture.image = bpy.data.images.load(image_path, check_existing=True)
-    picture.extension = "REPEAT"
-    tree.links.new(uv.outputs["UV"], picture.inputs["Vector"])
-    tree.links.new(picture.outputs["Color"], bsdf.inputs["Base Color"])
+    coords = uv.outputs["UV"]
+    layout = (_tiles(tree, coords, entry.get("grain", "none"))
+              if entry["repeat"]["kind"] == "stochastic" else ([(coords, None)], []))
+    picture = bpy.data.images.load(image_path, check_existing=True)
+    tree.links.new(_sample(tree, picture, layout), bsdf.inputs["Base Color"])
     tree.links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
     extra = extra or {}
     if "nor_gl" in extra:
-        normal_image = tree.nodes.new("ShaderNodeTexImage")
-        normal_image.location = (-250, -300)
-        normal_image.image = bpy.data.images.load(extra["nor_gl"], check_existing=True)
-        normal_image.image.colorspace_settings.name = "Non-Color"
-        normal_image.extension = "REPEAT"
+        image = bpy.data.images.load(extra["nor_gl"], check_existing=True)
+        image.colorspace_settings.name = "Non-Color"
         normal = tree.nodes.new("ShaderNodeNormalMap")
         normal.location = (-50, -300)
         normal.uv_map = UV_LAYER
-        tree.links.new(uv.outputs["UV"], normal_image.inputs["Vector"])
-        tree.links.new(normal_image.outputs["Color"], normal.inputs["Color"])
+        tree.links.new(_sample(tree, image, layout, True), normal.inputs["Color"])
         tree.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
     if "arm" in extra:
-        arm_image = tree.nodes.new("ShaderNodeTexImage")
-        arm_image.location = (-250, 300)
-        arm_image.image = bpy.data.images.load(extra["arm"], check_existing=True)
-        arm_image.image.colorspace_settings.name = "Non-Color"
-        arm_image.extension = "REPEAT"
+        image = bpy.data.images.load(extra["arm"], check_existing=True)
+        image.colorspace_settings.name = "Non-Color"
         split = tree.nodes.new("ShaderNodeSeparateColor")
         split.location = (-50, 300)
-        tree.links.new(uv.outputs["UV"], arm_image.inputs["Vector"])
-        tree.links.new(arm_image.outputs["Color"], split.inputs["Color"])
+        tree.links.new(_sample(tree, image, layout), split.inputs["Color"])
         tree.links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
         tree.links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
     return material

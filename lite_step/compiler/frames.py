@@ -365,16 +365,30 @@ def _own_points(elem):
 
 
 def _aabb_of(points) -> Optional[AABB]:
-    xs: List[float] = []
-    ys: List[float] = []
-    zs: List[float] = []
-    for p in points:
-        xs.append(float(p.x))
-        ys.append(float(p.y))
-        zs.append(float(p.z))
-    if not xs:
+    # Mesh vertices can dominate compilation. Keep six scalars, even for
+    # one-shot iterators, and retain the first value on ties like min/max.
+    it = iter(points)
+    first = next(it, None)
+    if first is None:
         return None
-    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+    xmin = xmax = float(first.x)
+    ymin = ymax = float(first.y)
+    zmin = zmax = float(first.z)
+    for p in it:
+        x, y, z = float(p.x), float(p.y), float(p.z)
+        if x < xmin:
+            xmin = x
+        elif x > xmax:
+            xmax = x
+        if y < ymin:
+            ymin = y
+        elif y > ymax:
+            ymax = y
+        if z < zmin:
+            zmin = z
+        elif z > zmax:
+            zmax = z
+    return (xmin, ymin, zmin), (xmax, ymax, zmax)
 
 
 def element_aabb(elem) -> Optional[AABB]:
@@ -388,6 +402,8 @@ def element_aabb(elem) -> Optional[AABB]:
     extents not padded) — the documented limitation carried over from the
     placement engine.
     """
+    if _BASIS_MEMO is not None:
+        return _basis_aabb(elem, _BASIS_MEMO, WalkGuard(), include_baked=True)
     return _aabb_of(iter_geometry_points(elem))
 
 
@@ -505,7 +521,7 @@ def has_frame_basis(elem) -> bool:
 #: subtree's bounds cannot change while it runs; between passes they can
 #: (anchors are baked between two of them), which is why the memo never
 #: outlives one.
-_BASIS_MEMO: Optional[Dict[int, Optional[AABB]]] = None
+_BASIS_MEMO: Optional[Dict[object, Optional[AABB]]] = None
 
 
 def frame_basis_aabb(elem) -> Optional[AABB]:
@@ -528,7 +544,7 @@ def frame_basis_aabb(elem) -> Optional[AABB]:
     return _basis_aabb(elem, _BASIS_MEMO, WalkGuard())
 
 
-def _basis_aabb(elem, memo, guard) -> Optional[AABB]:
+def _basis_aabb(elem, memo, guard, *, include_baked=False) -> Optional[AABB]:
     """:func:`frame_basis_aabb` from the children's bounds: the same gates, in the same places.
 
     The root gates are :func:`frame_basis_points`'s; the walk is
@@ -537,7 +553,10 @@ def _basis_aabb(elem, memo, guard) -> Optional[AABB]:
     """
     from lite_step.models.elements import Door, Window
 
-    key = id(elem)
+    # Occupied bounds include baked anchors. Only leaves can unconditionally
+    # share the basis entry. Keep container entries distinct for the whole pass.
+    children = getattr(elem, "_elements", None) or ()
+    key = (id(elem), True) if include_baked and children else id(elem)
     if key in memo:
         return memo[key]
     if isinstance(elem, (Window, Door)) or getattr(elem, "_anchor_spec", None) is not None:
@@ -547,9 +566,9 @@ def _basis_aabb(elem, memo, guard) -> Optional[AABB]:
         return None  # a containment cycle: the walk skips the re-entry, and so does this
     try:
         boxes = [_aabb_of(_own_points(elem))]
-        for child in (getattr(elem, "_elements", None) or []):
-            if not is_anchored_child(child):
-                boxes.append(_basis_aabb(child, memo, guard))
+        for child in children:
+            if include_baked or not is_anchored_child(child):
+                boxes.append(_basis_aabb(child, memo, guard, include_baked=include_baked))
     finally:
         guard.leave(elem)
     memo[key] = box = _union_aabb(boxes)
