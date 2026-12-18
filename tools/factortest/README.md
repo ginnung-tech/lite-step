@@ -66,6 +66,34 @@ python tools/factorgraph/cli.py model <evidence.json>     # the factor graph alo
 `--capture`, `--evidence`, `--noise` and `--seeds` narrow a command (`--seeds 0-9` or `--seeds 0,3`). Without
 them the test scene's own lists apply ([`scenes/L0.json`](scenes/L0.json)).
 
+In L0, `run.json` includes `cornerDiagnostics`. Compare the actual enabled detections against projections
+from the true cameras and printed board after the blind solve. `rmsPerAxisOverSigma` should be near one for
+correctly specified independent white pixel noise. Inspect `meanOffsetPx` and `withinMarkerRmsPx` together
+for each photo and marker. A large shared shift can survive fitting even when the remaining scatter is small.
+These are pre-fit measurement errors, separate from the renderer check, fitted residuals and joint NEES.
+Unknown correspondences are listed. No truth enters the solver and these values never rescale covariance.
+
+For E2 also inspect `fixDiagnostics`. It reports mean offset and population standard deviation of all
+camera fixes from the true centres along project x, y and z, in metres. The mean includes finite sample
+noise. T4 deliberately draws one common bias per seed. It can displace an entire reconstruction even
+with ideal corners, and its effect cannot be recovered from within-run scatter alone.
+
+For absolute point sets with joint covariance, `metrics.rigidDiagnostics` fits the truth to the estimated
+points using one rigid transform. It reports rotation angle, centroid displacement, RMS distance after
+alignment and the aligned quadratic form divided by the coordinate count. The latter uses the original
+covariance in its own frame. It has **no chi-square verdict** because the same data supplied the fitted
+transform. Use it to distinguish sensitivity to a finite change of frame from internal shape error. Scale
+is never fitted. The absolute joint NEES and its pass criteria remain unchanged.
+
+To isolate the detector, run `python -m lite_step.tests.test_l0_corner_diagnostics` with pytest installed.
+It substitutes independent 0.07 px noise on projected corners for detection in ten C1 seeds. It prints
+unconverged seeds and includes them in the summary. On 0042e8c with these diagnostics, joint NEES per
+degree of freedom was 0.959 for E5 and 0.983 for E2 with RTK. E2 with phone fixes gave 2969.25, and
+2968.88 when only the common bias was zeroed. Median point error fell from 6.69 m to 0.78 m. Seed 8
+did not converge in either phone condition. Even converged seed 3 showed a 37 degree frame error with
+0.38 mm RMS after rigid alignment. Inspect weak absolute orientation separately from corner calibration.
+These synthetic controls do not establish the cause of the rendered E5 failures.
+
 Each command writes into `runs/<level>-<time>/`: one folder per run (`evidence.json`, `solution.json`, `run.json`)
 and, for a suite, `summary.json` and `summary.md`. `run.json` records the run id, the code version (commit, and
 whether `tools/` had uncommitted changes), the render set, the evidence hash, the solve version and every metric.
@@ -91,8 +119,8 @@ A run is one combination of **test scene**, **capture**, **evidence mix**, **noi
 |---|---|---|
 | Test scene | L0 | A 2 x 1 m board with nine ArUco markers (DICT_4X4_50, 0.25 m), flat on a textured ground: a 4 x 3 grid with markers 2, 7 and 9 left out and marker 10 moved one gap, so no flip or turn of the board looks the same |
 | Capture | C1, C2 | C1: 16 photos all round, 2 to 4 m away. C2: 6 photos from anywhere, 2.5 to 5 m away. Eye height 1.5 to 1.8 m |
-| Evidence | E1, E5 | E1: photos (with K) and the printed marker size. E5: also surveyed control points (marker corners, 2 mm), one of them held out as a checkpoint |
-| Noise | T0, T1 | T0: the clean render. T1: Gaussian pixel noise (2 DN), then JPEG at quality 85 |
+| Evidence | E1–E5 | E1 gives photos, K and the printed marker size. Add GNSS fixes in E2, a scan in E3, sketch dimensions in E4 or surveyed control points with a held-out checkpoint in E5 |
+| Noise | T0–T4 | Clean, noisy JPEG, calibrated lens, variable exposure, then degraded sensor evidence including a shared GNSS bias |
 | Seed | 0 to 9 | The capture plan, the real print's scale, the noise draw, the survey noise and which control point is held out |
 
 The evidence file is what a person on site would hand over: photos with their K, the marker print spec and the
@@ -427,7 +455,7 @@ two parameters, so a figure made from two (the crown) takes them as independent.
 | Cameras solved | Share of the photos given a solved camera | Baseline, then ratchet |
 | Plate corners | The resulting model's plate corners against the true ones: median and 95th percentile | Baseline, then ratchet |
 | Inlier share | Share of the reprojection factors inside the 99% gate | Reported |
-| NEES | E5 only (E1's covariances depend on the gauge). Each run's joint NEES uses the points' joint covariance and is one chi-squared draw with 3N degrees of freedom. Pooled over runs and divided by the degrees of freedom | Inside the two-sided 95% chi-squared bounds. The per-point mean (near 3 when honest) is reported |
+| NEES | E2 (GNSS) and E5 (control). Missing marginal or joint covariance fails the run. E1, E3 and E4 have a free gauge. Each run's joint NEES uses the points' joint covariance and is one chi-squared draw with 3N degrees of freedom. Pooled over runs and divided by the degrees of freedom | Inside the two-sided 95% chi-squared bounds. The per-point mean (near 3 when honest) is reported |
 | Ellipsoid coverage | E5: share of the corners inside their 95% ellipsoid | Within 3 standard errors of 95%, counted over runs |
 
 **Ratchet.** `baselines/L0.json` holds each group's median over seeds (group = capture/evidence/noise). A suite
