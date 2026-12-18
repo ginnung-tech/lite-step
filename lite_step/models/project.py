@@ -135,13 +135,14 @@ class Storey(BaseModel):
             )
         return v
 
-    def add(self, *elements: ElementType, carve: str = None) -> None:
+    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None) -> None:
         """Add one or more elements to this storey.
 
         ``carve`` names who loses material in the overlaps this add creates —
         ``"other"`` (default), ``"self"``, ``"none"``. See
         ``elements._add_children``. A storey is where most top-level solids
-        meet each other, so this is the container the argument matters most
+        meet each other. Use ``add(cutter, carve="cut", target=earlier, retain="start")``
+        to trim a protruding end at the far face. This is the container the argument matters most
         on; omitting it here would have left the feature unreachable for the
         common case.
 
@@ -169,13 +170,19 @@ class Storey(BaseModel):
 
         from .elements import CARVE_DIRECTIONS, _stamp_carve
 
+        _reject_storey_as_element(elements)
+        reject_opening_children(self, elements)
+        if carve == "cut":
+            from lite_step.compiler.end_cut import declare
+            declare(self.elements, elements, target, retain)
+            carve = "other"
+        elif target is not None or retain is not None:
+            raise ValueError('target and retain require carve="cut"')
         if carve is not None and carve not in CARVE_DIRECTIONS:
             raise ValueError(
                 f"add(carve={carve!r}) is not a direction — use "
                 f"{', '.join(repr(d) for d in CARVE_DIRECTIONS)}."
             )
-        _reject_storey_as_element(elements)
-        reject_opening_children(self, elements)
         for elem in elements:
             elem._parent = self
         if carve is not None:
@@ -392,9 +399,12 @@ class Project(BaseModel):
     #: there is nothing here for the mm -> m pass to miss.
     _groupings: list = PrivateAttr(default_factory=list)
 
-    def add(self, *elements: ElementType, carve: str = None) -> None:
-        """Add one or more elements. Varargs — ``proj.add(south, north)`` —
-        matching the documented "all ``.add()`` methods accept varargs"
+    def add(self, *elements: ElementType, carve: str = None, target=None, retain=None) -> None:
+        """Add one or more elements, for example ``proj.add(south, north)``.
+        For an end trim pass one cutter, carve="cut", target=earlier and
+        retain="start" or "end". Other overlaps retain normal subtraction.
+
+        Ordinary calls follow the documented "all ``.add()`` methods accept varargs"
         contract.
 
         A ``Site`` is routed to ``self.sites`` (it maps to the real
@@ -424,6 +434,9 @@ class Project(BaseModel):
         """
         _reject_storey_as_element(elements)
         reject_opening_children(self, elements)
+        if carve == "cut" or target is not None or retain is not None:
+            if not self.storeys or any(isinstance(e, Site) for e in elements):
+                raise ValueError('carve="cut" requires a previous target on the same storey')
         non_site = []
         for elem in elements:
             if isinstance(elem, Site):
@@ -437,7 +450,7 @@ class Project(BaseModel):
             # Forwarded, not dropped: this is the wrapper trap the spec names
             # for skill helpers like place(), and it would be the same silent
             # loss of an exemption here.
-            self.storeys[0].add(*non_site, carve=carve)
+            self.storeys[0].add(*non_site, carve=carve, target=target, retain=retain)
 
     def add_storey(self, storey: Storey) -> None:
         """Add a storey to the project."""

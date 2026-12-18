@@ -687,6 +687,8 @@ def apply_displacement(project):
     # report and by ``Project.assert_carved`` — see ``carve_pairs``.
     pairs: List[Tuple[str, str, str]] = []
 
+    from .end_cut import plan_end_cuts
+    end_cuts = plan_end_cuts(project)
     frames = _collect_frames(project)
     # Every mesh hosts. A mesh is matter, and a solid sunk into matter
     # displaces it — there is no second rule for which matter (see _collect).
@@ -914,6 +916,11 @@ def apply_displacement(project):
                 if (_carve_direction(occ) is None
                         and _carve_direction(host) is None):
                     undeclared[0] += 1
+
+    for target, cutter, plane in end_cuts:
+        if not any(a is target and b is cutter for a, b in realised):
+            raise DisplacementError(f'carve="cut": {_label(cutter)} did not carve {_label(target)}')
+        target._clips.append(plane)
 
     # A ``.void()`` on a SPATIAL container (an IfcSpatialStructureElement — Site/
     # Space) can't host an IfcOpeningElement, so it is realised by carving the

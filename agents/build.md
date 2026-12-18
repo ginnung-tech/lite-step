@@ -82,6 +82,12 @@ storey is unnamed; once it is named, pass `wall:north:storey:ground`.
    carves earlier. A solid wholly inside a later one is carved to nothing; that
    warns loudly and names the fix. `placement=`, `.anchor()` and
    `.add(child, carve="none")` opt out, subtree and all.
+   On a Project or Storey, `add(cutter, carve="cut", target=beam, retain="start")`
+   trims the named earlier member past the cutter's far face as well. Use `"end"`
+   to keep the opposite endpoint. A Box uses its unique longest axis and the
+   authored corner order. Use plain boxes, straight rectangular nonvertical
+   sweeps, or a Beam wrapping one of those. Both ends must lie outside and
+   the centreline must cross a unique exit face. Other siblings carve normally.
 5. **Meshes must be closed watertight solids with thickness.** An open,
    zero-thickness sheet breaks `.difference()`, vanishes from underneath to
    backface culling, and has zero BIM volume. Author a plate with top, bottom
